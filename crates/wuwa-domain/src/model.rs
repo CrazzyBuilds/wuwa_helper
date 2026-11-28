@@ -105,13 +105,13 @@ impl EnemyProfile {
                 value: self.resistance_shred,
             });
         }
-        if !self.def_ignore.is_finite() {
+        if !self.def_ignore.is_finite() || self.def_ignore < 0.0 {
             return Err(DomainError::InvalidStat {
                 field: "def_ignore",
                 value: self.def_ignore,
             });
         }
-        if !self.def_reduction.is_finite() {
+        if !self.def_reduction.is_finite() || self.def_reduction < 0.0 {
             return Err(DomainError::InvalidStat {
                 field: "def_reduction",
                 value: self.def_reduction,
@@ -224,6 +224,26 @@ mod tests {
             bad.validate(),
             Err(DomainError::InvalidStat {
                 field: "def_ignore",
+                ..
+            })
+        ));
+
+        let mut neg_ignore = EnemyProfile::standard(90, 0.10);
+        neg_ignore.def_ignore = -0.10;
+        assert!(matches!(
+            neg_ignore.validate(),
+            Err(DomainError::InvalidStat {
+                field: "def_ignore",
+                ..
+            })
+        ));
+
+        let mut neg_reduction = EnemyProfile::standard(90, 0.10);
+        neg_reduction.def_reduction = -0.05;
+        assert!(matches!(
+            neg_reduction.validate(),
+            Err(DomainError::InvalidStat {
+                field: "def_reduction",
                 ..
             })
         ));

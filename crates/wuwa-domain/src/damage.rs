@@ -125,7 +125,7 @@ pub fn calculate_direct_hit(input: &DirectHitInput) -> Result<DamageResult, Doma
         });
     }
 
-    let base = input.total_scaling_stat * input.skill_multiplier + input.flat_damage_bonus;
+    let base = (input.total_scaling_stat * input.skill_multiplier + input.flat_damage_bonus).max(0.0);
     let dmg_bonus = (1.0 + input.elemental_dmg_bonus + input.skill_type_dmg_bonus).max(0.0);
     let amp = (1.0 + input.amplification_bonus).max(0.0);
     let def_mult = defense_multiplier(input.attacker_level, &input.enemy);
@@ -390,6 +390,19 @@ mod tests {
                 ..
             })
         ));
+    }
+
+    #[test]
+    fn direct_hit_clamps_negative_base_damage_to_zero() {
+        let mut input = base_direct_input();
+        input.total_scaling_stat = 100.0;
+        input.skill_multiplier = 1.0;
+        input.flat_damage_bonus = -500.0;
+
+        let res = calculate_direct_hit(&input).expect("valid input");
+        assert_eq!(res.non_crit, 0.0);
+        assert_eq!(res.crit, 0.0);
+        assert_eq!(res.average, 0.0);
     }
 
     #[test]

@@ -155,17 +155,17 @@ impl SubstatKind {
             },
             Self::EnergyRegen => SubstatRollBounds {
                 min: 0.056,
-                median: 0.1025,
+                median: 0.096,
                 max: 0.149,
             },
             Self::BasicDmgPct => SubstatRollBounds {
                 min: 0.064,
-                median: 0.094,
+                median: 0.090,
                 max: 0.124,
             },
             Self::FlatAtk | Self::FlatDef => SubstatRollBounds {
                 min: 30.0,
-                median: 50.0,
+                median: 55.0,
                 max: 70.0,
             },
             Self::FlatHp => SubstatRollBounds {
@@ -476,6 +476,8 @@ where
             &eligible,
             req_sonata_set,
             req_sonata_count,
+            constraints.max_cost,
+            constraints.max_slots,
             constraints.min_energy_regen_bonus,
             &score_fn,
         );
@@ -586,6 +588,8 @@ fn prune_large_candidate_pool<'a, F>(
     eligible: &[&'a Echo],
     req_sonata_set: Option<&str>,
     req_sonata_count: u8,
+    max_cost: u8,
+    max_slots: usize,
     min_er: f64,
     score_fn: &F,
 ) -> Vec<&'a Echo>
@@ -633,40 +637,19 @@ where
         }
     }
 
-    // Pass 1: Ensure best-scoring representative for distinct Sonata species across each cost tier.
-    if req_sonata_set.is_some() {
-        for cost in [EchoCost::Cost4, EchoCost::Cost3, EchoCost::Cost1] {
-            let mut tier: Vec<&ScoredEcho<'a>> = scored
-                .iter()
-                .filter(|s| s.echo.cost == cost && s.matches_sonata)
-                .collect();
-            tier.sort_by(|a, b| {
-                b.solo_score
-                    .total_cmp(&a.solo_score)
-                    .then_with(|| a.echo.id.cmp(&b.echo.id))
-            });
-
-            let mut seen_names: HashSet<&str> = HashSet::new();
-            let mut added_in_tier = 0usize;
-            let tier_species_limit = usize::from(req_sonata_count).max(4);
-            for item in tier {
-                if added_in_tier >= tier_species_limit {
-                    break;
-                }
-                if seen_names.insert(item.echo.name.as_str())
-                    && try_add(&mut selected, &mut chosen_ids, item.echo)
-                {
-                    added_in_tier += 1;
-                }
-            }
-        }
-    }
-
-    // Pass 2: If ER threshold is active, reserve high-ER candidates per cost tier.
+    // Pass 1: When an Energy Regen threshold is active, reserve enough highest-ER candidates per
+    // cost tier (up to the maximum equippable slots in that tier) so cumulative ER comfortably
+    // covers `min_er` even if 3-5 ER echoes in a single tier are required.
     if min_er > 0.0 {
         for cost in [EchoCost::Cost4, EchoCost::Cost3, EchoCost::Cost1] {
-            let mut tier: Vec<&ScoredEcho<'a>> =
-                scored.iter().filter(|s| s.echo.cost == cost).collect();
+            let tier_slot_cap = usize::from(max_cost / cost.cost_value()).min(max_slots);
+            if tier_slot_cap == 0 {
+                continue;
+            }
+            let mut tier: Vec<&ScoredEcho<'a>> = scored
+                .iter()
+                .filter(|s| s.echo.cost == cost && s.er_bonus > 0.0)
+                .collect();
             tier.sort_by(|a, b| {
                 b.er_bonus
                     .total_cmp(&a.er_bonus)
@@ -676,18 +659,139 @@ where
             });
 
             let mut added_er = 0usize;
-            for item in tier {
-                if added_er >= 2 || item.er_bonus <= 0.0 {
+            let mut tier_cum_er = 0.0_f64;
+            let mut seen_er_sonata_names: HashSet<&str> = HashSet::new();
+
+            // Prefer distinct matching Sonata species with ER first if a Sonata set is required.
+            if req_sonata_set.is_some() {
+                for item in &tier {
+                    if added_er >= tier_slot_cap
+                        || (added_er >= 2 && tier_cum_er + ER_EPSILON >= min_er)
+                    {
+                        break;
+                    }
+                    if item.matches_sonata
+                        && seen_er_sonata_names.insert(item.echo.name.as_str())
+                        && try_add(&mut selected, &mut chosen_ids, item.echo)
+                    {
+                        added_er += 1;
+                        tier_cum_er += item.er_bonus;
+                    }
+                }
+            }
+
+            // Fill remaining ER headroom in this tier from highest-ER candidates overall.
+            for item in &tier {
+                if added_er >= tier_slot_cap
+                    || (added_er >= 2 && tier_cum_er + ER_EPSILON >= min_er)
+                {
                     break;
                 }
                 if try_add(&mut selected, &mut chosen_ids, item.echo) {
                     added_er += 1;
+                    tier_cum_er += item.er_bonus;
                 }
             }
         }
     }
 
-    // Pass 3: Round-robin top solo-scoring echoes across cost tiers until cap is filled.
+    // Pass 2: Ensure best-scoring representative for distinct Sonata species across cost tiers
+    // (round-robin across tiers so no single tier crowds out others).
+    if req_sonata_set.is_some() {
+        let mut seen_names: HashSet<&str> = selected
+            .iter()
+            .filter(|e| req_sonata_set == Some(e.sonata_set.as_str()))
+            .map(|e| e.name.as_str())
+            .collect();
+        let tier_species_limit = usize::from(req_sonata_count).max(4);
+        let mut sonata_tiers: [Vec<&ScoredEcho<'a>>; 3] = [Vec::new(), Vec::new(), Vec::new()];
+        for item in &scored {
+            if item.matches_sonata {
+                let idx = match item.echo.cost {
+                    EchoCost::Cost4 => 0,
+                    EchoCost::Cost3 => 1,
+                    EchoCost::Cost1 => 2,
+                };
+                sonata_tiers[idx].push(item);
+            }
+        }
+        for list in &mut sonata_tiers {
+            list.sort_by(|a, b| {
+                b.solo_score
+                    .total_cmp(&a.solo_score)
+                    .then_with(|| a.echo.id.cmp(&b.echo.id))
+            });
+        }
+
+        let mut cursors = [0usize; 3];
+        let mut added_per_tier = [0usize; 3];
+        while selected.len() < LARGE_INVENTORY_CANDIDATE_CAP {
+            let mut progressed = false;
+            for tier_idx in 0..3 {
+                if added_per_tier[tier_idx] >= tier_species_limit {
+                    continue;
+                }
+                while cursors[tier_idx] < sonata_tiers[tier_idx].len() {
+                    let item = sonata_tiers[tier_idx][cursors[tier_idx]];
+                    cursors[tier_idx] += 1;
+                    if seen_names.insert(item.echo.name.as_str())
+                        && try_add(&mut selected, &mut chosen_ids, item.echo)
+                    {
+                        added_per_tier[tier_idx] += 1;
+                        progressed = true;
+                        break;
+                    }
+                }
+                if selected.len() >= LARGE_INVENTORY_CANDIDATE_CAP {
+                    break;
+                }
+            }
+            if !progressed {
+                break;
+            }
+        }
+    }
+
+    // Pass 3: Main-stat diversity — preserve the highest-scoring candidate per
+    // `(cost, main_stat_kind)` so non-linear damage scoring retains e.g. both CritRate and
+    // CritDmg Cost-4 options.
+    {
+        let mut best_per_main_stat: HashMap<(EchoCost, MainStatKind), &ScoredEcho<'a>> =
+            HashMap::new();
+        for item in &scored {
+            let key = (item.echo.cost, item.echo.main_stat_kind);
+            best_per_main_stat
+                .entry(key)
+                .and_modify(|existing| {
+                    let better = item
+                        .solo_score
+                        .total_cmp(&existing.solo_score)
+                        .then_with(|| item.matches_sonata.cmp(&existing.matches_sonata))
+                        .then_with(|| existing.echo.id.cmp(&item.echo.id))
+                        == Ordering::Greater;
+                    if better {
+                        *existing = item;
+                    }
+                })
+                .or_insert(item);
+        }
+
+        let mut diverse: Vec<&ScoredEcho<'a>> = best_per_main_stat.into_values().collect();
+        diverse.sort_by(|a, b| {
+            b.solo_score
+                .total_cmp(&a.solo_score)
+                .then_with(|| b.matches_sonata.cmp(&a.matches_sonata))
+                .then_with(|| a.echo.id.cmp(&b.echo.id))
+        });
+        for item in diverse {
+            if selected.len() >= LARGE_INVENTORY_CANDIDATE_CAP {
+                break;
+            }
+            try_add(&mut selected, &mut chosen_ids, item.echo);
+        }
+    }
+
+    // Pass 4: Round-robin top solo-scoring echoes across cost tiers until cap is filled.
     let mut tier_lists: [Vec<&ScoredEcho<'a>>; 3] = [Vec::new(), Vec::new(), Vec::new()];
     for item in &scored {
         let idx = match item.echo.cost {
@@ -900,6 +1004,12 @@ mod tests {
             let b = kind.roll_bounds();
             assert!(b.min < b.median && b.median < b.max, "invalid bounds for {kind}");
         }
+
+        // Verify weighted WuWa medians match the documented roll distribution
+        assert!((SubstatKind::EnergyRegen.roll_bounds().median - 0.096).abs() < 1e-12);
+        assert!((SubstatKind::BasicDmgPct.roll_bounds().median - 0.090).abs() < 1e-12);
+        assert!((SubstatKind::FlatAtk.roll_bounds().median - 55.0).abs() < 1e-12);
+        assert!((SubstatKind::FlatDef.roll_bounds().median - 55.0).abs() < 1e-12);
     }
 
     #[test]
@@ -1499,6 +1609,216 @@ mod tests {
             elapsed.as_millis() < 500,
             "unconstrained 150-echo optimization took {}ms (budget < 500ms)",
             elapsed.as_millis()
+        );
+    }
+
+    #[test]
+    fn optimizer_large_pool_retains_three_cost1_er_echoes_for_er_threshold() {
+        // >30 eligible echoes so large-pool pruning activates.
+        // 30 high-Crit echoes have 0 ER; only 3 low-Crit Cost-1 echoes carry 0.10 ER each.
+        // Reaching min_energy_regen_bonus = 0.28 requires ALL 3 Cost-1 ER echoes.
+        let mut inventory = Vec::with_capacity(33);
+
+        for i in 0..10usize {
+            inventory.push(make_echo(
+                &format!("c4_crit_{i}"),
+                &format!("Overlord_{i}"),
+                EchoCost::Cost4,
+                "Celestial Light",
+                MainStatKind::CritRate,
+                0.22,
+                vec![
+                    SubstatRoll {
+                        kind: SubstatKind::CritRate,
+                        value: 0.105,
+                    },
+                    SubstatRoll {
+                        kind: SubstatKind::CritDmg,
+                        value: 0.210,
+                    },
+                ],
+            ));
+        }
+        for i in 0..10usize {
+            inventory.push(make_echo(
+                &format!("c3_crit_{i}"),
+                &format!("Elite_{i}"),
+                EchoCost::Cost3,
+                "Celestial Light",
+                MainStatKind::ElementalDmg(Element::Spectro),
+                0.30,
+                vec![
+                    SubstatRoll {
+                        kind: SubstatKind::CritRate,
+                        value: 0.105,
+                    },
+                    SubstatRoll {
+                        kind: SubstatKind::CritDmg,
+                        value: 0.210,
+                    },
+                ],
+            ));
+        }
+        for i in 0..10usize {
+            inventory.push(make_echo(
+                &format!("c1_crit_{i}"),
+                &format!("CommonCrit_{i}"),
+                EchoCost::Cost1,
+                "Celestial Light",
+                MainStatKind::AtkPct,
+                0.18,
+                vec![
+                    SubstatRoll {
+                        kind: SubstatKind::CritRate,
+                        value: 0.105,
+                    },
+                    SubstatRoll {
+                        kind: SubstatKind::CritDmg,
+                        value: 0.210,
+                    },
+                ],
+            ));
+        }
+        for i in 0..3usize {
+            inventory.push(make_echo(
+                &format!("c1_er_{i}"),
+                &format!("CommonEr_{i}"),
+                EchoCost::Cost1,
+                "Celestial Light",
+                MainStatKind::AtkPct,
+                0.18,
+                vec![SubstatRoll {
+                    kind: SubstatKind::EnergyRegen,
+                    value: 0.10,
+                }],
+            ));
+        }
+
+        let crit_only = [SubstatKind::CritRate, SubstatKind::CritDmg];
+        let constraints = OptimizerConstraints {
+            max_cost: 12,
+            max_slots: 5,
+            required_sonata: Some(("Celestial Light".to_string(), 5)),
+            min_energy_regen_bonus: 0.28,
+            resonator_id: None,
+            top_n: 3,
+        };
+
+        let results = optimize_echoes(&inventory, &constraints, |loadout| {
+            loadout.iter().map(|e| e.roll_value_score(&crit_only)).sum()
+        })
+        .expect("all 3 Cost-1 ER echoes must survive large-pool pruning");
+
+        let best = &results[0];
+        assert!(best.total_energy_regen_bonus + ER_EPSILON >= 0.28);
+        for i in 0..3usize {
+            assert!(
+                best.echo_ids.contains(&format!("c1_er_{i}")),
+                "missing required Cost-1 ER echo c1_er_{i} in {:?}",
+                best.echo_ids
+            );
+        }
+    }
+
+    #[test]
+    fn optimizer_large_pool_preserves_main_stat_diversity_for_nonlinear_scoring() {
+        // 35 eligible echoes: 15 Cost-4 CritRate echoes with higher solo score, 1 Cost-4 CritDmg
+        // echo with slightly lower solo score, plus Cost-3/Cost-1 fillers.
+        // Non-linear scorer starts with 0.85 base Crit Rate (clamped at 1.0), so CritDmg Cost-4
+        // strictly outperforms CritRate Cost-4 in a full loadout.
+        let mut inventory = Vec::with_capacity(36);
+
+        for i in 0..15usize {
+            inventory.push(make_echo(
+                &format!("c4_cr_{i}"),
+                &format!("BossCR_{i}"),
+                EchoCost::Cost4,
+                "Celestial Light",
+                MainStatKind::CritRate,
+                0.22,
+                vec![SubstatRoll {
+                    kind: SubstatKind::CritRate,
+                    value: 0.084,
+                }],
+            ));
+        }
+        inventory.push(make_echo(
+            "c4_cd_best",
+            "BossCD",
+            EchoCost::Cost4,
+            "Celestial Light",
+            MainStatKind::CritDmg,
+            0.44,
+            vec![SubstatRoll {
+                kind: SubstatKind::AtkPct,
+                value: 0.064,
+            }],
+        ));
+        for i in 0..10usize {
+            inventory.push(make_echo(
+                &format!("c3_{i}"),
+                &format!("Elite_{i}"),
+                EchoCost::Cost3,
+                "Celestial Light",
+                MainStatKind::ElementalDmg(Element::Spectro),
+                0.30,
+                vec![SubstatRoll {
+                    kind: SubstatKind::CritRate,
+                    value: 0.084,
+                }],
+            ));
+        }
+        for i in 0..10usize {
+            inventory.push(make_echo(
+                &format!("c1_{i}"),
+                &format!("Common_{i}"),
+                EchoCost::Cost1,
+                "Celestial Light",
+                MainStatKind::AtkPct,
+                0.18,
+                vec![SubstatRoll {
+                    kind: SubstatKind::CritRate,
+                    value: 0.084,
+                }],
+            ));
+        }
+
+        let constraints = OptimizerConstraints {
+            max_cost: 12,
+            max_slots: 5,
+            required_sonata: None,
+            min_energy_regen_bonus: 0.0,
+            resonator_id: None,
+            top_n: 3,
+        };
+
+        // Solo evaluation favors CritRate main stat (base_cr = 0.05 for 1 echo vs 0.85 full team),
+        // while 5-echo loadout evaluation has high CritRate so CritDmg Cost-4 wins!
+        let results = optimize_echoes(&inventory, &constraints, |loadout| {
+            let mut cr = if loadout.len() == 1 { 0.05 } else { 0.85 };
+            let mut cd = 1.50;
+            for e in loadout {
+                match e.main_stat_kind {
+                    MainStatKind::CritRate => cr += e.main_stat_value,
+                    MainStatKind::CritDmg => cd += e.main_stat_value,
+                    _ => {}
+                }
+                for s in &e.substats {
+                    match s.kind {
+                        SubstatKind::CritRate => cr += s.value,
+                        SubstatKind::CritDmg => cd += s.value,
+                        _ => {}
+                    }
+                }
+            }
+            1.0 + cr.clamp(0.0, 1.0) * (cd - 1.0)
+        })
+        .expect("should find optimal loadout");
+
+        assert!(
+            results[0].echo_ids.contains(&"c4_cd_best".to_string()),
+            "CritDmg Cost-4 should survive pruning via main-stat diversity, got {:?}",
+            results[0].echo_ids
         );
     }
 }
