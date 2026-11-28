@@ -123,6 +123,282 @@ export interface OptimizeEchoesResponse {
   weak_links: WeakLinkReport[];
 }
 
+export interface ResonatorStats {
+  id: string;
+  name: string;
+  element: Element;
+  level: number;
+  base_atk: number;
+  base_hp: number;
+  base_def: number;
+  base_crit_rate: number;
+  base_crit_dmg: number;
+  base_energy_regen: number;
+}
+
+export interface WeaponStats {
+  id: string;
+  name: string;
+  base_atk: number;
+  atk_pct: number;
+  crit_rate: number;
+  crit_dmg: number;
+  energy_regen: number;
+  dmg_bonus: number;
+}
+
+export interface SonataSetDefinition {
+  id: string;
+  name: string;
+  two_piece_effect: string;
+  five_piece_effect: string;
+  element_bonus: Element | null;
+}
+
+export interface ResonatorDefinition {
+  id: string;
+  name: string;
+  element: Element;
+  rarity: number;
+  base_stats_lvl90: ResonatorStats;
+  skill_multipliers: Record<string, number>;
+}
+
+export interface WeaponRankStats {
+  rank: number;
+  stats: WeaponStats;
+}
+
+export interface WeaponDefinition {
+  id: string;
+  name: string;
+  weapon_type: string;
+  rarity: number;
+  ranks: WeaponRankStats[];
+}
+
+export interface StaticCatalogResponse {
+  schema_version: string;
+  sonata_sets: SonataSetDefinition[];
+  resonators: ResonatorDefinition[];
+  weapons: WeaponDefinition[];
+  toa_floors: ToaFloorDefinition[];
+}
+
+export interface SavedResonatorBuild {
+  id: string;
+  resonator_id: string;
+  level: number;
+  sequence_node: number;
+  weapon_id: string | null;
+  weapon_rank: number;
+  updated_at: string;
+}
+
+export interface SavedTeam {
+  id: string;
+  name: string;
+  member_ids: string[];
+  target_rotation_secs: number;
+  updated_at: string;
+}
+
+export interface ActiveBuffs {
+  atk_pct: number;
+  flat_atk: number;
+  hp_pct: number;
+  flat_hp: number;
+  def_pct: number;
+  flat_def: number;
+  crit_rate: number;
+  crit_dmg: number;
+  energy_regen: number;
+  elemental_dmg_bonus: number;
+  basic_dmg_bonus: number;
+  heavy_dmg_bonus: number;
+  skill_dmg_bonus: number;
+  liberation_dmg_bonus: number;
+  amplification_bonus: number;
+  def_ignore: number;
+  res_shred: number;
+}
+
+export type ScalingStat = "Atk" | "Hp" | "Def";
+
+export type DamageKind =
+  | "Basic"
+  | "Heavy"
+  | "Skill"
+  | "Liberation"
+  | "Intro"
+  | "Outro"
+  | "Echo"
+  | "Coordinated";
+
+export type NegativeStatusKind = "SpectroFrazzle" | "AeroErosion";
+
+export interface NegativeStatusStep {
+  kind: NegativeStatusKind;
+  stacks: number;
+  base_damage_per_stack: number;
+  status_amplification: number;
+  affected_by_def: boolean;
+  can_crit: boolean;
+}
+
+export interface RotationStep {
+  resonator_id: string;
+  label: string;
+  damage_kind: DamageKind;
+  scaling_stat: ScalingStat;
+  skill_multiplier: number;
+  hits: number;
+  flat_damage_bonus: number;
+  step_buffs: ActiveBuffs;
+  negative_status: NegativeStatusStep | null;
+}
+
+export interface TeamMemberBuild {
+  resonator: ResonatorStats;
+  weapon: WeaponStats;
+  echoes: Echo[];
+  min_energy_regen: number;
+}
+
+export interface ToaClearTarget {
+  total_hp: number;
+  time_limit_secs: number;
+}
+
+export interface TeamRotationInput {
+  name: string;
+  target_duration_secs: number;
+  members: TeamMemberBuild[];
+  steps: RotationStep[];
+  enemy: EnemyProfile;
+  toa_target: ToaClearTarget | null;
+}
+
+export interface MemberContribution {
+  resonator_id: string;
+  total_damage: number;
+  dps: number;
+  share_pct: number;
+  energy_regen: number;
+  min_energy_regen: number;
+}
+
+export interface StepDamageBreakdown {
+  label: string;
+  resonator_id: string;
+  average_damage: number;
+  crit_damage: number;
+  non_crit_damage: number;
+}
+
+export interface ErDeficitAlert {
+  resonator_id: string;
+  current_er: number;
+  required_er: number;
+  deficit: number;
+}
+
+export interface ClearabilityVerdict {
+  required_dps: number;
+  theoretical_dps: number;
+  margin_pct: number;
+  is_clearable: boolean;
+}
+
+export interface RotationSummary {
+  rotation_name: string;
+  duration_secs: number;
+  total_damage: number;
+  team_dps: number;
+  member_contributions: MemberContribution[];
+  step_breakdown: StepDamageBreakdown[];
+  er_alerts: ErDeficitAlert[];
+  clearability: ClearabilityVerdict | null;
+}
+
+export interface WeaponOption {
+  label: string;
+  weapon: WeaponStats;
+}
+
+export interface WeaponEvaluation {
+  label: string;
+  weapon_id: string;
+  best_loadout: ScoredLoadout;
+  team_dps: number;
+  total_damage: number;
+  er_deficit: number;
+}
+
+export type ComparisonWinner = "OptionA" | "OptionB" | "Tie";
+
+export interface WeaponComparisonResult {
+  option_a: WeaponEvaluation;
+  option_b: WeaponEvaluation;
+  dps_delta: number;
+  dps_delta_pct: number;
+  winner: ComparisonWinner;
+}
+
+export interface CompareWeaponsRequest {
+  resonator: ResonatorStats;
+  constraints: OptimizerConstraints;
+  option_a: WeaponOption;
+  option_b: WeaponOption;
+  steps: RotationStep[];
+  duration_secs: number;
+  enemy: EnemyProfile;
+  min_energy_regen: number;
+}
+
+export interface RefarmSlotEstimate {
+  slot_index: number;
+  echo_id: string;
+  echo_name: string;
+  current_dps: number;
+  median_replacement_dps: number;
+  strong_replacement_dps: number;
+  expected_median_gain_pct: number;
+  expected_strong_gain_pct: number;
+}
+
+export interface EstimateRefarmRequest {
+  resonator: ResonatorStats;
+  weapon: WeaponStats;
+  echo_ids: string[];
+  desired_substats: SubstatKind[];
+  steps: RotationStep[];
+  duration_secs: number;
+  enemy: EnemyProfile;
+}
+
+export interface ImportItemIssue {
+  index: number;
+  echo_id: string | null;
+  reason: string;
+}
+
+export interface ImportEchoesSummary {
+  source_format: string;
+  imported_count: number;
+  imported_ids: string[];
+  skipped: ImportItemIssue[];
+}
+
+export interface ParsedDiscordCard {
+  resonator_name: string | null;
+  resonator_level: number | null;
+  weapon_name: string | null;
+  weapon_rank: number | null;
+  echoes: Echo[];
+  warnings: string[];
+}
+
 export type CommandInvoker = <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
 
 export function isIpcError(value: unknown): value is IpcError {
@@ -227,4 +503,70 @@ export function optimizeEchoLoadout(
 
 export function toggleOverlayWindow(invoker?: CommandInvoker): Promise<boolean> {
   return invokeCommand<boolean>("toggle_overlay_window", undefined, invoker);
+}
+
+export function getStaticCatalog(invoker?: CommandInvoker): Promise<StaticCatalogResponse> {
+  return invokeCommand<StaticCatalogResponse>("get_static_catalog", undefined, invoker);
+}
+
+export function listResonatorBuilds(invoker?: CommandInvoker): Promise<SavedResonatorBuild[]> {
+  return invokeCommand<SavedResonatorBuild[]>("list_resonator_builds", undefined, invoker);
+}
+
+export function upsertResonatorBuild(
+  build: SavedResonatorBuild,
+  invoker?: CommandInvoker,
+): Promise<void> {
+  return invokeCommand<void>("upsert_resonator_build", { build }, invoker);
+}
+
+export function listTeams(invoker?: CommandInvoker): Promise<SavedTeam[]> {
+  return invokeCommand<SavedTeam[]>("list_teams", undefined, invoker);
+}
+
+export function upsertTeam(team: SavedTeam, invoker?: CommandInvoker): Promise<void> {
+  return invokeCommand<void>("upsert_team", { team }, invoker);
+}
+
+export function evaluateTeamRotation(
+  input: TeamRotationInput,
+  invoker?: CommandInvoker,
+): Promise<RotationSummary> {
+  return invokeCommand<RotationSummary>("evaluate_team_rotation_cmd", { input }, invoker);
+}
+
+export function compareWeaponsAb(
+  request: CompareWeaponsRequest,
+  invoker?: CommandInvoker,
+): Promise<WeaponComparisonResult> {
+  return invokeCommand<WeaponComparisonResult>("compare_weapons_ab", { request }, invoker);
+}
+
+export function estimateRefarmGains(
+  request: EstimateRefarmRequest,
+  invoker?: CommandInvoker,
+): Promise<RefarmSlotEstimate[]> {
+  return invokeCommand<RefarmSlotEstimate[]>("estimate_refarm_gains_cmd", { request }, invoker);
+}
+
+export function importEchoesJson(
+  rawJson: string,
+  invoker?: CommandInvoker,
+): Promise<ImportEchoesSummary> {
+  return invokeCommand<ImportEchoesSummary>("import_echoes_json", { raw_json: rawJson }, invoker);
+}
+
+export function exportInventoryJson(invoker?: CommandInvoker): Promise<string> {
+  return invokeCommand<string>("export_inventory_json", undefined, invoker);
+}
+
+export function parseDiscordCardOcr(
+  rawText: string,
+  invoker?: CommandInvoker,
+): Promise<ParsedDiscordCard> {
+  return invokeCommand<ParsedDiscordCard>(
+    "parse_discord_card_ocr_cmd",
+    { raw_text: rawText },
+    invoker,
+  );
 }

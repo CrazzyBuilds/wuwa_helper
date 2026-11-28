@@ -60,6 +60,17 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             commands::list_toa_floors,
             commands::optimize_echo_loadout,
             commands::toggle_overlay_window,
+            commands::get_static_catalog,
+            commands::list_resonator_builds,
+            commands::upsert_resonator_build,
+            commands::list_teams,
+            commands::upsert_team,
+            commands::evaluate_team_rotation_cmd,
+            commands::compare_weapons_ab,
+            commands::estimate_refarm_gains_cmd,
+            commands::import_echoes_json,
+            commands::export_inventory_json,
+            commands::parse_discord_card_ocr_cmd,
         ])
         .run(tauri::generate_context!())?;
 
