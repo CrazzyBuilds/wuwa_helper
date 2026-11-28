@@ -1,0 +1,65 @@
+[
+  {
+    "id": "celestial_light",
+    "name": "Celestial Light",
+    "two_piece_effect": "Spectro DMG +10%.",
+    "five_piece_effect": "Spectro DMG +30% for 15s after releasing Intro Skill.",
+    "element_bonus": "Spectro"
+  },
+  {
+    "id": "freezing_frost",
+    "name": "Freezing Frost",
+    "two_piece_effect": "Glacio DMG +10%.",
+    "five_piece_effect": "Glacio DMG +10% after releasing Basic Attack or Heavy Attack, stacking up to 3 times for 15s.",
+    "element_bonus": "Glacio"
+  },
+  {
+    "id": "molten_rift",
+    "name": "Molten Rift",
+    "two_piece_effect": "Fusion DMG +10%.",
+    "five_piece_effect": "Fusion DMG +30% for 15s after releasing Resonance Skill.",
+    "element_bonus": "Fusion"
+  },
+  {
+    "id": "void_thunder",
+    "name": "Void Thunder",
+    "two_piece_effect": "Electro DMG +10%.",
+    "five_piece_effect": "Electro DMG +15% after releasing Heavy Attack or Resonance Skill, stacking up to 2 times for 15s.",
+    "element_bonus": "Electro"
+  },
+  {
+    "id": "sierra_gale",
+    "name": "Sierra Gale",
+    "two_piece_effect": "Aero DMG +10%.",
+    "five_piece_effect": "Aero DMG +30% for 15s after releasing Intro Skill.",
+    "element_bonus": "Aero"
+  },
+  {
+    "id": "sun_sinking_eclipse",
+    "name": "Sun-sinking Eclipse",
+    "two_piece_effect": "Havoc DMG +10%.",
+    "five_piece_effect": "Havoc DMG +7.5% after releasing Basic Attack or Heavy Attack, stacking up to 4 times for 15s.",
+    "element_bonus": "Havoc"
+  },
+  {
+    "id": "moonlit_clouds",
+    "name": "Moonlit Clouds",
+    "two_piece_effect": "Energy Regen +10%.",
+    "five_piece_effect": "Upon using Outro Skill, increases the ATK of the next Resonator by 22.5% for 15s.",
+    "element_bonus": null
+  },
+  {
+    "id": "rejuvenating_glow",
+    "name": "Rejuvenating Glow",
+    "two_piece_effect": "Healing Bonus +10%.",
+    "five_piece_effect": "Increases the ATK of all party members by 15% for 30s upon healing allies.",
+    "element_bonus": null
+  },
+  {
+    "id": "eternal_radiance",
+    "name": "Eternal Radiance",
+    "two_piece_effect": "Spectro DMG +10%.",
+    "five_piece_effect": "Inflicting Spectro Frazzle increases Crit Rate by 20% for 15s; hitting enemies with 10 stacks grants 15% Spectro DMG Bonus for 15s.",
+    "element_bonus": "Spectro"
+  }
+]

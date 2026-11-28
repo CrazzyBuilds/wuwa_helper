@@ -1,0 +1,367 @@
+[
+  {
+    "id": "ages_of_harvest",
+    "name": "Ages of Harvest",
+    "weapon_type": "Broadblade",
+    "rarity": 5,
+    "ranks": [
+      {
+        "rank": 1,
+        "stats": {
+          "id": "ages_of_harvest",
+          "name": "Ages of Harvest",
+          "base_atk": 587.5,
+          "atk_pct": 0.0,
+          "crit_rate": 0.243,
+          "crit_dmg": 0.0,
+          "energy_regen": 0.0,
+          "dmg_bonus": 0.12
+        }
+      },
+      {
+        "rank": 2,
+        "stats": {
+          "id": "ages_of_harvest",
+          "name": "Ages of Harvest",
+          "base_atk": 587.5,
+          "atk_pct": 0.0,
+          "crit_rate": 0.243,
+          "crit_dmg": 0.0,
+          "energy_regen": 0.0,
+          "dmg_bonus": 0.15
+        }
+      },
+      {
+        "rank": 3,
+        "stats": {
+          "id": "ages_of_harvest",
+          "name": "Ages of Harvest",
+          "base_atk": 587.5,
+          "atk_pct": 0.0,
+          "crit_rate": 0.243,
+          "crit_dmg": 0.0,
+          "energy_regen": 0.0,
+          "dmg_bonus": 0.18
+        }
+      },
+      {
+        "rank": 4,
+        "stats": {
+          "id": "ages_of_harvest",
+          "name": "Ages of Harvest",
+          "base_atk": 587.5,
+          "atk_pct": 0.0,
+          "crit_rate": 0.243,
+          "crit_dmg": 0.0,
+          "energy_regen": 0.0,
+          "dmg_bonus": 0.21
+        }
+      },
+      {
+        "rank": 5,
+        "stats": {
+          "id": "ages_of_harvest",
+          "name": "Ages of Harvest",
+          "base_atk": 587.5,
+          "atk_pct": 0.0,
+          "crit_rate": 0.243,
+          "crit_dmg": 0.0,
+          "energy_regen": 0.0,
+          "dmg_bonus": 0.24
+        }
+      }
+    ]
+  },
+  {
+    "id": "red_spring",
+    "name": "Red Spring",
+    "weapon_type": "Sword",
+    "rarity": 5,
+    "ranks": [
+      {
+        "rank": 1,
+        "stats": {
+          "id": "red_spring",
+          "name": "Red Spring",
+          "base_atk": 587.5,
+          "atk_pct": 0.12,
+          "crit_rate": 0.243,
+          "crit_dmg": 0.0,
+          "energy_regen": 0.0,
+          "dmg_bonus": 0.4
+        }
+      },
+      {
+        "rank": 2,
+        "stats": {
+          "id": "red_spring",
+          "name": "Red Spring",
+          "base_atk": 587.5,
+          "atk_pct": 0.15,
+          "crit_rate": 0.243,
+          "crit_dmg": 0.0,
+          "energy_regen": 0.0,
+          "dmg_bonus": 0.5
+        }
+      },
+      {
+        "rank": 3,
+        "stats": {
+          "id": "red_spring",
+          "name": "Red Spring",
+          "base_atk": 587.5,
+          "atk_pct": 0.18,
+          "crit_rate": 0.243,
+          "crit_dmg": 0.0,
+          "energy_regen": 0.0,
+          "dmg_bonus": 0.6
+        }
+      },
+      {
+        "rank": 4,
+        "stats": {
+          "id": "red_spring",
+          "name": "Red Spring",
+          "base_atk": 587.5,
+          "atk_pct": 0.21,
+          "crit_rate": 0.243,
+          "crit_dmg": 0.0,
+          "energy_regen": 0.0,
+          "dmg_bonus": 0.7
+        }
+      },
+      {
+        "rank": 5,
+        "stats": {
+          "id": "red_spring",
+          "name": "Red Spring",
+          "base_atk": 587.5,
+          "atk_pct": 0.24,
+          "crit_rate": 0.243,
+          "crit_dmg": 0.0,
+          "energy_regen": 0.0,
+          "dmg_bonus": 0.8
+        }
+      }
+    ]
+  },
+  {
+    "id": "emerald_of_genesis",
+    "name": "Emerald of Genesis",
+    "weapon_type": "Sword",
+    "rarity": 5,
+    "ranks": [
+      {
+        "rank": 1,
+        "stats": {
+          "id": "emerald_of_genesis",
+          "name": "Emerald of Genesis",
+          "base_atk": 587.5,
+          "atk_pct": 0.12,
+          "crit_rate": 0.243,
+          "crit_dmg": 0.0,
+          "energy_regen": 0.128,
+          "dmg_bonus": 0.0
+        }
+      },
+      {
+        "rank": 2,
+        "stats": {
+          "id": "emerald_of_genesis",
+          "name": "Emerald of Genesis",
+          "base_atk": 587.5,
+          "atk_pct": 0.15,
+          "crit_rate": 0.243,
+          "crit_dmg": 0.0,
+          "energy_regen": 0.16,
+          "dmg_bonus": 0.0
+        }
+      },
+      {
+        "rank": 3,
+        "stats": {
+          "id": "emerald_of_genesis",
+          "name": "Emerald of Genesis",
+          "base_atk": 587.5,
+          "atk_pct": 0.18,
+          "crit_rate": 0.243,
+          "crit_dmg": 0.0,
+          "energy_regen": 0.192,
+          "dmg_bonus": 0.0
+        }
+      },
+      {
+        "rank": 4,
+        "stats": {
+          "id": "emerald_of_genesis",
+          "name": "Emerald of Genesis",
+          "base_atk": 587.5,
+          "atk_pct": 0.21,
+          "crit_rate": 0.243,
+          "crit_dmg": 0.0,
+          "energy_regen": 0.224,
+          "dmg_bonus": 0.0
+        }
+      },
+      {
+        "rank": 5,
+        "stats": {
+          "id": "emerald_of_genesis",
+          "name": "Emerald of Genesis",
+          "base_atk": 587.5,
+          "atk_pct": 0.24,
+          "crit_rate": 0.243,
+          "crit_dmg": 0.0,
+          "energy_regen": 0.256,
+          "dmg_bonus": 0.0
+        }
+      }
+    ]
+  },
+  {
+    "id": "variation",
+    "name": "Variation",
+    "weapon_type": "Rectifier",
+    "rarity": 4,
+    "ranks": [
+      {
+        "rank": 1,
+        "stats": {
+          "id": "variation",
+          "name": "Variation",
+          "base_atk": 337.5,
+          "atk_pct": 0.0,
+          "crit_rate": 0.0,
+          "crit_dmg": 0.0,
+          "energy_regen": 0.518,
+          "dmg_bonus": 0.0
+        }
+      },
+      {
+        "rank": 2,
+        "stats": {
+          "id": "variation",
+          "name": "Variation",
+          "base_atk": 337.5,
+          "atk_pct": 0.0,
+          "crit_rate": 0.0,
+          "crit_dmg": 0.0,
+          "energy_regen": 0.518,
+          "dmg_bonus": 0.0
+        }
+      },
+      {
+        "rank": 3,
+        "stats": {
+          "id": "variation",
+          "name": "Variation",
+          "base_atk": 337.5,
+          "atk_pct": 0.0,
+          "crit_rate": 0.0,
+          "crit_dmg": 0.0,
+          "energy_regen": 0.518,
+          "dmg_bonus": 0.0
+        }
+      },
+      {
+        "rank": 4,
+        "stats": {
+          "id": "variation",
+          "name": "Variation",
+          "base_atk": 337.5,
+          "atk_pct": 0.0,
+          "crit_rate": 0.0,
+          "crit_dmg": 0.0,
+          "energy_regen": 0.518,
+          "dmg_bonus": 0.0
+        }
+      },
+      {
+        "rank": 5,
+        "stats": {
+          "id": "variation",
+          "name": "Variation",
+          "base_atk": 337.5,
+          "atk_pct": 0.0,
+          "crit_rate": 0.0,
+          "crit_dmg": 0.0,
+          "energy_regen": 0.518,
+          "dmg_bonus": 0.0
+        }
+      }
+    ]
+  },
+  {
+    "id": "stellar_symphony",
+    "name": "Stellar Symphony",
+    "weapon_type": "Rectifier",
+    "rarity": 5,
+    "ranks": [
+      {
+        "rank": 1,
+        "stats": {
+          "id": "stellar_symphony",
+          "name": "Stellar Symphony",
+          "base_atk": 412.5,
+          "atk_pct": 0.14,
+          "crit_rate": 0.0,
+          "crit_dmg": 0.0,
+          "energy_regen": 0.77,
+          "dmg_bonus": 0.0
+        }
+      },
+      {
+        "rank": 2,
+        "stats": {
+          "id": "stellar_symphony",
+          "name": "Stellar Symphony",
+          "base_atk": 412.5,
+          "atk_pct": 0.175,
+          "crit_rate": 0.0,
+          "crit_dmg": 0.0,
+          "energy_regen": 0.77,
+          "dmg_bonus": 0.0
+        }
+      },
+      {
+        "rank": 3,
+        "stats": {
+          "id": "stellar_symphony",
+          "name": "Stellar Symphony",
+          "base_atk": 412.5,
+          "atk_pct": 0.21,
+          "crit_rate": 0.0,
+          "crit_dmg": 0.0,
+          "energy_regen": 0.77,
+          "dmg_bonus": 0.0
+        }
+      },
+      {
+        "rank": 4,
+        "stats": {
+          "id": "stellar_symphony",
+          "name": "Stellar Symphony",
+          "base_atk": 412.5,
+          "atk_pct": 0.245,
+          "crit_rate": 0.0,
+          "crit_dmg": 0.0,
+          "energy_regen": 0.77,
+          "dmg_bonus": 0.0
+        }
+      },
+      {
+        "rank": 5,
+        "stats": {
+          "id": "stellar_symphony",
+          "name": "Stellar Symphony",
+          "base_atk": 412.5,
+          "atk_pct": 0.28,
+          "crit_rate": 0.0,
+          "crit_dmg": 0.0,
+          "energy_regen": 0.77,
+          "dmg_bonus": 0.0
+        }
+      }
+    ]
+  }
+]

@@ -1,0 +1,684 @@
+//! Versioned static JSON game datasets and strict schema loader.
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::ffi::OsStr;
+use std::fs;
+use std::path::Path;
+
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
+use wuwa_domain::error::DomainError;
+use wuwa_domain::model::{Element, ResonatorStats, WeaponStats};
+
+use crate::error::DataError;
+
+const SONATA_SETS_FILE: &str = "sonata_sets.json";
+const RESONATORS_FILE: &str = "resonators.json";
+const WEAPONS_FILE: &str = "weapons.json";
+const TOA_FLOORS_FILE: &str = "toa_floors.json";
+
+/// Static definition of a Wuthering Waves Echo Sonata set.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SonataSetDefinition {
+    /// Stable unique identifier (e.g., `"celestial_light"`).
+    pub id: String,
+    /// Display name (e.g., `"Celestial Light"`).
+    pub name: String,
+    /// Two-piece set bonus description.
+    pub two_piece_effect: String,
+    /// Five-piece set bonus description.
+    pub five_piece_effect: String,
+    /// Primary element boosted by this Sonata set, if element-specific.
+    pub element_bonus: Option<Element>,
+}
+
+/// Static definition of a playable Resonator at Level 90 plus key skill multipliers.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ResonatorDefinition {
+    /// Stable unique identifier (e.g., `"jinhsi"`).
+    pub id: String,
+    /// Display name (e.g., `"Jinhsi"`).
+    pub name: String,
+    /// Resonator's elemental attribute.
+    pub element: Element,
+    /// Star rarity (`1..=5`, typically 4 or 5).
+    pub rarity: u8,
+    /// Level-90 base statistics used by the damage engine.
+    pub base_stats_lvl90: ResonatorStats,
+    /// Named skill motion values / multipliers as non-negative decimals.
+    pub skill_multipliers: BTreeMap<String, f64>,
+}
+
+/// Weapon statistics for a specific Syntonization rank (`1..=5`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WeaponRankStats {
+    /// Syntonization rank (`1..=5`).
+    pub rank: u8,
+    /// Level-90 weapon stats at this rank.
+    pub stats: WeaponStats,
+}
+
+/// Static definition of a Weapon across all 5 Syntonization ranks.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WeaponDefinition {
+    /// Stable unique identifier (e.g., `"ages_of_harvest"`).
+    pub id: String,
+    /// Display name (e.g., `"Ages of Harvest"`).
+    pub name: String,
+    /// Weapon class (e.g., `"Broadblade"`, `"Sword"`, `"Rectifier"`).
+    pub weapon_type: String,
+    /// Star rarity (`1..=5`).
+    pub rarity: u8,
+    /// Contiguous rank entries for ranks `1..=5`.
+    pub ranks: Vec<WeaponRankStats>,
+}
+
+impl WeaponDefinition {
+    /// Returns the weapon statistics for the given Syntonization rank (`1..=5`), if present.
+    #[must_use]
+    pub fn stats_for_rank(&self, rank: u8) -> Option<&WeaponStats> {
+        self.ranks
+            .iter()
+            .find(|entry| entry.rank == rank)
+            .map(|entry| &entry.stats)
+    }
+}
+
+/// Static definition of a Tower of Adversity (ToA) floor benchmark.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ToaFloorDefinition {
+    /// Stable unique floor identifier (e.g., `"toa_v1_hazard_f1"`).
+    pub id: String,
+    /// Tower rotation / cycle identifier (e.g., `"2026-11-toa"`).
+    pub cycle_id: String,
+    /// Tower wing name (e.g., `"Hazard Tower"`).
+    pub tower: String,
+    /// Floor number within the tower (`>= 1`).
+    pub floor: u8,
+    /// Primary boss encounter name.
+    pub boss_name: String,
+    /// Enemy level (`1..=120`).
+    pub enemy_level: u8,
+    /// Total boss / encounter HP pool required to clear.
+    pub total_hp: f64,
+    /// Time limit in seconds to achieve a 3-star clear (`> 0`).
+    pub three_star_time_limit_secs: u32,
+    /// Base elemental resistances keyed by [`Element`] as decimals (e.g., `0.10` = 10%).
+    pub resistances: HashMap<Element, f64>,
+}
+
+impl ToaFloorDefinition {
+    /// Computes the minimum sustained DPS required to 3-star this floor.
+    #[must_use]
+    pub fn required_dps(&self) -> f64 {
+        if self.three_star_time_limit_secs == 0 {
+            return 0.0;
+        }
+        self.total_hp / f64::from(self.three_star_time_limit_secs)
+    }
+
+    /// Returns the configured base resistance for `element`, if present.
+    #[must_use]
+    pub fn resistance_for(&self, element: Element) -> Option<f64> {
+        self.resistances.get(&element).copied()
+    }
+}
+
+/// Complete validated static game dataset loaded from a versioned directory (e.g., `data/v1/`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct StaticDataset {
+    /// Version label derived from the dataset directory name (e.g., `"v1"`).
+    pub schema_version: String,
+    /// All Echo Sonata set definitions.
+    pub sonata_sets: Vec<SonataSetDefinition>,
+    /// All playable Resonator definitions.
+    pub resonators: Vec<ResonatorDefinition>,
+    /// All Weapon definitions.
+    pub weapons: Vec<WeaponDefinition>,
+    /// All Tower of Adversity floor definitions.
+    pub toa_floors: Vec<ToaFloorDefinition>,
+}
+
+impl StaticDataset {
+    /// Loads and strictly validates all static JSON dataset files from `dir`.
+    pub fn load_from_dir(dir: &Path) -> Result<Self, DataError> {
+        let schema_version = dir
+            .file_name()
+            .and_then(OsStr::to_str)
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .map(str::to_owned)
+            .ok_or_else(|| {
+                DataError::Validation(format!(
+                    "cannot derive schema_version from dataset directory '{}'",
+                    dir.display()
+                ))
+            })?;
+
+        let sonata_sets: Vec<SonataSetDefinition> = read_json_file(&dir.join(SONATA_SETS_FILE))?;
+        let resonators: Vec<ResonatorDefinition> = read_json_file(&dir.join(RESONATORS_FILE))?;
+        let weapons: Vec<WeaponDefinition> = read_json_file(&dir.join(WEAPONS_FILE))?;
+        let toa_floors: Vec<ToaFloorDefinition> = read_json_file(&dir.join(TOA_FLOORS_FILE))?;
+
+        let dataset = Self {
+            schema_version,
+            sonata_sets,
+            resonators,
+            weapons,
+            toa_floors,
+        };
+        dataset.validate()?;
+        Ok(dataset)
+    }
+
+    /// Validates every entity and cross-field invariant in the dataset.
+    pub fn validate(&self) -> Result<(), DataError> {
+        validate_non_empty("static_dataset", "schema_version", &self.schema_version)?;
+        validate_sonata_sets(&self.sonata_sets)?;
+        validate_resonators(&self.resonators)?;
+        validate_weapons(&self.weapons)?;
+        validate_toa_floors(&self.toa_floors)?;
+        Ok(())
+    }
+
+    /// Looks up a Resonator by stable ID.
+    #[must_use]
+    pub fn resonator(&self, id: &str) -> Option<&ResonatorDefinition> {
+        self.resonators.iter().find(|entry| entry.id == id)
+    }
+
+    /// Looks up a Weapon by stable ID.
+    #[must_use]
+    pub fn weapon(&self, id: &str) -> Option<&WeaponDefinition> {
+        self.weapons.iter().find(|entry| entry.id == id)
+    }
+
+    /// Looks up a Sonata set by stable ID.
+    #[must_use]
+    pub fn sonata_set(&self, id: &str) -> Option<&SonataSetDefinition> {
+        self.sonata_sets.iter().find(|entry| entry.id == id)
+    }
+
+    /// Looks up a Tower of Adversity floor by stable ID.
+    #[must_use]
+    pub fn toa_floor(&self, id: &str) -> Option<&ToaFloorDefinition> {
+        self.toa_floors.iter().find(|entry| entry.id == id)
+    }
+
+    /// Looks up a Resonator by ID or returns [`DataError::NotFound`].
+    pub fn require_resonator(&self, id: &str) -> Result<&ResonatorDefinition, DataError> {
+        self.resonator(id).ok_or_else(|| DataError::NotFound {
+            entity: "resonator",
+            id: id.to_owned(),
+        })
+    }
+
+    /// Looks up a Weapon by ID or returns [`DataError::NotFound`].
+    pub fn require_weapon(&self, id: &str) -> Result<&WeaponDefinition, DataError> {
+        self.weapon(id).ok_or_else(|| DataError::NotFound {
+            entity: "weapon",
+            id: id.to_owned(),
+        })
+    }
+
+    /// Looks up a Sonata set by ID or returns [`DataError::NotFound`].
+    pub fn require_sonata_set(&self, id: &str) -> Result<&SonataSetDefinition, DataError> {
+        self.sonata_set(id).ok_or_else(|| DataError::NotFound {
+            entity: "sonata_set",
+            id: id.to_owned(),
+        })
+    }
+
+    /// Looks up a Tower of Adversity floor by ID or returns [`DataError::NotFound`].
+    pub fn require_toa_floor(&self, id: &str) -> Result<&ToaFloorDefinition, DataError> {
+        self.toa_floor(id).ok_or_else(|| DataError::NotFound {
+            entity: "toa_floor",
+            id: id.to_owned(),
+        })
+    }
+}
+
+fn read_json_file<T: DeserializeOwned>(path: &Path) -> Result<T, DataError> {
+    let raw = fs::read_to_string(path).map_err(|source| DataError::Io {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    serde_json::from_str(&raw).map_err(|source| DataError::Json {
+        path: path.to_path_buf(),
+        source,
+    })
+}
+
+fn validate_non_empty(entity: &str, field: &str, value: &str) -> Result<(), DataError> {
+    if value.trim().is_empty() {
+        return Err(DataError::Validation(format!(
+            "{entity}.{field} must not be empty"
+        )));
+    }
+    Ok(())
+}
+
+fn validate_unique_id<'a>(
+    seen: &mut HashSet<&'a str>,
+    entity: &str,
+    id: &'a str,
+) -> Result<(), DataError> {
+    if !seen.insert(id) {
+        return Err(DataError::Validation(format!(
+            "duplicate {entity} id '{id}'"
+        )));
+    }
+    Ok(())
+}
+
+fn validate_positive_finite(entity: &str, field: &str, value: f64) -> Result<(), DataError> {
+    if !value.is_finite() || value <= 0.0 {
+        return Err(DataError::Validation(format!(
+            "{entity}.{field} must be finite and > 0.0 (got {value})"
+        )));
+    }
+    Ok(())
+}
+
+fn validate_non_negative_finite(entity: &str, field: &str, value: f64) -> Result<(), DataError> {
+    if !value.is_finite() || value < 0.0 {
+        return Err(DataError::Validation(format!(
+            "{entity}.{field} must be finite and >= 0.0 (got {value})"
+        )));
+    }
+    Ok(())
+}
+
+fn validate_level(level: u8) -> Result<(), DataError> {
+    if !(1..=120).contains(&level) {
+        return Err(DataError::Domain(DomainError::InvalidLevel(level)));
+    }
+    Ok(())
+}
+
+fn validate_rarity(entity: &str, rarity: u8) -> Result<(), DataError> {
+    if !(1..=5).contains(&rarity) {
+        return Err(DataError::Validation(format!(
+            "{entity}.rarity must be in 1..=5 (got {rarity})"
+        )));
+    }
+    Ok(())
+}
+
+fn validate_sonata_sets(sets: &[SonataSetDefinition]) -> Result<(), DataError> {
+    let mut seen_ids = HashSet::with_capacity(sets.len());
+    for set in sets {
+        validate_non_empty("sonata_set", "id", &set.id)?;
+        validate_unique_id(&mut seen_ids, "sonata_set", &set.id)?;
+        validate_non_empty(&set.id, "name", &set.name)?;
+        validate_non_empty(&set.id, "two_piece_effect", &set.two_piece_effect)?;
+        validate_non_empty(&set.id, "five_piece_effect", &set.five_piece_effect)?;
+    }
+    Ok(())
+}
+
+fn validate_resonators(resonators: &[ResonatorDefinition]) -> Result<(), DataError> {
+    let mut seen_ids = HashSet::with_capacity(resonators.len());
+    for resonator in resonators {
+        validate_non_empty("resonator", "id", &resonator.id)?;
+        validate_unique_id(&mut seen_ids, "resonator", &resonator.id)?;
+        validate_non_empty(&resonator.id, "name", &resonator.name)?;
+        validate_rarity(&resonator.id, resonator.rarity)?;
+
+        let stats = &resonator.base_stats_lvl90;
+        if stats.id != resonator.id {
+            return Err(DataError::Validation(format!(
+                "resonator '{}': base_stats_lvl90.id '{}' does not match id",
+                resonator.id, stats.id
+            )));
+        }
+        if stats.name != resonator.name {
+            return Err(DataError::Validation(format!(
+                "resonator '{}': base_stats_lvl90.name '{}' does not match name",
+                resonator.id, stats.name
+            )));
+        }
+        if stats.element != resonator.element {
+            return Err(DataError::Validation(format!(
+                "resonator '{}': base_stats_lvl90.element {:?} does not match element {:?}",
+                resonator.id, stats.element, resonator.element
+            )));
+        }
+
+        validate_level(stats.level)?;
+        validate_positive_finite(&resonator.id, "base_atk", stats.base_atk)?;
+        validate_positive_finite(&resonator.id, "base_hp", stats.base_hp)?;
+        validate_positive_finite(&resonator.id, "base_def", stats.base_def)?;
+        validate_non_negative_finite(&resonator.id, "base_crit_rate", stats.base_crit_rate)?;
+        if !stats.base_crit_dmg.is_finite() || stats.base_crit_dmg < 1.0 {
+            return Err(DataError::Validation(format!(
+                "{}.base_crit_dmg must be finite and >= 1.0 (got {})",
+                resonator.id, stats.base_crit_dmg
+            )));
+        }
+        validate_positive_finite(&resonator.id, "base_energy_regen", stats.base_energy_regen)?;
+
+        for (skill_name, multiplier) in &resonator.skill_multipliers {
+            validate_non_empty(&resonator.id, "skill_multipliers.key", skill_name)?;
+            validate_non_negative_finite(&resonator.id, skill_name, *multiplier)?;
+        }
+    }
+    Ok(())
+}
+
+fn validate_weapons(weapons: &[WeaponDefinition]) -> Result<(), DataError> {
+    let mut seen_ids = HashSet::with_capacity(weapons.len());
+    for weapon in weapons {
+        validate_non_empty("weapon", "id", &weapon.id)?;
+        validate_unique_id(&mut seen_ids, "weapon", &weapon.id)?;
+        validate_non_empty(&weapon.id, "name", &weapon.name)?;
+        validate_non_empty(&weapon.id, "weapon_type", &weapon.weapon_type)?;
+        validate_rarity(&weapon.id, weapon.rarity)?;
+
+        if weapon.ranks.len() != 5 {
+            return Err(DataError::Validation(format!(
+                "weapon '{}' must define exactly 5 contiguous ranks 1..=5 (got {})",
+                weapon.id,
+                weapon.ranks.len()
+            )));
+        }
+
+        for (idx, entry) in weapon.ranks.iter().enumerate() {
+            let expected_rank = u8::try_from(idx + 1).map_err(|_| {
+                DataError::Validation(format!("weapon '{}' rank index overflow", weapon.id))
+            })?;
+            if entry.rank != expected_rank {
+                return Err(DataError::Validation(format!(
+                    "weapon '{}' ranks must be contiguous 1..=5 (expected rank {}, got {})",
+                    weapon.id, expected_rank, entry.rank
+                )));
+            }
+
+            let stats = &entry.stats;
+            if stats.id != weapon.id {
+                return Err(DataError::Validation(format!(
+                    "weapon '{}' rank {}: stats.id '{}' does not match id",
+                    weapon.id, entry.rank, stats.id
+                )));
+            }
+            if stats.name != weapon.name {
+                return Err(DataError::Validation(format!(
+                    "weapon '{}' rank {}: stats.name '{}' does not match name",
+                    weapon.id, entry.rank, stats.name
+                )));
+            }
+
+            validate_positive_finite(&weapon.id, "base_atk", stats.base_atk)?;
+            validate_non_negative_finite(&weapon.id, "atk_pct", stats.atk_pct)?;
+            validate_non_negative_finite(&weapon.id, "crit_rate", stats.crit_rate)?;
+            validate_non_negative_finite(&weapon.id, "crit_dmg", stats.crit_dmg)?;
+            validate_non_negative_finite(&weapon.id, "energy_regen", stats.energy_regen)?;
+            validate_non_negative_finite(&weapon.id, "dmg_bonus", stats.dmg_bonus)?;
+        }
+    }
+    Ok(())
+}
+
+fn validate_toa_floors(floors: &[ToaFloorDefinition]) -> Result<(), DataError> {
+    let mut seen_ids = HashSet::with_capacity(floors.len());
+    for floor in floors {
+        validate_non_empty("toa_floor", "id", &floor.id)?;
+        validate_unique_id(&mut seen_ids, "toa_floor", &floor.id)?;
+        validate_non_empty(&floor.id, "cycle_id", &floor.cycle_id)?;
+        validate_non_empty(&floor.id, "tower", &floor.tower)?;
+        validate_non_empty(&floor.id, "boss_name", &floor.boss_name)?;
+        if floor.floor == 0 {
+            return Err(DataError::Validation(format!(
+                "toa_floor '{}': floor must be >= 1",
+                floor.id
+            )));
+        }
+        validate_level(floor.enemy_level)?;
+        validate_positive_finite(&floor.id, "total_hp", floor.total_hp)?;
+        if floor.three_star_time_limit_secs == 0 {
+            return Err(DataError::Validation(format!(
+                "toa_floor '{}': three_star_time_limit_secs must be > 0",
+                floor.id
+            )));
+        }
+        for (element, resistance) in &floor.resistances {
+            if !resistance.is_finite() || !(-1.0..=1.0).contains(resistance) {
+                return Err(DataError::Validation(format!(
+                    "toa_floor '{}': resistance for {element:?} must be finite and in -1.0..=1.0 (got {resistance})",
+                    floor.id
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    use super::*;
+
+    static TEMP_DIR_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+    struct TempDirGuard {
+        path: PathBuf,
+    }
+
+    impl TempDirGuard {
+        fn create(label: &str) -> Self {
+            let unique = TEMP_DIR_COUNTER.fetch_add(1, Ordering::Relaxed);
+            let path = std::env::temp_dir().join(format!(
+                "wuwa_data_test_{}_{}_{}",
+                std::process::id(),
+                label,
+                unique
+            ));
+            fs::create_dir_all(&path).expect("create temp test dir");
+            Self { path }
+        }
+
+        fn path(&self) -> &Path {
+            &self.path
+        }
+    }
+
+    impl Drop for TempDirGuard {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.path);
+        }
+    }
+
+    fn real_v1_dir() -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/v1")
+    }
+
+    fn copy_v1_to_temp(label: &str) -> TempDirGuard {
+        let guard = TempDirGuard::create(label);
+        let src = real_v1_dir();
+        for file in [
+            SONATA_SETS_FILE,
+            RESONATORS_FILE,
+            WEAPONS_FILE,
+            TOA_FLOORS_FILE,
+        ] {
+            fs::copy(src.join(file), guard.path().join(file)).expect("copy seed json");
+        }
+        guard
+    }
+
+    #[test]
+    fn loads_real_v1_seed_dataset_and_lookup_helpers() {
+        let dataset =
+            StaticDataset::load_from_dir(&real_v1_dir()).expect("real data/v1 should load cleanly");
+
+        assert_eq!(dataset.schema_version, "v1");
+        assert!(dataset.sonata_sets.len() >= 6);
+        assert!(dataset.resonators.len() >= 4);
+        assert!(dataset.weapons.len() >= 4);
+        assert!(dataset.toa_floors.len() >= 2);
+
+        let jinhsi = dataset.resonator("jinhsi").expect("jinhsi exists");
+        assert_eq!(jinhsi.element, Element::Spectro);
+        assert_eq!(jinhsi.base_stats_lvl90.level, 90);
+        assert!(jinhsi.skill_multipliers.contains_key("incarnation_epiphany_base"));
+
+        let ages = dataset
+            .weapon("ages_of_harvest")
+            .expect("ages_of_harvest exists");
+        assert_eq!(ages.ranks.len(), 5);
+        let r1 = ages.stats_for_rank(1).expect("rank 1 stats");
+        let r5 = ages.stats_for_rank(5).expect("rank 5 stats");
+        assert!(r5.dmg_bonus > r1.dmg_bonus);
+        assert!(ages.stats_for_rank(6).is_none());
+
+        let celestial = dataset
+            .sonata_set("celestial_light")
+            .expect("celestial_light exists");
+        assert_eq!(celestial.element_bonus, Some(Element::Spectro));
+
+        let hazard_f1 = dataset
+            .toa_floor("toa_v1_hazard_f1")
+            .expect("hazard floor 1 exists");
+        let expected_dps = hazard_f1.total_hp / f64::from(hazard_f1.three_star_time_limit_secs);
+        assert!((hazard_f1.required_dps() - expected_dps).abs() < 1e-9);
+        assert_eq!(hazard_f1.resistance_for(Element::Spectro), Some(0.4));
+
+        assert!(matches!(
+            dataset.require_resonator("nonexistent"),
+            Err(DataError::NotFound {
+                entity: "resonator",
+                ..
+            })
+        ));
+        assert!(matches!(
+            dataset.require_weapon("nonexistent"),
+            Err(DataError::NotFound {
+                entity: "weapon",
+                ..
+            })
+        ));
+        assert!(matches!(
+            dataset.require_sonata_set("nonexistent"),
+            Err(DataError::NotFound {
+                entity: "sonata_set",
+                ..
+            })
+        ));
+        assert!(matches!(
+            dataset.require_toa_floor("nonexistent"),
+            Err(DataError::NotFound {
+                entity: "toa_floor",
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn rejects_missing_directory_and_malformed_json() {
+        let missing = Path::new("/tmp/wuwa_data_definitely_does_not_exist_v999");
+        assert!(matches!(
+            StaticDataset::load_from_dir(missing),
+            Err(DataError::Io { .. })
+        ));
+
+        let temp = copy_v1_to_temp("malformed");
+        fs::write(temp.path().join(SONATA_SETS_FILE), "{ not valid json")
+            .expect("write malformed json");
+        assert!(matches!(
+            StaticDataset::load_from_dir(temp.path()),
+            Err(DataError::Json { .. })
+        ));
+    }
+
+    #[test]
+    fn rejects_duplicate_ids_and_invalid_fields() {
+        // Duplicate sonata set ID
+        let temp_dup = copy_v1_to_temp("dup_sonata");
+        let mut sets: Vec<SonataSetDefinition> = serde_json::from_str(
+            &fs::read_to_string(temp_dup.path().join(SONATA_SETS_FILE)).expect("read sonata"),
+        )
+        .expect("parse sonata");
+        sets.push(sets[0].clone());
+        fs::write(
+            temp_dup.path().join(SONATA_SETS_FILE),
+            serde_json::to_string_pretty(&sets).expect("serialize sonata"),
+        )
+        .expect("write dup sonata");
+        assert!(matches!(
+            StaticDataset::load_from_dir(temp_dup.path()),
+            Err(DataError::Validation(msg)) if msg.contains("duplicate sonata_set id")
+        ));
+
+        // Invalid enemy level (> 120)
+        let temp_level = copy_v1_to_temp("bad_level");
+        let mut floors: Vec<ToaFloorDefinition> = serde_json::from_str(
+            &fs::read_to_string(temp_level.path().join(TOA_FLOORS_FILE)).expect("read floors"),
+        )
+        .expect("parse floors");
+        floors[0].enemy_level = 121;
+        fs::write(
+            temp_level.path().join(TOA_FLOORS_FILE),
+            serde_json::to_string_pretty(&floors).expect("serialize floors"),
+        )
+        .expect("write bad floors");
+        assert!(matches!(
+            StaticDataset::load_from_dir(temp_level.path()),
+            Err(DataError::Domain(DomainError::InvalidLevel(121)))
+        ));
+
+        // Zero time limit on ToA floor
+        let temp_time = copy_v1_to_temp("zero_time");
+        let mut floors: Vec<ToaFloorDefinition> = serde_json::from_str(
+            &fs::read_to_string(temp_time.path().join(TOA_FLOORS_FILE)).expect("read floors"),
+        )
+        .expect("parse floors");
+        floors[0].three_star_time_limit_secs = 0;
+        fs::write(
+            temp_time.path().join(TOA_FLOORS_FILE),
+            serde_json::to_string_pretty(&floors).expect("serialize floors"),
+        )
+        .expect("write zero time floor");
+        assert!(matches!(
+            StaticDataset::load_from_dir(temp_time.path()),
+            Err(DataError::Validation(msg)) if msg.contains("three_star_time_limit_secs")
+        ));
+
+        // Non-contiguous weapon ranks
+        let temp_ranks = copy_v1_to_temp("bad_ranks");
+        let mut weapons: Vec<WeaponDefinition> = serde_json::from_str(
+            &fs::read_to_string(temp_ranks.path().join(WEAPONS_FILE)).expect("read weapons"),
+        )
+        .expect("parse weapons");
+        weapons[0].ranks[3].rank = 5;
+        fs::write(
+            temp_ranks.path().join(WEAPONS_FILE),
+            serde_json::to_string_pretty(&weapons).expect("serialize weapons"),
+        )
+        .expect("write bad ranks");
+        assert!(matches!(
+            StaticDataset::load_from_dir(temp_ranks.path()),
+            Err(DataError::Validation(msg)) if msg.contains("contiguous 1..=5")
+        ));
+
+        // Negative skill multiplier
+        let temp_mult = copy_v1_to_temp("neg_mult");
+        let mut resonators: Vec<ResonatorDefinition> = serde_json::from_str(
+            &fs::read_to_string(temp_mult.path().join(RESONATORS_FILE)).expect("read resonators"),
+        )
+        .expect("parse resonators");
+        resonators[0]
+            .skill_multipliers
+            .insert("broken_skill".to_string(), -0.5);
+        fs::write(
+            temp_mult.path().join(RESONATORS_FILE),
+            serde_json::to_string_pretty(&resonators).expect("serialize resonators"),
+        )
+        .expect("write neg mult");
+        assert!(matches!(
+            StaticDataset::load_from_dir(temp_mult.path()),
+            Err(DataError::Validation(msg)) if msg.contains("broken_skill")
+        ));
+    }
+}

@@ -1,0 +1,1019 @@
+//! Local SQLite persistence repository with embedded versioned migrations.
+
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+
+use rusqlite::{params, Connection};
+use serde::{Deserialize, Serialize};
+use wuwa_domain::echo::{Echo, EchoCost, MainStatKind, SubstatRoll};
+use wuwa_domain::error::DomainError;
+
+use crate::error::DataError;
+
+struct Migration {
+    version: i64,
+    sql: &'static str,
+}
+
+const MIGRATIONS: &[Migration] = &[Migration {
+    version: 1,
+    sql: include_str!("../migrations/0001_init.sql"),
+}];
+
+const ECHO_MAIN_STAT_PATH: &str = "<sqlite:echoes.main_stat_kind_json>";
+const ECHO_SUBSTATS_PATH: &str = "<sqlite:echoes.substats_json>";
+const TEAM_MEMBERS_PATH: &str = "<sqlite:teams.member_ids_json>";
+const COMBAT_EVENTS_PATH: &str = "<sqlite:combat_runs.events_json>";
+
+/// Saved Resonator build configuration persisted in SQLite.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SavedResonatorBuild {
+    /// Unique build identifier.
+    pub id: String,
+    /// Referenced static Resonator identifier (e.g., `"jinhsi"`).
+    pub resonator_id: String,
+    /// Resonator level (`1..=120`).
+    pub level: u8,
+    /// Resonance Chain sequence node (`0..=6`).
+    pub sequence_node: u8,
+    /// Optional equipped Weapon identifier.
+    pub weapon_id: Option<String>,
+    /// Weapon Syntonization rank (`1..=5` when equipped, or `0..=5` if unequipped).
+    pub weapon_rank: u8,
+    /// ISO-8601 UTC timestamp of the last update (if empty on upsert, filled by SQLite UTC clock).
+    pub updated_at: String,
+}
+
+/// Saved 1-to-3 member team preset persisted in SQLite.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SavedTeam {
+    /// Unique team identifier.
+    pub id: String,
+    /// Human-readable team name.
+    pub name: String,
+    /// Ordered list of 1..=3 Resonator or build identifiers in the team.
+    pub member_ids: Vec<String>,
+    /// Target full team rotation duration in seconds (`> 0.0`).
+    pub target_rotation_secs: f64,
+    /// ISO-8601 UTC timestamp of the last update (if empty on upsert, filled by SQLite UTC clock).
+    pub updated_at: String,
+}
+
+/// Recorded combat run telemetry summary persisted in SQLite.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CombatRunRecord {
+    /// Unique combat run identifier.
+    pub id: String,
+    /// Game mode label (e.g., `"tower_of_adversity"`, `"whimpering_wastes"`).
+    pub mode: String,
+    /// Optional static floor identifier (e.g., `"toa_v1_hazard_f1"`).
+    pub floor_id: Option<String>,
+    /// Optional team preset identifier.
+    pub team_id: Option<String>,
+    /// Observed combat duration in seconds (`> 0.0`).
+    pub duration_secs: f64,
+    /// Boss HP remaining percentage (`0.0..=100.0`).
+    pub boss_hp_remaining_pct: f64,
+    /// Observed sustained DPS across the run (`>= 0.0`).
+    pub observed_dps: f64,
+    /// Optional theoretical rotation DPS from the simulation engine (`>= 0.0`).
+    pub theoretical_dps: Option<f64>,
+    /// Optional target required DPS for 3-star clear (`>= 0.0`).
+    pub required_dps: Option<f64>,
+    /// Timeline combat events serialized into `events_json`.
+    pub events: Vec<serde_json::Value>,
+    /// ISO-8601 UTC timestamp when the run was recorded (if empty on insert, filled by SQLite UTC clock).
+    pub created_at: String,
+}
+
+/// Local SQLite repository for Resonator builds, Echo inventory, team presets, and combat runs.
+#[derive(Debug)]
+pub struct SqliteRepository {
+    conn: Connection,
+}
+
+impl SqliteRepository {
+    /// Opens or creates a file-backed SQLite repository, enables foreign keys, and runs migrations.
+    pub fn open(path: &Path) -> Result<Self, DataError> {
+        let conn = Connection::open(path)?;
+        Self::initialize(conn)
+    }
+
+    /// Opens an in-memory SQLite repository, enables foreign keys, and runs migrations.
+    pub fn open_in_memory() -> Result<Self, DataError> {
+        let conn = Connection::open_in_memory()?;
+        Self::initialize(conn)
+    }
+
+    fn initialize(conn: Connection) -> Result<Self, DataError> {
+        conn.execute_batch("PRAGMA foreign_keys = ON;")?;
+        let mut repo = Self { conn };
+        repo.apply_migrations()?;
+        Ok(repo)
+    }
+
+    /// Applies any pending embedded SQL migrations idempotently inside a transaction.
+    pub fn apply_migrations(&mut self) -> Result<(), DataError> {
+        let tx = self.conn.transaction()?;
+        tx.execute_batch(
+            "CREATE TABLE IF NOT EXISTS schema_migrations (
+                version INTEGER PRIMARY KEY,
+                applied_at TEXT NOT NULL
+            );",
+        )?;
+
+        for migration in MIGRATIONS {
+            let already_applied: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version = ?1)",
+                [migration.version],
+                |row| row.get(0),
+            )?;
+
+            if !already_applied {
+                tx.execute_batch(migration.sql)?;
+                tx.execute(
+                    "INSERT INTO schema_migrations (version, applied_at)
+                     VALUES (?1, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))",
+                    [migration.version],
+                )?;
+            }
+        }
+
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Returns the highest applied migration version (`0` if none applied).
+    pub fn schema_version(&self) -> Result<i64, DataError> {
+        let version: i64 = self.conn.query_row(
+            "SELECT COALESCE(MAX(version), 0) FROM schema_migrations",
+            [],
+            |row| row.get(0),
+        )?;
+        Ok(version)
+    }
+
+    /// Returns all applied migration versions in ascending order.
+    pub fn applied_migrations(&self) -> Result<Vec<i64>, DataError> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT version FROM schema_migrations ORDER BY version ASC")?;
+        let rows = stmt.query_map([], |row| row.get::<_, i64>(0))?;
+        let mut versions = Vec::new();
+        for row in rows {
+            versions.push(row?);
+        }
+        Ok(versions)
+    }
+
+    /// Validates and inserts or updates an [`Echo`] in local inventory storage.
+    pub fn upsert_echo(&self, echo: &Echo) -> Result<(), DataError> {
+        echo.validate()?;
+        validate_non_empty("echo", "id", &echo.id)?;
+        validate_non_empty("echo", "name", &echo.name)?;
+        validate_non_empty("echo", "sonata_set", &echo.sonata_set)?;
+        if let Some(ref locked_by) = echo.locked_by_resonator {
+            validate_non_empty("echo", "locked_by_resonator", locked_by)?;
+        }
+
+        let main_stat_kind_json =
+            serde_json::to_string(&echo.main_stat_kind).map_err(|source| DataError::Json {
+                path: PathBuf::from(ECHO_MAIN_STAT_PATH),
+                source,
+            })?;
+        let substats_json =
+            serde_json::to_string(&echo.substats).map_err(|source| DataError::Json {
+                path: PathBuf::from(ECHO_SUBSTATS_PATH),
+                source,
+            })?;
+
+        self.conn.execute(
+            "INSERT INTO echoes (
+                id, name, cost, sonata_set, main_stat_kind_json,
+                main_stat_value, substats_json, locked_by_resonator, updated_at
+            ) VALUES (
+                ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+            )
+            ON CONFLICT(id) DO UPDATE SET
+                name = excluded.name,
+                cost = excluded.cost,
+                sonata_set = excluded.sonata_set,
+                main_stat_kind_json = excluded.main_stat_kind_json,
+                main_stat_value = excluded.main_stat_value,
+                substats_json = excluded.substats_json,
+                locked_by_resonator = excluded.locked_by_resonator,
+                updated_at = excluded.updated_at",
+            params![
+                echo.id,
+                echo.name,
+                i64::from(echo.cost.cost_value()),
+                echo.sonata_set,
+                main_stat_kind_json,
+                echo.main_stat_value,
+                substats_json,
+                echo.locked_by_resonator,
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Lists all stored Echoes ordered deterministically by ID.
+    pub fn list_echoes(&self) -> Result<Vec<Echo>, DataError> {
+        type RawEchoRow = (
+            String,
+            String,
+            i64,
+            String,
+            String,
+            f64,
+            String,
+            Option<String>,
+        );
+
+        let mut stmt = self.conn.prepare(
+            "SELECT id, name, cost, sonata_set, main_stat_kind_json,
+                    main_stat_value, substats_json, locked_by_resonator
+             FROM echoes
+             ORDER BY id ASC",
+        )?;
+        let raw_rows = stmt.query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, i64>(2)?,
+                row.get::<_, String>(3)?,
+                row.get::<_, String>(4)?,
+                row.get::<_, f64>(5)?,
+                row.get::<_, String>(6)?,
+                row.get::<_, Option<String>>(7)?,
+            ))
+        })?;
+
+        let mut echoes = Vec::new();
+        for raw_row in raw_rows {
+            let (
+                id,
+                name,
+                cost_raw,
+                sonata_set,
+                main_stat_kind_json,
+                main_stat_value,
+                substats_json,
+                locked_by_resonator,
+            ): RawEchoRow = raw_row?;
+
+            let cost = echo_cost_from_i64(cost_raw)?;
+            let main_stat_kind: MainStatKind =
+                serde_json::from_str(&main_stat_kind_json).map_err(|source| DataError::Json {
+                    path: PathBuf::from(ECHO_MAIN_STAT_PATH),
+                    source,
+                })?;
+            let substats: Vec<SubstatRoll> =
+                serde_json::from_str(&substats_json).map_err(|source| DataError::Json {
+                    path: PathBuf::from(ECHO_SUBSTATS_PATH),
+                    source,
+                })?;
+
+            echoes.push(Echo {
+                id,
+                name,
+                cost,
+                sonata_set,
+                main_stat_kind,
+                main_stat_value,
+                substats,
+                locked_by_resonator,
+            });
+        }
+        Ok(echoes)
+    }
+
+    /// Deletes an Echo by ID. Returns `true` if a row was deleted, `false` otherwise.
+    pub fn delete_echo(&self, id: &str) -> Result<bool, DataError> {
+        let affected = self
+            .conn
+            .execute("DELETE FROM echoes WHERE id = ?1", [id])?;
+        Ok(affected > 0)
+    }
+
+    /// Validates and inserts or updates a [`SavedResonatorBuild`].
+    pub fn upsert_resonator_build(&self, build: &SavedResonatorBuild) -> Result<(), DataError> {
+        validate_resonator_build(build)?;
+
+        self.conn.execute(
+            "INSERT INTO resonator_builds (
+                id, resonator_id, level, sequence_node, weapon_id, weapon_rank, updated_at
+            ) VALUES (
+                ?1, ?2, ?3, ?4, ?5, ?6,
+                COALESCE(NULLIF(?7, ''), strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+            )
+            ON CONFLICT(id) DO UPDATE SET
+                resonator_id = excluded.resonator_id,
+                level = excluded.level,
+                sequence_node = excluded.sequence_node,
+                weapon_id = excluded.weapon_id,
+                weapon_rank = excluded.weapon_rank,
+                updated_at = excluded.updated_at",
+            params![
+                build.id,
+                build.resonator_id,
+                i64::from(build.level),
+                i64::from(build.sequence_node),
+                build.weapon_id,
+                i64::from(build.weapon_rank),
+                build.updated_at,
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Lists all saved Resonator builds ordered deterministically by ID.
+    pub fn list_resonator_builds(&self) -> Result<Vec<SavedResonatorBuild>, DataError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, resonator_id, level, sequence_node, weapon_id, weapon_rank, updated_at
+             FROM resonator_builds
+             ORDER BY id ASC",
+        )?;
+        let raw_rows = stmt.query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, i64>(2)?,
+                row.get::<_, i64>(3)?,
+                row.get::<_, Option<String>>(4)?,
+                row.get::<_, i64>(5)?,
+                row.get::<_, String>(6)?,
+            ))
+        })?;
+
+        let mut builds = Vec::new();
+        for raw_row in raw_rows {
+            let (id, resonator_id, level_raw, seq_raw, weapon_id, rank_raw, updated_at) = raw_row?;
+            builds.push(SavedResonatorBuild {
+                id,
+                resonator_id,
+                level: i64_to_u8("resonator_builds.level", level_raw)?,
+                sequence_node: i64_to_u8("resonator_builds.sequence_node", seq_raw)?,
+                weapon_id,
+                weapon_rank: i64_to_u8("resonator_builds.weapon_rank", rank_raw)?,
+                updated_at,
+            });
+        }
+        Ok(builds)
+    }
+
+    /// Validates and inserts or updates a [`SavedTeam`].
+    pub fn upsert_team(&self, team: &SavedTeam) -> Result<(), DataError> {
+        validate_team(team)?;
+
+        let member_ids_json =
+            serde_json::to_string(&team.member_ids).map_err(|source| DataError::Json {
+                path: PathBuf::from(TEAM_MEMBERS_PATH),
+                source,
+            })?;
+
+        self.conn.execute(
+            "INSERT INTO teams (
+                id, name, member_ids_json, target_rotation_secs, updated_at
+            ) VALUES (
+                ?1, ?2, ?3, ?4,
+                COALESCE(NULLIF(?5, ''), strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+            )
+            ON CONFLICT(id) DO UPDATE SET
+                name = excluded.name,
+                member_ids_json = excluded.member_ids_json,
+                target_rotation_secs = excluded.target_rotation_secs,
+                updated_at = excluded.updated_at",
+            params![
+                team.id,
+                team.name,
+                member_ids_json,
+                team.target_rotation_secs,
+                team.updated_at,
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Lists all saved teams ordered deterministically by ID.
+    pub fn list_teams(&self) -> Result<Vec<SavedTeam>, DataError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, name, member_ids_json, target_rotation_secs, updated_at
+             FROM teams
+             ORDER BY id ASC",
+        )?;
+        let raw_rows = stmt.query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, f64>(3)?,
+                row.get::<_, String>(4)?,
+            ))
+        })?;
+
+        let mut teams = Vec::new();
+        for raw_row in raw_rows {
+            let (id, name, member_ids_json, target_rotation_secs, updated_at) = raw_row?;
+            let member_ids: Vec<String> =
+                serde_json::from_str(&member_ids_json).map_err(|source| DataError::Json {
+                    path: PathBuf::from(TEAM_MEMBERS_PATH),
+                    source,
+                })?;
+            teams.push(SavedTeam {
+                id,
+                name,
+                member_ids,
+                target_rotation_secs,
+                updated_at,
+            });
+        }
+        Ok(teams)
+    }
+
+    /// Validates and inserts a new [`CombatRunRecord`].
+    pub fn insert_combat_run(&self, run: &CombatRunRecord) -> Result<(), DataError> {
+        validate_combat_run(run)?;
+
+        let events_json = serde_json::to_string(&run.events).map_err(|source| DataError::Json {
+            path: PathBuf::from(COMBAT_EVENTS_PATH),
+            source,
+        })?;
+
+        self.conn.execute(
+            "INSERT INTO combat_runs (
+                id, mode, floor_id, team_id, duration_secs, boss_hp_remaining_pct,
+                observed_dps, theoretical_dps, required_dps, events_json, created_at
+            ) VALUES (
+                ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10,
+                COALESCE(NULLIF(?11, ''), strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+            )",
+            params![
+                run.id,
+                run.mode,
+                run.floor_id,
+                run.team_id,
+                run.duration_secs,
+                run.boss_hp_remaining_pct,
+                run.observed_dps,
+                run.theoretical_dps,
+                run.required_dps,
+                events_json,
+                run.created_at,
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Lists up to `limit` combat runs ordered newest-first (`created_at DESC, rowid DESC`).
+    pub fn list_combat_runs(&self, limit: usize) -> Result<Vec<CombatRunRecord>, DataError> {
+        type RawCombatRunRow = (
+            String,
+            String,
+            Option<String>,
+            Option<String>,
+            f64,
+            f64,
+            f64,
+            Option<f64>,
+            Option<f64>,
+            String,
+            String,
+        );
+
+        let limit_i64 = i64::try_from(limit).unwrap_or(i64::MAX);
+        let mut stmt = self.conn.prepare(
+            "SELECT id, mode, floor_id, team_id, duration_secs, boss_hp_remaining_pct,
+                    observed_dps, theoretical_dps, required_dps, events_json, created_at
+             FROM combat_runs
+             ORDER BY created_at DESC, rowid DESC
+             LIMIT ?1",
+        )?;
+        let raw_rows = stmt.query_map([limit_i64], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, Option<String>>(2)?,
+                row.get::<_, Option<String>>(3)?,
+                row.get::<_, f64>(4)?,
+                row.get::<_, f64>(5)?,
+                row.get::<_, f64>(6)?,
+                row.get::<_, Option<f64>>(7)?,
+                row.get::<_, Option<f64>>(8)?,
+                row.get::<_, String>(9)?,
+                row.get::<_, String>(10)?,
+            ))
+        })?;
+
+        let mut runs = Vec::new();
+        for raw_row in raw_rows {
+            let (
+                id,
+                mode,
+                floor_id,
+                team_id,
+                duration_secs,
+                boss_hp_remaining_pct,
+                observed_dps,
+                theoretical_dps,
+                required_dps,
+                events_json,
+                created_at,
+            ): RawCombatRunRow = raw_row?;
+
+            let events: Vec<serde_json::Value> =
+                serde_json::from_str(&events_json).map_err(|source| DataError::Json {
+                    path: PathBuf::from(COMBAT_EVENTS_PATH),
+                    source,
+                })?;
+
+            runs.push(CombatRunRecord {
+                id,
+                mode,
+                floor_id,
+                team_id,
+                duration_secs,
+                boss_hp_remaining_pct,
+                observed_dps,
+                theoretical_dps,
+                required_dps,
+                events,
+                created_at,
+            });
+        }
+        Ok(runs)
+    }
+}
+
+fn echo_cost_from_i64(cost: i64) -> Result<EchoCost, DataError> {
+    match cost {
+        4 => Ok(EchoCost::Cost4),
+        3 => Ok(EchoCost::Cost3),
+        1 => Ok(EchoCost::Cost1),
+        other => Err(DataError::Validation(format!(
+            "invalid echo cost stored in database: {other}"
+        ))),
+    }
+}
+
+fn i64_to_u8(field: &str, value: i64) -> Result<u8, DataError> {
+    u8::try_from(value)
+        .map_err(|_| DataError::Validation(format!("{field} out of u8 range: {value}")))
+}
+
+fn validate_non_empty(entity: &str, field: &str, value: &str) -> Result<(), DataError> {
+    if value.trim().is_empty() {
+        return Err(DataError::Validation(format!(
+            "{entity}.{field} must not be empty"
+        )));
+    }
+    Ok(())
+}
+
+fn validate_resonator_build(build: &SavedResonatorBuild) -> Result<(), DataError> {
+    validate_non_empty("resonator_build", "id", &build.id)?;
+    validate_non_empty("resonator_build", "resonator_id", &build.resonator_id)?;
+    if !(1..=120).contains(&build.level) {
+        return Err(DataError::Domain(DomainError::InvalidLevel(build.level)));
+    }
+    if build.sequence_node > 6 {
+        return Err(DataError::Validation(format!(
+            "resonator_build.sequence_node must be in 0..=6 (got {})",
+            build.sequence_node
+        )));
+    }
+    if let Some(ref weapon_id) = build.weapon_id {
+        validate_non_empty("resonator_build", "weapon_id", weapon_id)?;
+        if !(1..=5).contains(&build.weapon_rank) {
+            return Err(DataError::Validation(format!(
+                "resonator_build.weapon_rank must be in 1..=5 when weapon_id is set (got {})",
+                build.weapon_rank
+            )));
+        }
+    } else if build.weapon_rank > 5 {
+        return Err(DataError::Validation(format!(
+            "resonator_build.weapon_rank must be in 0..=5 (got {})",
+            build.weapon_rank
+        )));
+    }
+    Ok(())
+}
+
+fn validate_team(team: &SavedTeam) -> Result<(), DataError> {
+    validate_non_empty("team", "id", &team.id)?;
+    validate_non_empty("team", "name", &team.name)?;
+    if team.member_ids.is_empty() || team.member_ids.len() > 3 {
+        return Err(DataError::Validation(format!(
+            "team '{}' must contain 1..=3 members (got {})",
+            team.id,
+            team.member_ids.len()
+        )));
+    }
+    let mut seen = HashSet::with_capacity(team.member_ids.len());
+    for member_id in &team.member_ids {
+        validate_non_empty("team", "member_id", member_id)?;
+        if !seen.insert(member_id.as_str()) {
+            return Err(DataError::Validation(format!(
+                "team '{}' contains duplicate member_id '{member_id}'",
+                team.id
+            )));
+        }
+    }
+    if !team.target_rotation_secs.is_finite() || team.target_rotation_secs <= 0.0 {
+        return Err(DataError::Validation(format!(
+            "team.target_rotation_secs must be finite and > 0.0 (got {})",
+            team.target_rotation_secs
+        )));
+    }
+    Ok(())
+}
+
+fn validate_combat_run(run: &CombatRunRecord) -> Result<(), DataError> {
+    validate_non_empty("combat_run", "id", &run.id)?;
+    validate_non_empty("combat_run", "mode", &run.mode)?;
+    if let Some(ref floor_id) = run.floor_id {
+        validate_non_empty("combat_run", "floor_id", floor_id)?;
+    }
+    if let Some(ref team_id) = run.team_id {
+        validate_non_empty("combat_run", "team_id", team_id)?;
+    }
+    if !run.duration_secs.is_finite() || run.duration_secs <= 0.0 {
+        return Err(DataError::Validation(format!(
+            "combat_run.duration_secs must be finite and > 0.0 (got {})",
+            run.duration_secs
+        )));
+    }
+    if !run.boss_hp_remaining_pct.is_finite() || !(0.0..=100.0).contains(&run.boss_hp_remaining_pct)
+    {
+        return Err(DataError::Validation(format!(
+            "combat_run.boss_hp_remaining_pct must be finite and in 0.0..=100.0 (got {})",
+            run.boss_hp_remaining_pct
+        )));
+    }
+    if !run.observed_dps.is_finite() || run.observed_dps < 0.0 {
+        return Err(DataError::Validation(format!(
+            "combat_run.observed_dps must be finite and >= 0.0 (got {})",
+            run.observed_dps
+        )));
+    }
+    if let Some(theoretical) = run.theoretical_dps {
+        if !theoretical.is_finite() || theoretical < 0.0 {
+            return Err(DataError::Validation(format!(
+                "combat_run.theoretical_dps must be finite and >= 0.0 (got {theoretical})"
+            )));
+        }
+    }
+    if let Some(required) = run.required_dps {
+        if !required.is_finite() || required < 0.0 {
+            return Err(DataError::Validation(format!(
+                "combat_run.required_dps must be finite and >= 0.0 (got {required})"
+            )));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    use serde_json::json;
+    use wuwa_domain::echo::SubstatKind;
+    use wuwa_domain::model::Element;
+
+    use super::*;
+
+    static TEMP_DB_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+    fn sample_echo(id: &str) -> Echo {
+        Echo {
+            id: id.to_string(),
+            name: "Jue".to_string(),
+            cost: EchoCost::Cost4,
+            sonata_set: "Celestial Light".to_string(),
+            main_stat_kind: MainStatKind::CritRate,
+            main_stat_value: 0.22,
+            substats: vec![
+                SubstatRoll {
+                    kind: SubstatKind::CritRate,
+                    value: 0.093,
+                },
+                SubstatRoll {
+                    kind: SubstatKind::CritDmg,
+                    value: 0.186,
+                },
+                SubstatRoll {
+                    kind: SubstatKind::AtkPct,
+                    value: 0.094,
+                },
+            ],
+            locked_by_resonator: Some("jinhsi".to_string()),
+        }
+    }
+
+    #[test]
+    fn applies_migrations_idempotently() {
+        let mut repo = SqliteRepository::open_in_memory().expect("open in-memory db");
+        assert_eq!(repo.schema_version().expect("schema version"), 1);
+        assert_eq!(repo.applied_migrations().expect("migrations"), vec![1]);
+
+        // Re-running migrations must succeed cleanly without duplicating migration rows.
+        repo.apply_migrations()
+            .expect("second migration pass must be idempotent");
+        assert_eq!(repo.schema_version().expect("schema version"), 1);
+        assert_eq!(repo.applied_migrations().expect("migrations"), vec![1]);
+
+        // Verify file-backed open + reopen is also idempotent.
+        let unique = TEMP_DB_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let db_path = std::env::temp_dir().join(format!(
+            "wuwa_data_migration_test_{}_{}.sqlite",
+            std::process::id(),
+            unique
+        ));
+        {
+            let file_repo = SqliteRepository::open(&db_path).expect("open file db");
+            assert_eq!(file_repo.schema_version().expect("file schema version"), 1);
+        }
+        {
+            let reopened = SqliteRepository::open(&db_path).expect("reopen file db");
+            assert_eq!(reopened.applied_migrations().expect("reopened"), vec![1]);
+        }
+        let _ = fs::remove_file(&db_path);
+    }
+
+    #[test]
+    fn crud_echo_inventory_roundtrip_and_rejects_invalid_echo() {
+        let repo = SqliteRepository::open_in_memory().expect("open in-memory db");
+
+        let mut echo_a = sample_echo("echo-01");
+        let echo_b = Echo {
+            id: "echo-02".to_string(),
+            name: "Mourning Aix".to_string(),
+            cost: EchoCost::Cost3,
+            sonata_set: "Celestial Light".to_string(),
+            main_stat_kind: MainStatKind::ElementalDmg(Element::Spectro),
+            main_stat_value: 0.30,
+            substats: vec![SubstatRoll {
+                kind: SubstatKind::EnergyRegen,
+                value: 0.108,
+            }],
+            locked_by_resonator: None,
+        };
+
+        repo.upsert_echo(&echo_a).expect("insert echo_a");
+        repo.upsert_echo(&echo_b).expect("insert echo_b");
+
+        // Update echo_a via upsert
+        echo_a.main_stat_value = 0.225;
+        echo_a.locked_by_resonator = None;
+        repo.upsert_echo(&echo_a).expect("update echo_a");
+
+        let listed = repo.list_echoes().expect("list echoes");
+        assert_eq!(listed, vec![echo_a.clone(), echo_b.clone()]);
+
+        assert!(repo.delete_echo("echo-01").expect("delete existing echo"));
+        assert!(!repo.delete_echo("echo-01").expect("delete already deleted"));
+        assert_eq!(repo.list_echoes().expect("list after delete"), vec![echo_b]);
+
+        // Reject duplicate substats via Echo::validate()
+        let dup_substat_echo = Echo {
+            id: "echo-bad-dup".to_string(),
+            substats: vec![
+                SubstatRoll {
+                    kind: SubstatKind::CritRate,
+                    value: 0.08,
+                },
+                SubstatRoll {
+                    kind: SubstatKind::CritRate,
+                    value: 0.09,
+                },
+            ],
+            ..sample_echo("echo-bad-dup")
+        };
+        assert!(matches!(
+            repo.upsert_echo(&dup_substat_echo),
+            Err(DataError::Domain(DomainError::DuplicateSubstat { .. }))
+        ));
+
+        // Reject > 5 substats via Echo::validate()
+        let too_many_substats = Echo {
+            id: "echo-bad-count".to_string(),
+            substats: vec![
+                SubstatRoll {
+                    kind: SubstatKind::CritRate,
+                    value: 0.08,
+                },
+                SubstatRoll {
+                    kind: SubstatKind::CritDmg,
+                    value: 0.16,
+                },
+                SubstatRoll {
+                    kind: SubstatKind::AtkPct,
+                    value: 0.09,
+                },
+                SubstatRoll {
+                    kind: SubstatKind::FlatAtk,
+                    value: 50.0,
+                },
+                SubstatRoll {
+                    kind: SubstatKind::EnergyRegen,
+                    value: 0.09,
+                },
+                SubstatRoll {
+                    kind: SubstatKind::SkillDmgPct,
+                    value: 0.09,
+                },
+            ],
+            ..sample_echo("echo-bad-count")
+        };
+        assert!(matches!(
+            repo.upsert_echo(&too_many_substats),
+            Err(DataError::Domain(DomainError::TooManySubstats { .. }))
+        ));
+    }
+
+    #[test]
+    fn crud_resonator_build_and_team_roundtrip() {
+        let repo = SqliteRepository::open_in_memory().expect("open in-memory db");
+
+        let mut jinhsi_build = SavedResonatorBuild {
+            id: "build-jinhsi".to_string(),
+            resonator_id: "jinhsi".to_string(),
+            level: 90,
+            sequence_node: 0,
+            weapon_id: Some("ages_of_harvest".to_string()),
+            weapon_rank: 1,
+            updated_at: "2026-11-28T20:00:00Z".to_string(),
+        };
+        let shorekeeper_build = SavedResonatorBuild {
+            id: "build-shorekeeper".to_string(),
+            resonator_id: "shorekeeper".to_string(),
+            level: 90,
+            sequence_node: 1,
+            weapon_id: None,
+            weapon_rank: 0,
+            updated_at: "2026-11-28T20:05:00Z".to_string(),
+        };
+
+        repo.upsert_resonator_build(&jinhsi_build)
+            .expect("insert jinhsi build");
+        repo.upsert_resonator_build(&shorekeeper_build)
+            .expect("insert shorekeeper build");
+
+        jinhsi_build.sequence_node = 2;
+        jinhsi_build.weapon_rank = 2;
+        jinhsi_build.updated_at = "2026-11-28T21:00:00Z".to_string();
+        repo.upsert_resonator_build(&jinhsi_build)
+            .expect("update jinhsi build");
+
+        let builds = repo.list_resonator_builds().expect("list builds");
+        assert_eq!(builds, vec![jinhsi_build.clone(), shorekeeper_build]);
+
+        // Reject invalid build invariants
+        let mut invalid_build = jinhsi_build;
+        invalid_build.level = 0;
+        assert!(matches!(
+            repo.upsert_resonator_build(&invalid_build),
+            Err(DataError::Domain(DomainError::InvalidLevel(0)))
+        ));
+
+        let mut team = SavedTeam {
+            id: "team-jinhsi-hyper".to_string(),
+            name: "Jinhsi Hypercarry".to_string(),
+            member_ids: vec![
+                "jinhsi".to_string(),
+                "sanhua".to_string(),
+                "shorekeeper".to_string(),
+            ],
+            target_rotation_secs: 25.0,
+            updated_at: "2026-11-28T20:10:00Z".to_string(),
+        };
+        repo.upsert_team(&team).expect("insert team");
+
+        team.target_rotation_secs = 24.0;
+        repo.upsert_team(&team).expect("update team");
+
+        let teams = repo.list_teams().expect("list teams");
+        assert_eq!(teams, vec![team.clone()]);
+
+        // Reject invalid teams (4 members)
+        let mut invalid_team = team;
+        invalid_team.member_ids.push("camellya".to_string());
+        assert!(matches!(
+            repo.upsert_team(&invalid_team),
+            Err(DataError::Validation(_))
+        ));
+    }
+
+    #[test]
+    fn stores_and_lists_combat_run_records_ordered_newest_first() {
+        let repo = SqliteRepository::open_in_memory().expect("open in-memory db");
+
+        let run_oldest = CombatRunRecord {
+            id: "run-1".to_string(),
+            mode: "tower_of_adversity".to_string(),
+            floor_id: Some("toa_v1_hazard_f1".to_string()),
+            team_id: Some("team-jinhsi-hyper".to_string()),
+            duration_secs: 142.5,
+            boss_hp_remaining_pct: 0.0,
+            observed_dps: 15_087.7,
+            theoretical_dps: Some(18_200.0),
+            required_dps: Some(14_333.3),
+            events: vec![json!({"t": 0.0, "kind": "start"})],
+            created_at: "2026-11-28T18:00:00Z".to_string(),
+        };
+        let run_middle = CombatRunRecord {
+            id: "run-2".to_string(),
+            mode: "tower_of_adversity".to_string(),
+            floor_id: Some("toa_v1_hazard_f2".to_string()),
+            team_id: Some("team-jinhsi-hyper".to_string()),
+            duration_secs: 150.0,
+            boss_hp_remaining_pct: 8.5,
+            observed_dps: 15_128.0,
+            theoretical_dps: Some(18_200.0),
+            required_dps: Some(16_533.3),
+            events: vec![
+                json!({"t": 0.0, "kind": "start"}),
+                json!({"t": 12.4, "kind": "intro", "resonator": "jinhsi"}),
+            ],
+            created_at: "2026-11-28T19:00:00Z".to_string(),
+        };
+        let run_newest = CombatRunRecord {
+            id: "run-3".to_string(),
+            mode: "tower_of_adversity".to_string(),
+            floor_id: Some("toa_v1_hazard_f2".to_string()),
+            team_id: None,
+            duration_secs: 138.0,
+            boss_hp_remaining_pct: 0.0,
+            observed_dps: 17_971.0,
+            theoretical_dps: None,
+            required_dps: Some(16_533.3),
+            events: vec![],
+            created_at: "2026-11-28T20:00:00Z".to_string(),
+        };
+
+        // Insert out of chronological order to verify ORDER BY created_at DESC.
+        repo.insert_combat_run(&run_middle)
+            .expect("insert run_middle");
+        repo.insert_combat_run(&run_oldest)
+            .expect("insert run_oldest");
+        repo.insert_combat_run(&run_newest)
+            .expect("insert run_newest");
+
+        let all_runs = repo.list_combat_runs(10).expect("list all runs");
+        assert_eq!(
+            all_runs,
+            vec![run_newest.clone(), run_middle.clone(), run_oldest]
+        );
+
+        let top_two = repo.list_combat_runs(2).expect("list top 2 runs");
+        assert_eq!(top_two, vec![run_newest.clone(), run_middle]);
+
+        // Empty created_at is auto-populated with a UTC ISO-8601 timestamp.
+        let auto_ts_run = CombatRunRecord {
+            id: "run-auto-ts".to_string(),
+            created_at: String::new(),
+            ..run_newest.clone()
+        };
+        repo.insert_combat_run(&auto_ts_run)
+            .expect("insert run with auto timestamp");
+        let after_auto = repo.list_combat_runs(10).expect("list after auto ts");
+        let stored_auto = after_auto
+            .iter()
+            .find(|r| r.id == "run-auto-ts")
+            .expect("stored auto ts run");
+        assert!(stored_auto.created_at.ends_with('Z'));
+
+        // Reject invalid combat run fields.
+        let bad_duration = CombatRunRecord {
+            id: "run-bad-dur".to_string(),
+            duration_secs: 0.0,
+            ..run_newest.clone()
+        };
+        assert!(matches!(
+            repo.insert_combat_run(&bad_duration),
+            Err(DataError::Validation(_))
+        ));
+
+        let bad_hp = CombatRunRecord {
+            id: "run-bad-hp".to_string(),
+            boss_hp_remaining_pct: 105.0,
+            ..run_newest.clone()
+        };
+        assert!(matches!(
+            repo.insert_combat_run(&bad_hp),
+            Err(DataError::Validation(_))
+        ));
+
+        let blank_floor = CombatRunRecord {
+            id: "run-blank-floor".to_string(),
+            floor_id: Some("   ".to_string()),
+            ..run_newest
+        };
+        assert!(matches!(
+            repo.insert_combat_run(&blank_floor),
+            Err(DataError::Validation(_))
+        ));
+    }
+}

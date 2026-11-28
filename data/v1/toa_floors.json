@@ -1,0 +1,74 @@
+[
+  {
+    "id": "toa_v1_hazard_f1",
+    "cycle_id": "2026-11-toa",
+    "tower": "Hazard Tower",
+    "floor": 1,
+    "boss_name": "Fallacy of No Return",
+    "enemy_level": 100,
+    "total_hp": 2150000.0,
+    "three_star_time_limit_secs": 150,
+    "resistances": {
+      "Glacio": 0.1,
+      "Fusion": 0.1,
+      "Electro": 0.1,
+      "Aero": 0.1,
+      "Spectro": 0.4,
+      "Havoc": 0.1
+    }
+  },
+  {
+    "id": "toa_v1_hazard_f2",
+    "cycle_id": "2026-11-toa",
+    "tower": "Hazard Tower",
+    "floor": 2,
+    "boss_name": "Sentry Construct",
+    "enemy_level": 100,
+    "total_hp": 2480000.0,
+    "three_star_time_limit_secs": 150,
+    "resistances": {
+      "Glacio": 0.4,
+      "Fusion": 0.1,
+      "Electro": 0.1,
+      "Aero": 0.1,
+      "Spectro": 0.1,
+      "Havoc": 0.1
+    }
+  },
+  {
+    "id": "toa_v1_resonant_f4",
+    "cycle_id": "2026-11-toa",
+    "tower": "Resonant Tower",
+    "floor": 4,
+    "boss_name": "Inferno Rider",
+    "enemy_level": 90,
+    "total_hp": 1450000.0,
+    "three_star_time_limit_secs": 120,
+    "resistances": {
+      "Glacio": 0.1,
+      "Fusion": 0.4,
+      "Electro": 0.1,
+      "Aero": 0.1,
+      "Spectro": 0.1,
+      "Havoc": 0.1
+    }
+  },
+  {
+    "id": "toa_v1_echoing_f4",
+    "cycle_id": "2026-11-toa",
+    "tower": "Echoing Tower",
+    "floor": 4,
+    "boss_name": "Crownless",
+    "enemy_level": 90,
+    "total_hp": 1520000.0,
+    "three_star_time_limit_secs": 120,
+    "resistances": {
+      "Glacio": 0.1,
+      "Fusion": 0.1,
+      "Electro": 0.1,
+      "Aero": 0.1,
+      "Spectro": 0.1,
+      "Havoc": 0.4
+    }
+  }
+]

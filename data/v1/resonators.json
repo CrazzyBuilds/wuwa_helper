@@ -1,0 +1,122 @@
+[
+  {
+    "id": "jinhsi",
+    "name": "Jinhsi",
+    "element": "Spectro",
+    "rarity": 5,
+    "base_stats_lvl90": {
+      "id": "jinhsi",
+      "name": "Jinhsi",
+      "element": "Spectro",
+      "level": 90,
+      "base_atk": 412.5,
+      "base_hp": 10825.0,
+      "base_def": 1258.0,
+      "base_crit_rate": 0.05,
+      "base_crit_dmg": 1.5,
+      "base_energy_regen": 1.0
+    },
+    "skill_multipliers": {
+      "incarnation_epiphany_base": 3.4809,
+      "incarnation_epiphany_per_incandescence": 0.4454,
+      "intro_loongs_halo": 1.5906,
+      "resonance_liberation_purge_of_light": 11.5056
+    }
+  },
+  {
+    "id": "camellya",
+    "name": "Camellya",
+    "element": "Havoc",
+    "rarity": 5,
+    "base_stats_lvl90": {
+      "id": "camellya",
+      "name": "Camellya",
+      "element": "Havoc",
+      "level": 90,
+      "base_atk": 450.0,
+      "base_hp": 10325.0,
+      "base_def": 1161.0,
+      "base_crit_rate": 0.05,
+      "base_crit_dmg": 1.5,
+      "base_energy_regen": 1.0
+    },
+    "skill_multipliers": {
+      "blazing_waltz": 4.9255,
+      "ephemeral_burst": 12.5597,
+      "resonance_liberation_fervor_efflorescent": 12.0281,
+      "sweet_dream_spin": 6.324
+    }
+  },
+  {
+    "id": "shorekeeper",
+    "name": "Shorekeeper",
+    "element": "Spectro",
+    "rarity": 5,
+    "base_stats_lvl90": {
+      "id": "shorekeeper",
+      "name": "Shorekeeper",
+      "element": "Spectro",
+      "level": 90,
+      "base_atk": 287.5,
+      "base_hp": 16712.5,
+      "base_def": 1100.0,
+      "base_crit_rate": 0.05,
+      "base_crit_dmg": 1.5,
+      "base_energy_regen": 1.0
+    },
+    "skill_multipliers": {
+      "chaos_theory_skill": 1.3515,
+      "discernment_intro_hp_scaling": 0.2966,
+      "end_loop_liberation_heal_hp": 0.044,
+      "illation_heavy": 1.72
+    }
+  },
+  {
+    "id": "sanhua",
+    "name": "Sanhua",
+    "element": "Glacio",
+    "rarity": 4,
+    "base_stats_lvl90": {
+      "id": "sanhua",
+      "name": "Sanhua",
+      "element": "Glacio",
+      "level": 90,
+      "base_atk": 275.0,
+      "base_hp": 10062.5,
+      "base_def": 939.0,
+      "base_crit_rate": 0.05,
+      "base_crit_dmg": 1.5,
+      "base_energy_regen": 1.0
+    },
+    "skill_multipliers": {
+      "detonate_heavy": 2.3712,
+      "eternal_frost_skill": 3.6004,
+      "glacial_gaze_liberation": 8.0273,
+      "ice_burst_shatter": 1.85
+    }
+  },
+  {
+    "id": "carlotta",
+    "name": "Carlotta",
+    "element": "Glacio",
+    "rarity": 5,
+    "base_stats_lvl90": {
+      "id": "carlotta",
+      "name": "Carlotta",
+      "element": "Glacio",
+      "level": 90,
+      "base_atk": 462.5,
+      "base_hp": 12450.0,
+      "base_def": 1197.0,
+      "base_crit_rate": 0.05,
+      "base_crit_dmg": 1.5,
+      "base_energy_regen": 1.0
+    },
+    "skill_multipliers": {
+      "art_of_violence_skill": 3.412,
+      "death_knell_shot": 3.185,
+      "era_of_new_wave": 5.42,
+      "fatal_finale": 10.896
+    }
+  }
+]
