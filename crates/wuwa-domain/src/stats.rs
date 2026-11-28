@@ -130,6 +130,181 @@ impl AggregatedStats {
     }
 }
 
+/// Pre-summed unbuffed character stats from Resonator, Weapon, and Echo loadout.
+///
+/// Allows evaluating multiple [`ActiveBuffs`] snapshots (e.g., across rotation steps or inside
+/// the Echo optimizer hot path) with zero heap allocations and without re-summing or re-validating
+/// Echoes on every step.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct UnbuffedStatTotals {
+    /// Combined Resonator + Weapon base ATK.
+    pub total_base_atk: f64,
+    /// Resonator base HP.
+    pub base_hp: f64,
+    /// Resonator base DEF.
+    pub base_def: f64,
+    /// Summed ATK% from Weapon and Echoes.
+    pub atk_pct: f64,
+    /// Summed Flat ATK from Echoes.
+    pub flat_atk: f64,
+    /// Summed HP% from Echoes.
+    pub hp_pct: f64,
+    /// Summed Flat HP from Echoes.
+    pub flat_hp: f64,
+    /// Summed DEF% from Echoes.
+    pub def_pct: f64,
+    /// Summed Flat DEF from Echoes.
+    pub flat_def: f64,
+    /// Summed Crit Rate from Resonator base, Weapon, and Echoes.
+    pub crit_rate: f64,
+    /// Summed Crit DMG multiplier from Resonator base, Weapon, and Echoes.
+    pub crit_dmg: f64,
+    /// Summed Energy Regen from Resonator base, Weapon, and Echoes.
+    pub energy_regen: f64,
+    /// Summed matching Elemental + Weapon DMG% bonus.
+    pub elemental_dmg_bonus: f64,
+    /// Summed Basic Attack DMG% bonus from Echoes.
+    pub basic_dmg_bonus: f64,
+    /// Summed Heavy Attack DMG% bonus from Echoes.
+    pub heavy_dmg_bonus: f64,
+    /// Summed Resonance Skill DMG% bonus from Echoes.
+    pub skill_dmg_bonus: f64,
+    /// Summed Resonance Liberation DMG% bonus from Echoes.
+    pub liberation_dmg_bonus: f64,
+}
+
+impl UnbuffedStatTotals {
+    /// Validates Resonator, Weapon, and every Echo once, then sums unbuffed stat totals.
+    pub fn from_loadout(
+        resonator: &ResonatorStats,
+        weapon: &WeaponStats,
+        echoes: &[&Echo],
+    ) -> Result<Self, DomainError> {
+        validate_resonator(resonator)?;
+        validate_weapon(weapon)?;
+        for echo in echoes {
+            echo.validate()?;
+        }
+        Ok(Self::from_loadout_unchecked(resonator, weapon, echoes))
+    }
+
+    /// Sums unbuffed stat totals from pre-validated Resonator, Weapon, and Echo slices
+    /// without performing any heap allocations or redundant validation.
+    #[must_use]
+    pub fn from_loadout_unchecked(
+        resonator: &ResonatorStats,
+        weapon: &WeaponStats,
+        echoes: &[&Echo],
+    ) -> Self {
+        let mut atk_pct = weapon.atk_pct;
+        let mut flat_atk = 0.0;
+        let mut hp_pct = 0.0;
+        let mut flat_hp = 0.0;
+        let mut def_pct = 0.0;
+        let mut flat_def = 0.0;
+        let mut echo_cr = 0.0;
+        let mut echo_cd = 0.0;
+        let mut echo_er = 0.0;
+        let mut elemental_dmg_bonus = weapon.dmg_bonus;
+        let mut basic_dmg_bonus = 0.0;
+        let mut heavy_dmg_bonus = 0.0;
+        let mut skill_dmg_bonus = 0.0;
+        let mut liberation_dmg_bonus = 0.0;
+
+        for echo in echoes {
+            match echo.main_stat_kind {
+                MainStatKind::CritRate => echo_cr += echo.main_stat_value,
+                MainStatKind::CritDmg => echo_cd += echo.main_stat_value,
+                MainStatKind::AtkPct => atk_pct += echo.main_stat_value,
+                MainStatKind::HpPct => hp_pct += echo.main_stat_value,
+                MainStatKind::DefPct => def_pct += echo.main_stat_value,
+                MainStatKind::EnergyRegen => echo_er += echo.main_stat_value,
+                MainStatKind::ElementalDmg(element) => {
+                    if element == resonator.element {
+                        elemental_dmg_bonus += echo.main_stat_value;
+                    }
+                }
+                MainStatKind::HealingBonus => {}
+            }
+
+            for roll in &echo.substats {
+                match roll.kind {
+                    SubstatKind::CritRate => echo_cr += roll.value,
+                    SubstatKind::CritDmg => echo_cd += roll.value,
+                    SubstatKind::AtkPct => atk_pct += roll.value,
+                    SubstatKind::HpPct => hp_pct += roll.value,
+                    SubstatKind::DefPct => def_pct += roll.value,
+                    SubstatKind::FlatAtk => flat_atk += roll.value,
+                    SubstatKind::FlatHp => flat_hp += roll.value,
+                    SubstatKind::FlatDef => flat_def += roll.value,
+                    SubstatKind::EnergyRegen => echo_er += roll.value,
+                    SubstatKind::BasicDmgPct => basic_dmg_bonus += roll.value,
+                    SubstatKind::HeavyDmgPct => heavy_dmg_bonus += roll.value,
+                    SubstatKind::SkillDmgPct => skill_dmg_bonus += roll.value,
+                    SubstatKind::LiberationDmgPct => liberation_dmg_bonus += roll.value,
+                }
+            }
+        }
+
+        Self {
+            total_base_atk: resonator.base_atk + weapon.base_atk,
+            base_hp: resonator.base_hp,
+            base_def: resonator.base_def,
+            atk_pct,
+            flat_atk,
+            hp_pct,
+            flat_hp,
+            def_pct,
+            flat_def,
+            crit_rate: resonator.base_crit_rate + weapon.crit_rate + echo_cr,
+            crit_dmg: resonator.base_crit_dmg + weapon.crit_dmg + echo_cd,
+            energy_regen: resonator.base_energy_regen + weapon.energy_regen + echo_er,
+            elemental_dmg_bonus,
+            basic_dmg_bonus,
+            heavy_dmg_bonus,
+            skill_dmg_bonus,
+            liberation_dmg_bonus,
+        }
+    }
+
+    /// Applies pre-validated [`ActiveBuffs`] onto these unbuffed totals with zero allocations.
+    #[must_use]
+    pub fn with_buffs(&self, buffs: &ActiveBuffs) -> AggregatedStats {
+        let atk = (self.total_base_atk * (1.0 + self.atk_pct + buffs.atk_pct)
+            + self.flat_atk
+            + buffs.flat_atk)
+            .max(0.0);
+        let hp = (self.base_hp * (1.0 + self.hp_pct + buffs.hp_pct) + self.flat_hp + buffs.flat_hp)
+            .max(0.0);
+        let def =
+            (self.base_def * (1.0 + self.def_pct + buffs.def_pct) + self.flat_def + buffs.flat_def)
+                .max(0.0);
+
+        AggregatedStats {
+            atk,
+            hp,
+            def,
+            crit_rate: self.crit_rate + buffs.crit_rate,
+            crit_dmg_multiplier: self.crit_dmg + buffs.crit_dmg,
+            energy_regen: self.energy_regen + buffs.energy_regen,
+            elemental_dmg_bonus: self.elemental_dmg_bonus + buffs.elemental_dmg_bonus,
+            basic_dmg_bonus: self.basic_dmg_bonus + buffs.basic_dmg_bonus,
+            heavy_dmg_bonus: self.heavy_dmg_bonus + buffs.heavy_dmg_bonus,
+            skill_dmg_bonus: self.skill_dmg_bonus + buffs.skill_dmg_bonus,
+            liberation_dmg_bonus: self.liberation_dmg_bonus + buffs.liberation_dmg_bonus,
+            amplification_bonus: buffs.amplification_bonus,
+            def_ignore: buffs.def_ignore,
+            res_shred: buffs.res_shred,
+        }
+    }
+
+    /// Validates `buffs` and applies them onto these unbuffed totals.
+    pub fn try_with_buffs(&self, buffs: &ActiveBuffs) -> Result<AggregatedStats, DomainError> {
+        buffs.validate()?;
+        Ok(self.with_buffs(buffs))
+    }
+}
+
 /// Aggregates total combat stats from a Resonator, Weapon, Echo loadout, and active buffs.
 ///
 /// # Wuthering Waves Rules
@@ -142,89 +317,8 @@ pub fn aggregate_character_stats(
     echoes: &[&Echo],
     buffs: &ActiveBuffs,
 ) -> Result<AggregatedStats, DomainError> {
-    validate_resonator(resonator)?;
-    validate_weapon(weapon)?;
-    for echo in echoes {
-        echo.validate()?;
-    }
-    buffs.validate()?;
-
-    let total_base_atk = resonator.base_atk + weapon.base_atk;
-
-    let mut atk_pct = weapon.atk_pct + buffs.atk_pct;
-    let mut flat_atk = buffs.flat_atk;
-    let mut hp_pct = buffs.hp_pct;
-    let mut flat_hp = buffs.flat_hp;
-    let mut def_pct = buffs.def_pct;
-    let mut flat_def = buffs.flat_def;
-    let mut echo_cr = 0.0;
-    let mut echo_cd = 0.0;
-    let mut echo_er = 0.0;
-    let mut elemental_dmg_bonus = weapon.dmg_bonus + buffs.elemental_dmg_bonus;
-    let mut basic_dmg_bonus = buffs.basic_dmg_bonus;
-    let mut heavy_dmg_bonus = buffs.heavy_dmg_bonus;
-    let mut skill_dmg_bonus = buffs.skill_dmg_bonus;
-    let mut liberation_dmg_bonus = buffs.liberation_dmg_bonus;
-
-    for echo in echoes {
-        match echo.main_stat_kind {
-            MainStatKind::CritRate => echo_cr += echo.main_stat_value,
-            MainStatKind::CritDmg => echo_cd += echo.main_stat_value,
-            MainStatKind::AtkPct => atk_pct += echo.main_stat_value,
-            MainStatKind::HpPct => hp_pct += echo.main_stat_value,
-            MainStatKind::DefPct => def_pct += echo.main_stat_value,
-            MainStatKind::EnergyRegen => echo_er += echo.main_stat_value,
-            MainStatKind::ElementalDmg(element) => {
-                if element == resonator.element {
-                    elemental_dmg_bonus += echo.main_stat_value;
-                }
-            }
-            MainStatKind::HealingBonus => {}
-        }
-
-        for roll in &echo.substats {
-            match roll.kind {
-                SubstatKind::CritRate => echo_cr += roll.value,
-                SubstatKind::CritDmg => echo_cd += roll.value,
-                SubstatKind::AtkPct => atk_pct += roll.value,
-                SubstatKind::HpPct => hp_pct += roll.value,
-                SubstatKind::DefPct => def_pct += roll.value,
-                SubstatKind::FlatAtk => flat_atk += roll.value,
-                SubstatKind::FlatHp => flat_hp += roll.value,
-                SubstatKind::FlatDef => flat_def += roll.value,
-                SubstatKind::EnergyRegen => echo_er += roll.value,
-                SubstatKind::BasicDmgPct => basic_dmg_bonus += roll.value,
-                SubstatKind::HeavyDmgPct => heavy_dmg_bonus += roll.value,
-                SubstatKind::SkillDmgPct => skill_dmg_bonus += roll.value,
-                SubstatKind::LiberationDmgPct => liberation_dmg_bonus += roll.value,
-            }
-        }
-    }
-
-    let atk = (total_base_atk * (1.0 + atk_pct) + flat_atk).max(0.0);
-    let hp = (resonator.base_hp * (1.0 + hp_pct) + flat_hp).max(0.0);
-    let def = (resonator.base_def * (1.0 + def_pct) + flat_def).max(0.0);
-    let crit_rate = resonator.base_crit_rate + weapon.crit_rate + echo_cr + buffs.crit_rate;
-    let crit_dmg_multiplier = resonator.base_crit_dmg + weapon.crit_dmg + echo_cd + buffs.crit_dmg;
-    let energy_regen =
-        resonator.base_energy_regen + weapon.energy_regen + echo_er + buffs.energy_regen;
-
-    Ok(AggregatedStats {
-        atk,
-        hp,
-        def,
-        crit_rate,
-        crit_dmg_multiplier,
-        energy_regen,
-        elemental_dmg_bonus,
-        basic_dmg_bonus,
-        heavy_dmg_bonus,
-        skill_dmg_bonus,
-        liberation_dmg_bonus,
-        amplification_bonus: buffs.amplification_bonus,
-        def_ignore: buffs.def_ignore,
-        res_shred: buffs.res_shred,
-    })
+    let totals = UnbuffedStatTotals::from_loadout(resonator, weapon, echoes)?;
+    totals.try_with_buffs(buffs)
 }
 
 pub(crate) fn validate_resonator(resonator: &ResonatorStats) -> Result<(), DomainError> {
@@ -235,7 +329,12 @@ pub(crate) fn validate_resonator(resonator: &ResonatorStats) -> Result<(), Domai
     validate_non_negative("base_hp", resonator.base_hp)?;
     validate_non_negative("base_def", resonator.base_def)?;
     validate_non_negative("base_crit_rate", resonator.base_crit_rate)?;
-    validate_non_negative("base_crit_dmg", resonator.base_crit_dmg)?;
+    if !resonator.base_crit_dmg.is_finite() || resonator.base_crit_dmg < 1.0 {
+        return Err(DomainError::InvalidStat {
+            field: "base_crit_dmg",
+            value: resonator.base_crit_dmg,
+        });
+    }
     validate_non_negative("base_energy_regen", resonator.base_energy_regen)?;
     Ok(())
 }
@@ -530,6 +629,16 @@ mod tests {
             aggregate_character_stats(&bad_lvl, &sample_weapon(), &[], &ActiveBuffs::default()),
             Err(DomainError::InvalidLevel(0))
         );
+
+        let mut bad_cd = sample_resonator();
+        bad_cd.base_crit_dmg = 0.99;
+        assert!(matches!(
+            aggregate_character_stats(&bad_cd, &sample_weapon(), &[], &ActiveBuffs::default()),
+            Err(DomainError::InvalidStat {
+                field: "base_crit_dmg",
+                ..
+            })
+        ));
 
         let mut bad_wpn = sample_weapon();
         bad_wpn.base_atk = f64::NAN;

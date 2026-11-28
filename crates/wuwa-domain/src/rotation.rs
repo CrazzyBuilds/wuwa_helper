@@ -13,7 +13,7 @@ use crate::echo::{
 };
 use crate::error::DomainError;
 use crate::model::{DamageKind, EnemyProfile, ResonatorStats, ScalingStat, WeaponStats};
-use crate::stats::{aggregate_character_stats, ActiveBuffs};
+use crate::stats::{ActiveBuffs, UnbuffedStatTotals};
 
 /// Floating-point tolerance for ER threshold and ToA clearability checks.
 const THRESHOLD_EPSILON: f64 = 1e-9;
@@ -283,10 +283,8 @@ pub fn evaluate_team_rotation(input: &TeamRotationInput) -> Result<RotationSumma
     }
 
     let mut member_index_by_id: HashMap<&str, usize> = HashMap::with_capacity(input.members.len());
-    let mut member_echo_refs: Vec<Vec<&Echo>> = Vec::with_capacity(input.members.len());
-    let mut member_base_er: Vec<f64> = Vec::with_capacity(input.members.len());
+    let mut member_totals: Vec<UnbuffedStatTotals> = Vec::with_capacity(input.members.len());
     let mut er_alerts: Vec<ErDeficitAlert> = Vec::new();
-    let empty_buffs = ActiveBuffs::default();
 
     for (idx, member) in input.members.iter().enumerate() {
         if member_index_by_id
@@ -306,24 +304,19 @@ pub fn evaluate_team_rotation(input: &TeamRotationInput) -> Result<RotationSumma
         }
 
         let echo_refs: Vec<&Echo> = member.echoes.iter().collect();
-        let unbuffed = aggregate_character_stats(
-            &member.resonator,
-            &member.weapon,
-            &echo_refs,
-            &empty_buffs,
-        )?;
+        let totals =
+            UnbuffedStatTotals::from_loadout(&member.resonator, &member.weapon, &echo_refs)?;
 
-        if unbuffed.energy_regen + THRESHOLD_EPSILON < member.min_energy_regen {
+        if totals.energy_regen + THRESHOLD_EPSILON < member.min_energy_regen {
             er_alerts.push(ErDeficitAlert {
                 resonator_id: member.resonator.id.clone(),
-                current_er: unbuffed.energy_regen,
+                current_er: totals.energy_regen,
                 required_er: member.min_energy_regen,
-                deficit: (member.min_energy_regen - unbuffed.energy_regen).max(0.0),
+                deficit: (member.min_energy_regen - totals.energy_regen).max(0.0),
             });
         }
 
-        member_base_er.push(unbuffed.energy_regen);
-        member_echo_refs.push(echo_refs);
+        member_totals.push(totals);
     }
 
     let mut member_damages = vec![0.0_f64; input.members.len()];
@@ -339,10 +332,9 @@ pub fn evaluate_team_rotation(input: &TeamRotationInput) -> Result<RotationSumma
         };
 
         let member = &input.members[member_idx];
-        let step_result = evaluate_step_damage(
-            &member.resonator,
-            &member.weapon,
-            &member_echo_refs[member_idx],
+        let step_result = evaluate_step_damage_from_totals(
+            member.resonator.level,
+            &member_totals[member_idx],
             step,
             &input.enemy,
         )?;
@@ -376,7 +368,7 @@ pub fn evaluate_team_rotation(input: &TeamRotationInput) -> Result<RotationSumma
                 total_damage: dmg,
                 dps: dmg / input.target_duration_secs,
                 share_pct,
-                energy_regen: member_base_er[idx],
+                energy_regen: member_totals[idx].energy_regen,
                 min_energy_regen: member.min_energy_regen,
             }
         })
@@ -424,6 +416,12 @@ pub fn compare_weapon_options(
         return Err(DomainError::InvalidStat {
             field: "min_energy_regen",
             value: min_energy_regen,
+        });
+    }
+    if !constraints.min_energy_regen_bonus.is_finite() || constraints.min_energy_regen_bonus < 0.0 {
+        return Err(DomainError::InvalidStat {
+            field: "min_energy_regen_bonus",
+            value: constraints.min_energy_regen_bonus,
         });
     }
     enemy.validate()?;
@@ -604,8 +602,12 @@ fn evaluate_weapon_option(
     // Upfront validation of resonator, weapon, and all rotation steps before optimizer search.
     evaluate_solo_rotation_damage(resonator, &option.weapon, &[], steps, enemy)?;
 
+    // All inventory echoes are validated once by `optimize_echoes` before DFS starts,
+    // and resonator/weapon/steps/enemy are validated above, so the hot-path closure performs
+    // zero heap allocations and zero redundant re-validation per candidate loadout.
     let score_fn = |echoes: &[&Echo]| -> f64 {
-        evaluate_solo_rotation_damage(resonator, &option.weapon, echoes, steps, enemy)
+        let totals = UnbuffedStatTotals::from_loadout_unchecked(resonator, &option.weapon, echoes);
+        evaluate_solo_rotation_damage_unchecked(resonator.level, &totals, steps, enemy)
             .map(|damage| damage / duration_secs)
             .unwrap_or(0.0)
     };
@@ -670,8 +672,8 @@ fn evaluate_solo_rotation_damage(
     steps: &[RotationStep],
     enemy: &EnemyProfile,
 ) -> Result<f64, DomainError> {
-    // Validate resonator, weapon, and echoes even if `steps` is empty.
-    aggregate_character_stats(resonator, weapon, echoes, &ActiveBuffs::default())?;
+    // Validate resonator, weapon, and echoes once upfront (even if `steps` is empty).
+    let totals = UnbuffedStatTotals::from_loadout(resonator, weapon, echoes)?;
 
     let mut total_damage = 0.0_f64;
     for (step_idx, step) in steps.iter().enumerate() {
@@ -681,16 +683,30 @@ fn evaluate_solo_rotation_damage(
                 value: step_idx as f64,
             });
         }
-        let result = evaluate_step_damage(resonator, weapon, echoes, step, enemy)?;
+        let result = evaluate_step_damage_from_totals(resonator.level, &totals, step, enemy)?;
         total_damage += result.average;
     }
     Ok(total_damage)
 }
 
-fn evaluate_step_damage(
-    resonator: &ResonatorStats,
-    weapon: &WeaponStats,
-    echoes: &[&Echo],
+fn evaluate_solo_rotation_damage_unchecked(
+    resonator_level: u8,
+    totals: &UnbuffedStatTotals,
+    steps: &[RotationStep],
+    enemy: &EnemyProfile,
+) -> Result<f64, DomainError> {
+    let mut total_damage = 0.0_f64;
+    for step in steps {
+        let stats = totals.with_buffs(&step.step_buffs);
+        let result = evaluate_step_damage_with_stats(resonator_level, &stats, step, enemy)?;
+        total_damage += result.average;
+    }
+    Ok(total_damage)
+}
+
+fn evaluate_step_damage_from_totals(
+    resonator_level: u8,
+    totals: &UnbuffedStatTotals,
     step: &RotationStep,
     enemy: &EnemyProfile,
 ) -> Result<DamageResult, DomainError> {
@@ -701,8 +717,16 @@ fn evaluate_step_damage(
         });
     }
 
-    let stats = aggregate_character_stats(resonator, weapon, echoes, &step.step_buffs)?;
+    let stats = totals.try_with_buffs(&step.step_buffs)?;
+    evaluate_step_damage_with_stats(resonator_level, &stats, step, enemy)
+}
 
+fn evaluate_step_damage_with_stats(
+    resonator_level: u8,
+    stats: &crate::stats::AggregatedStats,
+    step: &RotationStep,
+    enemy: &EnemyProfile,
+) -> Result<DamageResult, DomainError> {
     let mut step_enemy = *enemy;
     step_enemy.def_ignore += stats.def_ignore;
     step_enemy.resistance_shred += stats.res_shred;
@@ -710,7 +734,7 @@ fn evaluate_step_damage(
     let per_hit = if let Some(status) = &step.negative_status {
         let status_input = NegativeStatusInput {
             kind: status.kind,
-            applicator_level: resonator.level,
+            applicator_level: resonator_level,
             stacks: status.stacks,
             base_damage_per_stack: status.base_damage_per_stack,
             elemental_dmg_bonus: stats.elemental_dmg_bonus,
@@ -724,7 +748,7 @@ fn evaluate_step_damage(
         calculate_negative_status_tick(&status_input)?
     } else {
         let direct_input = DirectHitInput {
-            attacker_level: resonator.level,
+            attacker_level: resonator_level,
             total_scaling_stat: stats.scaling_stat_value(step.scaling_stat),
             skill_multiplier: step.skill_multiplier,
             flat_damage_bonus: step.flat_damage_bonus,
@@ -1704,5 +1728,83 @@ mod tests {
         assert_eq!(res.len(), 1);
         assert!(res[0].expected_strong_gain_pct > res[0].expected_median_gain_pct);
         assert!(res[0].expected_median_gain_pct > 0.0);
+    }
+
+    #[test]
+    fn weapon_comparator_rejects_nan_and_negative_min_energy_regen_bonus() {
+        let resonator = jinhsi();
+        let inventory = vec![make_echo(
+            "e1",
+            "Zig Zag",
+            EchoCost::Cost1,
+            "Celestial Light",
+            MainStatKind::AtkPct,
+            0.18,
+            vec![(SubstatKind::CritRate, 0.084)],
+        )];
+        let opt_a = WeaponOption {
+            label: "A".to_string(),
+            weapon: weapon_crit_rate(),
+        };
+        let opt_b = WeaponOption {
+            label: "B".to_string(),
+            weapon: weapon_crit_dmg(),
+        };
+        let steps = vec![RotationStep {
+            resonator_id: "jinhsi".to_string(),
+            label: "Hit".to_string(),
+            damage_kind: DamageKind::Skill,
+            scaling_stat: ScalingStat::Atk,
+            skill_multiplier: 5.0,
+            hits: 1,
+            flat_damage_bonus: 0.0,
+            step_buffs: ActiveBuffs::default(),
+            negative_status: None,
+        }];
+        let enemy = EnemyProfile::standard(90, 0.10);
+
+        let nan_constraints = OptimizerConstraints {
+            min_energy_regen_bonus: f64::NAN,
+            ..OptimizerConstraints::default()
+        };
+        assert!(matches!(
+            compare_weapon_options(
+                &resonator,
+                &inventory,
+                &nan_constraints,
+                &opt_a,
+                &opt_b,
+                &steps,
+                10.0,
+                &enemy,
+                1.20,
+            ),
+            Err(DomainError::InvalidStat {
+                field: "min_energy_regen_bonus",
+                ..
+            })
+        ));
+
+        let neg_constraints = OptimizerConstraints {
+            min_energy_regen_bonus: -0.10,
+            ..OptimizerConstraints::default()
+        };
+        assert!(matches!(
+            compare_weapon_options(
+                &resonator,
+                &inventory,
+                &neg_constraints,
+                &opt_a,
+                &opt_b,
+                &steps,
+                10.0,
+                &enemy,
+                1.20,
+            ),
+            Err(DomainError::InvalidStat {
+                field: "min_energy_regen_bonus",
+                ..
+            })
+        ));
     }
 }
