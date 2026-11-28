@@ -86,7 +86,7 @@ export interface ToaFloorDefinition {
   enemy_level: number;
   total_hp: number;
   three_star_time_limit_secs: number;
-  resistances: Record<Element, number>;
+  resistances: Partial<Record<Element, number>>;
 }
 
 export interface OptimizerConstraints {

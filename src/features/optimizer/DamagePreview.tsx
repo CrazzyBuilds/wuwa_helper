@@ -37,6 +37,32 @@ const DEFAULT_FORM: DamageFormState = {
   defIgnorePct: "0",
 };
 
+const FIELD_LABELS: Record<keyof DamageFormState, string> = {
+  attackerLevel: "Attacker Level",
+  totalScalingStat: "Total Scaling Stat",
+  skillMultiplierPct: "Skill Multiplier %",
+  dmgBonusPct: "DMG Bonus %",
+  amplificationPct: "Amplification %",
+  critRatePct: "Crit Rate %",
+  critDmgPct: "Crit DMG %",
+  enemyLevel: "Enemy Level",
+  baseResPct: "Base RES %",
+  defIgnorePct: "DEF Ignore %",
+};
+
+const FIELD_ORDER: ReadonlyArray<keyof DamageFormState> = [
+  "attackerLevel",
+  "totalScalingStat",
+  "skillMultiplierPct",
+  "dmgBonusPct",
+  "amplificationPct",
+  "critRatePct",
+  "critDmgPct",
+  "enemyLevel",
+  "baseResPct",
+  "defIgnorePct",
+];
+
 function formatDamage(value: number): string {
   return value.toLocaleString("en-US", {
     minimumFractionDigits: 1,
@@ -44,9 +70,25 @@ function formatDamage(value: number): string {
   });
 }
 
-function parseField(raw: string): number {
-  const parsed = Number(raw);
-  return Number.isNaN(parsed) ? Number.NaN : parsed;
+function parseFormValues(
+  form: DamageFormState,
+): { ok: true; values: Record<keyof DamageFormState, number> } | { ok: false; error: IpcError } {
+  const values = {} as Record<keyof DamageFormState, number>;
+  for (const key of FIELD_ORDER) {
+    const trimmed = form[key].trim();
+    const parsed = Number(trimmed);
+    if (trimmed === "" || !Number.isFinite(parsed)) {
+      return {
+        ok: false,
+        error: {
+          code: "INVALID_INPUT",
+          message: `Please enter a valid number for ${FIELD_LABELS[key]}.`,
+        },
+      };
+    }
+    values[key] = parsed;
+  }
+  return { ok: true, values };
 }
 
 export function DamagePreview({ onCompute = computeDirectDamage }: DamagePreviewProps) {
@@ -61,28 +103,36 @@ export function DamagePreview({ onCompute = computeDirectDamage }: DamagePreview
 
   const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    setIsComputing(true);
     setError(null);
 
+    const parsed = parseFormValues(form);
+    if (!parsed.ok) {
+      setResult(null);
+      setError(parsed.error);
+      return;
+    }
+
+    const v = parsed.values;
     const payload: DirectHitInput = {
-      attacker_level: Math.trunc(parseField(form.attackerLevel)),
-      total_scaling_stat: parseField(form.totalScalingStat),
-      skill_multiplier: parseField(form.skillMultiplierPct) / 100,
+      attacker_level: Math.trunc(v.attackerLevel),
+      total_scaling_stat: v.totalScalingStat,
+      skill_multiplier: v.skillMultiplierPct / 100,
       flat_damage_bonus: 0,
-      elemental_dmg_bonus: parseField(form.dmgBonusPct) / 100,
+      elemental_dmg_bonus: v.dmgBonusPct / 100,
       skill_type_dmg_bonus: 0,
-      amplification_bonus: parseField(form.amplificationPct) / 100,
-      crit_rate: parseField(form.critRatePct) / 100,
-      crit_dmg_multiplier: parseField(form.critDmgPct) / 100,
+      amplification_bonus: v.amplificationPct / 100,
+      crit_rate: v.critRatePct / 100,
+      crit_dmg_multiplier: v.critDmgPct / 100,
       enemy: {
-        level: Math.trunc(parseField(form.enemyLevel)),
-        base_resistance: parseField(form.baseResPct) / 100,
+        level: Math.trunc(v.enemyLevel),
+        base_resistance: v.baseResPct / 100,
         resistance_shred: 0,
-        def_ignore: parseField(form.defIgnorePct) / 100,
+        def_ignore: v.defIgnorePct / 100,
         def_reduction: 0,
       },
     };
 
+    setIsComputing(true);
     try {
       const computed = await onCompute(payload);
       setResult(computed);

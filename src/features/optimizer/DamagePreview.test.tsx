@@ -118,6 +118,22 @@ describe("DamagePreview and App multi-window routing", () => {
     expect(alert).toHaveTextContent("invalid level: 0 (expected 1..=120)");
   });
 
+  it("rejects blank numeric input client-side without invoking computeDirectDamage", async () => {
+    const user = userEvent.setup();
+    const mockCompute = vi.fn<(input: DirectHitInput) => Promise<DamageResult>>();
+
+    render(<DamagePreview onCompute={mockCompute} />);
+
+    const totalStatInput = screen.getByLabelText("Total Scaling Stat");
+    await user.clear(totalStatInput);
+    await user.click(screen.getByRole("button", { name: "Calculate Damage" }));
+
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("INVALID_INPUT");
+    expect(alert).toHaveTextContent("Please enter a valid number for Total Scaling Stat.");
+    expect(mockCompute).not.toHaveBeenCalled();
+  });
+
   it("renders OverlayHud when window.location.hash is #/overlay", () => {
     window.location.hash = "#/overlay";
     render(<App />);
