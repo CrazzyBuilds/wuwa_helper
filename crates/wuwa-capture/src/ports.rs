@@ -42,12 +42,16 @@ pub struct InputEvent {
 }
 
 /// An RGBA8 video frame captured passively from the OS compositor or replay source.
+///
+/// The `width`, `height`, and `rgba` fields are kept private so callers must construct
+/// frames through [`Frame::try_new`], preserving the `rgba.len() == width * height * 4`
+/// invariant.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Frame {
     pub timestamp_ms: u64,
-    pub width: u32,
-    pub height: u32,
-    pub rgba: Vec<u8>,
+    width: u32,
+    height: u32,
+    rgba: Vec<u8>,
 }
 
 impl Frame {
@@ -80,6 +84,30 @@ impl Frame {
             rgba,
         })
     }
+
+    /// Returns the frame width in pixels.
+    #[must_use]
+    pub fn width(&self) -> u32 {
+        self.width
+    }
+
+    /// Returns the frame height in pixels.
+    #[must_use]
+    pub fn height(&self) -> u32 {
+        self.height
+    }
+
+    /// Returns the validated RGBA8 pixel buffer.
+    #[must_use]
+    pub fn rgba(&self) -> &[u8] {
+        &self.rgba
+    }
+
+    /// Consumes the frame and returns the owned RGBA8 pixel buffer.
+    #[must_use]
+    pub fn into_rgba(self) -> Vec<u8> {
+        self.rgba
+    }
 }
 
 /// Passive screen-capture or deterministic video replay port.
@@ -110,9 +138,10 @@ mod tests {
         let rgba = vec![255u8; 4 * 2 * 4];
         let frame = Frame::try_new(1_250, 4, 2, rgba.clone()).expect("valid frame");
         assert_eq!(frame.timestamp_ms, 1_250);
-        assert_eq!(frame.width, 4);
-        assert_eq!(frame.height, 2);
-        assert_eq!(frame.rgba, rgba);
+        assert_eq!(frame.width(), 4);
+        assert_eq!(frame.height(), 2);
+        assert_eq!(frame.rgba(), rgba.as_slice());
+        assert_eq!(frame.into_rgba(), rgba);
     }
 
     #[test]
@@ -185,5 +214,16 @@ mod tests {
                 serde_json::from_str(&json).expect("deserialize CombatAction");
             assert_eq!(decoded, action);
         }
+    }
+
+    #[test]
+    fn input_event_serde_roundtrip() {
+        let event = InputEvent {
+            timestamp_ms: 42_750,
+            action: CombatAction::Swap(2),
+        };
+        let json = serde_json::to_string(&event).expect("serialize InputEvent");
+        let decoded: InputEvent = serde_json::from_str(&json).expect("deserialize InputEvent");
+        assert_eq!(decoded, event);
     }
 }
