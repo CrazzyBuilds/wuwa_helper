@@ -6,6 +6,7 @@ import {
   type OptimizeEchoesRequest,
   type OptimizeEchoesResponse,
   type RefarmSlotEstimate,
+  type ResonatorDefinition,
   type StaticCatalogResponse,
   type SubstatKind,
   estimateRefarmGains,
@@ -37,6 +38,11 @@ export interface EchoOptimizerPageProps {
 
 const RANKS = [1, 2, 3, 4, 5] as const;
 
+interface OptimizationSnapshot {
+  resonator: ResonatorDefinition | null;
+  desiredSubstats: SubstatKind[];
+}
+
 export function EchoOptimizerPage({
   catalog = null,
   echoes: externalEchoes,
@@ -62,6 +68,7 @@ export function EchoOptimizerPage({
 
   const [isOptimizing, setIsOptimizing] = useState(false);
   const [result, setResult] = useState<OptimizeEchoesResponse | null>(null);
+  const [lastOptSnapshot, setLastOptSnapshot] = useState<OptimizationSnapshot | null>(null);
   const [error, setError] = useState<IpcError | null>(null);
 
   const [selectedWeaponId, setSelectedWeaponId] = useState<string>(() => weapons[0]?.id ?? "");
@@ -151,24 +158,32 @@ export function EchoOptimizerPage({
       return;
     }
 
+    const snapshotResonator = selectedResonator;
+    const snapshotSubstats = [...desiredSubstats];
+
     const request: OptimizeEchoesRequest = {
       constraints: {
         max_cost: 12,
         max_slots: 5,
         required_sonata: selectedSonata ? [selectedSonata, Number(sonataPieces)] : null,
         min_energy_regen_bonus: erBonusPct / 100,
-        resonator_id: selectedResonator ? selectedResonator.id : null,
+        resonator_id: snapshotResonator ? snapshotResonator.id : null,
         top_n: parsedTopN,
       },
-      desired_substats: desiredSubstats,
+      desired_substats: snapshotSubstats,
     };
 
     setIsOptimizing(true);
     try {
       const response = await onOptimizeEchoLoadout(request);
       setResult(response);
+      setLastOptSnapshot({
+        resonator: snapshotResonator,
+        desiredSubstats: snapshotSubstats,
+      });
     } catch (err) {
       setResult(null);
+      setLastOptSnapshot(null);
       setError(parseIpcError(err));
     } finally {
       setIsOptimizing(false);
@@ -178,7 +193,9 @@ export function EchoOptimizerPage({
   const handleEstimateRefarm = async () => {
     setRefarmError(null);
     const topLoadout = result?.loadouts[0];
-    if (!topLoadout || !selectedResonator || !selectedWeapon) {
+    const snapshotResonator = lastOptSnapshot?.resonator ?? null;
+    const snapshotSubstats = lastOptSnapshot?.desiredSubstats ?? [];
+    if (!topLoadout || !snapshotResonator || !selectedWeapon) {
       setRefarmError({
         code: "INVALID_INPUT",
         message: "Optimisez d'abord un loadout avec un Résonateur et une Arme sélectionnés.",
@@ -196,11 +213,11 @@ export function EchoOptimizerPage({
     }
 
     const request: EstimateRefarmRequest = {
-      resonator: selectedResonator.base_stats_lvl90,
+      resonator: snapshotResonator.base_stats_lvl90,
       weapon: weaponStats,
       echo_ids: topLoadout.echo_ids,
-      desired_substats: desiredSubstats,
-      steps: buildRotationStepsForResonator(selectedResonator),
+      desired_substats: snapshotSubstats,
+      steps: buildRotationStepsForResonator(snapshotResonator),
       duration_secs: 25,
       enemy: {
         level: 100,
@@ -531,7 +548,7 @@ export function EchoOptimizerPage({
                   disabled={
                     isEstimatingRefarm ||
                     result.loadouts.length === 0 ||
-                    !selectedResonator ||
+                    !lastOptSnapshot?.resonator ||
                     !selectedWeapon
                   }
                 >

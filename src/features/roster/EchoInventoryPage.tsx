@@ -73,6 +73,17 @@ function defaultMainStatForCost(cost: EchoCost): { key: string; pct: string } {
   }
 }
 
+function buildUniqueWarningItems(
+  warnings: ReadonlyArray<string>,
+): Array<{ key: string; text: string }> {
+  const counts = new Map<string, number>();
+  return warnings.map((text) => {
+    const occurrence = (counts.get(text) ?? 0) + 1;
+    counts.set(text, occurrence);
+    return { key: `${text}#${occurrence}`, text };
+  });
+}
+
 function triggerJsonDownload(filename: string, content: string): void {
   if (typeof window === "undefined" || typeof URL.createObjectURL !== "function") {
     return;
@@ -249,8 +260,10 @@ export function EchoInventoryPage({
     setInventoryError(null);
     setStatusMessage(null);
     try {
-      await onDeleteEcho(echo.id);
-      setStatusMessage(`Écho « ${echo.name} » supprimé.`);
+      const deleted = await onDeleteEcho(echo.id);
+      if (deleted) {
+        setStatusMessage(`Écho « ${echo.name} » supprimé.`);
+      }
       await refreshEchoes();
     } catch (err) {
       setInventoryError(parseIpcError(err));
@@ -260,7 +273,8 @@ export function EchoInventoryPage({
   };
 
   const handleJsonFileChange = async (event: ChangeEvent<HTMLInputElement>) => {
-    const file = event.target.files?.[0];
+    const input = event.target;
+    const file = input.files?.[0];
     if (!file) {
       return;
     }
@@ -270,6 +284,8 @@ export function EchoInventoryPage({
       setImportError(null);
     } catch (err) {
       setImportError(parseIpcError(err));
+    } finally {
+      input.value = "";
     }
   };
 
@@ -328,20 +344,27 @@ export function EchoInventoryPage({
     if (!parsedCard || parsedCard.echoes.length === 0) {
       return;
     }
+    let importedCount = 0;
     setOcrError(null);
     setStatusMessage(null);
     setIsImportingOcr(true);
     try {
       for (const echo of parsedCard.echoes) {
         await onUpsertEcho(echo);
+        importedCount += 1;
       }
-      setStatusMessage(
-        `${parsedCard.echoes.length} écho(s) importé(s) depuis la carte Discord dans SQLite.`,
-      );
-      await refreshEchoes();
+      setStatusMessage(`${importedCount} écho(s) importé(s) depuis la carte Discord dans SQLite.`);
     } catch (err) {
       setOcrError(parseIpcError(err));
+      if (importedCount > 0) {
+        setStatusMessage(
+          `Import partiel : ${importedCount}/${parsedCard.echoes.length} écho(s) enregistré(s) avant l'erreur.`,
+        );
+      }
     } finally {
+      if (importedCount > 0) {
+        await refreshEchoes();
+      }
       setIsImportingOcr(false);
     }
   };
@@ -471,6 +494,7 @@ export function EchoInventoryPage({
                   <button
                     type="button"
                     className="btn btn-danger btn-sm"
+                    aria-label={`Supprimer ${echo.name}`}
                     onClick={() => void handleDelete(echo)}
                     disabled={deletingId === echo.id}
                   >
@@ -816,8 +840,8 @@ export function EchoInventoryPage({
                   <div className="warning-list">
                     <strong>Avertissements OCR :</strong>
                     <ul>
-                      {parsedCard.warnings.map((warning) => (
-                        <li key={warning}>{warning}</li>
+                      {buildUniqueWarningItems(parsedCard.warnings).map((item) => (
+                        <li key={item.key}>{item.text}</li>
                       ))}
                     </ul>
                   </div>

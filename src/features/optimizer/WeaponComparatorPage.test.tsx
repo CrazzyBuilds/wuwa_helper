@@ -297,4 +297,65 @@ describe("WeaponComparatorPage", () => {
     const alert = await screen.findByRole("alert");
     expect(alert).toHaveTextContent("NO_VALID_LOADOUT");
   });
+
+  it("blocks evaluateTeamRotation with MISSING_ECHO_CACHE when a winning echo ID is missing from cache", async () => {
+    const user = userEvent.setup();
+    const comparisonResult: WeaponComparisonResult = {
+      option_a: {
+        label: "Ages of Harvest R1",
+        weapon_id: "ages_of_harvest",
+        best_loadout: {
+          echo_ids: ["echo-cd-4", "echo-missing-99"],
+          total_cost: 7,
+          total_energy_regen_bonus: 0.2,
+          score: 18500,
+        },
+        team_dps: 18500,
+        total_damage: 462500,
+        er_deficit: 0,
+      },
+      option_b: {
+        label: "Verdant Summit R1",
+        weapon_id: "verdant_summit",
+        best_loadout: {
+          echo_ids: ["echo-cr-4"],
+          total_cost: 4,
+          total_energy_regen_bonus: 0.2,
+          score: 17000,
+        },
+        team_dps: 17000,
+        total_damage: 425000,
+        er_deficit: 0,
+      },
+      dps_delta: -1500,
+      dps_delta_pct: -8.1,
+      winner: "OptionA",
+    };
+
+    const mockCompare = vi
+      .fn<(req: CompareWeaponsRequest) => Promise<WeaponComparisonResult>>()
+      .mockResolvedValue(comparisonResult);
+    const mockEvaluate = vi.fn<(input: TeamRotationInput) => Promise<RotationSummary>>();
+
+    render(
+      <WeaponComparatorPage
+        catalog={SAMPLE_CATALOG}
+        echoes={SAMPLE_ECHOES}
+        onCompareWeaponsAb={mockCompare}
+        onEvaluateTeamRotation={mockEvaluate}
+      />,
+    );
+
+    await user.click(screen.getByRole("button", { name: "Comparer A/B & Vérifier ToA" }));
+    await screen.findByTestId("comparison-summary");
+
+    await user.click(
+      screen.getByRole("button", { name: "Détail complet de la rotation (Gagnant)" }),
+    );
+
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("MISSING_ECHO_CACHE");
+    expect(alert).toHaveTextContent("echo-missing-99");
+    expect(mockEvaluate).not.toHaveBeenCalled();
+  });
 });

@@ -223,8 +223,7 @@ describe("EchoInventoryPage", () => {
     );
 
     await screen.findByText("Jue");
-    const deleteButtons = screen.getAllByRole("button", { name: "Supprimer" });
-    await user.click(deleteButtons[0]);
+    await user.click(screen.getByRole("button", { name: "Supprimer Jue" }));
 
     await waitFor(() => {
       expect(mockDelete).toHaveBeenCalledWith("echo-jue-1");
@@ -233,6 +232,74 @@ describe("EchoInventoryPage", () => {
       expect(screen.queryByText("Jue")).not.toBeInTheDocument();
     });
     expect(screen.getByText("Lightcrusher")).toBeInTheDocument();
+  });
+
+  it("refreshes inventory even when Discord OCR echo import fails mid-batch", async () => {
+    const user = userEvent.setup();
+    const parsedEchoA: Echo = {
+      id: "ocr-echo-a",
+      name: "Jue",
+      cost: "Cost4",
+      sonata_set: "Celestial Light",
+      main_stat_kind: "CritRate",
+      main_stat_value: 0.22,
+      substats: [],
+      locked_by_resonator: null,
+    };
+    const parsedEchoB: Echo = {
+      id: "ocr-echo-b",
+      name: "Lightcrusher",
+      cost: "Cost3",
+      sonata_set: "Celestial Light",
+      main_stat_kind: { ElementalDmg: "Spectro" },
+      main_stat_value: 0.3,
+      substats: [],
+      locked_by_resonator: null,
+    };
+    const parsedCard: ParsedDiscordCard = {
+      resonator_name: "Jinhsi",
+      resonator_level: 90,
+      weapon_name: "Ages of Harvest",
+      weapon_rank: 1,
+      echoes: [parsedEchoA, parsedEchoB],
+      warnings: ["Duplicate warning", "Duplicate warning"],
+    };
+
+    const mockList = vi
+      .fn<() => Promise<Echo[]>>()
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([parsedEchoA]);
+    const mockParseOcr = vi
+      .fn<(rawText: string) => Promise<ParsedDiscordCard>>()
+      .mockResolvedValue(parsedCard);
+    const mockUpsert = vi
+      .fn<(echo: Echo) => Promise<void>>()
+      .mockResolvedValueOnce(undefined)
+      .mockRejectedValueOnce({ code: "DB_ERROR", message: "constraint failed" });
+
+    render(
+      <EchoInventoryPage
+        catalog={SAMPLE_CATALOG}
+        onListEchoes={mockList}
+        onParseDiscordCardOcr={mockParseOcr}
+        onUpsertEcho={mockUpsert}
+      />,
+    );
+
+    const ocrArea = screen.getByLabelText("Texte OCR de la carte Discord");
+    await user.click(ocrArea);
+    await user.paste("Resonator: Jinhsi Lv. 90");
+    await user.click(screen.getByRole("button", { name: "Analyser la carte Discord" }));
+    await screen.findByTestId("discord-ocr-preview");
+
+    await user.click(screen.getByRole("button", { name: "Importer ces échos" }));
+
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("DB_ERROR");
+    expect(screen.getByText(/Import partiel : 1\/2 écho\(s\)/)).toBeInTheDocument();
+    await waitFor(() => {
+      expect(mockList).toHaveBeenCalledTimes(2);
+    });
   });
 
   it("exports inventory JSON snapshot when Export button is clicked", async () => {

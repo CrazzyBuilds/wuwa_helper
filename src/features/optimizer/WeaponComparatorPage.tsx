@@ -4,12 +4,15 @@ import {
   type Echo,
   type EnemyProfile,
   type IpcError,
+  type ResonatorDefinition,
+  type RotationStep,
   type RotationSummary,
   type StaticCatalogResponse,
   type TeamRotationInput,
   type ToaFloorDefinition,
   type WeaponComparisonResult,
   type WeaponEvaluation,
+  type WeaponStats,
   compareWeaponsAb,
   evaluateTeamRotation,
   listEchoes,
@@ -35,6 +38,17 @@ export interface WeaponComparatorPageProps {
 }
 
 const RANKS = [1, 2, 3, 4, 5] as const;
+
+interface ComparisonSnapshot {
+  resonator: ResonatorDefinition;
+  weaponA: WeaponStats;
+  weaponB: WeaponStats;
+  durationSecs: number;
+  minEnergyRegen: number;
+  steps: RotationStep[];
+  enemy: EnemyProfile;
+  selectedFloor: ToaFloorDefinition | null;
+}
 
 function computeClearability(dps: number, floor: ToaFloorDefinition) {
   const requiredDps = floor.total_hp / floor.three_star_time_limit_secs;
@@ -77,6 +91,7 @@ export function WeaponComparatorPage({
 
   const [isComparing, setIsComparing] = useState(false);
   const [result, setResult] = useState<WeaponComparisonResult | null>(null);
+  const [lastCompareSnapshot, setLastCompareSnapshot] = useState<ComparisonSnapshot | null>(null);
   const [error, setError] = useState<IpcError | null>(null);
 
   const [isEvaluatingBreakdown, setIsEvaluatingBreakdown] = useState(false);
@@ -201,6 +216,18 @@ export function WeaponComparatorPage({
       amplification_bonus: outroAmpPct / 100,
       atk_pct: teamAtkPct / 100,
     });
+    const enemy = buildEnemyProfile();
+    const minEnergyRegen = parsedMinEr / 100;
+    const snapshot: ComparisonSnapshot = {
+      resonator: selectedResonator,
+      weaponA: statsA,
+      weaponB: statsB,
+      durationSecs: parsedDuration,
+      minEnergyRegen,
+      steps,
+      enemy,
+      selectedFloor,
+    };
 
     const request: CompareWeaponsRequest = {
       resonator: selectedResonator.base_stats_lvl90,
@@ -222,16 +249,18 @@ export function WeaponComparatorPage({
       },
       steps,
       duration_secs: parsedDuration,
-      enemy: buildEnemyProfile(),
-      min_energy_regen: parsedMinEr / 100,
+      enemy,
+      min_energy_regen: minEnergyRegen,
     };
 
     setIsComparing(true);
     try {
       const comparison = await onCompareWeaponsAb(request);
       setResult(comparison);
+      setLastCompareSnapshot(snapshot);
     } catch (err) {
       setResult(null);
+      setLastCompareSnapshot(null);
       setError(parseIpcError(err));
     } finally {
       setIsComparing(false);
@@ -240,47 +269,52 @@ export function WeaponComparatorPage({
 
   const handleEvaluateWinnerBreakdown = async () => {
     setBreakdownError(null);
-    if (!result || !selectedResonator || !weaponA || !weaponB) {
+    setRotationSummary(null);
+    if (!result || !lastCompareSnapshot) {
       return;
     }
 
     const winningIsB = result.winner === "OptionB";
     const winningEval = winningIsB ? result.option_b : result.option_a;
-    const winningWeapon = winningIsB
-      ? getWeaponStatsForRank(weaponB, weaponBRank)
-      : getWeaponStatsForRank(weaponA, weaponARank);
-    if (!winningWeapon) {
+    const winningWeapon = winningIsB ? lastCompareSnapshot.weaponB : lastCompareSnapshot.weaponA;
+
+    const missingIds: string[] = [];
+    const equippedEchoes: Echo[] = [];
+    for (const id of winningEval.best_loadout.echo_ids) {
+      const echo = echoById.get(id);
+      if (!echo) {
+        missingIds.push(id);
+      } else {
+        equippedEchoes.push(echo);
+      }
+    }
+
+    if (missingIds.length > 0) {
+      setRotationSummary(null);
+      setBreakdownError({
+        code: "MISSING_ECHO_CACHE",
+        message: `Impossible de calculer le détail : écho(s) absent(s) du cache local (${missingIds.join(", ")}). Actualisez l'inventaire puis réessayez.`,
+      });
       return;
     }
 
-    const equippedEchoes = winningEval.best_loadout.echo_ids
-      .map((id) => echoById.get(id))
-      .filter((echo): echo is Echo => echo !== undefined);
-
-    const parsedDuration = Number(durationSecs);
-    const parsedMinEr = Number(minErTotalPct);
-
     const input: TeamRotationInput = {
-      name: `${selectedResonator.name} — ${winningEval.label}`,
-      target_duration_secs:
-        Number.isFinite(parsedDuration) && parsedDuration > 0 ? parsedDuration : 25,
+      name: `${lastCompareSnapshot.resonator.name} — ${winningEval.label}`,
+      target_duration_secs: lastCompareSnapshot.durationSecs,
       members: [
         {
-          resonator: selectedResonator.base_stats_lvl90,
+          resonator: lastCompareSnapshot.resonator.base_stats_lvl90,
           weapon: winningWeapon,
           echoes: equippedEchoes,
-          min_energy_regen: Number.isFinite(parsedMinEr) ? parsedMinEr / 100 : 1.2,
+          min_energy_regen: lastCompareSnapshot.minEnergyRegen,
         },
       ],
-      steps: buildRotationStepsForResonator(selectedResonator, {
-        amplification_bonus: outroAmpPct / 100,
-        atk_pct: teamAtkPct / 100,
-      }),
-      enemy: buildEnemyProfile(),
-      toa_target: selectedFloor
+      steps: lastCompareSnapshot.steps,
+      enemy: lastCompareSnapshot.enemy,
+      toa_target: lastCompareSnapshot.selectedFloor
         ? {
-            total_hp: selectedFloor.total_hp,
-            time_limit_secs: selectedFloor.three_star_time_limit_secs,
+            total_hp: lastCompareSnapshot.selectedFloor.total_hp,
+            time_limit_secs: lastCompareSnapshot.selectedFloor.three_star_time_limit_secs,
           }
         : null,
     };
@@ -290,6 +324,7 @@ export function WeaponComparatorPage({
       const summary = await onEvaluateTeamRotation(input);
       setRotationSummary(summary);
     } catch (err) {
+      setRotationSummary(null);
       setBreakdownError(parseIpcError(err));
     } finally {
       setIsEvaluatingBreakdown(false);
@@ -302,8 +337,9 @@ export function WeaponComparatorPage({
     evaluation: WeaponEvaluation,
     isWinner: boolean,
   ) => {
-    const clearability = selectedFloor
-      ? computeClearability(evaluation.team_dps, selectedFloor)
+    const comparedFloor = lastCompareSnapshot ? lastCompareSnapshot.selectedFloor : selectedFloor;
+    const clearability = comparedFloor
+      ? computeClearability(evaluation.team_dps, comparedFloor)
       : null;
 
     return (

@@ -190,6 +190,9 @@ describe("EchoOptimizerPage", () => {
     expect(weakLinksPanel).toHaveTextContent("Priorité #1 à re-farm");
     expect(weakLinksPanel).toHaveTextContent("+2.80 RV");
 
+    // Mutating desired substats after optimization must NOT alter the snapshot sent to refarm.
+    await user.click(screen.getByLabelText("Energy Regen"));
+
     await user.click(screen.getByRole("button", { name: "Estimer le gain DPS au re-farm" }));
 
     const refarmResults = await screen.findByTestId("refarm-estimates");
@@ -197,6 +200,12 @@ describe("EchoOptimizerPage", () => {
     expect(refarmResults).toHaveTextContent("Médian : +5.0%");
     expect(refarmResults).toHaveTextContent("75e pct : +10.0%");
     expect(mockRefarm).toHaveBeenCalledTimes(1);
+    expect(mockRefarm.mock.calls[0][0].desired_substats).toEqual([
+      "CritRate",
+      "CritDmg",
+      "AtkPct",
+      "EnergyRegen",
+    ]);
   });
 
   it("displays typed NO_VALID_LOADOUT error alert when optimizer rejects", async () => {
