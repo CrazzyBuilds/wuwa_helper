@@ -1,0 +1,1504 @@
+//! Echo data models, 5-star Level 25 roll-value scoring, combinatorial optimizer, and weak-link analyzer.
+
+use std::cmp::Ordering;
+use std::collections::{HashMap, HashSet};
+use std::fmt;
+
+use serde::{Deserialize, Serialize};
+
+use crate::error::DomainError;
+use crate::model::Element;
+
+/// Maximum number of substat lines a 5-star Echo can hold.
+const MAX_ECHO_SUBSTATS: usize = 5;
+
+/// Candidate cap used to guarantee sub-500ms combinatorial optimization on large inventories
+/// (150+ echoes) while preserving exact exhaustive branch-and-bound on smaller pools.
+const LARGE_INVENTORY_CANDIDATE_CAP: usize = 24;
+
+/// Floating-point tolerance when comparing accumulated Energy Regen against a threshold.
+const ER_EPSILON: f64 = 1e-9;
+
+/// Echo equip cost tier.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum EchoCost {
+    /// Cost-4 Echo (Calamity / Overlord).
+    Cost4,
+    /// Cost-3 Echo (Elite).
+    Cost3,
+    /// Cost-1 Echo (Common).
+    Cost1,
+}
+
+impl EchoCost {
+    /// Returns the numeric cost consumed against the 12-cost budget.
+    #[must_use]
+    pub const fn cost_value(self) -> u8 {
+        match self {
+            Self::Cost4 => 4,
+            Self::Cost3 => 3,
+            Self::Cost1 => 1,
+        }
+    }
+}
+
+/// Echo primary main stat category.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum MainStatKind {
+    /// Crit Rate%.
+    CritRate,
+    /// Crit DMG%.
+    CritDmg,
+    /// ATK%.
+    AtkPct,
+    /// HP%.
+    HpPct,
+    /// DEF%.
+    DefPct,
+    /// Healing Bonus%.
+    HealingBonus,
+    /// Energy Regen%.
+    EnergyRegen,
+    /// Elemental DMG% bonus for a specific element.
+    ElementalDmg(Element),
+}
+
+/// Echo substat category.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum SubstatKind {
+    /// Crit Rate%.
+    CritRate,
+    /// Crit DMG%.
+    CritDmg,
+    /// ATK%.
+    AtkPct,
+    /// HP%.
+    HpPct,
+    /// DEF%.
+    DefPct,
+    /// Flat ATK.
+    FlatAtk,
+    /// Flat HP.
+    FlatHp,
+    /// Flat DEF.
+    FlatDef,
+    /// Energy Regen%.
+    EnergyRegen,
+    /// Basic Attack DMG%.
+    BasicDmgPct,
+    /// Heavy Attack DMG%.
+    HeavyDmgPct,
+    /// Resonance Skill DMG%.
+    SkillDmgPct,
+    /// Resonance Liberation DMG%.
+    LiberationDmgPct,
+}
+
+impl fmt::Display for SubstatKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let name = match self {
+            Self::CritRate => "CritRate",
+            Self::CritDmg => "CritDmg",
+            Self::AtkPct => "AtkPct",
+            Self::HpPct => "HpPct",
+            Self::DefPct => "DefPct",
+            Self::FlatAtk => "FlatAtk",
+            Self::FlatHp => "FlatHp",
+            Self::FlatDef => "FlatDef",
+            Self::EnergyRegen => "EnergyRegen",
+            Self::BasicDmgPct => "BasicDmgPct",
+            Self::HeavyDmgPct => "HeavyDmgPct",
+            Self::SkillDmgPct => "SkillDmgPct",
+            Self::LiberationDmgPct => "LiberationDmgPct",
+        };
+        f.write_str(name)
+    }
+}
+
+/// Minimum, median, and maximum possible roll values for a 5-star Level 25 Echo substat.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct SubstatRollBounds {
+    /// Lowest possible substat roll.
+    pub min: f64,
+    /// Midpoint / median substat roll.
+    pub median: f64,
+    /// Highest possible substat roll.
+    pub max: f64,
+}
+
+impl SubstatKind {
+    /// Returns the Wuthering Waves 5-star Level 25 substat roll bounds (percentages as decimals).
+    #[must_use]
+    pub const fn roll_bounds(self) -> SubstatRollBounds {
+        match self {
+            Self::CritRate => SubstatRollBounds {
+                min: 0.063,
+                median: 0.084,
+                max: 0.105,
+            },
+            Self::CritDmg => SubstatRollBounds {
+                min: 0.126,
+                median: 0.168,
+                max: 0.210,
+            },
+            Self::AtkPct | Self::HpPct | Self::HeavyDmgPct | Self::SkillDmgPct | Self::LiberationDmgPct => {
+                SubstatRollBounds {
+                    min: 0.064,
+                    median: 0.090,
+                    max: 0.116,
+                }
+            }
+            Self::DefPct => SubstatRollBounds {
+                min: 0.081,
+                median: 0.114,
+                max: 0.147,
+            },
+            Self::EnergyRegen => SubstatRollBounds {
+                min: 0.056,
+                median: 0.1025,
+                max: 0.149,
+            },
+            Self::BasicDmgPct => SubstatRollBounds {
+                min: 0.064,
+                median: 0.094,
+                max: 0.124,
+            },
+            Self::FlatAtk | Self::FlatDef => SubstatRollBounds {
+                min: 30.0,
+                median: 50.0,
+                max: 70.0,
+            },
+            Self::FlatHp => SubstatRollBounds {
+                min: 320.0,
+                median: 450.0,
+                max: 580.0,
+            },
+        }
+    }
+}
+
+/// A single tuned substat roll on an Echo.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct SubstatRoll {
+    /// Substat type.
+    pub kind: SubstatKind,
+    /// Rolled value (decimal for percentage stats, flat number for flat stats).
+    pub value: f64,
+}
+
+impl SubstatRoll {
+    /// Returns normalized roll quality in `0.0..=1.0`, where `0.0` is a min roll and `1.0` is a max roll.
+    #[must_use]
+    pub fn roll_quality(&self) -> f64 {
+        let bounds = self.kind.roll_bounds();
+        let span = bounds.max - bounds.min;
+        if !self.value.is_finite() || span <= 0.0 {
+            return 0.0;
+        }
+        ((self.value - bounds.min) / span).clamp(0.0, 1.0)
+    }
+
+    /// Returns Roll Value (RV) relative to the maximum roll for this substat (`1.0` = 1 max roll).
+    #[must_use]
+    pub fn roll_value(&self) -> f64 {
+        let bounds = self.kind.roll_bounds();
+        if !self.value.is_finite() || bounds.max <= 0.0 {
+            return 0.0;
+        }
+        (self.value / bounds.max).max(0.0)
+    }
+}
+
+/// A single Echo piece in a player's inventory.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Echo {
+    /// Unique inventory identifier.
+    pub id: String,
+    /// Echo species name (used for distinct-name Sonata set counting).
+    pub name: String,
+    /// Cost tier (4, 3, or 1).
+    pub cost: EchoCost,
+    /// Sonata set name (e.g., `"Celestial Light"`).
+    pub sonata_set: String,
+    /// Main stat category.
+    pub main_stat_kind: MainStatKind,
+    /// Main stat numeric value (decimal for percentages).
+    pub main_stat_value: f64,
+    /// Tuned substat rolls (at most 5, all distinct).
+    pub substats: Vec<SubstatRoll>,
+    /// Optional Resonator ID that exclusively locks this Echo.
+    pub locked_by_resonator: Option<String>,
+}
+
+impl Echo {
+    /// Validates Echo structural invariants: max 5 substats, no duplicate substat kinds, finite non-negative values.
+    pub fn validate(&self) -> Result<(), DomainError> {
+        if !self.main_stat_value.is_finite() || self.main_stat_value < 0.0 {
+            return Err(DomainError::InvalidStat {
+                field: "main_stat_value",
+                value: self.main_stat_value,
+            });
+        }
+        if self.substats.len() > MAX_ECHO_SUBSTATS {
+            return Err(DomainError::TooManySubstats {
+                echo_id: self.id.clone(),
+                count: self.substats.len(),
+            });
+        }
+
+        let mut seen = HashSet::with_capacity(self.substats.len());
+        for roll in &self.substats {
+            if !roll.value.is_finite() || roll.value < 0.0 {
+                return Err(DomainError::InvalidStat {
+                    field: "substat_value",
+                    value: roll.value,
+                });
+            }
+            if !seen.insert(roll.kind) {
+                return Err(DomainError::DuplicateSubstat {
+                    echo_id: self.id.clone(),
+                    substat: roll.kind.to_string(),
+                });
+            }
+        }
+        Ok(())
+    }
+
+    /// Computes total Roll Value (RV) score across all substats matching `desired`.
+    ///
+    /// Each matching substat contributes `value / max_roll`, so `1.0` RV equals one maximum roll.
+    #[must_use]
+    pub fn roll_value_score(&self, desired: &[SubstatKind]) -> f64 {
+        self.substats
+            .iter()
+            .filter(|roll| desired.contains(&roll.kind))
+            .map(SubstatRoll::roll_value)
+            .sum()
+    }
+
+    /// Returns total Energy Regen bonus contributed by this Echo (main stat + substat).
+    #[must_use]
+    pub fn energy_regen_bonus(&self) -> f64 {
+        let main_er = if self.main_stat_kind == MainStatKind::EnergyRegen {
+            self.main_stat_value
+        } else {
+            0.0
+        };
+        let sub_er: f64 = self
+            .substats
+            .iter()
+            .filter(|roll| roll.kind == SubstatKind::EnergyRegen)
+            .map(|roll| roll.value)
+            .sum();
+        main_er + sub_er
+    }
+}
+
+/// Hard constraints and selection settings for the combinatorial Echo optimizer.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct OptimizerConstraints {
+    /// Maximum total Echo cost budget (default `12`).
+    pub max_cost: u8,
+    /// Maximum number of equipped Echo slots (default `5`).
+    pub max_slots: usize,
+    /// Optional required Sonata set `(set_name, distinct_piece_count)` (e.g., `("Celestial Light", 5)`).
+    pub required_sonata: Option<(String, u8)>,
+    /// Minimum total Energy Regen bonus required from equipped Echoes.
+    pub min_energy_regen_bonus: f64,
+    /// Target Resonator ID; permits unlocked echoes and echoes locked by this Resonator.
+    pub resonator_id: Option<String>,
+    /// Number of highest-scoring loadouts to return (default `5`).
+    pub top_n: usize,
+}
+
+impl Default for OptimizerConstraints {
+    fn default() -> Self {
+        Self {
+            max_cost: 12,
+            max_slots: 5,
+            required_sonata: None,
+            min_energy_regen_bonus: 0.0,
+            resonator_id: None,
+            top_n: 5,
+        }
+    }
+}
+
+/// A valid Echo loadout evaluated and ranked by [`optimize_echoes`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ScoredLoadout {
+    /// IDs of the selected Echoes in loadout order.
+    pub echo_ids: Vec<String>,
+    /// Sum of Echo costs in this loadout.
+    pub total_cost: u8,
+    /// Sum of Energy Regen bonuses across Echoes in this loadout.
+    pub total_energy_regen_bonus: f64,
+    /// Score returned by the caller-supplied evaluation function.
+    pub score: f64,
+}
+
+/// Diagnostic report identifying upgrade headroom for a single Echo in a loadout.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WeakLinkReport {
+    /// ID of the evaluated Echo.
+    pub echo_id: String,
+    /// Zero-based slot index of the Echo in the input loadout slice.
+    pub slot_index: usize,
+    /// Current Roll Value across desired substats.
+    pub current_rv: f64,
+    /// Maximum theoretical Roll Value for an Echo given the desired substats (`min(distinct_desired, 5)`).
+    pub max_possible_rv: f64,
+    /// Remaining upgrade headroom (`(max_possible_rv - current_rv).max(0.0)`).
+    pub upgrade_headroom: f64,
+}
+
+/// Analyzes a loadout and ranks each Echo from weakest (largest upgrade headroom) to strongest.
+#[must_use]
+pub fn analyze_weak_links(loadout: &[&Echo], desired: &[SubstatKind]) -> Vec<WeakLinkReport> {
+    let distinct_desired: HashSet<SubstatKind> = desired.iter().copied().collect();
+    let max_possible_rv = distinct_desired.len().min(MAX_ECHO_SUBSTATS) as f64;
+
+    let mut reports: Vec<WeakLinkReport> = loadout
+        .iter()
+        .enumerate()
+        .map(|(slot_index, echo)| {
+            let current_rv = echo.roll_value_score(desired);
+            let upgrade_headroom = (max_possible_rv - current_rv).max(0.0);
+            WeakLinkReport {
+                echo_id: echo.id.clone(),
+                slot_index,
+                current_rv,
+                max_possible_rv,
+                upgrade_headroom,
+            }
+        })
+        .collect();
+
+    reports.sort_by(|a, b| {
+        b.upgrade_headroom
+            .total_cmp(&a.upgrade_headroom)
+            .then_with(|| a.slot_index.cmp(&b.slot_index))
+    });
+    reports
+}
+
+struct Candidate<'a> {
+    echo: &'a Echo,
+    cost: u8,
+    er_bonus: f64,
+    sonata_name_id: Option<usize>,
+    solo_score: f64,
+}
+
+struct DfsContext<'a, F> {
+    candidates: &'a [Candidate<'a>],
+    max_cost: u8,
+    max_slots: usize,
+    req_sonata_count: u8,
+    min_er: f64,
+    top_n: usize,
+    suffix_min_cost: &'a [u8],
+    suffix_sonata_matches: &'a [u8],
+    suffix_max_er: &'a [Vec<f64>],
+    score_fn: &'a F,
+    name_counts: Vec<u16>,
+    current: Vec<&'a Echo>,
+    top: Vec<ScoredLoadout>,
+}
+
+/// Searches for the top `constraints.top_n` Echo loadouts maximizing `score_fn`.
+///
+/// # Rules & Pruning
+/// - Validates every Echo in `inventory` before search.
+/// - Excludes Echoes locked by a different Resonator.
+/// - Enforces WuWa's distinct-name Sonata rule: multiple Echoes sharing the same `name` count as
+///   only **one** piece toward `required_sonata`.
+/// - Uses branch-and-bound DFS with suffix cost, suffix ER, and suffix Sonata pruning across all
+///   valid cost archetypes (`4-3-3-1-1`, `4-4-1-1-1`, `3-3-3-3`, etc.).
+/// - For small/medium pools (`<= 24` eligible candidates after exact filtering), search is 100%
+///   exhaustive. For larger inventories (e.g., 150+ Echoes), candidates are stratified by cost,
+///   distinct Sonata species, solo marginal score, and Energy Regen to guarantee sub-500ms latency.
+pub fn optimize_echoes<F>(
+    inventory: &[Echo],
+    constraints: &OptimizerConstraints,
+    score_fn: F,
+) -> Result<Vec<ScoredLoadout>, DomainError>
+where
+    F: Fn(&[&Echo]) -> f64,
+{
+    for echo in inventory {
+        echo.validate()?;
+    }
+
+    if !constraints.min_energy_regen_bonus.is_finite() {
+        return Err(DomainError::InvalidStat {
+            field: "min_energy_regen_bonus",
+            value: constraints.min_energy_regen_bonus,
+        });
+    }
+    if constraints.max_slots == 0 || constraints.top_n == 0 || constraints.max_cost == 0 {
+        return Err(DomainError::NoValidLoadout);
+    }
+
+    let (req_sonata_set, req_sonata_count) = match &constraints.required_sonata {
+        Some((set, count)) if *count > 0 => (Some(set.as_str()), *count),
+        _ => (None, 0),
+    };
+
+    if usize::from(req_sonata_count) > constraints.max_slots {
+        return Err(DomainError::NoValidLoadout);
+    }
+
+    let all_slots_must_match_sonata =
+        req_sonata_set.is_some() && usize::from(req_sonata_count) == constraints.max_slots;
+
+    // 1. Exact filtering: resonator lock, single-echo cost, and exact 5pc Sonata filter.
+    let mut eligible: Vec<&Echo> = inventory
+        .iter()
+        .filter(|echo| is_echo_unlocked_for(echo, constraints.resonator_id.as_deref()))
+        .filter(|echo| echo.cost.cost_value() <= constraints.max_cost)
+        .filter(|echo| {
+            if all_slots_must_match_sonata {
+                req_sonata_set == Some(echo.sonata_set.as_str())
+            } else {
+                true
+            }
+        })
+        .collect();
+
+    if eligible.is_empty() {
+        return Err(DomainError::NoValidLoadout);
+    }
+
+    // 2. For large candidate pools, stratify down to a compact high-potential candidate set.
+    if eligible.len() > LARGE_INVENTORY_CANDIDATE_CAP {
+        eligible = prune_large_candidate_pool(
+            &eligible,
+            req_sonata_set,
+            req_sonata_count,
+            constraints.min_energy_regen_bonus,
+            &score_fn,
+        );
+    }
+
+    // 3. Build compact Candidate structs with integer Sonata species IDs for O(1) distinct tracking.
+    let mut name_to_id: HashMap<&str, usize> = HashMap::new();
+    let mut candidates: Vec<Candidate<'_>> = eligible
+        .into_iter()
+        .map(|echo| {
+            let sonata_name_id = match req_sonata_set {
+                Some(set_name) if echo.sonata_set == set_name => {
+                    let next_id = name_to_id.len();
+                    Some(*name_to_id.entry(echo.name.as_str()).or_insert(next_id))
+                }
+                _ => None,
+            };
+            let raw_solo = score_fn(&[echo]);
+            let solo_score = if raw_solo.is_finite() {
+                raw_solo
+            } else {
+                f64::NEG_INFINITY
+            };
+            Candidate {
+                echo,
+                cost: echo.cost.cost_value(),
+                er_bonus: echo.energy_regen_bonus(),
+                sonata_name_id,
+                solo_score,
+            }
+        })
+        .collect();
+
+    // Quick infeasibility check: distinct Sonata species available across all candidates.
+    if name_to_id.len() < usize::from(req_sonata_count) {
+        return Err(DomainError::NoValidLoadout);
+    }
+
+    // Order by descending cost, then Sonata match, then solo score, then ID for determinism.
+    candidates.sort_by(|a, b| {
+        b.cost
+            .cmp(&a.cost)
+            .then_with(|| b.sonata_name_id.is_some().cmp(&a.sonata_name_id.is_some()))
+            .then_with(|| b.solo_score.total_cmp(&a.solo_score))
+            .then_with(|| a.echo.id.cmp(&b.echo.id))
+    });
+
+    // 4. Precompute suffix upper/lower bounds for O(1) branch-and-bound pruning.
+    let n = candidates.len();
+    let mut suffix_min_cost = vec![u8::MAX; n + 1];
+    let mut suffix_sonata_matches = vec![0u8; n + 1];
+    let mut suffix_max_er = vec![vec![0.0_f64; constraints.max_slots + 1]; n + 1];
+
+    let mut sorted_ers: Vec<f64> = Vec::with_capacity(n);
+    for i in (0..n).rev() {
+        suffix_min_cost[i] = suffix_min_cost[i + 1].min(candidates[i].cost);
+        let inc = u8::from(candidates[i].sonata_name_id.is_some());
+        suffix_sonata_matches[i] = suffix_sonata_matches[i + 1].saturating_add(inc);
+
+        let er = candidates[i].er_bonus.max(0.0);
+        let pos = sorted_ers.partition_point(|&x| x > er);
+        sorted_ers.insert(pos, er);
+
+        let mut running = 0.0;
+        for (k, slot) in suffix_max_er[i].iter_mut().enumerate().skip(1) {
+            if let Some(&val) = sorted_ers.get(k - 1) {
+                running += val;
+            }
+            *slot = running;
+        }
+    }
+
+    // 5. Run pruned combination DFS.
+    let mut ctx = DfsContext {
+        candidates: &candidates,
+        max_cost: constraints.max_cost,
+        max_slots: constraints.max_slots,
+        req_sonata_count,
+        min_er: constraints.min_energy_regen_bonus,
+        top_n: constraints.top_n,
+        suffix_min_cost: &suffix_min_cost,
+        suffix_sonata_matches: &suffix_sonata_matches,
+        suffix_max_er: &suffix_max_er,
+        score_fn: &score_fn,
+        name_counts: vec![0; name_to_id.len()],
+        current: Vec::with_capacity(constraints.max_slots),
+        top: Vec::with_capacity(constraints.top_n + 1),
+    };
+
+    dfs_search(0, 0, 0.0, 0, &mut ctx);
+
+    if ctx.top.is_empty() {
+        Err(DomainError::NoValidLoadout)
+    } else {
+        Ok(ctx.top)
+    }
+}
+
+fn is_echo_unlocked_for(echo: &Echo, resonator_id: Option<&str>) -> bool {
+    match (&echo.locked_by_resonator, resonator_id) {
+        (None, _) => true,
+        (Some(owner), Some(target)) => owner == target,
+        (Some(_), None) => false,
+    }
+}
+
+fn prune_large_candidate_pool<'a, F>(
+    eligible: &[&'a Echo],
+    req_sonata_set: Option<&str>,
+    req_sonata_count: u8,
+    min_er: f64,
+    score_fn: &F,
+) -> Vec<&'a Echo>
+where
+    F: Fn(&[&Echo]) -> f64,
+{
+    struct ScoredEcho<'a> {
+        echo: &'a Echo,
+        solo_score: f64,
+        er_bonus: f64,
+        matches_sonata: bool,
+    }
+
+    let scored: Vec<ScoredEcho<'a>> = eligible
+        .iter()
+        .map(|&echo| {
+            let raw = score_fn(&[echo]);
+            let solo_score = if raw.is_finite() {
+                raw
+            } else {
+                f64::NEG_INFINITY
+            };
+            ScoredEcho {
+                echo,
+                solo_score,
+                er_bonus: echo.energy_regen_bonus(),
+                matches_sonata: req_sonata_set == Some(echo.sonata_set.as_str()),
+            }
+        })
+        .collect();
+
+    let mut chosen_ids: HashSet<&str> = HashSet::with_capacity(LARGE_INVENTORY_CANDIDATE_CAP);
+    let mut selected: Vec<&'a Echo> = Vec::with_capacity(LARGE_INVENTORY_CANDIDATE_CAP);
+
+    fn try_add<'a>(
+        selected: &mut Vec<&'a Echo>,
+        chosen_ids: &mut HashSet<&'a str>,
+        echo: &'a Echo,
+    ) -> bool {
+        if selected.len() < LARGE_INVENTORY_CANDIDATE_CAP && chosen_ids.insert(echo.id.as_str()) {
+            selected.push(echo);
+            true
+        } else {
+            false
+        }
+    }
+
+    // Pass 1: Ensure best-scoring representative for distinct Sonata species across each cost tier.
+    if req_sonata_set.is_some() {
+        for cost in [EchoCost::Cost4, EchoCost::Cost3, EchoCost::Cost1] {
+            let mut tier: Vec<&ScoredEcho<'a>> = scored
+                .iter()
+                .filter(|s| s.echo.cost == cost && s.matches_sonata)
+                .collect();
+            tier.sort_by(|a, b| {
+                b.solo_score
+                    .total_cmp(&a.solo_score)
+                    .then_with(|| a.echo.id.cmp(&b.echo.id))
+            });
+
+            let mut seen_names: HashSet<&str> = HashSet::new();
+            let mut added_in_tier = 0usize;
+            let tier_species_limit = usize::from(req_sonata_count).max(4);
+            for item in tier {
+                if added_in_tier >= tier_species_limit {
+                    break;
+                }
+                if seen_names.insert(item.echo.name.as_str())
+                    && try_add(&mut selected, &mut chosen_ids, item.echo)
+                {
+                    added_in_tier += 1;
+                }
+            }
+        }
+    }
+
+    // Pass 2: If ER threshold is active, reserve high-ER candidates per cost tier.
+    if min_er > 0.0 {
+        for cost in [EchoCost::Cost4, EchoCost::Cost3, EchoCost::Cost1] {
+            let mut tier: Vec<&ScoredEcho<'a>> =
+                scored.iter().filter(|s| s.echo.cost == cost).collect();
+            tier.sort_by(|a, b| {
+                b.er_bonus
+                    .total_cmp(&a.er_bonus)
+                    .then_with(|| b.matches_sonata.cmp(&a.matches_sonata))
+                    .then_with(|| b.solo_score.total_cmp(&a.solo_score))
+                    .then_with(|| a.echo.id.cmp(&b.echo.id))
+            });
+
+            let mut added_er = 0usize;
+            for item in tier {
+                if added_er >= 2 || item.er_bonus <= 0.0 {
+                    break;
+                }
+                if try_add(&mut selected, &mut chosen_ids, item.echo) {
+                    added_er += 1;
+                }
+            }
+        }
+    }
+
+    // Pass 3: Round-robin top solo-scoring echoes across cost tiers until cap is filled.
+    let mut tier_lists: [Vec<&ScoredEcho<'a>>; 3] = [Vec::new(), Vec::new(), Vec::new()];
+    for item in &scored {
+        let idx = match item.echo.cost {
+            EchoCost::Cost4 => 0,
+            EchoCost::Cost3 => 1,
+            EchoCost::Cost1 => 2,
+        };
+        tier_lists[idx].push(item);
+    }
+    for list in &mut tier_lists {
+        list.sort_by(|a, b| {
+            b.solo_score
+                .total_cmp(&a.solo_score)
+                .then_with(|| b.matches_sonata.cmp(&a.matches_sonata))
+                .then_with(|| a.echo.id.cmp(&b.echo.id))
+        });
+    }
+
+    let mut cursors = [0usize; 3];
+    while selected.len() < LARGE_INVENTORY_CANDIDATE_CAP {
+        let mut progressed = false;
+        for tier_idx in 0..3 {
+            while cursors[tier_idx] < tier_lists[tier_idx].len() {
+                let item = tier_lists[tier_idx][cursors[tier_idx]];
+                cursors[tier_idx] += 1;
+                if try_add(&mut selected, &mut chosen_ids, item.echo) {
+                    progressed = true;
+                    break;
+                }
+            }
+            if selected.len() >= LARGE_INVENTORY_CANDIDATE_CAP {
+                break;
+            }
+        }
+        if !progressed {
+            break;
+        }
+    }
+
+    selected
+}
+
+fn dfs_search<'a, F>(
+    start: usize,
+    current_cost: u8,
+    current_er: f64,
+    distinct_sonata: u8,
+    ctx: &mut DfsContext<'a, F>,
+) where
+    F: Fn(&[&Echo]) -> f64,
+{
+    if !ctx.current.is_empty()
+        && distinct_sonata >= ctx.req_sonata_count
+        && current_er + ER_EPSILON >= ctx.min_er
+    {
+        let score = (ctx.score_fn)(&ctx.current);
+        if score.is_finite() {
+            let loadout = ScoredLoadout {
+                echo_ids: ctx.current.iter().map(|e| e.id.clone()).collect(),
+                total_cost: current_cost,
+                total_energy_regen_bonus: current_er,
+                score,
+            };
+            insert_top_loadout(&mut ctx.top, loadout, ctx.top_n);
+        }
+    }
+
+    let rem_slots = ctx.max_slots - ctx.current.len();
+    if rem_slots == 0 || start >= ctx.candidates.len() {
+        return;
+    }
+
+    let rem_cost = ctx.max_cost - current_cost;
+    if rem_cost < ctx.suffix_min_cost[start] {
+        return;
+    }
+
+    let needed_sonata = ctx.req_sonata_count.saturating_sub(distinct_sonata);
+    if usize::from(needed_sonata) > rem_slots {
+        return;
+    }
+
+    let must_be_new_sonata = needed_sonata > 0 && usize::from(needed_sonata) == rem_slots;
+
+    for i in start..ctx.candidates.len() {
+        if needed_sonata > ctx.suffix_sonata_matches[i] {
+            break;
+        }
+        if current_er + ctx.suffix_max_er[i][rem_slots] + ER_EPSILON < ctx.min_er {
+            break;
+        }
+
+        let cand = &ctx.candidates[i];
+        if cand.cost > rem_cost {
+            continue;
+        }
+
+        let added_distinct = match cand.sonata_name_id {
+            Some(nid) if ctx.name_counts[nid] == 0 => true,
+            _ => {
+                if must_be_new_sonata {
+                    continue;
+                }
+                false
+            }
+        };
+
+        ctx.current.push(cand.echo);
+        if let Some(nid) = cand.sonata_name_id {
+            ctx.name_counts[nid] += 1;
+        }
+
+        let next_distinct = distinct_sonata + u8::from(added_distinct);
+        dfs_search(
+            i + 1,
+            current_cost + cand.cost,
+            current_er + cand.er_bonus,
+            next_distinct,
+            ctx,
+        );
+
+        if let Some(nid) = cand.sonata_name_id {
+            ctx.name_counts[nid] -= 1;
+        }
+        ctx.current.pop();
+    }
+}
+
+fn insert_top_loadout(top: &mut Vec<ScoredLoadout>, candidate: ScoredLoadout, top_n: usize) {
+    let pos = top.partition_point(|existing| compare_loadouts(existing, &candidate) == Ordering::Less);
+    if pos < top_n {
+        top.insert(pos, candidate);
+        if top.len() > top_n {
+            top.pop();
+        }
+    }
+}
+
+fn compare_loadouts(a: &ScoredLoadout, b: &ScoredLoadout) -> Ordering {
+    b.score
+        .total_cmp(&a.score)
+        .then_with(|| a.echo_ids.cmp(&b.echo_ids))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Instant;
+
+    use super::*;
+
+    fn make_echo(
+        id: &str,
+        name: &str,
+        cost: EchoCost,
+        sonata: &str,
+        main_stat_kind: MainStatKind,
+        main_stat_value: f64,
+        substats: Vec<SubstatRoll>,
+    ) -> Echo {
+        Echo {
+            id: id.to_string(),
+            name: name.to_string(),
+            cost,
+            sonata_set: sonata.to_string(),
+            main_stat_kind,
+            main_stat_value,
+            substats,
+            locked_by_resonator: None,
+        }
+    }
+
+    #[test]
+    fn substat_roll_bounds_and_quality_scoring() {
+        let cr_min = SubstatRoll {
+            kind: SubstatKind::CritRate,
+            value: 0.063,
+        };
+        let cr_mid = SubstatRoll {
+            kind: SubstatKind::CritRate,
+            value: 0.084,
+        };
+        let cr_max = SubstatRoll {
+            kind: SubstatKind::CritRate,
+            value: 0.105,
+        };
+
+        assert!((cr_min.roll_quality() - 0.0).abs() < 1e-9);
+        assert!((cr_mid.roll_quality() - 0.5).abs() < 1e-9);
+        assert!((cr_max.roll_quality() - 1.0).abs() < 1e-9);
+        assert!((cr_max.roll_value() - 1.0).abs() < 1e-9);
+        assert!((cr_min.roll_value() - (0.063 / 0.105)).abs() < 1e-9);
+
+        // Verify all roll bounds satisfy min < median < max
+        let all_kinds = [
+            SubstatKind::CritRate,
+            SubstatKind::CritDmg,
+            SubstatKind::AtkPct,
+            SubstatKind::HpPct,
+            SubstatKind::DefPct,
+            SubstatKind::FlatAtk,
+            SubstatKind::FlatHp,
+            SubstatKind::FlatDef,
+            SubstatKind::EnergyRegen,
+            SubstatKind::BasicDmgPct,
+            SubstatKind::HeavyDmgPct,
+            SubstatKind::SkillDmgPct,
+            SubstatKind::LiberationDmgPct,
+        ];
+        for kind in all_kinds {
+            let b = kind.roll_bounds();
+            assert!(b.min < b.median && b.median < b.max, "invalid bounds for {kind}");
+        }
+    }
+
+    #[test]
+    fn echo_validation_catches_duplicates_and_too_many_substats() {
+        let dup = make_echo(
+            "e_dup",
+            "Jue",
+            EchoCost::Cost4,
+            "Celestial Light",
+            MainStatKind::CritRate,
+            0.22,
+            vec![
+                SubstatRoll {
+                    kind: SubstatKind::CritRate,
+                    value: 0.081,
+                },
+                SubstatRoll {
+                    kind: SubstatKind::CritRate,
+                    value: 0.093,
+                },
+            ],
+        );
+        assert_eq!(
+            dup.validate(),
+            Err(DomainError::DuplicateSubstat {
+                echo_id: "e_dup".to_string(),
+                substat: "CritRate".to_string(),
+            })
+        );
+
+        let too_many = make_echo(
+            "e_six",
+            "Jue",
+            EchoCost::Cost4,
+            "Celestial Light",
+            MainStatKind::CritRate,
+            0.22,
+            vec![
+                SubstatRoll {
+                    kind: SubstatKind::CritRate,
+                    value: 0.081,
+                },
+                SubstatRoll {
+                    kind: SubstatKind::CritDmg,
+                    value: 0.162,
+                },
+                SubstatRoll {
+                    kind: SubstatKind::AtkPct,
+                    value: 0.086,
+                },
+                SubstatRoll {
+                    kind: SubstatKind::EnergyRegen,
+                    value: 0.10,
+                },
+                SubstatRoll {
+                    kind: SubstatKind::SkillDmgPct,
+                    value: 0.09,
+                },
+                SubstatRoll {
+                    kind: SubstatKind::FlatAtk,
+                    value: 40.0,
+                },
+            ],
+        );
+        assert_eq!(
+            too_many.validate(),
+            Err(DomainError::TooManySubstats {
+                echo_id: "e_six".to_string(),
+                count: 6,
+            })
+        );
+    }
+
+    #[test]
+    fn echo_rv_score_and_energy_regen_bonus() {
+        let echo = make_echo(
+            "e1",
+            "Mourning Aix",
+            EchoCost::Cost3,
+            "Celestial Light",
+            MainStatKind::EnergyRegen,
+            0.32,
+            vec![
+                SubstatRoll {
+                    kind: SubstatKind::CritRate,
+                    value: 0.105,
+                },
+                SubstatRoll {
+                    kind: SubstatKind::CritDmg,
+                    value: 0.210,
+                },
+                SubstatRoll {
+                    kind: SubstatKind::EnergyRegen,
+                    value: 0.10,
+                },
+                SubstatRoll {
+                    kind: SubstatKind::DefPct,
+                    value: 0.147,
+                },
+            ],
+        );
+
+        let desired = [SubstatKind::CritRate, SubstatKind::CritDmg];
+        assert!((echo.roll_value_score(&desired) - 2.0).abs() < 1e-9);
+        assert!((echo.energy_regen_bonus() - 0.42).abs() < 1e-9);
+    }
+
+    #[test]
+    fn optimizer_enforces_distinct_sonata_names_and_resonator_locks() {
+        let desired = [SubstatKind::CritRate, SubstatKind::CritDmg];
+        let mut locked_other = make_echo(
+            "c4_locked",
+            "Jue",
+            EchoCost::Cost4,
+            "Celestial Light",
+            MainStatKind::CritRate,
+            0.22,
+            vec![
+                SubstatRoll {
+                    kind: SubstatKind::CritRate,
+                    value: 0.105,
+                },
+                SubstatRoll {
+                    kind: SubstatKind::CritDmg,
+                    value: 0.210,
+                },
+            ],
+        );
+        locked_other.locked_by_resonator = Some("rover".to_string());
+
+        let mut locked_self = make_echo(
+            "c4_self",
+            "Jue",
+            EchoCost::Cost4,
+            "Celestial Light",
+            MainStatKind::CritRate,
+            0.22,
+            vec![SubstatRoll {
+                kind: SubstatKind::CritRate,
+                value: 0.084,
+            }],
+        );
+        locked_self.locked_by_resonator = Some("jinhsi".to_string());
+
+        // Two Cost3 echoes with the SAME species name ("Cyan-Feathered Heron") cannot both count
+        // toward a 5-piece Sonata set!
+        let inventory = vec![
+            locked_other,
+            locked_self,
+            make_echo(
+                "c3_heron_a",
+                "Cyan-Feathered Heron",
+                EchoCost::Cost3,
+                "Celestial Light",
+                MainStatKind::ElementalDmg(Element::Spectro),
+                0.30,
+                vec![SubstatRoll {
+                    kind: SubstatKind::CritDmg,
+                    value: 0.210,
+                }],
+            ),
+            make_echo(
+                "c3_heron_b",
+                "Cyan-Feathered Heron",
+                EchoCost::Cost3,
+                "Celestial Light",
+                MainStatKind::ElementalDmg(Element::Spectro),
+                0.30,
+                vec![SubstatRoll {
+                    kind: SubstatKind::CritDmg,
+                    value: 0.210,
+                }],
+            ),
+            make_echo(
+                "c3_rocksteady",
+                "Rocksteady Guardian",
+                EchoCost::Cost3,
+                "Celestial Light",
+                MainStatKind::ElementalDmg(Element::Spectro),
+                0.30,
+                vec![SubstatRoll {
+                    kind: SubstatKind::CritRate,
+                    value: 0.075,
+                }],
+            ),
+            make_echo(
+                "c1_clang",
+                "Clang Bang",
+                EchoCost::Cost1,
+                "Celestial Light",
+                MainStatKind::AtkPct,
+                0.18,
+                vec![SubstatRoll {
+                    kind: SubstatKind::CritRate,
+                    value: 0.090,
+                }],
+            ),
+            make_echo(
+                "c1_zig",
+                "Zig Zag",
+                EchoCost::Cost1,
+                "Celestial Light",
+                MainStatKind::AtkPct,
+                0.18,
+                vec![SubstatRoll {
+                    kind: SubstatKind::CritDmg,
+                    value: 0.180,
+                }],
+            ),
+        ];
+
+        let constraints = OptimizerConstraints {
+            max_cost: 12,
+            max_slots: 5,
+            required_sonata: Some(("Celestial Light".to_string(), 5)),
+            min_energy_regen_bonus: 0.0,
+            resonator_id: Some("jinhsi".to_string()),
+            top_n: 3,
+        };
+
+        let results = optimize_echoes(&inventory, &constraints, |loadout| {
+            loadout.iter().map(|e| e.roll_value_score(&desired)).sum()
+        })
+        .expect("should find valid 5pc loadout");
+
+        // Best loadout must exclude `c4_locked`, include `c4_self`, and pick only ONE Heron + Rocksteady.
+        let best = &results[0];
+        assert_eq!(best.total_cost, 12);
+        assert_eq!(best.echo_ids.len(), 5);
+        assert!(best.echo_ids.contains(&"c4_self".to_string()));
+        assert!(!best.echo_ids.contains(&"c4_locked".to_string()));
+        assert!(best.echo_ids.contains(&"c3_rocksteady".to_string()));
+        let heron_count = best
+            .echo_ids
+            .iter()
+            .filter(|id| id.starts_with("c3_heron"))
+            .count();
+        assert_eq!(heron_count, 1);
+    }
+
+    #[test]
+    fn optimizer_supports_44111_and_energy_regen_threshold() {
+        let inventory = vec![
+            make_echo(
+                "c4_a",
+                "Jue",
+                EchoCost::Cost4,
+                "Celestial Light",
+                MainStatKind::CritRate,
+                0.22,
+                vec![SubstatRoll {
+                    kind: SubstatKind::CritDmg,
+                    value: 0.210,
+                }],
+            ),
+            make_echo(
+                "c4_b",
+                "Mourning Aix",
+                EchoCost::Cost4,
+                "Celestial Light",
+                MainStatKind::CritDmg,
+                0.44,
+                vec![SubstatRoll {
+                    kind: SubstatKind::EnergyRegen,
+                    value: 0.120,
+                }],
+            ),
+            make_echo(
+                "c1_a",
+                "Clang Bang",
+                EchoCost::Cost1,
+                "Celestial Light",
+                MainStatKind::AtkPct,
+                0.18,
+                vec![SubstatRoll {
+                    kind: SubstatKind::EnergyRegen,
+                    value: 0.100,
+                }],
+            ),
+            make_echo(
+                "c1_b",
+                "Zig Zag",
+                EchoCost::Cost1,
+                "Celestial Light",
+                MainStatKind::AtkPct,
+                0.18,
+                vec![SubstatRoll {
+                    kind: SubstatKind::CritRate,
+                    value: 0.105,
+                }],
+            ),
+            make_echo(
+                "c1_c",
+                "Traffic Illuminator",
+                EchoCost::Cost1,
+                "Celestial Light",
+                MainStatKind::AtkPct,
+                0.18,
+                vec![SubstatRoll {
+                    kind: SubstatKind::EnergyRegen,
+                    value: 0.080,
+                }],
+            ),
+        ];
+
+        let constraints = OptimizerConstraints {
+            max_cost: 12,
+            max_slots: 5,
+            required_sonata: Some(("Celestial Light".to_string(), 5)),
+            min_energy_regen_bonus: 0.25,
+            resonator_id: None,
+            top_n: 5,
+        };
+
+        let results = optimize_echoes(&inventory, &constraints, |loadout| {
+            loadout.len() as f64 * 10.0
+        })
+        .expect("4-4-1-1-1 loadout satisfies 12 cost and 0.30 ER");
+
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].total_cost, 11);
+        assert!((results[0].total_energy_regen_bonus - 0.30).abs() < 1e-9);
+
+        // Impossible ER requirement returns NoValidLoadout
+        let impossible = OptimizerConstraints {
+            min_energy_regen_bonus: 0.50,
+            ..constraints
+        };
+        assert_eq!(
+            optimize_echoes(&inventory, &impossible, |_| 1.0),
+            Err(DomainError::NoValidLoadout)
+        );
+    }
+
+    #[test]
+    fn optimizer_benchmark_150_echoes_under_500ms_debug() {
+        let sets = ["Celestial Light", "Freezing Frost", "Molten Rift"];
+        let mut inventory = Vec::with_capacity(150);
+
+        for i in 0..150usize {
+            let cost = match i % 5 {
+                0 => EchoCost::Cost4,
+                1 | 2 => EchoCost::Cost3,
+                _ => EchoCost::Cost1,
+            };
+            let set = sets[i % sets.len()];
+            let species = format!("Species_{}_{}", cost.cost_value(), i % 12);
+            let cr = 0.063 + ((i % 8) as f64) * 0.006;
+            let cd = 0.126 + (((i * 3) % 8) as f64) * 0.012;
+            let er = if i % 4 == 0 { 0.10 } else { 0.0 };
+
+            let mut subs = vec![
+                SubstatRoll {
+                    kind: SubstatKind::CritRate,
+                    value: cr,
+                },
+                SubstatRoll {
+                    kind: SubstatKind::CritDmg,
+                    value: cd,
+                },
+            ];
+            if er > 0.0 {
+                subs.push(SubstatRoll {
+                    kind: SubstatKind::EnergyRegen,
+                    value: er,
+                });
+            }
+
+            inventory.push(make_echo(
+                &format!("echo_{i:03}"),
+                &species,
+                cost,
+                set,
+                MainStatKind::AtkPct,
+                0.18,
+                subs,
+            ));
+        }
+
+        let desired = [SubstatKind::CritRate, SubstatKind::CritDmg, SubstatKind::EnergyRegen];
+        let constraints = OptimizerConstraints {
+            max_cost: 12,
+            max_slots: 5,
+            required_sonata: Some(("Celestial Light".to_string(), 5)),
+            min_energy_regen_bonus: 0.20,
+            resonator_id: None,
+            top_n: 5,
+        };
+
+        let start = Instant::now();
+        let results = optimize_echoes(&inventory, &constraints, |loadout| {
+            loadout.iter().map(|e| e.roll_value_score(&desired)).sum()
+        })
+        .expect("should find optimal loadouts from 150-echo pool");
+        let elapsed = start.elapsed();
+
+        assert!(!results.is_empty());
+        assert!(results.len() <= 5);
+        for loadout in &results {
+            assert!(loadout.total_cost <= 12);
+            assert!(loadout.total_energy_regen_bonus + ER_EPSILON >= 0.20);
+        }
+        assert!(
+            elapsed.as_millis() < 500,
+            "150-echo optimization took {}ms (budget < 500ms)",
+            elapsed.as_millis()
+        );
+    }
+
+    #[test]
+    fn weak_link_analyzer_ranks_highest_headroom_first() {
+        let desired = [
+            SubstatKind::CritRate,
+            SubstatKind::CritDmg,
+            SubstatKind::AtkPct,
+            SubstatKind::EnergyRegen,
+        ];
+
+        let strong = make_echo(
+            "strong",
+            "Jue",
+            EchoCost::Cost4,
+            "Celestial Light",
+            MainStatKind::CritRate,
+            0.22,
+            vec![
+                SubstatRoll {
+                    kind: SubstatKind::CritRate,
+                    value: 0.105,
+                },
+                SubstatRoll {
+                    kind: SubstatKind::CritDmg,
+                    value: 0.210,
+                },
+                SubstatRoll {
+                    kind: SubstatKind::AtkPct,
+                    value: 0.116,
+                },
+            ],
+        );
+        let medium = make_echo(
+            "medium",
+            "Heron",
+            EchoCost::Cost3,
+            "Celestial Light",
+            MainStatKind::ElementalDmg(Element::Spectro),
+            0.30,
+            vec![SubstatRoll {
+                kind: SubstatKind::CritRate,
+                value: 0.063,
+            }],
+        );
+        let weak = make_echo(
+            "weak",
+            "Clang",
+            EchoCost::Cost1,
+            "Celestial Light",
+            MainStatKind::AtkPct,
+            0.18,
+            vec![SubstatRoll {
+                kind: SubstatKind::DefPct,
+                value: 0.147,
+            }],
+        );
+
+        let loadout = [&strong, &medium, &weak];
+        let report = analyze_weak_links(&loadout, &desired);
+
+        assert_eq!(report.len(), 3);
+        assert_eq!(report[0].echo_id, "weak");
+        assert_eq!(report[0].slot_index, 2);
+        assert!((report[0].max_possible_rv - 4.0).abs() < 1e-9);
+        assert!((report[0].upgrade_headroom - 4.0).abs() < 1e-9);
+
+        assert_eq!(report[1].echo_id, "medium");
+        assert_eq!(report[1].slot_index, 1);
+        assert!((report[1].upgrade_headroom - (4.0 - 0.6)).abs() < 1e-9);
+
+        assert_eq!(report[2].echo_id, "strong");
+        assert_eq!(report[2].slot_index, 0);
+        assert!((report[2].upgrade_headroom - 1.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn weak_link_analyzer_deduplicates_desired_and_caps_at_five() {
+        let echo = make_echo(
+            "e1",
+            "Jue",
+            EchoCost::Cost4,
+            "Celestial Light",
+            MainStatKind::CritRate,
+            0.22,
+            vec![SubstatRoll {
+                kind: SubstatKind::CritRate,
+                value: 0.105,
+            }],
+        );
+
+        // 7 distinct substats (plus a duplicate) should cap max_possible_rv at 5.0
+        let desired = [
+            SubstatKind::CritRate,
+            SubstatKind::CritRate,
+            SubstatKind::CritDmg,
+            SubstatKind::AtkPct,
+            SubstatKind::EnergyRegen,
+            SubstatKind::SkillDmgPct,
+            SubstatKind::BasicDmgPct,
+            SubstatKind::FlatAtk,
+        ];
+        let report = analyze_weak_links(&[&echo], &desired);
+        assert_eq!(report.len(), 1);
+        assert!((report[0].max_possible_rv - 5.0).abs() < 1e-9);
+        assert!((report[0].current_rv - 1.0).abs() < 1e-9);
+        assert!((report[0].upgrade_headroom - 4.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn optimizer_rejects_invalid_inputs_and_empty_inventory() {
+        let valid_constraints = OptimizerConstraints::default();
+        assert_eq!(
+            optimize_echoes(&[], &valid_constraints, |_| 1.0),
+            Err(DomainError::NoValidLoadout)
+        );
+
+        let bad_constraints = OptimizerConstraints {
+            min_energy_regen_bonus: f64::NAN,
+            ..OptimizerConstraints::default()
+        };
+        assert!(matches!(
+            optimize_echoes(&[], &bad_constraints, |_| 1.0),
+            Err(DomainError::InvalidStat {
+                field: "min_energy_regen_bonus",
+                ..
+            })
+        ));
+
+        let bad_echo = make_echo(
+            "bad",
+            "Jue",
+            EchoCost::Cost4,
+            "Celestial Light",
+            MainStatKind::CritRate,
+            -0.5,
+            vec![],
+        );
+        assert!(matches!(
+            optimize_echoes(&[bad_echo], &valid_constraints, |_| 1.0),
+            Err(DomainError::InvalidStat {
+                field: "main_stat_value",
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn optimizer_unconstrained_150_echoes_under_500ms_debug() {
+        let mut inventory = Vec::with_capacity(150);
+        for i in 0..150usize {
+            let cost = match i % 5 {
+                0 => EchoCost::Cost4,
+                1 | 2 => EchoCost::Cost3,
+                _ => EchoCost::Cost1,
+            };
+            inventory.push(make_echo(
+                &format!("u_{i:03}"),
+                &format!("Echo_{i}"),
+                cost,
+                "Celestial Light",
+                MainStatKind::AtkPct,
+                0.18,
+                vec![
+                    SubstatRoll {
+                        kind: SubstatKind::CritRate,
+                        value: 0.063 + ((i % 8) as f64) * 0.006,
+                    },
+                    SubstatRoll {
+                        kind: SubstatKind::CritDmg,
+                        value: 0.126 + (((i * 5) % 8) as f64) * 0.012,
+                    },
+                ],
+            ));
+        }
+
+        let desired = [SubstatKind::CritRate, SubstatKind::CritDmg];
+        let constraints = OptimizerConstraints::default();
+
+        let start = Instant::now();
+        let results = optimize_echoes(&inventory, &constraints, |loadout| {
+            loadout.iter().map(|e| e.roll_value_score(&desired)).sum()
+        })
+        .expect("should find optimal loadouts");
+        let elapsed = start.elapsed();
+
+        assert_eq!(results.len(), 5);
+        assert!(results[0].score >= results[4].score);
+        assert!(
+            elapsed.as_millis() < 500,
+            "unconstrained 150-echo optimization took {}ms (budget < 500ms)",
+            elapsed.as_millis()
+        );
+    }
+}
