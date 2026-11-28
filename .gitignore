@@ -1,0 +1,34 @@
+# Local documentation repository (tracked independently, excluded from public repo)
+/docs/
+
+# Rust / Cargo
+/target/
+**/target/
+
+# Node / Frontend
+node_modules/
+dist/
+build/
+.vite/
+coverage/
+
+# Tauri
+src-tauri/target/
+src-tauri/gen/schemas/
+
+# Local databases & user data
+*.db
+*.sqlite
+*.sqlite3
+*.mp4
+*.mkv
+
+# OS / Editors
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.swp
+*.swo
+.env
+.env.local
