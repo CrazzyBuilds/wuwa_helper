@@ -1,0 +1,44 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "WuWa Helper",
+  "version": "0.1.0",
+  "identifier": "com.crazzybuilds.wuwa-helper",
+  "build": {
+    "beforeDevCommand": "npm run dev",
+    "devUrl": "http://localhost:5173",
+    "beforeBuildCommand": "npm run build",
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "windows": [
+      {
+        "label": "dashboard",
+        "title": "WuWa Helper",
+        "width": 1280,
+        "height": 800,
+        "visible": true
+      },
+      {
+        "label": "overlay",
+        "title": "WuWa Helper Overlay",
+        "url": "index.html#/overlay",
+        "width": 360,
+        "height": 160,
+        "visible": false,
+        "transparent": true,
+        "decorations": false,
+        "alwaysOnTop": true,
+        "skipTaskbar": true,
+        "resizable": false
+      }
+    ],
+    "security": {
+      "csp": null
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": "all",
+    "icon": ["icons/icon.png"]
+  }
+}
