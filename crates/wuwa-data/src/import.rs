@@ -1,0 +1,1974 @@
+//! Inventory snapshot export/import, flexible community JSON echo importers, and Discord build-card OCR text parser.
+
+use std::path::PathBuf;
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
+use wuwa_domain::echo::{Echo, EchoCost, MainStatKind, SubstatKind, SubstatRoll};
+use wuwa_domain::model::Element;
+
+use crate::error::DataError;
+use crate::storage::SavedResonatorBuild;
+
+/// Current native snapshot JSON schema version.
+pub const INVENTORY_SCHEMA_VERSION: u32 = 1;
+
+const SNAPSHOT_JSON_PATH: &str = "<inventory_snapshot>";
+const IMPORT_JSON_PATH: &str = "<import_echoes_json>";
+
+/// Portable native snapshot of a player's Echo inventory and saved Resonator builds.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct InventorySnapshot {
+    /// Snapshot schema version (`1` for the current format).
+    pub schema_version: u32,
+    /// Echo inventory entries.
+    pub echoes: Vec<Echo>,
+    /// Saved Resonator build configurations.
+    pub builds: Vec<SavedResonatorBuild>,
+}
+
+/// Non-fatal issue recorded when an individual Echo fails parsing or validation during batch import.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImportItemIssue {
+    /// Zero-based index of the item in the input array.
+    pub index: usize,
+    /// Extracted Echo identifier, when available.
+    pub echo_id: Option<String>,
+    /// Human-readable reason explaining why the item was skipped.
+    pub reason: String,
+}
+
+/// Outcome of importing Echoes from a native or community JSON payload.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ImportEchoesResult {
+    /// Auto-detected input format identifier (e.g., `"wuwa_helper_v1"`, `"wuwa_helper_echo_array"`, `"community_json"`).
+    pub source_format: String,
+    /// Successfully parsed and validated Echoes.
+    pub imported: Vec<Echo>,
+    /// Items that could not be parsed or failed [`Echo::validate`].
+    pub skipped: Vec<ImportItemIssue>,
+}
+
+/// Result of parsing OCR text extracted from an official WuWa Discord Bot (`/create`) build card.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ParsedDiscordCard {
+    /// Extracted Resonator display name, if present.
+    pub resonator_name: Option<String>,
+    /// Extracted Resonator level (`1..=120`), if present.
+    pub resonator_level: Option<u8>,
+    /// Extracted Weapon display name, if present.
+    pub weapon_name: Option<String>,
+    /// Extracted Weapon Syntonization rank (`1..=5`), if present.
+    pub weapon_rank: Option<u8>,
+    /// Successfully parsed and validated Echoes from the build card.
+    pub echoes: Vec<Echo>,
+    /// Non-fatal parsing or validation warnings encountered on individual lines or Echo blocks.
+    pub warnings: Vec<String>,
+}
+
+/// Serializes Echoes and saved Resonator builds into a pretty-printed native [`InventorySnapshot`] JSON string.
+pub fn export_inventory_snapshot(
+    echoes: Vec<Echo>,
+    builds: Vec<SavedResonatorBuild>,
+) -> Result<String, DataError> {
+    let snapshot = InventorySnapshot {
+        schema_version: INVENTORY_SCHEMA_VERSION,
+        echoes,
+        builds,
+    };
+    serde_json::to_string_pretty(&snapshot).map_err(|source| DataError::Json {
+        path: PathBuf::from(SNAPSHOT_JSON_PATH),
+        source,
+    })
+}
+
+/// Parses and validates a native [`InventorySnapshot`] JSON string.
+///
+/// Rejects unsupported schema versions and validates every Echo via [`Echo::validate`].
+pub fn import_inventory_snapshot(raw: &str) -> Result<InventorySnapshot, DataError> {
+    let snapshot: InventorySnapshot =
+        serde_json::from_str(raw).map_err(|source| DataError::Json {
+            path: PathBuf::from(SNAPSHOT_JSON_PATH),
+            source,
+        })?;
+
+    if snapshot.schema_version != INVENTORY_SCHEMA_VERSION {
+        return Err(DataError::Validation(format!(
+            "unsupported inventory snapshot schema_version {} (expected {})",
+            snapshot.schema_version, INVENTORY_SCHEMA_VERSION
+        )));
+    }
+
+    for echo in &snapshot.echoes {
+        echo.validate()?;
+    }
+
+    Ok(snapshot)
+}
+
+/// Imports Echoes from native WuWa Helper JSON or flexible community scanner JSON formats.
+///
+/// Auto-detects:
+/// 1. Native [`InventorySnapshot`] (`{ "schema_version": 1, "echoes": [...] }`) -> `"wuwa_helper_v1"`
+/// 2. Native `Vec<Echo>` array -> `"wuwa_helper_echo_array"`
+/// 3. Community scanner JSON (bare array `[...]` or wrapped `{ "echoes": [...] }`) -> `"community_json"`
+///
+/// Invalid individual items are collected in [`ImportEchoesResult::skipped`] rather than aborting the batch.
+pub fn import_echoes_from_json(raw: &str) -> Result<ImportEchoesResult, DataError> {
+    let root: Value = serde_json::from_str(raw).map_err(|source| DataError::Json {
+        path: PathBuf::from(IMPORT_JSON_PATH),
+        source,
+    })?;
+
+    match root {
+        Value::Object(map) => {
+            if let Some(version_val) = map.get("schema_version") {
+                let version = version_val.as_u64().ok_or_else(|| {
+                    DataError::Validation(
+                        "inventory snapshot 'schema_version' must be a positive integer"
+                            .to_string(),
+                    )
+                })?;
+                if version != u64::from(INVENTORY_SCHEMA_VERSION) {
+                    return Err(DataError::Validation(format!(
+                        "unsupported inventory snapshot schema_version {version} (expected {INVENTORY_SCHEMA_VERSION})"
+                    )));
+                }
+                let items = map
+                    .get("echoes")
+                    .and_then(Value::as_array)
+                    .ok_or_else(|| {
+                        DataError::Validation(
+                            "inventory snapshot must contain an 'echoes' array".to_string(),
+                        )
+                    })?;
+
+                return Ok(import_native_echo_values("wuwa_helper_v1", items));
+            }
+
+            if let Some(items) = map
+                .get("echoes")
+                .or_else(|| map.get("Echoes"))
+                .and_then(Value::as_array)
+            {
+                return Ok(import_community_echo_values(items));
+            }
+
+            Err(DataError::Validation(
+                "unrecognized JSON object: expected 'schema_version' snapshot or 'echoes' array"
+                    .to_string(),
+            ))
+        }
+        Value::Array(items) => {
+            if let Ok(native_echoes) = serde_json::from_value::<Vec<Echo>>(Value::Array(items.clone()))
+            {
+                if native_echoes.iter().all(echo_uses_decimal_percentages) {
+                    let mut imported = Vec::with_capacity(native_echoes.len());
+                    let mut skipped = Vec::new();
+                    for (index, echo) in native_echoes.into_iter().enumerate() {
+                        match echo.validate() {
+                            Ok(()) => imported.push(echo),
+                            Err(err) => skipped.push(ImportItemIssue {
+                                index,
+                                echo_id: non_empty_option(&echo.id),
+                                reason: err.to_string(),
+                            }),
+                        }
+                    }
+                    return Ok(ImportEchoesResult {
+                        source_format: "wuwa_helper_echo_array".to_string(),
+                        imported,
+                        skipped,
+                    });
+                }
+            }
+
+            Ok(import_community_echo_values(&items))
+        }
+        _ => Err(DataError::Validation(
+            "unrecognized JSON root: expected an Echo array or object containing 'echoes'"
+                .to_string(),
+        )),
+    }
+}
+
+/// Parses OCR text extracted from an official WuWa Discord Bot (`/create`) build card.
+///
+/// Tolerates English and French stat labels, European comma decimals (`10,5%`), optional spacing before `%`,
+/// and malformed Echo blocks (recorded in [`ParsedDiscordCard::warnings`]).
+/// Returns [`DataError::Validation`] only when `raw_text` is empty or whitespace-only.
+pub fn parse_discord_card_ocr(raw_text: &str) -> Result<ParsedDiscordCard, DataError> {
+    if raw_text.trim().is_empty() {
+        return Err(DataError::Validation(
+            "discord card OCR text must not be empty".to_string(),
+        ));
+    }
+
+    let mut card = ParsedDiscordCard {
+        resonator_name: None,
+        resonator_level: None,
+        weapon_name: None,
+        weapon_rank: None,
+        echoes: Vec::new(),
+        warnings: Vec::new(),
+    };
+
+    let mut current_block: Option<DiscordEchoDraft> = None;
+    let mut block_counter: usize = 0;
+
+    for raw_line in raw_text.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() || is_decorative_separator(line) {
+            continue;
+        }
+
+        if let Some(header) = parse_discord_echo_header(line) {
+            if let Some(draft) = current_block.take() {
+                finalize_discord_echo_draft(draft, &mut card);
+            }
+            block_counter += 1;
+            current_block = Some(DiscordEchoDraft {
+                block_index: block_counter,
+                cost: header.cost,
+                name: header.name,
+                sonata_set: header.sonata_set,
+                main_stat: None,
+                substats: Vec::new(),
+                invalid_reason: header.invalid_reason,
+            });
+            continue;
+        }
+
+        if let Some(draft) = current_block.as_mut() {
+            process_discord_echo_line(line, draft, &mut card.warnings);
+        } else {
+            process_discord_header_line(line, &mut card);
+        }
+    }
+
+    if let Some(draft) = current_block.take() {
+        finalize_discord_echo_draft(draft, &mut card);
+    }
+
+    Ok(card)
+}
+
+fn import_native_echo_values(source_format: &str, items: &[Value]) -> ImportEchoesResult {
+    let mut imported = Vec::with_capacity(items.len());
+    let mut skipped = Vec::new();
+
+    for (index, item) in items.iter().enumerate() {
+        let echo_id = item
+            .as_object()
+            .and_then(|obj| extract_optional_string(obj, &["id", "uid", "echo_id", "echoId"]));
+        match serde_json::from_value::<Echo>(item.clone()) {
+            Ok(echo) => match echo.validate() {
+                Ok(()) => imported.push(echo),
+                Err(err) => skipped.push(ImportItemIssue {
+                    index,
+                    echo_id: non_empty_option(&echo.id).or(echo_id),
+                    reason: err.to_string(),
+                }),
+            },
+            Err(err) => skipped.push(ImportItemIssue {
+                index,
+                echo_id,
+                reason: format!("invalid native echo payload: {err}"),
+            }),
+        }
+    }
+
+    ImportEchoesResult {
+        source_format: source_format.to_string(),
+        imported,
+        skipped,
+    }
+}
+
+fn import_community_echo_values(items: &[Value]) -> ImportEchoesResult {
+    let mut imported = Vec::with_capacity(items.len());
+    let mut skipped = Vec::new();
+
+    for (index, item) in items.iter().enumerate() {
+        let echo_id = item
+            .as_object()
+            .and_then(|obj| extract_optional_string(obj, &["id", "uid", "echo_id", "echoId"]));
+        match parse_community_echo(index, item) {
+            Ok(echo) => match echo.validate() {
+                Ok(()) => imported.push(echo),
+                Err(err) => skipped.push(ImportItemIssue {
+                    index,
+                    echo_id: non_empty_option(&echo.id).or(echo_id),
+                    reason: err.to_string(),
+                }),
+            },
+            Err(reason) => skipped.push(ImportItemIssue {
+                index,
+                echo_id,
+                reason,
+            }),
+        }
+    }
+
+    ImportEchoesResult {
+        source_format: "community_json".to_string(),
+        imported,
+        skipped,
+    }
+}
+
+fn echo_uses_decimal_percentages(echo: &Echo) -> bool {
+    if echo.main_stat_value > 1.0 {
+        return false;
+    }
+    for roll in &echo.substats {
+        if !is_flat_substat(roll.kind) && roll.value > 1.0 {
+            return false;
+        }
+    }
+    true
+}
+
+fn is_flat_substat(kind: SubstatKind) -> bool {
+    matches!(
+        kind,
+        SubstatKind::FlatAtk | SubstatKind::FlatHp | SubstatKind::FlatDef
+    )
+}
+
+fn non_empty_option(value: &str) -> Option<String> {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed.to_string())
+    }
+}
+
+fn parse_community_echo(index: usize, item: &Value) -> Result<Echo, String> {
+    let obj = item
+        .as_object()
+        .ok_or_else(|| "echo entry must be a JSON object".to_string())?;
+
+    let id = extract_optional_string(obj, &["id", "uid", "echo_id", "echoId"])
+        .unwrap_or_else(|| format!("imported-echo-{index}"));
+
+    let name = extract_optional_string(obj, &["name", "echo_name", "echoName"])
+        .ok_or_else(|| "missing or empty echo name".to_string())?;
+
+    let cost_value = obj
+        .get("cost")
+        .or_else(|| obj.get("echo_cost"))
+        .or_else(|| obj.get("echoCost"))
+        .ok_or_else(|| "missing echo cost".to_string())?;
+    let cost = parse_echo_cost_value(cost_value)?;
+
+    let sonata_set = extract_optional_string(
+        obj,
+        &[
+            "sonata_set",
+            "sonata",
+            "set",
+            "sonataSet",
+            "sonata_effect",
+            "sonataEffect",
+        ],
+    )
+    .ok_or_else(|| "missing or empty sonata_set".to_string())?;
+
+    let (main_stat_kind, main_stat_value) = parse_community_main_stat(obj)?;
+    let substats = parse_community_substats(obj)?;
+
+    let locked_by_resonator = extract_optional_string(
+        obj,
+        &[
+            "locked_by_resonator",
+            "equippedBy",
+            "equipped_by",
+            "resonator",
+            "resonator_id",
+            "resonatorId",
+            "owner",
+        ],
+    );
+
+    Ok(Echo {
+        id,
+        name,
+        cost,
+        sonata_set,
+        main_stat_kind,
+        main_stat_value,
+        substats,
+        locked_by_resonator,
+    })
+}
+
+fn extract_optional_string(obj: &Map<String, Value>, keys: &[&str]) -> Option<String> {
+    for key in keys {
+        if let Some(val) = obj.get(*key) {
+            if let Some(text) = val.as_str() {
+                if let Some(cleaned) = non_empty_option(text) {
+                    return Some(cleaned);
+                }
+            }
+        }
+    }
+    None
+}
+
+fn parse_echo_cost_value(val: &Value) -> Result<EchoCost, String> {
+    if let Some(num) = val.as_u64() {
+        return echo_cost_from_u64(num);
+    }
+    if let Some(num) = val.as_i64() {
+        let positive =
+            u64::try_from(num).map_err(|_| format!("invalid echo cost: {num}"))?;
+        return echo_cost_from_u64(positive);
+    }
+    if let Some(raw) = val.as_str() {
+        let key = normalize_stat_key(raw);
+        return match key.as_str() {
+            "4" | "cost4" | "4cost" | "cout4" => Ok(EchoCost::Cost4),
+            "3" | "cost3" | "3cost" | "cout3" => Ok(EchoCost::Cost3),
+            "1" | "cost1" | "1cost" | "cout1" => Ok(EchoCost::Cost1),
+            _ => Err(format!("invalid echo cost: '{raw}'")),
+        };
+    }
+    Err("echo cost must be an integer (4, 3, 1) or string ('Cost4', 'Cost3', 'Cost1')".to_string())
+}
+
+fn echo_cost_from_u64(cost: u64) -> Result<EchoCost, String> {
+    match cost {
+        4 => Ok(EchoCost::Cost4),
+        3 => Ok(EchoCost::Cost3),
+        1 => Ok(EchoCost::Cost1),
+        other => Err(format!("invalid echo cost: {other} (expected 4, 3, or 1)")),
+    }
+}
+
+fn parse_community_main_stat(obj: &Map<String, Value>) -> Result<(MainStatKind, f64), String> {
+    if let Some(main_val) = obj.get("main_stat").or_else(|| obj.get("mainStat")) {
+        if let Some(main_obj) = main_val.as_object() {
+            let kind_val = main_obj
+                .get("stat")
+                .or_else(|| main_obj.get("kind"))
+                .or_else(|| main_obj.get("name"))
+                .or_else(|| main_obj.get("type"))
+                .or_else(|| main_obj.get("key"))
+                .or_else(|| main_obj.get("label"))
+                .ok_or_else(|| "main_stat object missing stat/kind/name field".to_string())?;
+            let raw_val = main_obj
+                .get("value")
+                .or_else(|| main_obj.get("val"))
+                .or_else(|| main_obj.get("amount"))
+                .ok_or_else(|| "main_stat object missing value field".to_string())?;
+
+            let kind = parse_main_stat_kind_value(kind_val)?;
+            let (number, had_percent) = parse_numeric_json_value(raw_val)?;
+            return Ok((kind, normalize_percentage(number, had_percent)));
+        }
+
+        if let Some(text) = main_val.as_str() {
+            let (label, number, had_percent) = split_stat_label_and_value(text)
+                .ok_or_else(|| format!("cannot parse main_stat string '{text}'"))?;
+            let kind = parse_main_stat_label(&label)?;
+            return Ok((kind, normalize_percentage(number, had_percent)));
+        }
+
+        return Err("main_stat must be an object or string".to_string());
+    }
+
+    let kind_val = obj
+        .get("main_stat_kind")
+        .or_else(|| obj.get("mainStatKind"))
+        .ok_or_else(|| "missing main_stat or main_stat_kind".to_string())?;
+    let raw_val = obj
+        .get("main_stat_value")
+        .or_else(|| obj.get("mainStatValue"))
+        .ok_or_else(|| "missing main_stat_value".to_string())?;
+
+    let kind = parse_main_stat_kind_value(kind_val)?;
+    let (number, had_percent) = parse_numeric_json_value(raw_val)?;
+    Ok((kind, normalize_percentage(number, had_percent)))
+}
+
+fn parse_community_substats(obj: &Map<String, Value>) -> Result<Vec<SubstatRoll>, String> {
+    let Some(sub_val) = obj
+        .get("substats")
+        .or_else(|| obj.get("subStats"))
+        .or_else(|| obj.get("sub_stats"))
+    else {
+        return Ok(Vec::new());
+    };
+
+    if sub_val.is_null() {
+        return Ok(Vec::new());
+    }
+
+    let items = sub_val
+        .as_array()
+        .ok_or_else(|| "substats must be an array".to_string())?;
+
+    let mut substats = Vec::with_capacity(items.len());
+    for (idx, entry) in items.iter().enumerate() {
+        let sub_obj = entry
+            .as_object()
+            .ok_or_else(|| format!("substat at index {idx} must be a JSON object"))?;
+        let kind_val = sub_obj
+            .get("stat")
+            .or_else(|| sub_obj.get("kind"))
+            .or_else(|| sub_obj.get("name"))
+            .or_else(|| sub_obj.get("type"))
+            .or_else(|| sub_obj.get("key"))
+            .or_else(|| sub_obj.get("label"))
+            .ok_or_else(|| format!("substat at index {idx} missing stat/kind/name field"))?;
+        let raw_val = sub_obj
+            .get("value")
+            .or_else(|| sub_obj.get("val"))
+            .or_else(|| sub_obj.get("amount"))
+            .ok_or_else(|| format!("substat at index {idx} missing value field"))?;
+
+        let (number, had_percent) = parse_numeric_json_value(raw_val)
+            .map_err(|err| format!("substat at index {idx}: {err}"))?;
+        let roll = parse_substat_value(kind_val, number, had_percent)
+            .map_err(|err| format!("substat at index {idx}: {err}"))?;
+        substats.push(roll);
+    }
+
+    Ok(substats)
+}
+
+fn parse_numeric_json_value(val: &Value) -> Result<(f64, bool), String> {
+    if let Some(num) = val.as_f64() {
+        if !num.is_finite() {
+            return Err("stat value must be finite".to_string());
+        }
+        return Ok((num, false));
+    }
+    if let Some(text) = val.as_str() {
+        return parse_numeric_str(text);
+    }
+    Err("stat value must be a number or numeric string".to_string())
+}
+
+fn parse_numeric_str(raw: &str) -> Result<(f64, bool), String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("stat value string is empty".to_string());
+    }
+    let (without_pct, had_percent) = match trimmed.strip_suffix('%') {
+        Some(rest) => (rest.trim(), true),
+        None => (trimmed, false),
+    };
+    let without_plus = without_pct
+        .strip_prefix('+')
+        .map(str::trim)
+        .unwrap_or(without_pct);
+    let normalized = without_plus.replace(',', ".");
+    let parsed: f64 = normalized
+        .parse()
+        .map_err(|_| format!("invalid numeric stat value '{raw}'"))?;
+    if !parsed.is_finite() {
+        return Err(format!("non-finite numeric stat value '{raw}'"));
+    }
+    Ok((parsed, had_percent))
+}
+
+fn normalize_percentage(raw: f64, had_percent: bool) -> f64 {
+    if had_percent || raw > 1.0 {
+        raw / 100.0
+    } else {
+        raw
+    }
+}
+
+fn parse_main_stat_kind_value(val: &Value) -> Result<MainStatKind, String> {
+    if let Some(label) = val.as_str() {
+        return parse_main_stat_label(label);
+    }
+    serde_json::from_value::<MainStatKind>(val.clone())
+        .map_err(|_| format!("unrecognized main stat kind: {val}"))
+}
+
+fn parse_substat_value(
+    kind_val: &Value,
+    raw_number: f64,
+    had_percent: bool,
+) -> Result<SubstatRoll, String> {
+    if let Some(label) = kind_val.as_str() {
+        return parse_substat_from_label(label, raw_number, had_percent);
+    }
+    let kind = serde_json::from_value::<SubstatKind>(kind_val.clone())
+        .map_err(|_| format!("unrecognized substat kind: {kind_val}"))?;
+    let value = if is_flat_substat(kind) {
+        raw_number
+    } else {
+        normalize_percentage(raw_number, had_percent)
+    };
+    Ok(SubstatRoll { kind, value })
+}
+
+/// Folds French/Latin diacritics, lowercases ASCII, and strips whitespace & punctuation.
+fn normalize_stat_key(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for ch in raw.chars() {
+        match ch {
+            'a'..='z' | '0'..='9' => out.push(ch),
+            'A'..='Z' => out.push(ch.to_ascii_lowercase()),
+            'é' | 'è' | 'ê' | 'ë' | 'É' | 'È' | 'Ê' | 'Ë' => out.push('e'),
+            'à' | 'â' | 'ä' | 'À' | 'Â' | 'Ä' => out.push('a'),
+            'î' | 'ï' | 'Î' | 'Ï' => out.push('i'),
+            'ô' | 'ö' | 'Ô' | 'Ö' => out.push('o'),
+            'ù' | 'û' | 'ü' | 'Ù' | 'Û' | 'Ü' => out.push('u'),
+            'ç' | 'Ç' => out.push('c'),
+            'œ' | 'Œ' => out.push_str("oe"),
+            'æ' | 'Æ' => out.push_str("ae"),
+            _ => {}
+        }
+    }
+    out
+}
+
+fn parse_main_stat_label(label: &str) -> Result<MainStatKind, String> {
+    let key = normalize_stat_key(label);
+    match key.as_str() {
+        "critrate"
+        | "cr"
+        | "critratepct"
+        | "tauxcrit"
+        | "tauxcritique"
+        | "tauxdecrit"
+        | "tauxdecoupcritique"
+        | "chancecrit" => Ok(MainStatKind::CritRate),
+        "critdmg"
+        | "critdamage"
+        | "critdmgpct"
+        | "cd"
+        | "cdmg"
+        | "degatscrit"
+        | "dgtcrit"
+        | "degatscritiques"
+        | "degatsdecoupcritique" => Ok(MainStatKind::CritDmg),
+        "atk" | "atkpct" | "atkpercent" | "atkpercentage" | "attack" | "atq" | "atqpct"
+        | "attaque" => Ok(MainStatKind::AtkPct),
+        "hp" | "hppct" | "hppercent" | "hppercentage" | "health" | "pv" | "pvpct" | "vie" => {
+            Ok(MainStatKind::HpPct)
+        }
+        "def" | "defpct" | "defpercent" | "defpercentage" | "defense" => Ok(MainStatKind::DefPct),
+        "healingbonus"
+        | "healbonus"
+        | "healing"
+        | "bonusdesoins"
+        | "bonusdesoin"
+        | "bonussoins"
+        | "bonussoin" => Ok(MainStatKind::HealingBonus),
+        "energyregen"
+        | "energyregeneration"
+        | "energyrecharge"
+        | "er"
+        | "regenerationdenergie"
+        | "regenerationenergie"
+        | "regendenergie"
+        | "regenenergie"
+        | "rechargedenergie"
+        | "rechargeenergie" => Ok(MainStatKind::EnergyRegen),
+        _ => parse_element_dmg_key(&key)
+            .map(MainStatKind::ElementalDmg)
+            .ok_or_else(|| format!("unknown main stat label '{label}'")),
+    }
+}
+
+fn parse_element_dmg_key(key: &str) -> Option<Element> {
+    const ELEMENTS: &[(&str, Element)] = &[
+        ("spectro", Element::Spectro),
+        ("havoc", Element::Havoc),
+        ("destruction", Element::Havoc),
+        ("glacio", Element::Glacio),
+        ("fusion", Element::Fusion),
+        ("electro", Element::Electro),
+        ("aero", Element::Aero),
+    ];
+
+    const SUFFIXES: &[&str] = &[
+        "",
+        "dmg",
+        "dmgbonus",
+        "dmgpct",
+        "damage",
+        "damagebonus",
+        "bonus",
+        "dgt",
+        "degats",
+    ];
+    const PREFIXES: &[&str] = &[
+        "bonusdedgt",
+        "bonusdedgtde",
+        "bonusdgt",
+        "dgt",
+        "dgtde",
+        "degats",
+        "degatsde",
+        "bonusdedegats",
+        "bonusdegats",
+    ];
+
+    for &(elem_name, element) in ELEMENTS {
+        if let Some(suffix) = key.strip_prefix(elem_name) {
+            if SUFFIXES.contains(&suffix) {
+                return Some(element);
+            }
+        }
+        if let Some(prefix) = key.strip_suffix(elem_name) {
+            if PREFIXES.contains(&prefix) {
+                return Some(element);
+            }
+        }
+    }
+    None
+}
+
+fn parse_substat_from_label(
+    label: &str,
+    raw_number: f64,
+    had_percent: bool,
+) -> Result<SubstatRoll, String> {
+    let label_has_percent = label.contains('%');
+    let key = normalize_stat_key(label);
+
+    let kind = match key.as_str() {
+        "critrate"
+        | "cr"
+        | "critratepct"
+        | "tauxcrit"
+        | "tauxcritique"
+        | "tauxdecrit"
+        | "tauxdecoupcritique"
+        | "chancecrit" => SubstatKind::CritRate,
+        "critdmg"
+        | "critdamage"
+        | "critdmgpct"
+        | "cd"
+        | "cdmg"
+        | "degatscrit"
+        | "dgtcrit"
+        | "degatscritiques"
+        | "degatsdecoupcritique" => SubstatKind::CritDmg,
+        "atkpct" | "atkpercent" | "atkpercentage" | "atqpct" | "attackpct" => SubstatKind::AtkPct,
+        "flatatk" | "atkflat" | "flatatq" | "atqflat" | "atqfixe" | "atkfixe" => {
+            SubstatKind::FlatAtk
+        }
+        "atk" | "atq" | "attack" | "attaque" => {
+            if label_has_percent || had_percent || (raw_number > 0.0 && raw_number <= 1.0) {
+                SubstatKind::AtkPct
+            } else {
+                SubstatKind::FlatAtk
+            }
+        }
+        "hppct" | "hppercent" | "hppercentage" | "pvpct" | "healthpct" => SubstatKind::HpPct,
+        "flathp" | "hpflat" | "flatpv" | "pvflat" | "pvfixe" | "hpfixe" => SubstatKind::FlatHp,
+        "hp" | "pv" | "health" | "vie" => {
+            if label_has_percent || had_percent || (raw_number > 0.0 && raw_number <= 1.0) {
+                SubstatKind::HpPct
+            } else {
+                SubstatKind::FlatHp
+            }
+        }
+        "defpct" | "defpercent" | "defpercentage" | "defensepct" => SubstatKind::DefPct,
+        "flatdef" | "defflat" | "deffixe" | "defensefixe" => SubstatKind::FlatDef,
+        "def" | "defense" => {
+            if label_has_percent || had_percent || (raw_number > 0.0 && raw_number <= 1.0) {
+                SubstatKind::DefPct
+            } else {
+                SubstatKind::FlatDef
+            }
+        }
+        "energyregen"
+        | "energyregeneration"
+        | "energyrecharge"
+        | "er"
+        | "regenerationdenergie"
+        | "regenerationenergie"
+        | "regendenergie"
+        | "regenenergie"
+        | "rechargedenergie"
+        | "rechargeenergie" => SubstatKind::EnergyRegen,
+        "basicattackdmgbonus"
+        | "basicattackdmg"
+        | "basicdmgbonus"
+        | "basicdmg"
+        | "basicdmgpct"
+        | "basicatkdmgbonus"
+        | "basicatkdmg"
+        | "bonusdedgtdattaquenormale"
+        | "bonusdgtattaquenormale"
+        | "dgtdattaquenormale"
+        | "dgtattaquenormale"
+        | "degatsdattaquenormale"
+        | "bonusdedegatsdattaquenormale" => SubstatKind::BasicDmgPct,
+        "heavyattackdmgbonus"
+        | "heavyattackdmg"
+        | "heavydmgbonus"
+        | "heavydmg"
+        | "heavydmgpct"
+        | "heavyatkdmgbonus"
+        | "heavyatkdmg"
+        | "bonusdedgtdattaquelourde"
+        | "bonusdgtattaquelourde"
+        | "dgtdattaquelourde"
+        | "dgtattaquelourde"
+        | "degatsdattaquelourde"
+        | "bonusdedegatsdattaquelourde" => SubstatKind::HeavyDmgPct,
+        "resonanceskilldmgbonus"
+        | "resonanceskilldmg"
+        | "skilldmgbonus"
+        | "skilldmg"
+        | "skilldmgpct"
+        | "bonusdedgtdecompetenceresonatrice"
+        | "bonusdedgtdecompetencederesonance"
+        | "bonusdgtcompetenceresonatrice"
+        | "dgtdecompetenceresonatrice"
+        | "dgtdecompetencederesonance"
+        | "degatsdecompetenceresonatrice"
+        | "degatsdecompetencederesonance" => SubstatKind::SkillDmgPct,
+        "resonanceliberationdmgbonus"
+        | "resonanceliberationdmg"
+        | "liberationdmgbonus"
+        | "liberationdmg"
+        | "liberationdmgpct"
+        | "bonusdedgtdeliberationresonatrice"
+        | "bonusdedgtdeliberationderesonance"
+        | "bonusdgtliberationresonatrice"
+        | "dgtdeliberationresonatrice"
+        | "dgtdeliberationderesonance"
+        | "degatsdeliberationresonatrice"
+        | "degatsdeliberationderesonance" => SubstatKind::LiberationDmgPct,
+        _ => return Err(format!("unknown substat label '{label}'")),
+    };
+
+    let value = if is_flat_substat(kind) {
+        raw_number
+    } else {
+        normalize_percentage(raw_number, had_percent)
+    };
+
+    Ok(SubstatRoll { kind, value })
+}
+
+// ============================================================================
+// Official Discord Bot Build-Card OCR Text Parser Helpers
+// ============================================================================
+
+struct DiscordEchoHeader {
+    cost: Option<EchoCost>,
+    name: String,
+    sonata_set: Option<String>,
+    invalid_reason: Option<String>,
+}
+
+struct DiscordEchoDraft {
+    block_index: usize,
+    cost: Option<EchoCost>,
+    name: String,
+    sonata_set: Option<String>,
+    main_stat: Option<(MainStatKind, f64)>,
+    substats: Vec<SubstatRoll>,
+    invalid_reason: Option<String>,
+}
+
+fn is_decorative_separator(line: &str) -> bool {
+    line.chars()
+        .all(|c| matches!(c, '-' | '=' | '_' | '*' | '─' | '━' | '•' | ' '))
+}
+
+fn process_discord_header_line(line: &str, card: &mut ParsedDiscordCard) {
+    let lower = line.to_ascii_lowercase();
+
+    // Explicit weapon prefix (`Weapon:` / `Arme:`)
+    if let Some(rest) = strip_prefix_ci(line, &["weapon:", "arme:"]) {
+        parse_weapon_text(rest, card);
+        return;
+    }
+
+    // Explicit resonator prefix (`Resonator:` / `Résonateur:` / `Character:` / `Personnage:`)
+    if let Some(rest) = strip_prefix_ci(
+        line,
+        &[
+            "resonator:",
+            "résonateur:",
+            "resonateur:",
+            "character:",
+            "personnage:",
+        ],
+    ) {
+        parse_resonator_text(rest, card);
+        return;
+    }
+
+    // Any line containing a weapon rank token (`R1..R5`, `Rank 1..5`, `Rang 1..5`) is treated as a weapon line.
+    if find_weapon_rank_token(line).is_some() {
+        parse_weapon_text(line, card);
+        return;
+    }
+
+    // Any line containing a level token (`Lv. 90`, `Lvl 90`, `Niv. 90`) sets resonator level/name.
+    if find_level_token(line).is_some() {
+        parse_resonator_text(line, card);
+        return;
+    }
+
+    // Fallback: first standalone name line before any echo block is assumed to be the Resonator name.
+    if card.resonator_name.is_none()
+        && !lower.starts_with("echo")
+        && !lower.starts_with("sonata")
+        && !lower.starts_with("uid")
+    {
+        let cleaned = clean_header_fragment(line);
+        if !cleaned.is_empty() {
+            card.resonator_name = Some(cleaned);
+        }
+    }
+}
+
+fn parse_resonator_text(text: &str, card: &mut ParsedDiscordCard) {
+    let mut remaining = text.to_string();
+    if let Some((start, end, level)) = find_level_token(&remaining) {
+        if (1..=120).contains(&level) {
+            card.resonator_level = Some(level as u8);
+        } else {
+            card.warnings.push(format!(
+                "ignoring out-of-range resonator level {level} (expected 1..=120)"
+            ));
+        }
+        remaining = remove_span(&remaining, start, end);
+    }
+
+    let cleaned = clean_header_fragment(&remaining);
+    if !cleaned.is_empty() {
+        card.resonator_name = Some(cleaned);
+    }
+}
+
+fn parse_weapon_text(text: &str, card: &mut ParsedDiscordCard) {
+    let mut remaining = text.to_string();
+    if let Some((start, end, rank)) = find_weapon_rank_token(&remaining) {
+        if (1..=5).contains(&rank) {
+            card.weapon_rank = Some(rank as u8);
+        } else {
+            card.warnings.push(format!(
+                "ignoring out-of-range weapon rank {rank} (expected 1..=5)"
+            ));
+        }
+        remaining = remove_span(&remaining, start, end);
+    }
+
+    // Strip optional weapon level (e.g., `Ages of Harvest Lv. 90 R1`) without altering resonator_level.
+    if let Some((start, end, _)) = find_level_token(&remaining) {
+        remaining = remove_span(&remaining, start, end);
+    }
+
+    let cleaned = clean_header_fragment(&remaining);
+    if !cleaned.is_empty() {
+        card.weapon_name = Some(cleaned);
+    }
+}
+
+fn find_level_token(text: &str) -> Option<(usize, usize, u32)> {
+    const PREFIXES: &[&str] = &["niveau", "level", "lvl.", "lvl", "lv.", "lv", "niv.", "niv"];
+
+    let bytes = text.as_bytes();
+    let lower = text.to_ascii_lowercase();
+
+    for (idx, _) in lower.char_indices() {
+        if idx > 0 {
+            let prev = bytes[idx - 1];
+            if prev.is_ascii_alphanumeric() {
+                continue;
+            }
+        }
+        let slice = &lower[idx..];
+        for prefix in PREFIXES {
+            if let Some(after_prefix) = slice.strip_prefix(prefix) {
+                let mut offset = prefix.len();
+                let mut rest = after_prefix;
+                // Consume optional colon/dot/spaces
+                while let Some(ch) = rest.chars().next() {
+                    if ch.is_ascii_whitespace() || ch == ':' || ch == '.' {
+                        offset += ch.len_utf8();
+                        rest = &rest[ch.len_utf8()..];
+                    } else {
+                        break;
+                    }
+                }
+                let digit_len = rest
+                    .bytes()
+                    .take_while(u8::is_ascii_digit)
+                    .count();
+                if digit_len > 0 {
+                    let num_str = &rest[..digit_len];
+                    if let Ok(num) = num_str.parse::<u32>() {
+                        let mut end = idx + offset + digit_len;
+                        // Consume optional `/90` cap suffix
+                        let tail = &lower[end..];
+                        if let Some(after_slash) = tail.strip_prefix('/') {
+                            let cap_digits = after_slash
+                                .bytes()
+                                .take_while(u8::is_ascii_digit)
+                                .count();
+                            if cap_digits > 0 {
+                                end += 1 + cap_digits;
+                            }
+                        }
+                        return Some((idx, end, num));
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+fn find_weapon_rank_token(text: &str) -> Option<(usize, usize, u32)> {
+    let bytes = text.as_bytes();
+    let lower = text.to_ascii_lowercase();
+
+    for (idx, _) in lower.char_indices() {
+        if idx > 0 && bytes[idx - 1].is_ascii_alphanumeric() {
+            continue;
+        }
+        let slice = &lower[idx..];
+
+        // Match `Rank <N>`, `Rang <N>`, `Syntonization <N>`
+        for prefix in ["syntonization", "rank", "rang"] {
+            if let Some(after_prefix) = slice.strip_prefix(prefix) {
+                let mut offset = prefix.len();
+                let mut rest = after_prefix;
+                while let Some(ch) = rest.chars().next() {
+                    if ch.is_ascii_whitespace() || ch == ':' || ch == '.' {
+                        offset += ch.len_utf8();
+                        rest = &rest[ch.len_utf8()..];
+                    } else {
+                        break;
+                    }
+                }
+                let digit_len = rest.bytes().take_while(u8::is_ascii_digit).count();
+                if digit_len > 0 {
+                    let end = idx + offset + digit_len;
+                    let next_is_alnum = bytes
+                        .get(end)
+                        .is_some_and(u8::is_ascii_alphanumeric);
+                    if !next_is_alnum {
+                        if let Ok(rank) = rest[..digit_len].parse::<u32>() {
+                            return Some((idx, end, rank));
+                        }
+                    }
+                }
+            }
+        }
+
+        // Match standalone `R1`..`R9` (single digit directly after `R`/`r` with word boundary)
+        if let Some(after_r) = slice.strip_prefix('r') {
+            let digit_len = after_r.bytes().take_while(u8::is_ascii_digit).count();
+            if digit_len == 1 {
+                let end = idx + 1 + digit_len;
+                let next_is_alnum = bytes
+                    .get(end)
+                    .is_some_and(u8::is_ascii_alphanumeric);
+                if !next_is_alnum {
+                    if let Ok(rank) = after_r[..digit_len].parse::<u32>() {
+                        return Some((idx, end, rank));
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+fn parse_discord_echo_header(line: &str) -> Option<DiscordEchoHeader> {
+    let (cost_num, start, end) = find_echo_cost_tag(line)?;
+    let (cost, invalid_reason) = match echo_cost_from_u64(u64::from(cost_num)) {
+        Ok(valid_cost) => (Some(valid_cost), None),
+        Err(reason) => (None, Some(reason)),
+    };
+
+    let mut remaining = remove_span(line, start, end);
+    remaining = strip_echo_index_prefix(&remaining);
+    let cleaned = clean_header_fragment(&remaining);
+    let (name, sonata_set) = split_echo_name_and_sonata(&cleaned);
+
+    Some(DiscordEchoHeader {
+        cost,
+        name,
+        sonata_set,
+        invalid_reason,
+    })
+}
+
+fn find_echo_cost_tag(line: &str) -> Option<(u32, usize, usize)> {
+    // 1. Bracketed tag: `[4]`, `[3]`, `[1]`, `[Cost 4]`, `[Coût 3]` (also catches invalid `[2]`, `[5]`)
+    let mut search_from = 0;
+    while let Some(open_rel) = line[search_from..].find('[') {
+        let open = search_from + open_rel;
+        if let Some(close_rel) = line[open + 1..].find(']') {
+            let close = open + 1 + close_rel;
+            let inner = line[open + 1..close].trim();
+            if let Some(num) = parse_bracket_cost_inner(inner) {
+                return Some((num, open, close + 1));
+            }
+            search_from = close + 1;
+        } else {
+            break;
+        }
+    }
+
+    // 2. Word-boundary `Cost <N>` / `Coût <N>` / `Cout <N>` / `Cost:<N>` / `Cost<N>` (optionally wrapped in `(...)`)
+    let bytes = line.as_bytes();
+    for (idx, ch) in line.char_indices() {
+        if idx > 0 {
+            let prev = bytes[idx - 1];
+            if prev.is_ascii_alphanumeric() {
+                continue;
+            }
+        }
+        if !matches!(ch, 'c' | 'C') {
+            continue;
+        }
+        let slice = &line[idx..];
+        let matched_prefix_len = ["cost", "cout", "coût"].iter().find_map(|prefix| {
+            if starts_with_ci(slice, prefix) {
+                let prefix_chars = prefix.chars().count();
+                Some(
+                    slice
+                        .char_indices()
+                        .nth(prefix_chars)
+                        .map_or(slice.len(), |(offset, _)| offset),
+                )
+            } else {
+                None
+            }
+        });
+
+        if let Some(prefix_len) = matched_prefix_len {
+            let mut offset = prefix_len;
+            let mut rest = &slice[prefix_len..];
+            while let Some(c) = rest.chars().next() {
+                if c.is_ascii_whitespace() || c == ':' || c == '-' {
+                    offset += c.len_utf8();
+                    rest = &rest[c.len_utf8()..];
+                } else {
+                    break;
+                }
+            }
+            let digit_len = rest.bytes().take_while(u8::is_ascii_digit).count();
+            if digit_len > 0 {
+                let raw_end = idx + offset + digit_len;
+                let next_is_alnum = bytes
+                    .get(raw_end)
+                    .is_some_and(u8::is_ascii_alphanumeric);
+                if !next_is_alnum {
+                    if let Ok(num) = rest[..digit_len].parse::<u32>() {
+                        let (span_start, span_end) = expand_enclosing_parens(line, idx, raw_end);
+                        return Some((num, span_start, span_end));
+                    }
+                }
+            }
+        }
+    }
+
+    None
+}
+
+fn parse_bracket_cost_inner(inner: &str) -> Option<u32> {
+    if inner.len() == 1 && inner.bytes().all(|b| b.is_ascii_digit()) {
+        return inner.parse::<u32>().ok();
+    }
+    let key = normalize_stat_key(inner);
+    if let Some(digits) = key.strip_prefix("cost").or_else(|| key.strip_prefix("cout")) {
+        if !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()) {
+            return digits.parse::<u32>().ok();
+        }
+    }
+    None
+}
+
+fn expand_enclosing_parens(line: &str, start: usize, end: usize) -> (usize, usize) {
+    let before = &line[..start];
+    let after = &line[end..];
+    if before.ends_with('(') && after.starts_with(')') {
+        (start - 1, end + 1)
+    } else {
+        (start, end)
+    }
+}
+
+fn strip_echo_index_prefix(text: &str) -> String {
+    let trimmed = text.trim();
+    for prefix in ["echo", "écho"] {
+        if let Some(after) = strip_prefix_ci(trimmed, &[prefix]) {
+            let after_ws = after.trim_start();
+            let after_hash = after_ws.strip_prefix('#').unwrap_or(after_ws);
+            let digits = after_hash.bytes().take_while(u8::is_ascii_digit).count();
+            if digits > 0 {
+                let rest = &after_hash[digits..];
+                if let Some(after_sep) = rest
+                    .trim_start()
+                    .strip_prefix(':')
+                    .or_else(|| rest.trim_start().strip_prefix('-'))
+                {
+                    return after_sep.trim().to_string();
+                }
+            } else if let Some(after_colon) = after_ws.strip_prefix(':') {
+                return after_colon.trim().to_string();
+            }
+        }
+    }
+    trimmed.to_string()
+}
+
+fn split_echo_name_and_sonata(cleaned: &str) -> (String, Option<String>) {
+    // Check trailing parenthesized sonata set: `Lightcrusher (Celestial Light)`
+    if let Some(without_close) = cleaned.strip_suffix(')') {
+        if let Some(open_idx) = without_close.rfind('(') {
+            let name = clean_header_fragment(&without_close[..open_idx]);
+            let sonata = clean_header_fragment(&without_close[open_idx + 1..]);
+            if !name.is_empty() && !sonata.is_empty() {
+                return (name, Some(sonata));
+            }
+        }
+    }
+
+    for sep in [" | ", " - ", " — ", " – ", " / ", "|"] {
+        if let Some((left, right)) = cleaned.split_once(sep) {
+            let name = clean_header_fragment(left);
+            let sonata = clean_header_fragment(right);
+            if !name.is_empty() && !sonata.is_empty() {
+                return (name, Some(sonata));
+            }
+        }
+    }
+
+    (cleaned.to_string(), None)
+}
+
+fn process_discord_echo_line(
+    line: &str,
+    draft: &mut DiscordEchoDraft,
+    warnings: &mut Vec<String>,
+) {
+    let stripped = strip_bullet_prefix(line);
+    if stripped.is_empty() {
+        return;
+    }
+
+    // Explicit Sonata set line
+    if let Some(sonata) = strip_prefix_ci(
+        stripped,
+        &[
+            "sonata set:",
+            "sonata:",
+            "set:",
+            "ensemble:",
+            "effet sonata:",
+        ],
+    ) {
+        let cleaned = sonata.trim();
+        if !cleaned.is_empty() {
+            draft.sonata_set = Some(cleaned.to_string());
+        }
+        return;
+    }
+
+    // Ignore pure enhancement / rarity lines like `+25`, `Lv. 25`, `5★`
+    if is_echo_metadata_line(stripped) {
+        return;
+    }
+
+    let (explicit_main, explicit_sub, stat_text) =
+        if let Some(rest) = strip_prefix_ci(
+            stripped,
+            &[
+                "main stat:",
+                "main:",
+                "stat principale:",
+                "principale:",
+            ],
+        ) {
+            (true, false, rest)
+        } else if let Some(rest) = strip_prefix_ci(
+            stripped,
+            &["substat:", "sub stat:", "sub:", "sous-stat:"],
+        ) {
+            (false, true, rest)
+        } else {
+            (false, false, stripped)
+        };
+
+    let Some((label, number, had_percent)) = split_stat_label_and_value(stat_text) else {
+        warnings.push(format!(
+            "echo block {}: unrecognized line '{}'",
+            draft.block_index, line
+        ));
+        return;
+    };
+
+    if explicit_main || (draft.main_stat.is_none() && !explicit_sub) {
+        match parse_main_stat_label(&label) {
+            Ok(kind) => {
+                draft.main_stat = Some((kind, normalize_percentage(number, had_percent)));
+            }
+            Err(err) => {
+                warnings.push(format!(
+                    "echo block {}: invalid main stat '{}' ({err})",
+                    draft.block_index, line
+                ));
+            }
+        }
+    } else {
+        match parse_substat_from_label(&label, number, had_percent) {
+            Ok(roll) => draft.substats.push(roll),
+            Err(err) => {
+                warnings.push(format!(
+                    "echo block {}: invalid substat '{}' ({err})",
+                    draft.block_index, line
+                ));
+            }
+        }
+    }
+}
+
+fn finalize_discord_echo_draft(draft: DiscordEchoDraft, card: &mut ParsedDiscordCard) {
+    if let Some(reason) = draft.invalid_reason {
+        card.warnings
+            .push(format!("echo block {}: {reason}", draft.block_index));
+        return;
+    }
+
+    let Some(cost) = draft.cost else {
+        card.warnings.push(format!(
+            "echo block {}: missing valid echo cost",
+            draft.block_index
+        ));
+        return;
+    };
+
+    if draft.name.trim().is_empty() {
+        card.warnings.push(format!(
+            "echo block {}: missing echo name",
+            draft.block_index
+        ));
+        return;
+    }
+
+    let Some((main_stat_kind, main_stat_value)) = draft.main_stat else {
+        card.warnings.push(format!(
+            "echo block {} ('{}'): missing main stat",
+            draft.block_index, draft.name
+        ));
+        return;
+    };
+
+    let echo = Echo {
+        id: format!("discord-echo-{}", draft.block_index),
+        name: draft.name,
+        cost,
+        sonata_set: draft.sonata_set.unwrap_or_else(|| "Unknown".to_string()),
+        main_stat_kind,
+        main_stat_value,
+        substats: draft.substats,
+        locked_by_resonator: None,
+    };
+
+    match echo.validate() {
+        Ok(()) => card.echoes.push(echo),
+        Err(err) => card.warnings.push(format!(
+            "echo block {} ('{}'): failed validation ({err})",
+            draft.block_index, echo.name
+        )),
+    }
+}
+
+fn is_echo_metadata_line(line: &str) -> bool {
+    let trimmed = line.trim();
+    if let Some(rest) = trimmed.strip_prefix('+') {
+        if !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit()) {
+            return true;
+        }
+    }
+    if let Some((start, end, _)) = find_level_token(trimmed) {
+        let rest = clean_header_fragment(&remove_span(trimmed, start, end));
+        if rest.is_empty() {
+            return true;
+        }
+    }
+    false
+}
+
+fn split_stat_label_and_value(line: &str) -> Option<(String, f64, bool)> {
+    let trimmed = line.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+
+    let (without_pct, had_percent) = match trimmed.strip_suffix('%') {
+        Some(rest) => (rest.trim_end(), true),
+        None => (trimmed, false),
+    };
+
+    if without_pct.is_empty() {
+        return None;
+    }
+
+    let bytes = without_pct.as_bytes();
+    let mut num_start = bytes.len();
+    let mut has_digit = false;
+    while num_start > 0 {
+        let b = bytes[num_start - 1];
+        if b.is_ascii_digit() {
+            has_digit = true;
+            num_start -= 1;
+        } else if b == b'.' || b == b',' {
+            num_start -= 1;
+        } else {
+            break;
+        }
+    }
+
+    if !has_digit {
+        return None;
+    }
+
+    // Include immediately attached sign (`+` or `-`) when preceded by whitespace, `:`, or start-of-line.
+    if num_start > 0 && matches!(bytes[num_start - 1], b'+' | b'-') {
+        let before_sign_is_delim = num_start == 1
+            || bytes[num_start - 2].is_ascii_whitespace()
+            || bytes[num_start - 2] == b':';
+        if before_sign_is_delim {
+            num_start -= 1;
+        }
+    }
+
+    let raw_number_token = &without_pct[num_start..];
+    let label = without_pct[..num_start]
+        .trim()
+        .trim_end_matches([':', '-', '=', '|'])
+        .trim();
+
+    if label.is_empty() {
+        return None;
+    }
+
+    let normalized_num = raw_number_token
+        .strip_prefix('+')
+        .unwrap_or(raw_number_token)
+        .replace(',', ".");
+    let parsed: f64 = normalized_num.parse().ok()?;
+    if !parsed.is_finite() {
+        return None;
+    }
+
+    Some((label.to_string(), parsed, had_percent))
+}
+
+fn strip_bullet_prefix(line: &str) -> &str {
+    line.trim_start_matches(|c: char| {
+        c.is_whitespace() || matches!(c, '-' | '•' | '*' | '·' | '>')
+    })
+    .trim()
+}
+
+fn clean_header_fragment(text: &str) -> String {
+    let mut current = text.trim();
+    loop {
+        let next = current
+            .trim_matches(|c: char| {
+                c.is_whitespace() || matches!(c, '|' | '-' | ':' | '—' | '–' | '/' | ',')
+            })
+            .trim();
+        if next.len() == current.len() {
+            break;
+        }
+        current = next;
+    }
+    // Strip unbalanced empty parentheses left behind after removing `(Lv. 90)` or `(R1)`
+    let cleaned = current.replace("()", "");
+    cleaned
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn remove_span(text: &str, start: usize, end: usize) -> String {
+    let mut out = String::with_capacity(text.len());
+    out.push_str(&text[..start]);
+    out.push(' ');
+    out.push_str(&text[end..]);
+    out
+}
+
+fn starts_with_ci(text: &str, prefix: &str) -> bool {
+    let mut text_chars = text.chars();
+    for p_ch in prefix.chars() {
+        let Some(t_ch) = text_chars.next() else {
+            return false;
+        };
+        if t_ch.to_lowercase().ne(p_ch.to_lowercase()) {
+            return false;
+        }
+    }
+    true
+}
+
+fn strip_prefix_ci<'a>(text: &'a str, prefixes: &[&str]) -> Option<&'a str> {
+    for prefix in prefixes {
+        if starts_with_ci(text, prefix) {
+            let prefix_chars = prefix.chars().count();
+            let byte_offset = text
+                .char_indices()
+                .nth(prefix_chars)
+                .map_or(text.len(), |(idx, _)| idx);
+            return Some(text[byte_offset..].trim());
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_echo(id: &str) -> Echo {
+        Echo {
+            id: id.to_string(),
+            name: "Jue".to_string(),
+            cost: EchoCost::Cost4,
+            sonata_set: "Celestial Light".to_string(),
+            main_stat_kind: MainStatKind::CritRate,
+            main_stat_value: 0.22,
+            substats: vec![
+                SubstatRoll {
+                    kind: SubstatKind::CritRate,
+                    value: 0.084,
+                },
+                SubstatRoll {
+                    kind: SubstatKind::CritDmg,
+                    value: 0.168,
+                },
+                SubstatRoll {
+                    kind: SubstatKind::FlatAtk,
+                    value: 50.0,
+                },
+            ],
+            locked_by_resonator: Some("jinhsi".to_string()),
+        }
+    }
+
+    fn sample_build() -> SavedResonatorBuild {
+        SavedResonatorBuild {
+            id: "build-jinhsi".to_string(),
+            resonator_id: "jinhsi".to_string(),
+            level: 90,
+            sequence_node: 0,
+            weapon_id: Some("ages_of_harvest".to_string()),
+            weapon_rank: 1,
+            updated_at: "2026-11-28T12:00:00Z".to_string(),
+        }
+    }
+
+    #[test]
+    fn native_snapshot_export_import_roundtrip_and_version_validation() {
+        let echoes = vec![sample_echo("echo-01")];
+        let builds = vec![sample_build()];
+
+        let exported =
+            export_inventory_snapshot(echoes.clone(), builds.clone()).expect("export snapshot");
+        let parsed = import_inventory_snapshot(&exported).expect("import snapshot");
+
+        assert_eq!(parsed.schema_version, INVENTORY_SCHEMA_VERSION);
+        assert_eq!(parsed.echoes, echoes);
+        assert_eq!(parsed.builds, builds);
+
+        // Also recognized by import_echoes_from_json as wuwa_helper_v1
+        let auto = import_echoes_from_json(&exported).expect("auto import snapshot");
+        assert_eq!(auto.source_format, "wuwa_helper_v1");
+        assert_eq!(auto.imported, echoes);
+        assert!(auto.skipped.is_empty());
+
+        // Reject unsupported schema_version
+        let bad_version = exported.replace("\"schema_version\": 1", "\"schema_version\": 99");
+        assert!(matches!(
+            import_inventory_snapshot(&bad_version),
+            Err(DataError::Validation(msg)) if msg.contains("schema_version 99")
+        ));
+        assert!(matches!(
+            import_echoes_from_json(&bad_version),
+            Err(DataError::Validation(msg)) if msg.contains("schema_version 99")
+        ));
+
+        // Native Vec<Echo> array auto-detection
+        let native_array = serde_json::to_string(&echoes).expect("serialize echo array");
+        let array_res = import_echoes_from_json(&native_array).expect("import echo array");
+        assert_eq!(array_res.source_format, "wuwa_helper_echo_array");
+        assert_eq!(array_res.imported, echoes);
+        assert!(array_res.skipped.is_empty());
+
+        // Reject snapshot with invalid echo (duplicate substat)
+        let mut invalid_echo = sample_echo("echo-bad");
+        invalid_echo.substats.push(SubstatRoll {
+            kind: SubstatKind::CritRate,
+            value: 0.09,
+        });
+        let bad_snapshot_json =
+            export_inventory_snapshot(vec![sample_echo("echo-ok"), invalid_echo], builds)
+                .expect("export snapshot with invalid echo");
+        assert!(matches!(
+            import_inventory_snapshot(&bad_snapshot_json),
+            Err(DataError::Domain(_))
+        ));
+
+        // Partial resilience on wuwa_helper_v1 in import_echoes_from_json
+        let partial_snapshot =
+            import_echoes_from_json(&bad_snapshot_json).expect("partial native snapshot import");
+        assert_eq!(partial_snapshot.source_format, "wuwa_helper_v1");
+        assert_eq!(partial_snapshot.imported.len(), 1);
+        assert_eq!(partial_snapshot.skipped.len(), 1);
+        assert_eq!(partial_snapshot.skipped[0].index, 1);
+        assert_eq!(partial_snapshot.skipped[0].echo_id.as_deref(), Some("echo-bad"));
+    }
+
+    #[test]
+    fn community_json_wrapped_and_bare_array_with_en_fr_labels_and_partial_resilience() {
+        let wrapped_json = r#"{
+            "echoes": [
+                {
+                    "echoName": "Jue",
+                    "cost": 4,
+                    "sonata": "Celestial Light",
+                    "mainStat": { "stat": "Crit. Rate", "value": "22%" },
+                    "subStats": [
+                        { "stat": "CRIT Rate", "value": "8.4%" },
+                        { "stat": "Dégâts CRIT", "value": 16.8 },
+                        { "stat": "ATK%", "value": 0.086 },
+                        { "stat": "ATK", "value": 50 },
+                        { "stat": "Régénération d'énergie", "value": "10,8%" }
+                    ],
+                    "equippedBy": "jinhsi"
+                },
+                {
+                    "id": "fr-cost3-spectro",
+                    "echo_name": "Lightcrusher",
+                    "cost": "Cost3",
+                    "set": "Celestial Light",
+                    "main_stat_kind": "Bonus de DGT Spectro",
+                    "main_stat_value": 30.0,
+                    "substats": [
+                        { "kind": "Taux CRIT", "value": "9,3%" },
+                        { "name": "ATQ%", "value": "9.4%" },
+                        { "stat": "PV%", "value": 8.6 },
+                        { "stat": "DÉF%", "value": "10.9%" },
+                        { "stat": "Resonance Skill DMG Bonus", "value": 0.094 }
+                    ]
+                },
+                {
+                    "id": "bad-echo-dup",
+                    "name": "Broken Echo",
+                    "cost": 1,
+                    "sonataSet": "Celestial Light",
+                    "main_stat": { "name": "ATK%", "value": "18%" },
+                    "substats": [
+                        { "stat": "CritRate", "value": "7.5%" },
+                        { "stat": "Crit. Rate", "value": 8.1 }
+                    ]
+                }
+            ]
+        }"#;
+
+        let res = import_echoes_from_json(wrapped_json).expect("import wrapped community json");
+        assert_eq!(res.source_format, "community_json");
+        assert_eq!(res.imported.len(), 2);
+        assert_eq!(res.skipped.len(), 1);
+
+        // First echo: deterministic ID, EN+FR substats, mixed value formats, flat ATK preserved
+        let first = &res.imported[0];
+        assert_eq!(first.id, "imported-echo-0");
+        assert_eq!(first.name, "Jue");
+        assert_eq!(first.cost, EchoCost::Cost4);
+        assert_eq!(first.sonata_set, "Celestial Light");
+        assert_eq!(first.main_stat_kind, MainStatKind::CritRate);
+        assert!((first.main_stat_value - 0.22).abs() < 1e-9);
+        assert_eq!(first.locked_by_resonator.as_deref(), Some("jinhsi"));
+        assert_eq!(first.substats.len(), 5);
+        assert_eq!(first.substats[0].kind, SubstatKind::CritRate);
+        assert!((first.substats[0].value - 0.084).abs() < 1e-9);
+        assert_eq!(first.substats[1].kind, SubstatKind::CritDmg);
+        assert!((first.substats[1].value - 0.168).abs() < 1e-9);
+        assert_eq!(first.substats[2].kind, SubstatKind::AtkPct);
+        assert!((first.substats[2].value - 0.086).abs() < 1e-9);
+        assert_eq!(first.substats[3].kind, SubstatKind::FlatAtk);
+        assert!((first.substats[3].value - 50.0).abs() < 1e-9);
+        assert_eq!(first.substats[4].kind, SubstatKind::EnergyRegen);
+        assert!((first.substats[4].value - 0.108).abs() < 1e-9);
+
+        // Second echo: FR Elemental DMG main stat + separate main_stat_kind/value
+        let second = &res.imported[1];
+        assert_eq!(second.id, "fr-cost3-spectro");
+        assert_eq!(second.cost, EchoCost::Cost3);
+        assert_eq!(
+            second.main_stat_kind,
+            MainStatKind::ElementalDmg(Element::Spectro)
+        );
+        assert!((second.main_stat_value - 0.30).abs() < 1e-9);
+        assert_eq!(second.substats[0].kind, SubstatKind::CritRate);
+        assert_eq!(second.substats[1].kind, SubstatKind::AtkPct);
+        assert_eq!(second.substats[2].kind, SubstatKind::HpPct);
+        assert_eq!(second.substats[3].kind, SubstatKind::DefPct);
+        assert_eq!(second.substats[4].kind, SubstatKind::SkillDmgPct);
+        assert!((second.substats[4].value - 0.094).abs() < 1e-9);
+
+        // Third echo skipped cleanly due to duplicate substat
+        let issue = &res.skipped[0];
+        assert_eq!(issue.index, 2);
+        assert_eq!(issue.echo_id.as_deref(), Some("bad-echo-dup"));
+        assert!(issue.reason.contains("duplicate substat"));
+
+        // Bare top-level array test with all remaining elemental & damage bonus labels
+        let bare_array = r#"[
+            {
+                "name": "Dreamless",
+                "cost": 4,
+                "sonata_set": "Sun-sinking Eclipse",
+                "main_stat": { "stat": "Crit. DMG", "value": 44.0 },
+                "substats": [
+                    { "stat": "Basic Attack DMG Bonus", "value": "9.4%" },
+                    { "stat": "Heavy Attack DMG Bonus", "value": 8.6 },
+                    { "stat": "Resonance Liberation DMG Bonus", "value": 0.101 }
+                ]
+            },
+            {
+                "name": "Tambourinist",
+                "cost": 3,
+                "sonata_set": "Sun-sinking Eclipse",
+                "main_stat": { "stat": "Havoc DMG Bonus", "value": "30%" },
+                "substats": []
+            },
+            {
+                "name": "Bell-Borne Geochelone",
+                "cost": 4,
+                "sonata_set": "Rejuvenating Glow",
+                "main_stat": { "stat": "Healing Bonus", "value": "26.4%" },
+                "substats": []
+            }
+        ]"#;
+
+        let bare_res = import_echoes_from_json(bare_array).expect("import bare community array");
+        assert_eq!(bare_res.source_format, "community_json");
+        assert_eq!(bare_res.imported.len(), 3);
+        assert!(bare_res.skipped.is_empty());
+        assert_eq!(
+            bare_res.imported[0].substats[0].kind,
+            SubstatKind::BasicDmgPct
+        );
+        assert_eq!(
+            bare_res.imported[0].substats[1].kind,
+            SubstatKind::HeavyDmgPct
+        );
+        assert_eq!(
+            bare_res.imported[0].substats[2].kind,
+            SubstatKind::LiberationDmgPct
+        );
+        assert_eq!(
+            bare_res.imported[1].main_stat_kind,
+            MainStatKind::ElementalDmg(Element::Havoc)
+        );
+        assert_eq!(
+            bare_res.imported[2].main_stat_kind,
+            MainStatKind::HealingBonus
+        );
+
+        // Malformed root JSON returns Err(DataError::Json)
+        assert!(matches!(
+            import_echoes_from_json("{ invalid json"),
+            Err(DataError::Json { .. })
+        ));
+    }
+
+    #[test]
+    fn parses_discord_bot_card_ocr_fixture_with_five_echoes_and_malformed_block_warning() {
+        let ocr_fixture = r#"
+Jinhsi Lv. 90
+Ages of Harvest R1
+
+[4] Jué - Celestial Light
+Crit. Rate 22%
+Crit. Rate 10,5%
+Crit. DMG 21,0%
+ATK% 9,4%
+ATK 50
+Energy Regen 10,8%
+
+Cost 3: Lightcrusher (Celestial Light)
+Bonus de DGT Spectro 30,0%
+Taux CRIT 8,4 %
+Dégâts CRIT 16,8 %
+ATQ% 8,6%
+Régénération d'énergie 9,2%
+
+[3] Mourning Aix | Celestial Light
+Spectro DMG Bonus +30%
+Crit. Rate 7.5%
+Crit. DMG 15.0%
+Resonance Skill DMG Bonus 10,1%
+ATK 40
+
+Cost 1 - Zig Zag - Celestial Light
+ATK% 18%
+Crit. Rate 8,1%
+Crit. DMG 17,4%
+HP% 8,6%
+
+[1] Cyan-Feathered Heron - Celestial Light
+Main: ATK 18%
+Crit. Rate 6,9%
+Crit. DMG 13,8%
+Energy Regen 11,6%
+
+Cost 2: Corrupted OCR Block - Celestial Light
+Unknown Stat 99%
+"#;
+
+        let parsed = parse_discord_card_ocr(ocr_fixture).expect("parse discord ocr card");
+        assert_eq!(parsed.resonator_name.as_deref(), Some("Jinhsi"));
+        assert_eq!(parsed.resonator_level, Some(90));
+        assert_eq!(parsed.weapon_name.as_deref(), Some("Ages of Harvest"));
+        assert_eq!(parsed.weapon_rank, Some(1));
+        assert_eq!(parsed.echoes.len(), 5);
+        assert!(
+            !parsed.warnings.is_empty(),
+            "malformed Cost 2 block should emit a warning"
+        );
+        assert!(parsed
+            .warnings
+            .iter()
+            .any(|w| w.contains("invalid echo cost: 2")));
+
+        // Verify comma decimal and mixed EN/FR stats on first two echoes
+        let e0 = &parsed.echoes[0];
+        assert_eq!(e0.name, "Jué");
+        assert_eq!(e0.cost, EchoCost::Cost4);
+        assert_eq!(e0.sonata_set, "Celestial Light");
+        assert_eq!(e0.main_stat_kind, MainStatKind::CritRate);
+        assert!((e0.main_stat_value - 0.22).abs() < 1e-9);
+        assert_eq!(e0.substats.len(), 5);
+        assert!((e0.substats[0].value - 0.105).abs() < 1e-9);
+        assert!((e0.substats[1].value - 0.21).abs() < 1e-9);
+        assert_eq!(e0.substats[3].kind, SubstatKind::FlatAtk);
+        assert!((e0.substats[3].value - 50.0).abs() < 1e-9);
+
+        let e1 = &parsed.echoes[1];
+        assert_eq!(e1.name, "Lightcrusher");
+        assert_eq!(e1.cost, EchoCost::Cost3);
+        assert_eq!(e1.sonata_set, "Celestial Light");
+        assert_eq!(
+            e1.main_stat_kind,
+            MainStatKind::ElementalDmg(Element::Spectro)
+        );
+        assert!((e1.main_stat_value - 0.30).abs() < 1e-9);
+        assert_eq!(e1.substats[0].kind, SubstatKind::CritRate);
+        assert!((e1.substats[0].value - 0.084).abs() < 1e-9);
+        assert_eq!(e1.substats[3].kind, SubstatKind::EnergyRegen);
+        assert!((e1.substats[3].value - 0.092).abs() < 1e-9);
+
+        // Verify hyphenated Echo name preserved cleanly
+        let e4 = &parsed.echoes[4];
+        assert_eq!(e4.name, "Cyan-Feathered Heron");
+        assert_eq!(e4.cost, EchoCost::Cost1);
+        assert_eq!(e4.main_stat_kind, MainStatKind::AtkPct);
+        assert!((e4.main_stat_value - 0.18).abs() < 1e-9);
+
+        // Empty text must return Err(DataError::Validation)
+        assert!(matches!(
+            parse_discord_card_ocr("   \n\t  "),
+            Err(DataError::Validation(_))
+        ));
+    }
+
+    #[test]
+    fn parses_french_discord_header_and_all_six_elemental_main_stats() {
+        let fr_card = r#"
+Résonateur: Camellya Niv. 90
+Arme: Red Spring Rang 3
+
+[3] Echo Spectro - Celestial Light
+Bonus de DGT Spectro 30%
+
+[3] Echo Havoc - Sun-sinking Eclipse
+Bonus de DGT Havoc 30%
+
+[3] Echo Glacio - Freezing Frost
+Glacio DMG Bonus 30%
+
+[3] Echo Fusion - Molten Rift
+Fusion DMG Bonus 30%
+
+[3] Echo Electro - Void Thunder
+Bonus de DGT Électro 30%
+
+[3] Echo Aero - Sierra Gale
+Bonus de DGT Aéro 30%
+"#;
+
+        let parsed = parse_discord_card_ocr(fr_card).expect("parse FR discord card");
+        assert_eq!(parsed.resonator_name.as_deref(), Some("Camellya"));
+        assert_eq!(parsed.resonator_level, Some(90));
+        assert_eq!(parsed.weapon_name.as_deref(), Some("Red Spring"));
+        assert_eq!(parsed.weapon_rank, Some(3));
+        assert_eq!(parsed.echoes.len(), 6);
+        assert!(parsed.warnings.is_empty());
+
+        let expected_elements = [
+            Element::Spectro,
+            Element::Havoc,
+            Element::Glacio,
+            Element::Fusion,
+            Element::Electro,
+            Element::Aero,
+        ];
+        for (echo, expected) in parsed.echoes.iter().zip(expected_elements) {
+            assert_eq!(echo.main_stat_kind, MainStatKind::ElementalDmg(expected));
+        }
+    }
+
+    #[test]
+    fn discord_ocr_handles_missing_sonata_weapon_level_and_duplicate_substat_warning() {
+        let ocr = r#"
+Shorekeeper Lvl 80
+Stellar Symphony Lv. 90 R2
+
+Cost 4: Fallacy of No Return
+Healing Bonus 26,4%
+Energy Regen 10,8%
+HP 450
+
+[1] Whiff Whaff
+Sonata: Rejuvenating Glow
+HP% 22,8%
+Energy Regen 9,2%
+Energy Regen 10,0%
+"#;
+
+        let parsed = parse_discord_card_ocr(ocr).expect("parse card");
+        assert_eq!(parsed.resonator_name.as_deref(), Some("Shorekeeper"));
+        assert_eq!(parsed.resonator_level, Some(80));
+        assert_eq!(parsed.weapon_name.as_deref(), Some("Stellar Symphony"));
+        assert_eq!(parsed.weapon_rank, Some(2));
+        assert_eq!(parsed.echoes.len(), 1);
+        assert_eq!(parsed.echoes[0].sonata_set, "Unknown");
+        assert_eq!(parsed.echoes[0].main_stat_kind, MainStatKind::HealingBonus);
+        assert_eq!(parsed.echoes[0].substats[1].kind, SubstatKind::FlatHp);
+        assert!((parsed.echoes[0].substats[1].value - 450.0).abs() < 1e-9);
+        assert!(parsed
+            .warnings
+            .iter()
+            .any(|w| w.contains("duplicate substat")));
+    }
+}

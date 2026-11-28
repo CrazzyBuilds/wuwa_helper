@@ -1,0 +1,321 @@
+#!/usr/bin/env node
+/**
+ * Validates static game dataset JSON files under data/v1/ (or a custom directory passed as argv[2]).
+ * Zero external dependencies — pure Node ESM.
+ */
+
+import { readFileSync } from "node:fs";
+import { dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const VALID_ELEMENTS = new Set([
+  "Glacio",
+  "Fusion",
+  "Electro",
+  "Aero",
+  "Spectro",
+  "Havoc",
+]);
+
+const scriptDir = dirname(fileURLToPath(import.meta.url));
+const dataDir = process.argv[2]
+  ? resolve(process.argv[2])
+  : resolve(scriptDir, "../data/v1");
+
+const errors = [];
+
+function addError(file, message) {
+  errors.push(`[${file}] ${message}`);
+}
+
+function isPlainObject(value) {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function isNonEmptyString(value) {
+  return typeof value === "string" && value.trim().length > 0;
+}
+
+function isFiniteNumber(value) {
+  return typeof value === "number" && Number.isFinite(value);
+}
+
+function isIntInRange(value, min, max) {
+  return Number.isInteger(value) && value >= min && value <= max;
+}
+
+function readJsonArray(filename) {
+  const fullPath = resolve(dataDir, filename);
+  let raw;
+  try {
+    raw = readFileSync(fullPath, "utf8");
+  } catch (err) {
+    addError(filename, `unable to read file '${fullPath}': ${err.message}`);
+    return null;
+  }
+
+  let parsed;
+  try {
+    parsed = JSON.parse(raw);
+  } catch (err) {
+    addError(filename, `invalid JSON: ${err.message}`);
+    return null;
+  }
+
+  if (!Array.isArray(parsed)) {
+    addError(filename, "root JSON value must be an array");
+    return null;
+  }
+  return parsed;
+}
+
+function validateUniqueId(file, seenIds, index, id) {
+  if (!isNonEmptyString(id)) {
+    addError(file, `entry #${index}: 'id' must be a non-empty string`);
+    return null;
+  }
+  if (seenIds.has(id)) {
+    addError(file, `entry #${index}: duplicate id '${id}'`);
+  } else {
+    seenIds.add(id);
+  }
+  return id;
+}
+
+function validateSonataSets(sets) {
+  const file = "sonata_sets.json";
+  const seenIds = new Set();
+
+  for (const [index, set] of sets.entries()) {
+    if (!isPlainObject(set)) {
+      addError(file, `entry #${index} must be an object`);
+      continue;
+    }
+    const id = validateUniqueId(file, seenIds, index, set.id) ?? `#${index}`;
+    if (!isNonEmptyString(set.name)) {
+      addError(file, `${id}: 'name' must be a non-empty string`);
+    }
+    if (!isNonEmptyString(set.two_piece_effect)) {
+      addError(file, `${id}: 'two_piece_effect' must be a non-empty string`);
+    }
+    if (!isNonEmptyString(set.five_piece_effect)) {
+      addError(file, `${id}: 'five_piece_effect' must be a non-empty string`);
+    }
+    if (set.element_bonus !== null && !VALID_ELEMENTS.has(set.element_bonus)) {
+      addError(
+        file,
+        `${id}: 'element_bonus' must be null or a valid Element (got ${JSON.stringify(set.element_bonus)})`
+      );
+    }
+  }
+}
+
+function validateResonators(resonators) {
+  const file = "resonators.json";
+  const seenIds = new Set();
+
+  for (const [index, resonator] of resonators.entries()) {
+    if (!isPlainObject(resonator)) {
+      addError(file, `entry #${index} must be an object`);
+      continue;
+    }
+    const id = validateUniqueId(file, seenIds, index, resonator.id) ?? `#${index}`;
+    if (!isNonEmptyString(resonator.name)) {
+      addError(file, `${id}: 'name' must be a non-empty string`);
+    }
+    if (!VALID_ELEMENTS.has(resonator.element)) {
+      addError(
+        file,
+        `${id}: invalid element ${JSON.stringify(resonator.element)}`
+      );
+    }
+    if (!isIntInRange(resonator.rarity, 1, 5)) {
+      addError(file, `${id}: 'rarity' must be an integer in 1..=5 (got ${resonator.rarity})`);
+    }
+
+    const stats = resonator.base_stats_lvl90;
+    if (!isPlainObject(stats)) {
+      addError(file, `${id}: 'base_stats_lvl90' must be an object`);
+    } else {
+      if (stats.id !== resonator.id) {
+        addError(file, `${id}: base_stats_lvl90.id '${stats.id}' does not match id`);
+      }
+      if (stats.name !== resonator.name) {
+        addError(file, `${id}: base_stats_lvl90.name '${stats.name}' does not match name`);
+      }
+      if (stats.element !== resonator.element) {
+        addError(file, `${id}: base_stats_lvl90.element '${stats.element}' does not match element`);
+      }
+      if (!isIntInRange(stats.level, 1, 120)) {
+        addError(file, `${id}: base_stats_lvl90.level must be in 1..=120 (got ${stats.level})`);
+      }
+      for (const field of ["base_atk", "base_hp", "base_def", "base_energy_regen"]) {
+        if (!isFiniteNumber(stats[field]) || stats[field] <= 0) {
+          addError(file, `${id}: base_stats_lvl90.${field} must be finite and > 0 (got ${stats[field]})`);
+        }
+      }
+      if (!isFiniteNumber(stats.base_crit_rate) || stats.base_crit_rate < 0) {
+        addError(file, `${id}: base_stats_lvl90.base_crit_rate must be finite and >= 0`);
+      }
+      if (!isFiniteNumber(stats.base_crit_dmg) || stats.base_crit_dmg < 1.0) {
+        addError(file, `${id}: base_stats_lvl90.base_crit_dmg must be finite and >= 1.0`);
+      }
+    }
+
+    const mults = resonator.skill_multipliers;
+    if (!isPlainObject(mults)) {
+      addError(file, `${id}: 'skill_multipliers' must be an object`);
+    } else {
+      for (const [skillName, value] of Object.entries(mults)) {
+        if (!isNonEmptyString(skillName)) {
+          addError(file, `${id}: skill_multipliers contains empty key`);
+        }
+        if (!isFiniteNumber(value) || value < 0) {
+          addError(file, `${id}: skill_multipliers.${skillName} must be finite and >= 0 (got ${value})`);
+        }
+      }
+    }
+  }
+}
+
+function validateWeapons(weapons) {
+  const file = "weapons.json";
+  const seenIds = new Set();
+
+  for (const [index, weapon] of weapons.entries()) {
+    if (!isPlainObject(weapon)) {
+      addError(file, `entry #${index} must be an object`);
+      continue;
+    }
+    const id = validateUniqueId(file, seenIds, index, weapon.id) ?? `#${index}`;
+    if (!isNonEmptyString(weapon.name)) {
+      addError(file, `${id}: 'name' must be a non-empty string`);
+    }
+    if (!isNonEmptyString(weapon.weapon_type)) {
+      addError(file, `${id}: 'weapon_type' must be a non-empty string`);
+    }
+    if (!isIntInRange(weapon.rarity, 1, 5)) {
+      addError(file, `${id}: 'rarity' must be an integer in 1..=5 (got ${weapon.rarity})`);
+    }
+
+    if (!Array.isArray(weapon.ranks) || weapon.ranks.length !== 5) {
+      addError(
+        file,
+        `${id}: 'ranks' must contain exactly 5 contiguous entries 1..=5 (got ${Array.isArray(weapon.ranks) ? weapon.ranks.length : typeof weapon.ranks})`
+      );
+      continue;
+    }
+
+    for (let rankIdx = 0; rankIdx < 5; rankIdx += 1) {
+      const expectedRank = rankIdx + 1;
+      const entry = weapon.ranks[rankIdx];
+      if (!isPlainObject(entry)) {
+        addError(file, `${id}: ranks[${rankIdx}] must be an object`);
+        continue;
+      }
+      if (entry.rank !== expectedRank) {
+        addError(
+          file,
+          `${id}: ranks must be contiguous 1..=5 (expected rank ${expectedRank}, got ${entry.rank})`
+        );
+      }
+      const stats = entry.stats;
+      if (!isPlainObject(stats)) {
+        addError(file, `${id}: rank ${expectedRank} missing 'stats' object`);
+        continue;
+      }
+      if (stats.id !== weapon.id) {
+        addError(file, `${id}: rank ${expectedRank} stats.id '${stats.id}' does not match weapon id`);
+      }
+      if (stats.name !== weapon.name) {
+        addError(file, `${id}: rank ${expectedRank} stats.name '${stats.name}' does not match weapon name`);
+      }
+      if (!isFiniteNumber(stats.base_atk) || stats.base_atk <= 0) {
+        addError(file, `${id}: rank ${expectedRank} stats.base_atk must be finite and > 0`);
+      }
+      for (const field of ["atk_pct", "crit_rate", "crit_dmg", "energy_regen", "dmg_bonus"]) {
+        if (!isFiniteNumber(stats[field]) || stats[field] < 0) {
+          addError(file, `${id}: rank ${expectedRank} stats.${field} must be finite and >= 0`);
+        }
+      }
+    }
+  }
+}
+
+function validateToaFloors(floors) {
+  const file = "toa_floors.json";
+  const seenIds = new Set();
+
+  for (const [index, floor] of floors.entries()) {
+    if (!isPlainObject(floor)) {
+      addError(file, `entry #${index} must be an object`);
+      continue;
+    }
+    const id = validateUniqueId(file, seenIds, index, floor.id) ?? `#${index}`;
+    if (!isNonEmptyString(floor.cycle_id)) {
+      addError(file, `${id}: 'cycle_id' must be a non-empty string`);
+    }
+    if (!isNonEmptyString(floor.tower)) {
+      addError(file, `${id}: 'tower' must be a non-empty string`);
+    }
+    if (!isNonEmptyString(floor.boss_name)) {
+      addError(file, `${id}: 'boss_name' must be a non-empty string`);
+    }
+    if (!Number.isInteger(floor.floor) || floor.floor < 1) {
+      addError(file, `${id}: 'floor' must be an integer >= 1 (got ${floor.floor})`);
+    }
+    if (!isIntInRange(floor.enemy_level, 1, 120)) {
+      addError(file, `${id}: 'enemy_level' must be in 1..=120 (got ${floor.enemy_level})`);
+    }
+    if (!isFiniteNumber(floor.total_hp) || floor.total_hp <= 0) {
+      addError(file, `${id}: 'total_hp' must be finite and > 0 (got ${floor.total_hp})`);
+    }
+    if (
+      !Number.isInteger(floor.three_star_time_limit_secs) ||
+      floor.three_star_time_limit_secs <= 0
+    ) {
+      addError(
+        file,
+        `${id}: 'three_star_time_limit_secs' must be an integer > 0 (got ${floor.three_star_time_limit_secs})`
+      );
+    }
+
+    if (!isPlainObject(floor.resistances)) {
+      addError(file, `${id}: 'resistances' must be an object`);
+    } else {
+      for (const [element, resistance] of Object.entries(floor.resistances)) {
+        if (!VALID_ELEMENTS.has(element)) {
+          addError(file, `${id}: invalid element '${element}' in resistances`);
+        }
+        if (!isFiniteNumber(resistance) || resistance < -1.0 || resistance > 1.0) {
+          addError(
+            file,
+            `${id}: resistance for '${element}' must be finite and in -1.0..=1.0 (got ${resistance})`
+          );
+        }
+      }
+    }
+  }
+}
+
+const sonataSets = readJsonArray("sonata_sets.json");
+const resonators = readJsonArray("resonators.json");
+const weapons = readJsonArray("weapons.json");
+const toaFloors = readJsonArray("toa_floors.json");
+
+if (sonataSets) validateSonataSets(sonataSets);
+if (resonators) validateResonators(resonators);
+if (weapons) validateWeapons(weapons);
+if (toaFloors) validateToaFloors(toaFloors);
+
+if (errors.length > 0) {
+  console.error(`Static data validation FAILED (${errors.length} error(s)) in ${dataDir}:`);
+  for (const err of errors) {
+    console.error(`  - ${err}`);
+  }
+  process.exit(1);
+}
+
+console.log(
+  `Static data OK (${dataDir}): ${sonataSets.length} sonata sets, ${resonators.length} resonators, ${weapons.length} weapons, ${toaFloors.length} ToA floors.`
+);
