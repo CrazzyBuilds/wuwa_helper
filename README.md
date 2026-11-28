@@ -1,37 +1,147 @@
 # WuWa Helper
 
-A **0-Touch** desktop companion, build optimizer, and combat rotation telemetry tool for *Wuthering Waves*, built with **Tauri v2 (Rust)** and **React / TypeScript**.
+A **0-Touch** desktop companion, Echo/build optimizer, and combat rotation telemetry tool for *Wuthering Waves*, built with **Tauri v2 (Rust)** and **React / TypeScript**.
 
-> **Anti-Cheat Safety Guarantee (0-Touch):** WuWa Helper **never** reads game memory, injects DLLs, hooks DirectX/Vulkan, modifies game files, intercepts network traffic, or sends synthetic inputs. All telemetry relies strictly on passive OS screen capture (ROI analysis), read-only input logging, and an independent OS overlay window.
+> **Anti-Cheat Safety Guarantee (0-Touch):** WuWa Helper **never** opens the game process, reads game memory (RAM), injects DLLs, hooks DirectX/Vulkan, modifies game files, intercepts network traffic, or sends synthetic inputs. All telemetry relies strictly on passive OS screen capture, read-only input logging, and an independent OS overlay window.
 
-## Goals
+---
 
-1. **Build & Echo Optimizer**
-   - Full *Wuthering Waves* team rotation damage calculator (including Amplification/Deepen, DEF/RES, and Negative Statuses).
-   - Combinatorial Echo solver (`Cost ≤ 12`, Sonata sets, minimum Energy Regen thresholds, `4-3-3-1-1` vs `4-4-1-1-1`).
-   - Fair A/B weapon/build comparison (auto re-optimizing Echo loadouts per option) and weak-link / farm priority scoring.
-   - Community JSON import & Discord bot build-card OCR import.
-2. **Combat Telemetry & Rotation Analyzer (ToA & WhiWa)**
-   - Lightweight real-time overlay (3★ pace indicator, rolling team DPS, rotation & buff timers).
-   - Post-run timeline dashboard (boss HP / real DPS vs theoretical team DPS, active character field time, input track).
-   - Automatic **Build Issue vs. Skill/Rotation Issue** clearability diagnostic.
+## Features (Current Status)
 
-## Platform Support
+- **Echo Inventory & Importers (`Inventaire & Import`)**
+  - Local SQLite persistence (`wuwa_helper.sqlite3` stored in your OS AppData folder).
+  - Manual Echo creation & deletion.
+  - Native JSON export/import (`wuwa_helper_v1`) and flexible community JSON import (`WuWa_Inventory_Kamera`, `FrequencyManager`, EN & FR stat labels, automatic `%` to decimal normalization, per-item error reporting).
+  - Official WuWa Discord Bot (`/create`) OCR text parser with preview and 1-click Echo import.
+- **Combinatorial Echo Optimizer & Farm Priority (`Optimiseur d'Échos`)**
+  - Searches your real inventory under `Cost ≤ 12`, Sonata Set piece count (enforcing distinct Echo species names), minimum Energy Regen threshold, and locked Resonator constraints (`4-3-3-1-1` and `4-4-1-1-1`).
+  - **Weak-Link Analyzer:** ranks equipped pieces by Roll Value upgrade headroom.
+  - **Expected Re-Farm DPS Gain:** simulates replacing each slot with median (50%) and strong (75%) substat rolls.
+- **Fair A/B Weapon Comparator & ToA Clearability (`Comparateur A/B & ToA`)**
+  - Independently **re-optimizes your Echoes** for Weapon A and Weapon B (e.g. automatically flipping Cost-4 Crit Rate vs. Crit DMG and balancing ER).
+  - Evaluates full team/solo rotations (including Amplification/Deepen, DEF Ignore, RES Shred, Negative Statuses) and checks **Tower of Adversity 3★ Clearability** against known floor HP pools.
+- **Direct Hit Damage Calculator (`Calculateur Direct`)** & **Transparent Click-Through Overlay** (`Show Overlay` button).
+- *Coming next (Phase 3–4):* 0-Touch live capture (Windows DXGI + Raw Input), real-time 3★ pace overlay, and post-run rotation timeline ("Build Issue vs. Skill Issue").
 
-- **v1 Target:** Windows (Keyboard & Mouse)
-- **Planned:** Linux (PipeWire / `evdev` / Wayland) and Gamepad support (`gilrs`) — isolated behind platform traits in `crates/wuwa-capture`.
+---
+
+## Setup & Installation
+
+### Windows 10 / 11 (Primary Target)
+
+1. **Prerequisites**
+   - **Git** — [git-scm.com](https://git-scm.com/download/win)
+   - **Node.js 20+** — [nodejs.org](https://nodejs.org/)
+   - **Rust (`rustup`)** — [rustup.rs](https://rustup.rs/)
+   - **Visual Studio C++ Build Tools** (required by Rust/MSVC on Windows): install [Build Tools for Visual Studio](https://visualstudio.microsoft.com/visual-cpp-build-tools/) with the **"Desktop development with C++"** workload selected.
+   - *(WebView2 is already pre-installed on Windows 10/11.)*
+
+2. **Clone & Run (Development Mode)**
+   ```powershell
+   git clone https://github.com/CrazzyBuilds/wuwa_helper.git
+   cd wuwa_helper
+   npm install
+   npm run tauri dev
+   ```
+   The first launch compiles the Rust crates (takes ~1–2 minutes); subsequent starts are fast.
+
+3. **Build a Windows Executable / Installer (`.exe` / `.msi`)**
+   ```powershell
+   npm run tauri build
+   ```
+   Bundles are generated in `src-tauri/target/release/bundle/`.
+
+---
+
+### Linux (Development / Experimental)
+
+1. **Prerequisites (Arch / Debian / Fedora)**
+   - **Node.js 20+**, **Rust (`rustup` or `mise`)**
+   - **Tauri v2 system libraries:** `webkit2gtk-4.1`, `gtk3`, `libayatana-appindicator` / `openssl`, `pkg-config`.
+     - Arch Linux: `sudo pacman -S webkit2gtk-4.1 gtk3 base-devel`
+     - Ubuntu/Debian: `sudo apt install libwebkit2gtk-4.1-dev build-essential curl wget file libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev`
+
+2. **Clone & Run**
+   ```bash
+   git clone https://github.com/CrazzyBuilds/wuwa_helper.git
+   cd wuwa_helper
+   npm install
+   npm run tauri dev
+   ```
+   *(To preview only the React UI in a browser without the Rust backend: `npm run dev` on `http://localhost:5173`.)*
+
+---
+
+## How to Use
+
+### 1. Import Your Echoes (`Inventaire & Import`)
+You have three ways to populate your Echo inventory:
+- **Manual Add:** Fill in the quick form (Name, Cost `4/3/1`, Sonata Set, Main Stat, Substats).
+- **JSON Import:** Paste or load a `.json` file exported from `WuWa Helper`, `WuWa_Inventory_Kamera`, or `FrequencyManager`. Example community JSON format:
+  ```json
+  [
+    {
+      "name": "Jue",
+      "cost": 4,
+      "sonata": "Celestial Light",
+      "mainStat": { "stat": "Crit. DMG", "value": "44%" },
+      "subStats": [
+        { "stat": "Crit. Rate", "value": "8.4%" },
+        { "stat": "Crit. DMG", "value": "16.8%" },
+        { "stat": "ATK%", "value": "9.4%" },
+        { "stat": "Energy Regen", "value": "10.0%" }
+      ]
+    }
+  ]
+  ```
+- **Discord Bot (`/create`) OCR Text:** Copy/paste OCR text extracted from an official Wuthering Waves Discord Bot build card (EN or FR, comma or dot decimals supported), review the parsed echoes, and click **"Importer ces échos"**.
+- **Backup / Export:** Click **"Exporter JSON"** at any time to download a full backup snapshot (`wuwa_helper_v1`).
+
+> **Where is my data stored?** Locally in SQLite (zero cloud / zero account):
+> - **Windows:** `%APPDATA%\com.crazzybuilds.wuwa-helper\wuwa_helper.sqlite3`
+> - **Linux:** `~/.local/share/com.crazzybuilds.wuwa-helper/wuwa_helper.sqlite3`
+
+### 2. Optimize Your Echo Loadout (`Optimiseur d'Échos`)
+1. Select your **Resonator** (sets the element and respects echoes locked by other characters).
+2. Optionally enforce a **Sonata Set** (`2p` or `5p`) and a **Minimum ER Bonus %**.
+3. Pick your **Desired Substats** (default: Crit Rate, Crit DMG, ATK%, Energy Regen) and click **"Optimiser les Échos"**.
+4. Review the **Top Loadouts** (`Cost ≤ 12`), inspect the **« Maillon faible / Priorité de farm »** ranking, and click **"Estimer le gain DPS au re-farm"** to see expected DPS % gains per slot.
+
+### 3. Compare Weapons A/B & Check ToA Clearability (`Comparateur A/B & ToA`)
+1. Pick a **Resonator**, **Weapon A** (`R1–R5`), and **Weapon B** (`R1–R5`).
+2. Set your **Target Rotation Duration** (e.g. `25s`), **Min Total ER %**, optional **Team Buffs** (Outro Amplification %, ATK% Buff, RES Shred %), and a **Tower of Adversity Floor**.
+3. Click **"Comparer A vs B"** — the solver re-optimizes your Echo inventory separately for each weapon and displays the winner, exact **DPS Delta %**, ER deficit alerts, auto-picked Echo sets, and whether the build clears the 3★ DPS threshold.
+
+### 4. Using the Overlay In-Game
+- Set *Wuthering Waves* display mode to **Borderless Windowed** (*Fenêtré sans bordure*) — OS-level non-injected overlays cannot draw on top of Exclusive Fullscreen windows.
+- Click **"Show Overlay"** in the Dashboard header to display the transparent, always-on-top, click-through HUD window (or move it to a second monitor).
+
+---
+
+## Development & Verification Commands
+
+```bash
+# Validate static game datasets (data/v1/*.json)
+node scripts/validate_static_data.mjs
+
+# Frontend checks (TypeScript, Biome lint/format, Vitest, Vite build)
+npm run typecheck
+npm run lint
+npm test
+npm run build
+
+# Rust workspace tests & strict Clippy
+cargo test --workspace
+cargo clippy --workspace --all-targets -- -D warnings
+```
 
 ## Architecture
 
-- `crates/wuwa-domain` — Pure Rust core (damage engine, echo optimizer, rotation & run analyzer).
-- `crates/wuwa-data` — Versioned static game datasets & local SQLite persistence.
-- `crates/wuwa-capture` — Platform-abstracted `FrameSource`, `InputSource`, and `OcrEngine` (Windows DXGI/Raw Input, plus deterministic video replay adapter for testing).
-- `src-tauri` — Tauri v2 shell (multi-window Dashboard + Overlay, typed IPC).
-- `src` — React + TypeScript frontend (Vite, Biome, Vitest).
-
-## Status
-
-Early architecture & setup phase.
+- `crates/wuwa-domain` — Pure Rust core (damage engine, Negative Statuses, stat aggregation, team rotation engine, combinatorial Echo optimizer, A/B weapon comparator, re-farm gain estimator).
+- `crates/wuwa-data` — Versioned static game datasets (`data/v1/*.json`), community JSON / Discord OCR importers, and local SQLite persistence with versioned migrations.
+- `crates/wuwa-capture` — Platform-abstracted 0-Touch traits (`FrameSource`, `InputSource`, `OcrEngine`) ready for Windows DXGI/Raw Input, video replay tests, and future Linux/gamepad adapters.
+- `src-tauri` — Tauri v2 Composition Root (multi-window `dashboard` + `overlay`, 18 typed IPC commands).
+- `src` — React 19 + TypeScript frontend (Vite, Biome, Vitest).
 
 ## License
 
