@@ -1,0 +1,843 @@
+import { type ChangeEvent, type FormEvent, useCallback, useEffect, useState } from "react";
+import {
+  type Echo,
+  type EchoCost,
+  type ImportEchoesSummary,
+  type IpcError,
+  type ParsedDiscordCard,
+  type StaticCatalogResponse,
+  type SubstatRoll,
+  deleteEcho,
+  exportInventoryJson,
+  importEchoesJson,
+  listEchoes,
+  parseDiscordCardOcr,
+  parseIpcError,
+  upsertEcho,
+} from "../../shared/ipc";
+import {
+  MAIN_STAT_OPTIONS,
+  formatEchoCost,
+  formatMainStat,
+  formatSubstatRoll,
+  mainStatKindFromKey,
+} from "../../shared/wuwaHelpers";
+
+export interface EchoInventoryPageProps {
+  catalog?: StaticCatalogResponse | null;
+  onListEchoes?: () => Promise<Echo[]>;
+  onUpsertEcho?: (echo: Echo) => Promise<void>;
+  onDeleteEcho?: (id: string) => Promise<boolean>;
+  onImportEchoesJson?: (rawJson: string) => Promise<ImportEchoesSummary>;
+  onExportInventoryJson?: () => Promise<string>;
+  onParseDiscordCardOcr?: (rawText: string) => Promise<ParsedDiscordCard>;
+  onEchoesChanged?: (echoes: Echo[]) => void;
+}
+
+interface ManualEchoFormState {
+  id: string;
+  name: string;
+  cost: EchoCost;
+  sonataSet: string;
+  mainStatKey: string;
+  mainStatPct: string;
+  critRatePct: string;
+  critDmgPct: string;
+  atkPct: string;
+  energyRegenPct: string;
+  lockedByResonator: string;
+}
+
+const DEFAULT_MANUAL_FORM: ManualEchoFormState = {
+  id: "",
+  name: "",
+  cost: "Cost4",
+  sonataSet: "Celestial Light",
+  mainStatKey: "CritRate",
+  mainStatPct: "22.0",
+  critRatePct: "8.4",
+  critDmgPct: "16.8",
+  atkPct: "",
+  energyRegenPct: "",
+  lockedByResonator: "",
+};
+
+function defaultMainStatForCost(cost: EchoCost): { key: string; pct: string } {
+  switch (cost) {
+    case "Cost4":
+      return { key: "CritRate", pct: "22.0" };
+    case "Cost3":
+      return { key: "ElementalDmg:Spectro", pct: "30.0" };
+    case "Cost1":
+      return { key: "AtkPct", pct: "18.0" };
+  }
+}
+
+function triggerJsonDownload(filename: string, content: string): void {
+  if (typeof window === "undefined" || typeof URL.createObjectURL !== "function") {
+    return;
+  }
+  const blob = new Blob([content], { type: "application/json;charset=utf-8" });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  URL.revokeObjectURL(url);
+}
+
+export function EchoInventoryPage({
+  catalog = null,
+  onListEchoes = listEchoes,
+  onUpsertEcho = upsertEcho,
+  onDeleteEcho = deleteEcho,
+  onImportEchoesJson = importEchoesJson,
+  onExportInventoryJson = exportInventoryJson,
+  onParseDiscordCardOcr = parseDiscordCardOcr,
+  onEchoesChanged,
+}: EchoInventoryPageProps) {
+  const [echoes, setEchoes] = useState<Echo[]>([]);
+  const [isLoading, setIsLoading] = useState(false);
+  const [inventoryError, setInventoryError] = useState<IpcError | null>(null);
+  const [statusMessage, setStatusMessage] = useState<string | null>(null);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
+
+  const [manualForm, setManualForm] = useState<ManualEchoFormState>(DEFAULT_MANUAL_FORM);
+  const [isSavingManual, setIsSavingManual] = useState(false);
+  const [manualError, setManualError] = useState<IpcError | null>(null);
+
+  const [rawJson, setRawJson] = useState("");
+  const [isImportingJson, setIsImportingJson] = useState(false);
+  const [importSummary, setImportSummary] = useState<ImportEchoesSummary | null>(null);
+  const [importError, setImportError] = useState<IpcError | null>(null);
+
+  const [discordText, setDiscordText] = useState("");
+  const [isParsingOcr, setIsParsingOcr] = useState(false);
+  const [isImportingOcr, setIsImportingOcr] = useState(false);
+  const [parsedCard, setParsedCard] = useState<ParsedDiscordCard | null>(null);
+  const [ocrError, setOcrError] = useState<IpcError | null>(null);
+
+  const [exportedJson, setExportedJson] = useState<string | null>(null);
+  const [isExporting, setIsExporting] = useState(false);
+
+  const refreshEchoes = useCallback(async () => {
+    setIsLoading(true);
+    setInventoryError(null);
+    try {
+      const items = await onListEchoes();
+      setEchoes(items);
+      onEchoesChanged?.(items);
+    } catch (err) {
+      setInventoryError(parseIpcError(err));
+    } finally {
+      setIsLoading(false);
+    }
+  }, [onEchoesChanged, onListEchoes]);
+
+  useEffect(() => {
+    void refreshEchoes();
+  }, [refreshEchoes]);
+
+  const handleManualCostChange = (cost: EchoCost) => {
+    const defaults = defaultMainStatForCost(cost);
+    setManualForm((prev) => ({
+      ...prev,
+      cost,
+      mainStatKey: defaults.key,
+      mainStatPct: defaults.pct,
+    }));
+  };
+
+  const handleManualMainStatChange = (key: string) => {
+    const matched = MAIN_STAT_OPTIONS.find((opt) => opt.value === key);
+    setManualForm((prev) => ({
+      ...prev,
+      mainStatKey: key,
+      mainStatPct: matched ? matched.defaultPct.toFixed(1) : prev.mainStatPct,
+    }));
+  };
+
+  const handleManualSubmit = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    setManualError(null);
+    setStatusMessage(null);
+
+    const name = manualForm.name.trim();
+    const sonataSet = manualForm.sonataSet.trim();
+    const mainStatPct = Number(manualForm.mainStatPct);
+
+    if (!name) {
+      setManualError({
+        code: "INVALID_INPUT",
+        message: "Veuillez saisir le nom de l'Écho.",
+      });
+      return;
+    }
+    if (!sonataSet) {
+      setManualError({
+        code: "INVALID_INPUT",
+        message: "Veuillez sélectionner ou saisir un Set Sonata.",
+      });
+      return;
+    }
+    if (!Number.isFinite(mainStatPct) || mainStatPct <= 0) {
+      setManualError({
+        code: "INVALID_INPUT",
+        message: "La valeur de stat principale (%) doit être un nombre positif.",
+      });
+      return;
+    }
+
+    const substats: SubstatRoll[] = [];
+    const optionalSubstats: Array<{ kind: SubstatRoll["kind"]; raw: string; label: string }> = [
+      { kind: "CritRate", raw: manualForm.critRatePct, label: "Crit Rate %" },
+      { kind: "CritDmg", raw: manualForm.critDmgPct, label: "Crit DMG %" },
+      { kind: "AtkPct", raw: manualForm.atkPct, label: "ATK %" },
+      { kind: "EnergyRegen", raw: manualForm.energyRegenPct, label: "Energy Regen %" },
+    ];
+
+    for (const item of optionalSubstats) {
+      const trimmed = item.raw.trim();
+      if (!trimmed) {
+        continue;
+      }
+      const parsed = Number(trimmed);
+      if (!Number.isFinite(parsed) || parsed < 0) {
+        setManualError({
+          code: "INVALID_INPUT",
+          message: `Valeur invalide pour ${item.label}.`,
+        });
+        return;
+      }
+      if (parsed > 0) {
+        substats.push({ kind: item.kind, value: parsed / 100 });
+      }
+    }
+
+    const echoId =
+      manualForm.id.trim() ||
+      `echo-${name.toLowerCase().replace(/[^a-z0-9]+/g, "-")}-${Date.now()}`;
+
+    const payload: Echo = {
+      id: echoId,
+      name,
+      cost: manualForm.cost,
+      sonata_set: sonataSet,
+      main_stat_kind: mainStatKindFromKey(manualForm.mainStatKey),
+      main_stat_value: mainStatPct / 100,
+      substats,
+      locked_by_resonator: manualForm.lockedByResonator.trim() || null,
+    };
+
+    setIsSavingManual(true);
+    try {
+      await onUpsertEcho(payload);
+      setManualForm((prev) => ({ ...prev, id: "", name: "" }));
+      setStatusMessage(`Écho « ${payload.name} » (${payload.id}) enregistré dans l'inventaire.`);
+      await refreshEchoes();
+    } catch (err) {
+      setManualError(parseIpcError(err));
+    } finally {
+      setIsSavingManual(false);
+    }
+  };
+
+  const handleDelete = async (echo: Echo) => {
+    setDeletingId(echo.id);
+    setInventoryError(null);
+    setStatusMessage(null);
+    try {
+      await onDeleteEcho(echo.id);
+      setStatusMessage(`Écho « ${echo.name} » supprimé.`);
+      await refreshEchoes();
+    } catch (err) {
+      setInventoryError(parseIpcError(err));
+    } finally {
+      setDeletingId(null);
+    }
+  };
+
+  const handleJsonFileChange = async (event: ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    if (!file) {
+      return;
+    }
+    try {
+      const text = await file.text();
+      setRawJson(text);
+      setImportError(null);
+    } catch (err) {
+      setImportError(parseIpcError(err));
+    }
+  };
+
+  const handleImportJson = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    setImportError(null);
+    setImportSummary(null);
+    setStatusMessage(null);
+
+    if (!rawJson.trim()) {
+      setImportError({
+        code: "INVALID_INPUT",
+        message: "Collez un payload JSON ou sélectionnez un fichier .json avant d'importer.",
+      });
+      return;
+    }
+
+    setIsImportingJson(true);
+    try {
+      const summary = await onImportEchoesJson(rawJson);
+      setImportSummary(summary);
+      await refreshEchoes();
+    } catch (err) {
+      setImportError(parseIpcError(err));
+    } finally {
+      setIsImportingJson(false);
+    }
+  };
+
+  const handleParseDiscordCard = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    setOcrError(null);
+    setParsedCard(null);
+    setStatusMessage(null);
+
+    if (!discordText.trim()) {
+      setOcrError({
+        code: "INVALID_INPUT",
+        message: "Collez le texte OCR d'une carte Discord /create avant d'analyser.",
+      });
+      return;
+    }
+
+    setIsParsingOcr(true);
+    try {
+      const parsed = await onParseDiscordCardOcr(discordText);
+      setParsedCard(parsed);
+    } catch (err) {
+      setOcrError(parseIpcError(err));
+    } finally {
+      setIsParsingOcr(false);
+    }
+  };
+
+  const handleImportParsedCardEchoes = async () => {
+    if (!parsedCard || parsedCard.echoes.length === 0) {
+      return;
+    }
+    setOcrError(null);
+    setStatusMessage(null);
+    setIsImportingOcr(true);
+    try {
+      for (const echo of parsedCard.echoes) {
+        await onUpsertEcho(echo);
+      }
+      setStatusMessage(
+        `${parsedCard.echoes.length} écho(s) importé(s) depuis la carte Discord dans SQLite.`,
+      );
+      await refreshEchoes();
+    } catch (err) {
+      setOcrError(parseIpcError(err));
+    } finally {
+      setIsImportingOcr(false);
+    }
+  };
+
+  const handleExportJson = async () => {
+    setInventoryError(null);
+    setStatusMessage(null);
+    setIsExporting(true);
+    try {
+      const snapshot = await onExportInventoryJson();
+      setExportedJson(snapshot);
+      triggerJsonDownload("wuwa-helper-inventory.json", snapshot);
+      setStatusMessage("Export JSON généré (wuwa-helper-inventory.json).");
+    } catch (err) {
+      setInventoryError(parseIpcError(err));
+    } finally {
+      setIsExporting(false);
+    }
+  };
+
+  const sonataOptions = catalog?.sonata_sets ?? [];
+
+  return (
+    <div className="page-stack">
+      <section className="card card-wide" aria-labelledby="inventory-list-heading">
+        <div className="section-header-row">
+          <div>
+            <h2 id="inventory-list-heading" className="card-title">
+              Inventaire d'Échos ({echoes.length})
+            </h2>
+            <p className="card-description">
+              Échos stockés localement en SQLite. Gérez vos pièces, importez depuis JSON ou cartes
+              Discord /create, puis lancez l'optimiseur.
+            </p>
+          </div>
+
+          <div className="action-group">
+            <button
+              type="button"
+              className="btn"
+              onClick={() => void refreshEchoes()}
+              disabled={isLoading}
+            >
+              {isLoading ? "Actualisation..." : "Actualiser"}
+            </button>
+            <button
+              type="button"
+              className="btn"
+              onClick={() => void handleExportJson()}
+              disabled={isExporting}
+            >
+              {isExporting ? "Export..." : "Exporter JSON"}
+            </button>
+          </div>
+        </div>
+
+        {statusMessage && (
+          <div className="success-banner" aria-live="polite">
+            {statusMessage}
+          </div>
+        )}
+
+        {inventoryError && (
+          <div className="error-banner" role="alert">
+            <span className="error-code">{inventoryError.code}</span>
+            <span>{inventoryError.message}</span>
+          </div>
+        )}
+
+        {exportedJson && (
+          <div className="export-preview">
+            <div className="export-preview-header">
+              <span>Aperçu de l'export JSON</span>
+              <button type="button" className="btn btn-sm" onClick={() => setExportedJson(null)}>
+                Fermer
+              </button>
+            </div>
+            <pre className="code-preview" data-testid="exported-json-preview">
+              {exportedJson}
+            </pre>
+          </div>
+        )}
+
+        {echoes.length === 0 ? (
+          <p className="empty-state">
+            Aucun Écho enregistré pour le moment. Ajoutez-en un manuellement ou importez votre
+            inventaire ci-dessous.
+          </p>
+        ) : (
+          <div className="echo-grid" data-testid="echo-inventory-list">
+            {echoes.map((echo) => (
+              <article key={echo.id} className="echo-card">
+                <div className="echo-card-header">
+                  <div>
+                    <h3 className="echo-card-title">{echo.name}</h3>
+                    <span className="echo-card-id">{echo.id}</span>
+                  </div>
+                  <div className="badge-row">
+                    <span className={`badge-cost badge-${echo.cost.toLowerCase()}`}>
+                      {formatEchoCost(echo.cost)}
+                    </span>
+                    <span className="badge-sonata">{echo.sonata_set}</span>
+                    {echo.locked_by_resonator && (
+                      <span className="badge-locked">Verrouillé : {echo.locked_by_resonator}</span>
+                    )}
+                  </div>
+                </div>
+
+                <div className="echo-main-stat">
+                  <span className="echo-main-stat-label">Stat principale</span>
+                  <strong>{formatMainStat(echo.main_stat_kind, echo.main_stat_value)}</strong>
+                </div>
+
+                <div className="substat-chips">
+                  {echo.substats.length === 0 ? (
+                    <span className="text-muted">Aucune substat</span>
+                  ) : (
+                    echo.substats.map((roll) => (
+                      <span key={`${echo.id}-${roll.kind}`} className="substat-chip">
+                        {formatSubstatRoll(roll)}
+                      </span>
+                    ))
+                  )}
+                </div>
+
+                <div className="echo-card-footer">
+                  <button
+                    type="button"
+                    className="btn btn-danger btn-sm"
+                    onClick={() => void handleDelete(echo)}
+                    disabled={deletingId === echo.id}
+                  >
+                    {deletingId === echo.id ? "Suppression..." : "Supprimer"}
+                  </button>
+                </div>
+              </article>
+            ))}
+          </div>
+        )}
+      </section>
+
+      <div className="two-col-grid">
+        <section className="card" aria-labelledby="manual-echo-heading">
+          <h2 id="manual-echo-heading" className="card-title">
+            Ajout rapide d'un Écho
+          </h2>
+          <p className="card-description">
+            Ajoutez ou mettez à jour une pièce manuellement dans votre base SQLite locale.
+          </p>
+
+          <form onSubmit={handleManualSubmit}>
+            <div className="form-grid">
+              <div className="field">
+                <label htmlFor="manual-echo-name">Nom de l'Écho</label>
+                <input
+                  id="manual-echo-name"
+                  type="text"
+                  placeholder="ex. Jue, Mourning Aix..."
+                  value={manualForm.name}
+                  onChange={(e) => setManualForm((prev) => ({ ...prev, name: e.target.value }))}
+                />
+              </div>
+
+              <div className="field">
+                <label htmlFor="manual-echo-id">ID (optionnel)</label>
+                <input
+                  id="manual-echo-id"
+                  type="text"
+                  placeholder="Auto-généré si vide"
+                  value={manualForm.id}
+                  onChange={(e) => setManualForm((prev) => ({ ...prev, id: e.target.value }))}
+                />
+              </div>
+
+              <div className="field">
+                <label htmlFor="manual-echo-cost">Coût</label>
+                <select
+                  id="manual-echo-cost"
+                  value={manualForm.cost}
+                  onChange={(e) => handleManualCostChange(e.target.value as EchoCost)}
+                >
+                  <option value="Cost4">Cost 4</option>
+                  <option value="Cost3">Cost 3</option>
+                  <option value="Cost1">Cost 1</option>
+                </select>
+              </div>
+
+              <div className="field">
+                <label htmlFor="manual-echo-sonata">Set Sonata</label>
+                {sonataOptions.length > 0 ? (
+                  <select
+                    id="manual-echo-sonata"
+                    value={manualForm.sonataSet}
+                    onChange={(e) =>
+                      setManualForm((prev) => ({ ...prev, sonataSet: e.target.value }))
+                    }
+                  >
+                    {sonataOptions.map((set) => (
+                      <option key={set.id} value={set.name}>
+                        {set.name}
+                      </option>
+                    ))}
+                  </select>
+                ) : (
+                  <input
+                    id="manual-echo-sonata"
+                    type="text"
+                    value={manualForm.sonataSet}
+                    onChange={(e) =>
+                      setManualForm((prev) => ({ ...prev, sonataSet: e.target.value }))
+                    }
+                  />
+                )}
+              </div>
+
+              <div className="field">
+                <label htmlFor="manual-echo-main-kind">Stat principale</label>
+                <select
+                  id="manual-echo-main-kind"
+                  value={manualForm.mainStatKey}
+                  onChange={(e) => handleManualMainStatChange(e.target.value)}
+                >
+                  {MAIN_STAT_OPTIONS.map((option) => (
+                    <option key={option.value} value={option.value}>
+                      {option.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="field">
+                <label htmlFor="manual-echo-main-val">Valeur stat principale (%)</label>
+                <input
+                  id="manual-echo-main-val"
+                  type="number"
+                  step="any"
+                  value={manualForm.mainStatPct}
+                  onChange={(e) =>
+                    setManualForm((prev) => ({ ...prev, mainStatPct: e.target.value }))
+                  }
+                />
+              </div>
+
+              <div className="field">
+                <label htmlFor="manual-echo-cr">Substat Crit Rate (%)</label>
+                <input
+                  id="manual-echo-cr"
+                  type="number"
+                  step="any"
+                  placeholder="ex. 8.4"
+                  value={manualForm.critRatePct}
+                  onChange={(e) =>
+                    setManualForm((prev) => ({ ...prev, critRatePct: e.target.value }))
+                  }
+                />
+              </div>
+
+              <div className="field">
+                <label htmlFor="manual-echo-cd">Substat Crit DMG (%)</label>
+                <input
+                  id="manual-echo-cd"
+                  type="number"
+                  step="any"
+                  placeholder="ex. 16.8"
+                  value={manualForm.critDmgPct}
+                  onChange={(e) =>
+                    setManualForm((prev) => ({ ...prev, critDmgPct: e.target.value }))
+                  }
+                />
+              </div>
+
+              <div className="field">
+                <label htmlFor="manual-echo-atk">Substat ATK (%)</label>
+                <input
+                  id="manual-echo-atk"
+                  type="number"
+                  step="any"
+                  placeholder="optionnel"
+                  value={manualForm.atkPct}
+                  onChange={(e) => setManualForm((prev) => ({ ...prev, atkPct: e.target.value }))}
+                />
+              </div>
+
+              <div className="field">
+                <label htmlFor="manual-echo-er">Substat Energy Regen (%)</label>
+                <input
+                  id="manual-echo-er"
+                  type="number"
+                  step="any"
+                  placeholder="optionnel"
+                  value={manualForm.energyRegenPct}
+                  onChange={(e) =>
+                    setManualForm((prev) => ({ ...prev, energyRegenPct: e.target.value }))
+                  }
+                />
+              </div>
+
+              <div className="field">
+                <label htmlFor="manual-echo-lock">Verrouillé sur Résonateur (optionnel)</label>
+                <input
+                  id="manual-echo-lock"
+                  type="text"
+                  placeholder="ex. jinhsi"
+                  value={manualForm.lockedByResonator}
+                  onChange={(e) =>
+                    setManualForm((prev) => ({ ...prev, lockedByResonator: e.target.value }))
+                  }
+                />
+              </div>
+            </div>
+
+            {manualError && (
+              <div className="error-banner" role="alert">
+                <span className="error-code">{manualError.code}</span>
+                <span>{manualError.message}</span>
+              </div>
+            )}
+
+            <div className="form-footer">
+              <button type="submit" className="btn btn-primary" disabled={isSavingManual}>
+                {isSavingManual ? "Enregistrement..." : "Ajouter l'Écho"}
+              </button>
+            </div>
+          </form>
+        </section>
+
+        <div className="page-stack">
+          <section className="card" aria-labelledby="json-import-heading">
+            <h2 id="json-import-heading" className="card-title">
+              Import JSON (Natif / Communauté)
+            </h2>
+            <p className="card-description">
+              Compatible <code>wuwa_helper_v1</code>, <code>WuWa_Inventory_Kamera</code> et{" "}
+              <code>FrequencyManager</code>.
+            </p>
+
+            <form onSubmit={handleImportJson}>
+              <div className="field">
+                <label htmlFor="json-import-file">Charger un fichier .json</label>
+                <input
+                  id="json-import-file"
+                  type="file"
+                  accept=".json,application/json"
+                  onChange={(e) => void handleJsonFileChange(e)}
+                />
+              </div>
+
+              <div className="field field-spaced">
+                <label htmlFor="json-import-textarea">Payload JSON d'Échos</label>
+                <textarea
+                  id="json-import-textarea"
+                  rows={5}
+                  placeholder='{"schema_version":"wuwa_helper_v1","echoes":[...]}'
+                  value={rawJson}
+                  onChange={(e) => setRawJson(e.target.value)}
+                />
+              </div>
+
+              {importError && (
+                <div className="error-banner" role="alert">
+                  <span className="error-code">{importError.code}</span>
+                  <span>{importError.message}</span>
+                </div>
+              )}
+
+              {importSummary && (
+                <div className="info-box" data-testid="json-import-summary">
+                  <div className="info-box-row">
+                    <strong>Import terminé :</strong>{" "}
+                    <span>{importSummary.imported_count} écho(s) importé(s)</span>
+                    <span className="badge-sonata">{importSummary.source_format}</span>
+                  </div>
+                  {importSummary.skipped.length > 0 && (
+                    <div className="warning-list">
+                      <strong>{importSummary.skipped.length} entrée(s) ignorée(s) :</strong>
+                      <ul>
+                        {importSummary.skipped.map((issue) => (
+                          <li key={`${issue.index}-${issue.echo_id ?? "none"}`}>
+                            #{issue.index}
+                            {issue.echo_id ? ` (${issue.echo_id})` : ""} : {issue.reason}
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              <div className="form-footer">
+                <button type="submit" className="btn btn-primary" disabled={isImportingJson}>
+                  {isImportingJson ? "Import en cours..." : "Importer JSON"}
+                </button>
+              </div>
+            </form>
+          </section>
+
+          <section className="card" aria-labelledby="discord-ocr-heading">
+            <h2 id="discord-ocr-heading" className="card-title">
+              Import Carte Discord Bot (/create OCR)
+            </h2>
+            <p className="card-description">
+              Collez le texte OCR d'une carte officielle WuWa Discord Bot pour prévisualiser et
+              importer les Échos détectés en un clic.
+            </p>
+
+            <form onSubmit={handleParseDiscordCard}>
+              <div className="field">
+                <label htmlFor="discord-ocr-textarea">Texte OCR de la carte Discord</label>
+                <textarea
+                  id="discord-ocr-textarea"
+                  rows={5}
+                  placeholder={
+                    "Resonator: Jinhsi Lv. 90\nWeapon: Ages of Harvest R1\nEcho 1: Jue ..."
+                  }
+                  value={discordText}
+                  onChange={(e) => setDiscordText(e.target.value)}
+                />
+              </div>
+
+              {ocrError && (
+                <div className="error-banner" role="alert">
+                  <span className="error-code">{ocrError.code}</span>
+                  <span>{ocrError.message}</span>
+                </div>
+              )}
+
+              <div className="form-footer">
+                <button type="submit" className="btn" disabled={isParsingOcr}>
+                  {isParsingOcr ? "Analyse..." : "Analyser la carte Discord"}
+                </button>
+              </div>
+            </form>
+
+            {parsedCard && (
+              <div className="info-box" data-testid="discord-ocr-preview">
+                <div className="kv-grid">
+                  <div>
+                    <span className="kv-label">Résonateur</span>
+                    <strong>
+                      {parsedCard.resonator_name ?? "Inconnu"}
+                      {parsedCard.resonator_level !== null
+                        ? ` Lv.${parsedCard.resonator_level}`
+                        : ""}
+                    </strong>
+                  </div>
+                  <div>
+                    <span className="kv-label">Arme</span>
+                    <strong>
+                      {parsedCard.weapon_name ?? "Inconnue"}
+                      {parsedCard.weapon_rank !== null ? ` R${parsedCard.weapon_rank}` : ""}
+                    </strong>
+                  </div>
+                  <div>
+                    <span className="kv-label">Échos détectés</span>
+                    <strong>{parsedCard.echoes.length}</strong>
+                  </div>
+                </div>
+
+                {parsedCard.echoes.length > 0 && (
+                  <ul className="compact-list">
+                    {parsedCard.echoes.map((echo) => (
+                      <li key={echo.id}>
+                        <strong>{echo.name}</strong> ({formatEchoCost(echo.cost)} ·{" "}
+                        {echo.sonata_set} ·{" "}
+                        {formatMainStat(echo.main_stat_kind, echo.main_stat_value)})
+                      </li>
+                    ))}
+                  </ul>
+                )}
+
+                {parsedCard.warnings.length > 0 && (
+                  <div className="warning-list">
+                    <strong>Avertissements OCR :</strong>
+                    <ul>
+                      {parsedCard.warnings.map((warning) => (
+                        <li key={warning}>{warning}</li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+
+                <div className="form-footer">
+                  <button
+                    type="button"
+                    className="btn btn-primary"
+                    onClick={() => void handleImportParsedCardEchoes()}
+                    disabled={isImportingOcr || parsedCard.echoes.length === 0}
+                  >
+                    {isImportingOcr ? "Import en cours..." : "Importer ces échos"}
+                  </button>
+                </div>
+              </div>
+            )}
+          </section>
+        </div>
+      </div>
+    </div>
+  );
+}

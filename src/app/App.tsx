@@ -1,28 +1,99 @@
 import { useEffect, useState } from "react";
 import { DamagePreview } from "../features/optimizer/DamagePreview";
+import { EchoOptimizerPage } from "../features/optimizer/EchoOptimizerPage";
+import { WeaponComparatorPage } from "../features/optimizer/WeaponComparatorPage";
 import { OverlayHud } from "../features/overlay/OverlayHud";
+import { EchoInventoryPage } from "../features/roster/EchoInventoryPage";
 import {
+  type CompareWeaponsRequest,
   type DamageResult,
   type DirectHitInput,
+  type Echo,
+  type EstimateRefarmRequest,
+  type ImportEchoesSummary,
   type IpcError,
+  type OptimizeEchoesRequest,
+  type OptimizeEchoesResponse,
+  type ParsedDiscordCard,
+  type RefarmSlotEstimate,
+  type RotationSummary,
+  type StaticCatalogResponse,
+  type TeamRotationInput,
+  type WeaponComparisonResult,
+  compareWeaponsAb,
   computeDirectDamage,
+  deleteEcho,
+  estimateRefarmGains,
+  evaluateTeamRotation,
+  exportInventoryJson,
+  getStaticCatalog,
+  importEchoesJson,
+  listEchoes,
+  optimizeEchoLoadout,
+  parseDiscordCardOcr,
   parseIpcError,
   toggleOverlayWindow,
+  upsertEcho,
 } from "../shared/ipc";
 
+export type DashboardTabId = "inventory" | "optimizer" | "comparator" | "calculator";
+
+interface TabDefinition {
+  id: DashboardTabId;
+  label: string;
+}
+
+const DASHBOARD_TABS: ReadonlyArray<TabDefinition> = [
+  { id: "inventory", label: "Inventaire & Import" },
+  { id: "optimizer", label: "Optimiseur d'Échos" },
+  { id: "comparator", label: "Comparateur A/B & ToA" },
+  { id: "calculator", label: "Calculateur Direct" },
+];
+
 export interface AppProps {
+  initialTab?: DashboardTabId;
+  catalog?: StaticCatalogResponse | null;
+  onGetStaticCatalog?: () => Promise<StaticCatalogResponse>;
   onComputeDirectDamage?: (input: DirectHitInput) => Promise<DamageResult>;
   onToggleOverlay?: () => Promise<boolean>;
+  onListEchoes?: () => Promise<Echo[]>;
+  onUpsertEcho?: (echo: Echo) => Promise<void>;
+  onDeleteEcho?: (id: string) => Promise<boolean>;
+  onImportEchoesJson?: (rawJson: string) => Promise<ImportEchoesSummary>;
+  onExportInventoryJson?: () => Promise<string>;
+  onParseDiscordCardOcr?: (rawText: string) => Promise<ParsedDiscordCard>;
+  onOptimizeEchoLoadout?: (request: OptimizeEchoesRequest) => Promise<OptimizeEchoesResponse>;
+  onEstimateRefarmGains?: (request: EstimateRefarmRequest) => Promise<RefarmSlotEstimate[]>;
+  onCompareWeaponsAb?: (request: CompareWeaponsRequest) => Promise<WeaponComparisonResult>;
+  onEvaluateTeamRotation?: (input: TeamRotationInput) => Promise<RotationSummary>;
 }
 
 export function App({
+  initialTab = "inventory",
+  catalog: initialCatalog,
+  onGetStaticCatalog = getStaticCatalog,
   onComputeDirectDamage = computeDirectDamage,
   onToggleOverlay = toggleOverlayWindow,
+  onListEchoes = listEchoes,
+  onUpsertEcho = upsertEcho,
+  onDeleteEcho = deleteEcho,
+  onImportEchoesJson = importEchoesJson,
+  onExportInventoryJson = exportInventoryJson,
+  onParseDiscordCardOcr = parseDiscordCardOcr,
+  onOptimizeEchoLoadout = optimizeEchoLoadout,
+  onEstimateRefarmGains = estimateRefarmGains,
+  onCompareWeaponsAb = compareWeaponsAb,
+  onEvaluateTeamRotation = evaluateTeamRotation,
 }: AppProps) {
   const [hash, setHash] = useState<string>(() => window.location.hash);
+  const [activeTab, setActiveTab] = useState<DashboardTabId>(initialTab);
   const [overlayVisible, setOverlayVisible] = useState(false);
   const [overlayError, setOverlayError] = useState<IpcError | null>(null);
   const [isTogglingOverlay, setIsTogglingOverlay] = useState(false);
+
+  const [catalog, setCatalog] = useState<StaticCatalogResponse | null>(initialCatalog ?? null);
+  const [catalogHint, setCatalogHint] = useState<string | null>(null);
+  const [sharedEchoes, setSharedEchoes] = useState<Echo[] | undefined>(undefined);
 
   useEffect(() => {
     const handleHashChange = () => {
@@ -33,6 +104,36 @@ export function App({
       window.removeEventListener("hashchange", handleHashChange);
     };
   }, []);
+
+  useEffect(() => {
+    if (hash === "#/overlay" || initialCatalog !== undefined) {
+      return;
+    }
+    let active = true;
+    onGetStaticCatalog()
+      .then((loaded) => {
+        if (active) {
+          setCatalog(loaded);
+          setCatalogHint(null);
+        }
+      })
+      .catch((err) => {
+        if (!active) {
+          return;
+        }
+        const parsed = parseIpcError(err);
+        if (parsed.code === "TAURI_UNAVAILABLE") {
+          setCatalogHint(
+            "Mode aperçu navigateur détecté (runtime Tauri inactif) : lancez l'application desktop pour charger le catalogue statique et SQLite.",
+          );
+        } else {
+          setCatalogHint(`Catalogue indisponible (${parsed.code}) : ${parsed.message}`);
+        }
+      });
+    return () => {
+      active = false;
+    };
+  }, [hash, initialCatalog, onGetStaticCatalog]);
 
   if (hash === "#/overlay") {
     return <OverlayHud />;
@@ -58,6 +159,7 @@ export function App({
           <div className="dashboard-title-group">
             <h1 className="dashboard-title">WuWa Helper</h1>
             <span className="badge-zero-touch">0-Touch Compliant</span>
+            {catalog && <span className="badge-sonata">Catalogue {catalog.schema_version}</span>}
           </div>
           <p className="dashboard-subtitle">
             Local-first Wuthering Waves damage engine, Echo optimizer &amp; passive HUD shell.
@@ -76,6 +178,8 @@ export function App({
         </div>
       </header>
 
+      {catalogHint && <output className="hint-banner">{catalogHint}</output>}
+
       {overlayError && (
         <div className="error-banner" role="alert">
           <span className="error-code">{overlayError.code}</span>
@@ -83,8 +187,66 @@ export function App({
         </div>
       )}
 
-      <main>
-        <DamagePreview onCompute={onComputeDirectDamage} />
+      <nav className="tab-bar" role="tablist" aria-label="Modules WuWa Helper">
+        {DASHBOARD_TABS.map((tab) => {
+          const isSelected = activeTab === tab.id;
+          return (
+            <button
+              key={tab.id}
+              id={`tab-${tab.id}`}
+              type="button"
+              role="tab"
+              aria-selected={isSelected}
+              aria-controls={`panel-${tab.id}`}
+              className={`tab-button ${isSelected ? "tab-button-active" : ""}`}
+              onClick={() => setActiveTab(tab.id)}
+            >
+              {tab.label}
+            </button>
+          );
+        })}
+      </nav>
+
+      <main
+        id={`panel-${activeTab}`}
+        role="tabpanel"
+        aria-labelledby={`tab-${activeTab}`}
+        className="dashboard-main"
+      >
+        {activeTab === "inventory" && (
+          <EchoInventoryPage
+            catalog={catalog}
+            onListEchoes={onListEchoes}
+            onUpsertEcho={onUpsertEcho}
+            onDeleteEcho={onDeleteEcho}
+            onImportEchoesJson={onImportEchoesJson}
+            onExportInventoryJson={onExportInventoryJson}
+            onParseDiscordCardOcr={onParseDiscordCardOcr}
+            onEchoesChanged={setSharedEchoes}
+          />
+        )}
+
+        {activeTab === "optimizer" && (
+          <EchoOptimizerPage
+            catalog={catalog}
+            echoes={sharedEchoes}
+            onListEchoes={onListEchoes}
+            onOptimizeEchoLoadout={onOptimizeEchoLoadout}
+            onEstimateRefarmGains={onEstimateRefarmGains}
+          />
+        )}
+
+        {activeTab === "comparator" && (
+          <WeaponComparatorPage
+            catalog={catalog}
+            echoes={sharedEchoes}
+            onListEchoes={onListEchoes}
+            onCompareWeaponsAb={onCompareWeaponsAb}
+            onEvaluateTeamRotation={onEvaluateTeamRotation}
+          />
+        )}
+
+        {activeTab === "calculator" && <DamagePreview onCompute={onComputeDirectDamage} />}
       </main>
     </div>
   );

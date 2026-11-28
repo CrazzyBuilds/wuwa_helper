@@ -1,0 +1,317 @@
+import type {
+  ActiveBuffs,
+  DamageKind,
+  Echo,
+  EchoCost,
+  Element,
+  MainStatKind,
+  ResonatorDefinition,
+  RotationStep,
+  ScalingStat,
+  SubstatKind,
+  SubstatRoll,
+  WeaponDefinition,
+  WeaponStats,
+} from "./ipc";
+
+export const ALL_ELEMENTS: ReadonlyArray<Element> = [
+  "Spectro",
+  "Havoc",
+  "Glacio",
+  "Fusion",
+  "Electro",
+  "Aero",
+];
+
+export const ALL_SUBSTATS: ReadonlyArray<SubstatKind> = [
+  "CritRate",
+  "CritDmg",
+  "AtkPct",
+  "HpPct",
+  "DefPct",
+  "FlatAtk",
+  "FlatHp",
+  "FlatDef",
+  "EnergyRegen",
+  "BasicDmgPct",
+  "HeavyDmgPct",
+  "SkillDmgPct",
+  "LiberationDmgPct",
+];
+
+export const DEFAULT_DESIRED_SUBSTATS: ReadonlyArray<SubstatKind> = [
+  "CritRate",
+  "CritDmg",
+  "AtkPct",
+  "EnergyRegen",
+];
+
+export interface MainStatOption {
+  value: string;
+  label: string;
+  kind: MainStatKind;
+  defaultPct: number;
+}
+
+export const MAIN_STAT_OPTIONS: ReadonlyArray<MainStatOption> = [
+  { value: "CritRate", label: "Crit Rate %", kind: "CritRate", defaultPct: 22.0 },
+  { value: "CritDmg", label: "Crit DMG %", kind: "CritDmg", defaultPct: 44.0 },
+  { value: "AtkPct", label: "ATK %", kind: "AtkPct", defaultPct: 18.0 },
+  { value: "HpPct", label: "HP %", kind: "HpPct", defaultPct: 22.8 },
+  { value: "DefPct", label: "DEF %", kind: "DefPct", defaultPct: 18.0 },
+  { value: "HealingBonus", label: "Healing Bonus %", kind: "HealingBonus", defaultPct: 26.4 },
+  { value: "EnergyRegen", label: "Energy Regen %", kind: "EnergyRegen", defaultPct: 32.0 },
+  {
+    value: "ElementalDmg:Spectro",
+    label: "Spectro DMG %",
+    kind: { ElementalDmg: "Spectro" },
+    defaultPct: 30.0,
+  },
+  {
+    value: "ElementalDmg:Havoc",
+    label: "Havoc DMG %",
+    kind: { ElementalDmg: "Havoc" },
+    defaultPct: 30.0,
+  },
+  {
+    value: "ElementalDmg:Glacio",
+    label: "Glacio DMG %",
+    kind: { ElementalDmg: "Glacio" },
+    defaultPct: 30.0,
+  },
+  {
+    value: "ElementalDmg:Fusion",
+    label: "Fusion DMG %",
+    kind: { ElementalDmg: "Fusion" },
+    defaultPct: 30.0,
+  },
+  {
+    value: "ElementalDmg:Electro",
+    label: "Electro DMG %",
+    kind: { ElementalDmg: "Electro" },
+    defaultPct: 30.0,
+  },
+  {
+    value: "ElementalDmg:Aero",
+    label: "Aero DMG %",
+    kind: { ElementalDmg: "Aero" },
+    defaultPct: 30.0,
+  },
+];
+
+export const SUBSTAT_LABELS: Record<SubstatKind, string> = {
+  CritRate: "Crit Rate",
+  CritDmg: "Crit DMG",
+  AtkPct: "ATK%",
+  HpPct: "HP%",
+  DefPct: "DEF%",
+  FlatAtk: "Flat ATK",
+  FlatHp: "Flat HP",
+  FlatDef: "Flat DEF",
+  EnergyRegen: "Energy Regen",
+  BasicDmgPct: "Basic DMG%",
+  HeavyDmgPct: "Heavy DMG%",
+  SkillDmgPct: "Skill DMG%",
+  LiberationDmgPct: "Liberation DMG%",
+};
+
+export function isFlatSubstat(kind: SubstatKind): boolean {
+  return kind === "FlatAtk" || kind === "FlatHp" || kind === "FlatDef";
+}
+
+export function formatNumber(value: number, decimals = 1): string {
+  return value.toLocaleString("en-US", {
+    minimumFractionDigits: decimals,
+    maximumFractionDigits: decimals,
+  });
+}
+
+export function formatPercentFromDecimal(value: number, decimals = 1): string {
+  return `${(value * 100).toFixed(decimals)}%`;
+}
+
+export function formatSignedPercent(valuePct: number, decimals = 1): string {
+  const sign = valuePct >= 0 ? "+" : "";
+  return `${sign}${valuePct.toFixed(decimals)}%`;
+}
+
+export function formatEchoCost(cost: EchoCost): string {
+  switch (cost) {
+    case "Cost4":
+      return "Cost 4";
+    case "Cost3":
+      return "Cost 3";
+    case "Cost1":
+      return "Cost 1";
+  }
+}
+
+export function echoCostValue(cost: EchoCost): number {
+  switch (cost) {
+    case "Cost4":
+      return 4;
+    case "Cost3":
+      return 3;
+    case "Cost1":
+      return 1;
+  }
+}
+
+export function formatMainStatKind(kind: MainStatKind): string {
+  if (typeof kind === "object" && "ElementalDmg" in kind) {
+    return `${kind.ElementalDmg} DMG`;
+  }
+  switch (kind) {
+    case "CritRate":
+      return "CritRate";
+    case "CritDmg":
+      return "CritDMG";
+    case "AtkPct":
+      return "ATK%";
+    case "HpPct":
+      return "HP%";
+    case "DefPct":
+      return "DEF%";
+    case "HealingBonus":
+      return "Healing Bonus";
+    case "EnergyRegen":
+      return "Energy Regen";
+  }
+}
+
+export function formatMainStat(kind: MainStatKind, value: number): string {
+  return `${formatMainStatKind(kind)} ${formatPercentFromDecimal(value, 1)}`;
+}
+
+export function formatSubstatRoll(roll: SubstatRoll): string {
+  const label = SUBSTAT_LABELS[roll.kind];
+  if (isFlatSubstat(roll.kind)) {
+    return `${label} +${Math.round(roll.value)}`;
+  }
+  return `${label} ${formatPercentFromDecimal(roll.value, 1)}`;
+}
+
+export function mainStatKindFromKey(key: string): MainStatKind {
+  const match = MAIN_STAT_OPTIONS.find((option) => option.value === key);
+  return match ? match.kind : "CritRate";
+}
+
+export function createEmptyBuffs(overrides?: Partial<ActiveBuffs>): ActiveBuffs {
+  return {
+    atk_pct: 0,
+    flat_atk: 0,
+    hp_pct: 0,
+    flat_hp: 0,
+    def_pct: 0,
+    flat_def: 0,
+    crit_rate: 0,
+    crit_dmg: 0,
+    energy_regen: 0,
+    elemental_dmg_bonus: 0,
+    basic_dmg_bonus: 0,
+    heavy_dmg_bonus: 0,
+    skill_dmg_bonus: 0,
+    liberation_dmg_bonus: 0,
+    amplification_bonus: 0,
+    def_ignore: 0,
+    res_shred: 0,
+    ...overrides,
+  };
+}
+
+function inferDamageKind(skillKey: string): DamageKind {
+  const lower = skillKey.toLowerCase();
+  if (lower.includes("liberation") || lower.includes("burst")) {
+    return "Liberation";
+  }
+  if (lower.includes("intro")) {
+    return "Intro";
+  }
+  if (lower.includes("outro")) {
+    return "Outro";
+  }
+  if (lower.includes("heavy")) {
+    return "Heavy";
+  }
+  if (
+    lower.includes("skill") ||
+    lower.includes("epiphany") ||
+    lower.includes("incarnation") ||
+    lower.includes("ephemeral")
+  ) {
+    return "Skill";
+  }
+  return "Basic";
+}
+
+function inferScalingStat(skillKey: string): ScalingStat {
+  const lower = skillKey.toLowerCase();
+  if (lower.includes("_hp") || lower.includes("hp_scaling")) {
+    return "Hp";
+  }
+  if (lower.includes("_def") || lower.includes("def_scaling")) {
+    return "Def";
+  }
+  return "Atk";
+}
+
+function formatSkillLabel(skillKey: string): string {
+  return skillKey
+    .split("_")
+    .filter(Boolean)
+    .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
+    .join(" ");
+}
+
+export function buildRotationStepsForResonator(
+  resonator: ResonatorDefinition,
+  teamBuffOverrides?: Partial<ActiveBuffs>,
+): RotationStep[] {
+  const buffs = createEmptyBuffs(teamBuffOverrides);
+  const entries = Object.entries(resonator.skill_multipliers).filter(
+    ([, multiplier]) => Number.isFinite(multiplier) && multiplier > 0,
+  );
+
+  if (entries.length === 0) {
+    return [
+      {
+        resonator_id: resonator.id,
+        label: `${resonator.name} Standard Rotation`,
+        damage_kind: "Skill",
+        scaling_stat: "Atk",
+        skill_multiplier: 10.0,
+        hits: 1,
+        flat_damage_bonus: 0,
+        step_buffs: buffs,
+        negative_status: null,
+      },
+    ];
+  }
+
+  return entries.map(([skillKey, multiplier]) => {
+    const isPerStack = skillKey.toLowerCase().includes("per_");
+    return {
+      resonator_id: resonator.id,
+      label: formatSkillLabel(skillKey),
+      damage_kind: inferDamageKind(skillKey),
+      scaling_stat: inferScalingStat(skillKey),
+      skill_multiplier: multiplier,
+      hits: isPerStack ? 20 : 1,
+      flat_damage_bonus: 0,
+      step_buffs: buffs,
+      negative_status: null,
+    };
+  });
+}
+
+export function getWeaponStatsForRank(
+  weapon: WeaponDefinition,
+  rank: number,
+): WeaponStats | undefined {
+  const exact = weapon.ranks.find((entry) => entry.rank === rank);
+  return exact?.stats ?? weapon.ranks[0]?.stats;
+}
+
+export function indexEchoesById(echoes: ReadonlyArray<Echo>): Map<string, Echo> {
+  return new Map(echoes.map((echo) => [echo.id, echo]));
+}

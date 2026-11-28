@@ -1,0 +1,300 @@
+import { render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { describe, expect, it, vi } from "vitest";
+import type {
+  CompareWeaponsRequest,
+  Echo,
+  IpcError,
+  RotationSummary,
+  StaticCatalogResponse,
+  TeamRotationInput,
+  WeaponComparisonResult,
+} from "../../shared/ipc";
+import { WeaponComparatorPage } from "./WeaponComparatorPage";
+
+const SAMPLE_CATALOG: StaticCatalogResponse = {
+  schema_version: "v1",
+  sonata_sets: [
+    {
+      id: "celestial_light",
+      name: "Celestial Light",
+      two_piece_effect: "Spectro DMG +10%.",
+      five_piece_effect: "Spectro DMG +30%.",
+      element_bonus: "Spectro",
+    },
+  ],
+  resonators: [
+    {
+      id: "jinhsi",
+      name: "Jinhsi",
+      element: "Spectro",
+      rarity: 5,
+      base_stats_lvl90: {
+        id: "jinhsi",
+        name: "Jinhsi",
+        element: "Spectro",
+        level: 90,
+        base_atk: 412.5,
+        base_hp: 10825,
+        base_def: 1258,
+        base_crit_rate: 0.05,
+        base_crit_dmg: 1.5,
+        base_energy_regen: 1.0,
+      },
+      skill_multipliers: {
+        incarnation_epiphany_base: 3.4809,
+        resonance_liberation_purge_of_light: 11.5056,
+      },
+    },
+  ],
+  weapons: [
+    {
+      id: "ages_of_harvest",
+      name: "Ages of Harvest",
+      weapon_type: "Broadblade",
+      rarity: 5,
+      ranks: [
+        {
+          rank: 1,
+          stats: {
+            id: "ages_of_harvest",
+            name: "Ages of Harvest",
+            base_atk: 587.5,
+            atk_pct: 0,
+            crit_rate: 0.243,
+            crit_dmg: 0,
+            energy_regen: 0,
+            dmg_bonus: 0.12,
+          },
+        },
+      ],
+    },
+    {
+      id: "verdant_summit",
+      name: "Verdant Summit",
+      weapon_type: "Broadblade",
+      rarity: 5,
+      ranks: [
+        {
+          rank: 1,
+          stats: {
+            id: "verdant_summit",
+            name: "Verdant Summit",
+            base_atk: 587.5,
+            atk_pct: 0,
+            crit_rate: 0,
+            crit_dmg: 0.486,
+            energy_regen: 0,
+            dmg_bonus: 0.12,
+          },
+        },
+      ],
+    },
+  ],
+  toa_floors: [
+    {
+      id: "toa_v1_hazard_f1",
+      cycle_id: "2026-11-toa",
+      tower: "Hazard Tower",
+      floor: 1,
+      boss_name: "Fallacy of No Return",
+      enemy_level: 100,
+      total_hp: 2150000,
+      three_star_time_limit_secs: 150,
+      resistances: {
+        Spectro: 0.4,
+        Havoc: 0.1,
+      },
+    },
+  ],
+};
+
+const SAMPLE_ECHOES: Echo[] = [
+  {
+    id: "echo-cr-4",
+    name: "Jue (Crit Rate)",
+    cost: "Cost4",
+    sonata_set: "Celestial Light",
+    main_stat_kind: "CritRate",
+    main_stat_value: 0.22,
+    substats: [],
+    locked_by_resonator: null,
+  },
+  {
+    id: "echo-cd-4",
+    name: "Jue (Crit DMG)",
+    cost: "Cost4",
+    sonata_set: "Celestial Light",
+    main_stat_kind: "CritDmg",
+    main_stat_value: 0.44,
+    substats: [],
+    locked_by_resonator: null,
+  },
+];
+
+describe("WeaponComparatorPage", () => {
+  it("compares weapons A/B, displays winner, DPS delta %, auto-picked loadouts, and ToA Clearability badges", async () => {
+    const user = userEvent.setup();
+    const comparisonResult: WeaponComparisonResult = {
+      option_a: {
+        label: "Ages of Harvest R1",
+        weapon_id: "ages_of_harvest",
+        best_loadout: {
+          echo_ids: ["echo-cd-4"],
+          total_cost: 12,
+          total_energy_regen_bonus: 0.25,
+          score: 18500,
+        },
+        team_dps: 18500,
+        total_damage: 462500,
+        er_deficit: 0,
+      },
+      option_b: {
+        label: "Verdant Summit R1",
+        weapon_id: "verdant_summit",
+        best_loadout: {
+          echo_ids: ["echo-cr-4"],
+          total_cost: 12,
+          total_energy_regen_bonus: 0.1,
+          score: 13200,
+        },
+        team_dps: 13200,
+        total_damage: 330000,
+        er_deficit: 0.1,
+      },
+      dps_delta: -5300,
+      dps_delta_pct: -28.6486,
+      winner: "OptionA",
+    };
+
+    const mockCompare = vi
+      .fn<(req: CompareWeaponsRequest) => Promise<WeaponComparisonResult>>()
+      .mockResolvedValue(comparisonResult);
+
+    render(
+      <WeaponComparatorPage
+        catalog={SAMPLE_CATALOG}
+        echoes={SAMPLE_ECHOES}
+        onCompareWeaponsAb={mockCompare}
+      />,
+    );
+
+    const floorSummary = screen.getByTestId("toa-floor-summary");
+    expect(floorSummary).toHaveTextContent("Fallacy of No Return");
+    expect(floorSummary).toHaveTextContent("150s");
+    expect(floorSummary).toHaveTextContent("14,333 DPS");
+
+    await user.click(screen.getByRole("button", { name: "Comparer A/B & Vérifier ToA" }));
+
+    await waitFor(() => {
+      expect(mockCompare).toHaveBeenCalledTimes(1);
+    });
+
+    const summary = await screen.findByTestId("comparison-summary");
+    expect(summary).toHaveTextContent("Option A gagnante : Ages of Harvest R1");
+    expect(screen.getByTestId("comparison-dps-delta")).toHaveTextContent("-28.6%");
+
+    const cardA = screen.getByTestId("weapon-card-a");
+    expect(cardA).toHaveTextContent("Gagnant");
+    expect(cardA).toHaveTextContent("Jue (Crit DMG)");
+    expect(screen.getByTestId("toa-clearability-a")).toHaveTextContent("Clearable ✅ +29.1%");
+
+    const cardB = screen.getByTestId("weapon-card-b");
+    expect(cardB).toHaveTextContent("Jue (Crit Rate)");
+    expect(cardB).toHaveTextContent("ER_DEFICIT");
+    expect(screen.getByTestId("toa-clearability-b")).toHaveTextContent("Build gap ❌ -7.9%");
+  });
+
+  it("evaluates full rotation breakdown for the winning weapon and surfaces typed IPC errors", async () => {
+    const user = userEvent.setup();
+    const comparisonResult: WeaponComparisonResult = {
+      option_a: {
+        label: "Ages of Harvest R1",
+        weapon_id: "ages_of_harvest",
+        best_loadout: {
+          echo_ids: ["echo-cd-4"],
+          total_cost: 4,
+          total_energy_regen_bonus: 0.2,
+          score: 18500,
+        },
+        team_dps: 18500,
+        total_damage: 462500,
+        er_deficit: 0,
+      },
+      option_b: {
+        label: "Verdant Summit R1",
+        weapon_id: "verdant_summit",
+        best_loadout: {
+          echo_ids: ["echo-cr-4"],
+          total_cost: 4,
+          total_energy_regen_bonus: 0.2,
+          score: 17000,
+        },
+        team_dps: 17000,
+        total_damage: 425000,
+        er_deficit: 0,
+      },
+      dps_delta: -1500,
+      dps_delta_pct: -8.1,
+      winner: "OptionA",
+    };
+    const rotationSummary: RotationSummary = {
+      rotation_name: "Jinhsi — Ages of Harvest R1",
+      duration_secs: 25,
+      total_damage: 462500,
+      team_dps: 18500,
+      member_contributions: [],
+      step_breakdown: [
+        {
+          label: "Resonance Liberation Purge Of Light",
+          resonator_id: "jinhsi",
+          average_damage: 310000,
+          crit_damage: 350000,
+          non_crit_damage: 140000,
+        },
+      ],
+      er_alerts: [],
+      clearability: {
+        required_dps: 14333.33,
+        theoretical_dps: 18500,
+        margin_pct: 29.07,
+        is_clearable: true,
+      },
+    };
+
+    const mockCompare = vi
+      .fn<(req: CompareWeaponsRequest) => Promise<WeaponComparisonResult>>()
+      .mockResolvedValueOnce(comparisonResult)
+      .mockRejectedValueOnce({
+        code: "NO_VALID_LOADOUT",
+        message: "no echoes available",
+      } satisfies IpcError);
+    const mockEvaluate = vi
+      .fn<(input: TeamRotationInput) => Promise<RotationSummary>>()
+      .mockResolvedValue(rotationSummary);
+
+    render(
+      <WeaponComparatorPage
+        catalog={SAMPLE_CATALOG}
+        echoes={SAMPLE_ECHOES}
+        onCompareWeaponsAb={mockCompare}
+        onEvaluateTeamRotation={mockEvaluate}
+      />,
+    );
+
+    await user.click(screen.getByRole("button", { name: "Comparer A/B & Vérifier ToA" }));
+    await screen.findByTestId("comparison-summary");
+
+    await user.click(
+      screen.getByRole("button", { name: "Détail complet de la rotation (Gagnant)" }),
+    );
+    const breakdown = await screen.findByTestId("rotation-breakdown");
+    expect(breakdown).toHaveTextContent("Resonance Liberation Purge Of Light");
+    expect(breakdown).toHaveTextContent("Clearable ✅ +29.1%");
+    expect(mockEvaluate).toHaveBeenCalledTimes(1);
+
+    await user.click(screen.getByRole("button", { name: "Comparer A/B & Vérifier ToA" }));
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("NO_VALID_LOADOUT");
+  });
+});

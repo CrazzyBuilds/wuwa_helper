@@ -8,19 +8,10 @@ import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-const VALID_ELEMENTS = new Set([
-  "Glacio",
-  "Fusion",
-  "Electro",
-  "Aero",
-  "Spectro",
-  "Havoc",
-]);
+const VALID_ELEMENTS = new Set(["Glacio", "Fusion", "Electro", "Aero", "Spectro", "Havoc"]);
 
 const scriptDir = dirname(fileURLToPath(import.meta.url));
-const dataDir = process.argv[2]
-  ? resolve(process.argv[2])
-  : resolve(scriptDir, "../data/v1");
+const dataDir = process.argv[2] ? resolve(process.argv[2]) : resolve(scriptDir, "../data/v1");
 
 const errors = [];
 
@@ -104,7 +95,7 @@ function validateSonataSets(sets) {
     if (set.element_bonus !== null && !VALID_ELEMENTS.has(set.element_bonus)) {
       addError(
         file,
-        `${id}: 'element_bonus' must be null or a valid Element (got ${JSON.stringify(set.element_bonus)})`
+        `${id}: 'element_bonus' must be null or a valid Element (got ${JSON.stringify(set.element_bonus)})`,
       );
     }
   }
@@ -124,10 +115,7 @@ function validateResonators(resonators) {
       addError(file, `${id}: 'name' must be a non-empty string`);
     }
     if (!VALID_ELEMENTS.has(resonator.element)) {
-      addError(
-        file,
-        `${id}: invalid element ${JSON.stringify(resonator.element)}`
-      );
+      addError(file, `${id}: invalid element ${JSON.stringify(resonator.element)}`);
     }
     if (!isIntInRange(resonator.rarity, 1, 5)) {
       addError(file, `${id}: 'rarity' must be an integer in 1..=5 (got ${resonator.rarity})`);
@@ -151,7 +139,10 @@ function validateResonators(resonators) {
       }
       for (const field of ["base_atk", "base_hp", "base_def", "base_energy_regen"]) {
         if (!isFiniteNumber(stats[field]) || stats[field] <= 0) {
-          addError(file, `${id}: base_stats_lvl90.${field} must be finite and > 0 (got ${stats[field]})`);
+          addError(
+            file,
+            `${id}: base_stats_lvl90.${field} must be finite and > 0 (got ${stats[field]})`,
+          );
         }
       }
       if (!isFiniteNumber(stats.base_crit_rate) || stats.base_crit_rate < 0) {
@@ -171,7 +162,10 @@ function validateResonators(resonators) {
           addError(file, `${id}: skill_multipliers contains empty key`);
         }
         if (!isFiniteNumber(value) || value < 0) {
-          addError(file, `${id}: skill_multipliers.${skillName} must be finite and >= 0 (got ${value})`);
+          addError(
+            file,
+            `${id}: skill_multipliers.${skillName} must be finite and >= 0 (got ${value})`,
+          );
         }
       }
     }
@@ -201,7 +195,7 @@ function validateWeapons(weapons) {
     if (!Array.isArray(weapon.ranks) || weapon.ranks.length !== 5) {
       addError(
         file,
-        `${id}: 'ranks' must contain exactly 5 contiguous entries 1..=5 (got ${Array.isArray(weapon.ranks) ? weapon.ranks.length : typeof weapon.ranks})`
+        `${id}: 'ranks' must contain exactly 5 contiguous entries 1..=5 (got ${Array.isArray(weapon.ranks) ? weapon.ranks.length : typeof weapon.ranks})`,
       );
       continue;
     }
@@ -216,7 +210,7 @@ function validateWeapons(weapons) {
       if (entry.rank !== expectedRank) {
         addError(
           file,
-          `${id}: ranks must be contiguous 1..=5 (expected rank ${expectedRank}, got ${entry.rank})`
+          `${id}: ranks must be contiguous 1..=5 (expected rank ${expectedRank}, got ${entry.rank})`,
         );
       }
       const stats = entry.stats;
@@ -225,10 +219,16 @@ function validateWeapons(weapons) {
         continue;
       }
       if (stats.id !== weapon.id) {
-        addError(file, `${id}: rank ${expectedRank} stats.id '${stats.id}' does not match weapon id`);
+        addError(
+          file,
+          `${id}: rank ${expectedRank} stats.id '${stats.id}' does not match weapon id`,
+        );
       }
       if (stats.name !== weapon.name) {
-        addError(file, `${id}: rank ${expectedRank} stats.name '${stats.name}' does not match weapon name`);
+        addError(
+          file,
+          `${id}: rank ${expectedRank} stats.name '${stats.name}' does not match weapon name`,
+        );
       }
       if (!isFiniteNumber(stats.base_atk) || stats.base_atk <= 0) {
         addError(file, `${id}: rank ${expectedRank} stats.base_atk must be finite and > 0`);
@@ -276,7 +276,7 @@ function validateToaFloors(floors) {
     ) {
       addError(
         file,
-        `${id}: 'three_star_time_limit_secs' must be an integer > 0 (got ${floor.three_star_time_limit_secs})`
+        `${id}: 'three_star_time_limit_secs' must be an integer > 0 (got ${floor.three_star_time_limit_secs})`,
       );
     }
 
@@ -290,7 +290,7 @@ function validateToaFloors(floors) {
         if (!isFiniteNumber(resistance) || resistance < -1.0 || resistance > 1.0) {
           addError(
             file,
-            `${id}: resistance for '${element}' must be finite and in -1.0..=1.0 (got ${resistance})`
+            `${id}: resistance for '${element}' must be finite and in -1.0..=1.0 (got ${resistance})`,
           );
         }
       }
@@ -317,5 +317,5 @@ if (errors.length > 0) {
 }
 
 console.log(
-  `Static data OK (${dataDir}): ${sonataSets.length} sonata sets, ${resonators.length} resonators, ${weapons.length} weapons, ${toaFloors.length} ToA floors.`
+  `Static data OK (${dataDir}): ${sonataSets.length} sonata sets, ${resonators.length} resonators, ${weapons.length} weapons, ${toaFloors.length} ToA floors.`,
 );

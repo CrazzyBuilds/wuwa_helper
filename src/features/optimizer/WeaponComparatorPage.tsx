@@ -1,0 +1,738 @@
+import { type FormEvent, useEffect, useMemo, useState } from "react";
+import {
+  type CompareWeaponsRequest,
+  type Echo,
+  type EnemyProfile,
+  type IpcError,
+  type RotationSummary,
+  type StaticCatalogResponse,
+  type TeamRotationInput,
+  type ToaFloorDefinition,
+  type WeaponComparisonResult,
+  type WeaponEvaluation,
+  compareWeaponsAb,
+  evaluateTeamRotation,
+  listEchoes,
+  parseIpcError,
+} from "../../shared/ipc";
+import {
+  buildRotationStepsForResonator,
+  formatEchoCost,
+  formatMainStat,
+  formatNumber,
+  formatPercentFromDecimal,
+  formatSignedPercent,
+  getWeaponStatsForRank,
+  indexEchoesById,
+} from "../../shared/wuwaHelpers";
+
+export interface WeaponComparatorPageProps {
+  catalog?: StaticCatalogResponse | null;
+  echoes?: Echo[];
+  onListEchoes?: () => Promise<Echo[]>;
+  onCompareWeaponsAb?: (request: CompareWeaponsRequest) => Promise<WeaponComparisonResult>;
+  onEvaluateTeamRotation?: (input: TeamRotationInput) => Promise<RotationSummary>;
+}
+
+const RANKS = [1, 2, 3, 4, 5] as const;
+
+function computeClearability(dps: number, floor: ToaFloorDefinition) {
+  const requiredDps = floor.total_hp / floor.three_star_time_limit_secs;
+  const marginPct = requiredDps > 0 ? ((dps - requiredDps) / requiredDps) * 100 : 0;
+  const isClearable = dps + 1e-6 >= requiredDps;
+  return { requiredDps, marginPct, isClearable };
+}
+
+export function WeaponComparatorPage({
+  catalog = null,
+  echoes: externalEchoes,
+  onListEchoes = listEchoes,
+  onCompareWeaponsAb = compareWeaponsAb,
+  onEvaluateTeamRotation = evaluateTeamRotation,
+}: WeaponComparatorPageProps) {
+  const resonators = catalog?.resonators ?? [];
+  const weapons = catalog?.weapons ?? [];
+  const sonataSets = catalog?.sonata_sets ?? [];
+  const toaFloors = catalog?.toa_floors ?? [];
+
+  const [loadedEchoes, setLoadedEchoes] = useState<Echo[]>(externalEchoes ?? []);
+  const [selectedResonatorId, setSelectedResonatorId] = useState<string>(
+    () => resonators[0]?.id ?? "",
+  );
+  const [weaponAId, setWeaponAId] = useState<string>(() => weapons[0]?.id ?? "");
+  const [weaponARank, setWeaponARank] = useState<number>(1);
+  const [weaponBId, setWeaponBId] = useState<string>(() => weapons[1]?.id ?? weapons[0]?.id ?? "");
+  const [weaponBRank, setWeaponBRank] = useState<number>(1);
+  const [selectedSonata, setSelectedSonata] = useState<string>("");
+  const [sonataPieces, setSonataPieces] = useState<"2" | "5">("5");
+  const [minErTotalPct, setMinErTotalPct] = useState<string>("120");
+  const [durationSecs, setDurationSecs] = useState<string>("25");
+  const [selectedToaFloorId, setSelectedToaFloorId] = useState<string>(
+    () => toaFloors[0]?.id ?? "",
+  );
+
+  const [outroAmpPct, setOutroAmpPct] = useState<number>(0);
+  const [teamAtkPct, setTeamAtkPct] = useState<number>(0);
+  const [resShredPct, setResShredPct] = useState<number>(0);
+
+  const [isComparing, setIsComparing] = useState(false);
+  const [result, setResult] = useState<WeaponComparisonResult | null>(null);
+  const [error, setError] = useState<IpcError | null>(null);
+
+  const [isEvaluatingBreakdown, setIsEvaluatingBreakdown] = useState(false);
+  const [rotationSummary, setRotationSummary] = useState<RotationSummary | null>(null);
+  const [breakdownError, setBreakdownError] = useState<IpcError | null>(null);
+
+  useEffect(() => {
+    if (externalEchoes !== undefined) {
+      setLoadedEchoes(externalEchoes);
+      return;
+    }
+    let active = true;
+    onListEchoes()
+      .then((items) => {
+        if (active) {
+          setLoadedEchoes(items);
+        }
+      })
+      .catch(() => {
+        // Non-blocking: echo IDs still render cleanly if inventory preview is unavailable.
+      });
+    return () => {
+      active = false;
+    };
+  }, [externalEchoes, onListEchoes]);
+
+  useEffect(() => {
+    if (!selectedResonatorId && resonators.length > 0) {
+      setSelectedResonatorId(resonators[0].id);
+    }
+  }, [resonators, selectedResonatorId]);
+
+  useEffect(() => {
+    if (!weaponAId && weapons.length > 0) {
+      setWeaponAId(weapons[0].id);
+    }
+    if (!weaponBId && weapons.length > 0) {
+      setWeaponBId(weapons[1]?.id ?? weapons[0].id);
+    }
+  }, [weaponAId, weaponBId, weapons]);
+
+  useEffect(() => {
+    if (!selectedToaFloorId && toaFloors.length > 0) {
+      setSelectedToaFloorId(toaFloors[0].id);
+    }
+  }, [selectedToaFloorId, toaFloors]);
+
+  const selectedResonator = useMemo(
+    () => resonators.find((res) => res.id === selectedResonatorId) ?? null,
+    [resonators, selectedResonatorId],
+  );
+  const weaponA = useMemo(
+    () => weapons.find((weapon) => weapon.id === weaponAId) ?? null,
+    [weaponAId, weapons],
+  );
+  const weaponB = useMemo(
+    () => weapons.find((weapon) => weapon.id === weaponBId) ?? null,
+    [weaponBId, weapons],
+  );
+  const selectedFloor = useMemo(
+    () => toaFloors.find((floor) => floor.id === selectedToaFloorId) ?? null,
+    [selectedToaFloorId, toaFloors],
+  );
+  const echoById = useMemo(() => indexEchoesById(loadedEchoes), [loadedEchoes]);
+
+  const buildEnemyProfile = (): EnemyProfile => {
+    const baseResistance =
+      selectedFloor && selectedResonator
+        ? (selectedFloor.resistances[selectedResonator.element] ?? 0.1)
+        : 0.1;
+    return {
+      level: selectedFloor?.enemy_level ?? 100,
+      base_resistance: baseResistance,
+      resistance_shred: resShredPct / 100,
+      def_ignore: 0,
+      def_reduction: 0,
+    };
+  };
+
+  const handleCompare = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    setError(null);
+    setRotationSummary(null);
+    setBreakdownError(null);
+
+    if (!selectedResonator || !weaponA || !weaponB) {
+      setError({
+        code: "INVALID_INPUT",
+        message: "Sélectionnez un Résonateur ainsi que les Armes A et B avant de comparer.",
+      });
+      return;
+    }
+
+    const statsA = getWeaponStatsForRank(weaponA, weaponARank);
+    const statsB = getWeaponStatsForRank(weaponB, weaponBRank);
+    if (!statsA || !statsB) {
+      setError({
+        code: "INVALID_INPUT",
+        message: "Impossible de charger les statistiques des armes sélectionnées.",
+      });
+      return;
+    }
+
+    const parsedDuration = Number(durationSecs);
+    const parsedMinEr = Number(minErTotalPct);
+    if (!Number.isFinite(parsedDuration) || parsedDuration <= 0) {
+      setError({
+        code: "INVALID_INPUT",
+        message: "La durée de rotation (s) doit être strictement positive.",
+      });
+      return;
+    }
+    if (!Number.isFinite(parsedMinEr) || parsedMinEr < 100) {
+      setError({
+        code: "INVALID_INPUT",
+        message: "L'ER total minimum (%) doit être supérieur ou égal à 100%.",
+      });
+      return;
+    }
+
+    const steps = buildRotationStepsForResonator(selectedResonator, {
+      amplification_bonus: outroAmpPct / 100,
+      atk_pct: teamAtkPct / 100,
+    });
+
+    const request: CompareWeaponsRequest = {
+      resonator: selectedResonator.base_stats_lvl90,
+      constraints: {
+        max_cost: 12,
+        max_slots: 5,
+        required_sonata: selectedSonata ? [selectedSonata, Number(sonataPieces)] : null,
+        min_energy_regen_bonus: 0,
+        resonator_id: selectedResonator.id,
+        top_n: 3,
+      },
+      option_a: {
+        label: `${weaponA.name} R${weaponARank}`,
+        weapon: statsA,
+      },
+      option_b: {
+        label: `${weaponB.name} R${weaponBRank}`,
+        weapon: statsB,
+      },
+      steps,
+      duration_secs: parsedDuration,
+      enemy: buildEnemyProfile(),
+      min_energy_regen: parsedMinEr / 100,
+    };
+
+    setIsComparing(true);
+    try {
+      const comparison = await onCompareWeaponsAb(request);
+      setResult(comparison);
+    } catch (err) {
+      setResult(null);
+      setError(parseIpcError(err));
+    } finally {
+      setIsComparing(false);
+    }
+  };
+
+  const handleEvaluateWinnerBreakdown = async () => {
+    setBreakdownError(null);
+    if (!result || !selectedResonator || !weaponA || !weaponB) {
+      return;
+    }
+
+    const winningIsB = result.winner === "OptionB";
+    const winningEval = winningIsB ? result.option_b : result.option_a;
+    const winningWeapon = winningIsB
+      ? getWeaponStatsForRank(weaponB, weaponBRank)
+      : getWeaponStatsForRank(weaponA, weaponARank);
+    if (!winningWeapon) {
+      return;
+    }
+
+    const equippedEchoes = winningEval.best_loadout.echo_ids
+      .map((id) => echoById.get(id))
+      .filter((echo): echo is Echo => echo !== undefined);
+
+    const parsedDuration = Number(durationSecs);
+    const parsedMinEr = Number(minErTotalPct);
+
+    const input: TeamRotationInput = {
+      name: `${selectedResonator.name} — ${winningEval.label}`,
+      target_duration_secs:
+        Number.isFinite(parsedDuration) && parsedDuration > 0 ? parsedDuration : 25,
+      members: [
+        {
+          resonator: selectedResonator.base_stats_lvl90,
+          weapon: winningWeapon,
+          echoes: equippedEchoes,
+          min_energy_regen: Number.isFinite(parsedMinEr) ? parsedMinEr / 100 : 1.2,
+        },
+      ],
+      steps: buildRotationStepsForResonator(selectedResonator, {
+        amplification_bonus: outroAmpPct / 100,
+        atk_pct: teamAtkPct / 100,
+      }),
+      enemy: buildEnemyProfile(),
+      toa_target: selectedFloor
+        ? {
+            total_hp: selectedFloor.total_hp,
+            time_limit_secs: selectedFloor.three_star_time_limit_secs,
+          }
+        : null,
+    };
+
+    setIsEvaluatingBreakdown(true);
+    try {
+      const summary = await onEvaluateTeamRotation(input);
+      setRotationSummary(summary);
+    } catch (err) {
+      setBreakdownError(parseIpcError(err));
+    } finally {
+      setIsEvaluatingBreakdown(false);
+    }
+  };
+
+  const renderOptionCard = (
+    optionKey: "OptionA" | "OptionB",
+    badgeLabel: string,
+    evaluation: WeaponEvaluation,
+    isWinner: boolean,
+  ) => {
+    const clearability = selectedFloor
+      ? computeClearability(evaluation.team_dps, selectedFloor)
+      : null;
+
+    return (
+      <article
+        key={optionKey}
+        className={`card comparison-card ${isWinner ? "comparison-card-winner" : ""}`}
+        data-testid={`weapon-card-${optionKey === "OptionA" ? "a" : "b"}`}
+      >
+        <div className="comparison-card-header">
+          <div>
+            <span className="kv-label">{badgeLabel}</span>
+            <h3 className="card-title">{evaluation.label}</h3>
+          </div>
+          {isWinner && <span className="badge-winner">Gagnant</span>}
+        </div>
+
+        <div className="result-grid result-grid-two">
+          <div className="result-tile">
+            <div className="result-label">DPS Rotation</div>
+            <div className="result-value">{formatNumber(evaluation.team_dps, 1)}</div>
+          </div>
+          <div className="result-tile">
+            <div className="result-label">Dégâts Totaux</div>
+            <div className="result-value">{formatNumber(evaluation.total_damage, 0)}</div>
+          </div>
+        </div>
+
+        {clearability && (
+          <div
+            className={`clearability-pill ${
+              clearability.isClearable ? "clearability-pass" : "clearability-fail"
+            }`}
+            data-testid={`toa-clearability-${optionKey === "OptionA" ? "a" : "b"}`}
+          >
+            {clearability.isClearable
+              ? `Clearable ✅ ${formatSignedPercent(clearability.marginPct)}`
+              : `Build gap ❌ ${formatSignedPercent(clearability.marginPct)}`}
+          </div>
+        )}
+
+        {evaluation.er_deficit > 1e-6 && (
+          <div className="error-banner" role="alert">
+            <span className="error-code">ER_DEFICIT</span>
+            <span>
+              Déficit d'Energy Regen : -{formatPercentFromDecimal(evaluation.er_deficit, 1)} par
+              rapport au seuil cible.
+            </span>
+          </div>
+        )}
+
+        <div className="loadout-box">
+          <div className="loadout-box-header">
+            <strong>Loadout d'Échos auto-optimisé</strong>
+            <span className="text-muted">
+              Coût {evaluation.best_loadout.total_cost} / 12 · Bonus ER +
+              {formatPercentFromDecimal(evaluation.best_loadout.total_energy_regen_bonus, 1)}
+            </span>
+          </div>
+          <ul className="compact-list">
+            {evaluation.best_loadout.echo_ids.map((id) => {
+              const found = echoById.get(id);
+              return (
+                <li key={id}>
+                  {found ? (
+                    <>
+                      <strong>{found.name}</strong>{" "}
+                      <span className="text-muted">
+                        ({formatEchoCost(found.cost)} ·{" "}
+                        {formatMainStat(found.main_stat_kind, found.main_stat_value)})
+                      </span>
+                    </>
+                  ) : (
+                    <code>{id}</code>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+        </div>
+      </article>
+    );
+  };
+
+  return (
+    <div className="page-stack">
+      <section className="card card-wide" aria-labelledby="weapon-comparator-heading">
+        <h2 id="weapon-comparator-heading" className="card-title">
+          Comparateur d'Armes A/B Équitable &amp; Clearability ToA
+        </h2>
+        <p className="card-description">
+          Ré-optimise indépendamment vos Échos pour chaque arme candidate (ex. rééquilibrage Crit
+          Rate vs Crit DMG &amp; seuil ER), puis vérifie l'objectif 3★ Tower of Adversity.
+        </p>
+
+        <form onSubmit={handleCompare}>
+          <div className="form-grid">
+            <div className="field">
+              <label htmlFor="cmp-resonator">Résonateur</label>
+              <select
+                id="cmp-resonator"
+                value={selectedResonatorId}
+                onChange={(e) => setSelectedResonatorId(e.target.value)}
+              >
+                {resonators.length === 0 ? (
+                  <option value="">Catalogue non chargé</option>
+                ) : (
+                  resonators.map((res) => (
+                    <option key={res.id} value={res.id}>
+                      {res.name} ({res.element})
+                    </option>
+                  ))
+                )}
+              </select>
+            </div>
+
+            <div className="field">
+              <label htmlFor="cmp-weapon-a">Arme A</label>
+              <select
+                id="cmp-weapon-a"
+                value={weaponAId}
+                onChange={(e) => setWeaponAId(e.target.value)}
+              >
+                {weapons.length === 0 ? (
+                  <option value="">Aucune arme</option>
+                ) : (
+                  weapons.map((weapon) => (
+                    <option key={weapon.id} value={weapon.id}>
+                      {weapon.name} ({weapon.weapon_type})
+                    </option>
+                  ))
+                )}
+              </select>
+            </div>
+
+            <div className="field">
+              <label htmlFor="cmp-rank-a">Rang Arme A</label>
+              <select
+                id="cmp-rank-a"
+                value={weaponARank}
+                onChange={(e) => setWeaponARank(Number(e.target.value))}
+              >
+                {RANKS.map((rank) => (
+                  <option key={rank} value={rank}>
+                    R{rank}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="field">
+              <label htmlFor="cmp-weapon-b">Arme B</label>
+              <select
+                id="cmp-weapon-b"
+                value={weaponBId}
+                onChange={(e) => setWeaponBId(e.target.value)}
+              >
+                {weapons.length === 0 ? (
+                  <option value="">Aucune arme</option>
+                ) : (
+                  weapons.map((weapon) => (
+                    <option key={weapon.id} value={weapon.id}>
+                      {weapon.name} ({weapon.weapon_type})
+                    </option>
+                  ))
+                )}
+              </select>
+            </div>
+
+            <div className="field">
+              <label htmlFor="cmp-rank-b">Rang Arme B</label>
+              <select
+                id="cmp-rank-b"
+                value={weaponBRank}
+                onChange={(e) => setWeaponBRank(Number(e.target.value))}
+              >
+                {RANKS.map((rank) => (
+                  <option key={rank} value={rank}>
+                    R{rank}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="field">
+              <label htmlFor="cmp-sonata">Contrainte Sonata (optionnel)</label>
+              <select
+                id="cmp-sonata"
+                value={selectedSonata}
+                onChange={(e) => setSelectedSonata(e.target.value)}
+              >
+                <option value="">Aucune contrainte</option>
+                {sonataSets.map((set) => (
+                  <option key={set.id} value={set.name}>
+                    {set.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="field">
+              <label htmlFor="cmp-sonata-pieces">Pièces Sonata</label>
+              <select
+                id="cmp-sonata-pieces"
+                value={sonataPieces}
+                onChange={(e) => setSonataPieces(e.target.value as "2" | "5")}
+                disabled={!selectedSonata}
+              >
+                <option value="5">5 pièces</option>
+                <option value="2">2 pièces</option>
+              </select>
+            </div>
+
+            <div className="field">
+              <label htmlFor="cmp-min-er">ER Total Minimum (%)</label>
+              <input
+                id="cmp-min-er"
+                type="number"
+                step="any"
+                min="100"
+                value={minErTotalPct}
+                onChange={(e) => setMinErTotalPct(e.target.value)}
+              />
+            </div>
+
+            <div className="field">
+              <label htmlFor="cmp-duration">Durée de rotation (s)</label>
+              <input
+                id="cmp-duration"
+                type="number"
+                step="any"
+                min="1"
+                value={durationSecs}
+                onChange={(e) => setDurationSecs(e.target.value)}
+              />
+            </div>
+
+            <div className="field field-span-2">
+              <label htmlFor="cmp-toa-floor">Étage Tower of Adversity (3★)</label>
+              <select
+                id="cmp-toa-floor"
+                value={selectedToaFloorId}
+                onChange={(e) => setSelectedToaFloorId(e.target.value)}
+              >
+                {toaFloors.length === 0 ? (
+                  <option value="">Aucun étage ToA chargé</option>
+                ) : (
+                  toaFloors.map((floor) => (
+                    <option key={floor.id} value={floor.id}>
+                      {floor.tower} F{floor.floor} — {floor.boss_name} (Lv.{floor.enemy_level})
+                    </option>
+                  ))
+                )}
+              </select>
+            </div>
+          </div>
+
+          {selectedFloor && (
+            <div className="toa-summary-bar" data-testid="toa-floor-summary">
+              <span>
+                Boss : <strong>{selectedFloor.boss_name}</strong> (Lv.{selectedFloor.enemy_level})
+              </span>
+              <span>
+                PV Totaux : <strong>{formatNumber(selectedFloor.total_hp, 0)}</strong>
+              </span>
+              <span>
+                Limite 3★ : <strong>{selectedFloor.three_star_time_limit_secs}s</strong>
+              </span>
+              <span>
+                DPS Requis :{" "}
+                <strong>
+                  {formatNumber(
+                    selectedFloor.total_hp / selectedFloor.three_star_time_limit_secs,
+                    0,
+                  )}{" "}
+                  DPS
+                </strong>
+              </span>
+            </div>
+          )}
+
+          <div className="buff-sliders-grid">
+            <div className="field">
+              <label htmlFor="cmp-outro-amp">Buff Outro Amplification : +{outroAmpPct}%</label>
+              <input
+                id="cmp-outro-amp"
+                type="range"
+                min={0}
+                max={100}
+                step={5}
+                value={outroAmpPct}
+                onChange={(e) => setOutroAmpPct(Number(e.target.value))}
+              />
+            </div>
+
+            <div className="field">
+              <label htmlFor="cmp-team-atk">Buff Équipe ATK% : +{teamAtkPct}%</label>
+              <input
+                id="cmp-team-atk"
+                type="range"
+                min={0}
+                max={100}
+                step={5}
+                value={teamAtkPct}
+                onChange={(e) => setTeamAtkPct(Number(e.target.value))}
+              />
+            </div>
+
+            <div className="field">
+              <label htmlFor="cmp-res-shred">Réduction RES Ennemi : -{resShredPct}%</label>
+              <input
+                id="cmp-res-shred"
+                type="range"
+                min={0}
+                max={50}
+                step={5}
+                value={resShredPct}
+                onChange={(e) => setResShredPct(Number(e.target.value))}
+              />
+            </div>
+          </div>
+
+          {error && (
+            <div className="error-banner" role="alert">
+              <span className="error-code">{error.code}</span>
+              <span>{error.message}</span>
+            </div>
+          )}
+
+          <div className="form-footer">
+            <button type="submit" className="btn btn-primary" disabled={isComparing}>
+              {isComparing ? "Comparaison en cours..." : "Comparer A/B & Vérifier ToA"}
+            </button>
+          </div>
+        </form>
+      </section>
+
+      {result && (
+        <>
+          <section className="card card-wide verdict-banner" data-testid="comparison-summary">
+            <div className="verdict-row">
+              <div>
+                <span className="kv-label">Verdict A/B</span>
+                <h3 className="card-title">
+                  {result.winner === "OptionA"
+                    ? `Option A gagnante : ${result.option_a.label}`
+                    : result.winner === "OptionB"
+                      ? `Option B gagnante : ${result.option_b.label}`
+                      : "Égalité parfaite entre Option A et Option B"}
+                </h3>
+              </div>
+              <div className="delta-highlight">
+                <span className="kv-label">Delta DPS (B vs A)</span>
+                <strong data-testid="comparison-dps-delta">
+                  {formatSignedPercent(result.dps_delta_pct)} ({result.dps_delta >= 0 ? "+" : ""}
+                  {formatNumber(result.dps_delta, 1)} DPS)
+                </strong>
+              </div>
+            </div>
+
+            <div className="form-footer">
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={() => void handleEvaluateWinnerBreakdown()}
+                disabled={isEvaluatingBreakdown}
+              >
+                {isEvaluatingBreakdown
+                  ? "Calcul du détail..."
+                  : "Détail complet de la rotation (Gagnant)"}
+              </button>
+            </div>
+
+            {breakdownError && (
+              <div className="error-banner" role="alert">
+                <span className="error-code">{breakdownError.code}</span>
+                <span>{breakdownError.message}</span>
+              </div>
+            )}
+          </section>
+
+          <div className="two-col-grid">
+            {renderOptionCard("OptionA", "Option A", result.option_a, result.winner === "OptionA")}
+            {renderOptionCard("OptionB", "Option B", result.option_b, result.winner === "OptionB")}
+          </div>
+
+          {rotationSummary && (
+            <section
+              className="card card-wide"
+              aria-labelledby="rotation-breakdown-heading"
+              data-testid="rotation-breakdown"
+            >
+              <h3 id="rotation-breakdown-heading" className="card-title">
+                Détail de la rotation — {rotationSummary.rotation_name}
+              </h3>
+              <p className="card-description">
+                Durée {rotationSummary.duration_secs}s · DPS Équipe :{" "}
+                <strong>{formatNumber(rotationSummary.team_dps, 1)}</strong> · Dégâts Totaux :{" "}
+                <strong>{formatNumber(rotationSummary.total_damage, 0)}</strong>
+              </p>
+
+              {rotationSummary.clearability && (
+                <div
+                  className={`clearability-pill ${
+                    rotationSummary.clearability.is_clearable
+                      ? "clearability-pass"
+                      : "clearability-fail"
+                  }`}
+                >
+                  ToA 3★ :{" "}
+                  {rotationSummary.clearability.is_clearable
+                    ? `Clearable ✅ ${formatSignedPercent(rotationSummary.clearability.margin_pct)}`
+                    : `Build gap ❌ ${formatSignedPercent(rotationSummary.clearability.margin_pct)}`}{" "}
+                  (Requis : {formatNumber(rotationSummary.clearability.required_dps, 0)} DPS)
+                </div>
+              )}
+
+              <ul className="compact-list">
+                {rotationSummary.step_breakdown.map((step, idx) => (
+                  <li key={`${step.label}-${idx}`}>
+                    <strong>{step.label}</strong> — Moyenne :{" "}
+                    <strong>{formatNumber(step.average_damage, 0)}</strong> (Crit :{" "}
+                    {formatNumber(step.crit_damage, 0)})
+                  </li>
+                ))}
+              </ul>
+            </section>
+          )}
+        </>
+      )}
+    </div>
+  );
+}

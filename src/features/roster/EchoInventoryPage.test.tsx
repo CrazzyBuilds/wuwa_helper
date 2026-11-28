@@ -1,0 +1,259 @@
+import { render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { describe, expect, it, vi } from "vitest";
+import type {
+  Echo,
+  ImportEchoesSummary,
+  ParsedDiscordCard,
+  StaticCatalogResponse,
+} from "../../shared/ipc";
+import { EchoInventoryPage } from "./EchoInventoryPage";
+
+const SAMPLE_CATALOG: StaticCatalogResponse = {
+  schema_version: "v1",
+  sonata_sets: [
+    {
+      id: "celestial_light",
+      name: "Celestial Light",
+      two_piece_effect: "Spectro DMG +10%.",
+      five_piece_effect: "Spectro DMG +30%.",
+      element_bonus: "Spectro",
+    },
+    {
+      id: "sun_sinking_eclipse",
+      name: "Sun-sinking Eclipse",
+      two_piece_effect: "Havoc DMG +10%.",
+      five_piece_effect: "Havoc DMG +30%.",
+      element_bonus: "Havoc",
+    },
+  ],
+  resonators: [],
+  weapons: [],
+  toa_floors: [],
+};
+
+const SAMPLE_ECHOES: Echo[] = [
+  {
+    id: "echo-jue-1",
+    name: "Jue",
+    cost: "Cost4",
+    sonata_set: "Celestial Light",
+    main_stat_kind: "CritRate",
+    main_stat_value: 0.22,
+    substats: [
+      { kind: "CritRate", value: 0.105 },
+      { kind: "CritDmg", value: 0.21 },
+    ],
+    locked_by_resonator: "jinhsi",
+  },
+  {
+    id: "echo-lightcrusher-2",
+    name: "Lightcrusher",
+    cost: "Cost3",
+    sonata_set: "Celestial Light",
+    main_stat_kind: { ElementalDmg: "Spectro" },
+    main_stat_value: 0.3,
+    substats: [{ kind: "EnergyRegen", value: 0.124 }],
+    locked_by_resonator: null,
+  },
+];
+
+describe("EchoInventoryPage", () => {
+  it("lists stored echoes with cost, sonata, formatted main stat, substats, and lock badge", async () => {
+    const mockList = vi.fn<() => Promise<Echo[]>>().mockResolvedValue(SAMPLE_ECHOES);
+
+    render(<EchoInventoryPage catalog={SAMPLE_CATALOG} onListEchoes={mockList} />);
+
+    const list = await screen.findByTestId("echo-inventory-list");
+    expect(within(list).getByText("Jue")).toBeInTheDocument();
+    expect(within(list).getByText("Cost 4")).toBeInTheDocument();
+    expect(within(list).getByText("CritRate 22.0%")).toBeInTheDocument();
+    expect(within(list).getByText("Crit Rate 10.5%")).toBeInTheDocument();
+    expect(within(list).getByText("Crit DMG 21.0%")).toBeInTheDocument();
+    expect(within(list).getByText("Verrouillé : jinhsi")).toBeInTheDocument();
+
+    expect(within(list).getByText("Lightcrusher")).toBeInTheDocument();
+    expect(within(list).getByText("Cost 3")).toBeInTheDocument();
+    expect(within(list).getByText("Spectro DMG 30.0%")).toBeInTheDocument();
+    expect(within(list).getByText("Energy Regen 12.4%")).toBeInTheDocument();
+  });
+
+  it("adds a manual echo via upsertEcho and refreshes inventory", async () => {
+    const user = userEvent.setup();
+    const mockList = vi.fn<() => Promise<Echo[]>>().mockResolvedValue([]);
+    const mockUpsert = vi.fn<(echo: Echo) => Promise<void>>().mockResolvedValue(undefined);
+
+    render(
+      <EchoInventoryPage
+        catalog={SAMPLE_CATALOG}
+        onListEchoes={mockList}
+        onUpsertEcho={mockUpsert}
+      />,
+    );
+
+    await user.type(screen.getByLabelText("Nom de l'Écho"), "Dreamless");
+    await user.type(screen.getByLabelText("ID (optionnel)"), "manual-dreamless-1");
+    await user.selectOptions(screen.getByLabelText("Set Sonata"), "Sun-sinking Eclipse");
+    await user.click(screen.getByRole("button", { name: "Ajouter l'Écho" }));
+
+    await waitFor(() => {
+      expect(mockUpsert).toHaveBeenCalledTimes(1);
+    });
+    expect(mockUpsert).toHaveBeenCalledWith({
+      id: "manual-dreamless-1",
+      name: "Dreamless",
+      cost: "Cost4",
+      sonata_set: "Sun-sinking Eclipse",
+      main_stat_kind: "CritRate",
+      main_stat_value: 0.22,
+      substats: [
+        { kind: "CritRate", value: 0.084 },
+        { kind: "CritDmg", value: 0.168 },
+      ],
+      locked_by_resonator: null,
+    });
+  });
+
+  it("imports echoes from JSON and renders imported count, source format, and skipped warnings", async () => {
+    const user = userEvent.setup();
+    const mockList = vi.fn<() => Promise<Echo[]>>().mockResolvedValue(SAMPLE_ECHOES);
+    const mockImport = vi
+      .fn<(rawJson: string) => Promise<ImportEchoesSummary>>()
+      .mockResolvedValue({
+        source_format: "WuWa_Inventory_Kamera",
+        imported_count: 2,
+        imported_ids: ["cam-1", "cam-2"],
+        skipped: [{ index: 3, echo_id: "bad-3", reason: "unknown main stat" }],
+      });
+
+    render(
+      <EchoInventoryPage
+        catalog={SAMPLE_CATALOG}
+        onListEchoes={mockList}
+        onImportEchoesJson={mockImport}
+      />,
+    );
+
+    await screen.findByText("Jue");
+
+    const textarea = screen.getByLabelText("Payload JSON d'Échos");
+    await user.click(textarea);
+    await user.paste('{"echoes":[{"id":"cam-1"}]}');
+    await user.click(screen.getByRole("button", { name: "Importer JSON" }));
+
+    const summary = await screen.findByTestId("json-import-summary");
+    expect(summary).toHaveTextContent("2 écho(s) importé(s)");
+    expect(summary).toHaveTextContent("WuWa_Inventory_Kamera");
+    expect(summary).toHaveTextContent("#3 (bad-3) : unknown main stat");
+    expect(mockImport).toHaveBeenCalledWith('{"echoes":[{"id":"cam-1"}]}');
+    await waitFor(() => {
+      expect(mockList).toHaveBeenCalledTimes(2);
+    });
+  });
+
+  it("parses Discord Bot OCR card preview and imports parsed echoes on click", async () => {
+    const user = userEvent.setup();
+    const parsedEcho: Echo = {
+      id: "ocr-echo-1",
+      name: "Mourning Aix",
+      cost: "Cost4",
+      sonata_set: "Celestial Light",
+      main_stat_kind: "CritDmg",
+      main_stat_value: 0.44,
+      substats: [{ kind: "CritRate", value: 0.084 }],
+      locked_by_resonator: "jinhsi",
+    };
+    const parsedCard: ParsedDiscordCard = {
+      resonator_name: "Jinhsi",
+      resonator_level: 90,
+      weapon_name: "Ages of Harvest",
+      weapon_rank: 1,
+      echoes: [parsedEcho],
+      warnings: ["Substat 4 illisible sur Écho 2"],
+    };
+
+    const mockList = vi.fn<() => Promise<Echo[]>>().mockResolvedValue([]);
+    const mockParseOcr = vi
+      .fn<(rawText: string) => Promise<ParsedDiscordCard>>()
+      .mockResolvedValue(parsedCard);
+    const mockUpsert = vi.fn<(echo: Echo) => Promise<void>>().mockResolvedValue(undefined);
+
+    render(
+      <EchoInventoryPage
+        catalog={SAMPLE_CATALOG}
+        onListEchoes={mockList}
+        onParseDiscordCardOcr={mockParseOcr}
+        onUpsertEcho={mockUpsert}
+      />,
+    );
+
+    const ocrArea = screen.getByLabelText("Texte OCR de la carte Discord");
+    await user.click(ocrArea);
+    await user.paste("Resonator: Jinhsi Lv. 90\nWeapon: Ages of Harvest R1");
+    await user.click(screen.getByRole("button", { name: "Analyser la carte Discord" }));
+
+    const preview = await screen.findByTestId("discord-ocr-preview");
+    expect(preview).toHaveTextContent("Jinhsi Lv.90");
+    expect(preview).toHaveTextContent("Ages of Harvest R1");
+    expect(preview).toHaveTextContent("Mourning Aix");
+    expect(preview).toHaveTextContent("Substat 4 illisible sur Écho 2");
+
+    await user.click(screen.getByRole("button", { name: "Importer ces échos" }));
+
+    await waitFor(() => {
+      expect(mockUpsert).toHaveBeenCalledWith(parsedEcho);
+    });
+    expect(mockList).toHaveBeenCalledTimes(2);
+  });
+
+  it("deletes an echo and refreshes the inventory list", async () => {
+    const user = userEvent.setup();
+    const mockList = vi
+      .fn<() => Promise<Echo[]>>()
+      .mockResolvedValueOnce(SAMPLE_ECHOES)
+      .mockResolvedValueOnce([SAMPLE_ECHOES[1]]);
+    const mockDelete = vi.fn<(id: string) => Promise<boolean>>().mockResolvedValue(true);
+
+    render(
+      <EchoInventoryPage
+        catalog={SAMPLE_CATALOG}
+        onListEchoes={mockList}
+        onDeleteEcho={mockDelete}
+      />,
+    );
+
+    await screen.findByText("Jue");
+    const deleteButtons = screen.getAllByRole("button", { name: "Supprimer" });
+    await user.click(deleteButtons[0]);
+
+    await waitFor(() => {
+      expect(mockDelete).toHaveBeenCalledWith("echo-jue-1");
+    });
+    await waitFor(() => {
+      expect(screen.queryByText("Jue")).not.toBeInTheDocument();
+    });
+    expect(screen.getByText("Lightcrusher")).toBeInTheDocument();
+  });
+
+  it("exports inventory JSON snapshot when Export button is clicked", async () => {
+    const user = userEvent.setup();
+    const mockList = vi.fn<() => Promise<Echo[]>>().mockResolvedValue(SAMPLE_ECHOES);
+    const mockExport = vi
+      .fn<() => Promise<string>>()
+      .mockResolvedValue('{"schema_version":"wuwa_helper_v1","echoes":[]}');
+
+    render(
+      <EchoInventoryPage
+        catalog={SAMPLE_CATALOG}
+        onListEchoes={mockList}
+        onExportInventoryJson={mockExport}
+      />,
+    );
+
+    await screen.findByText("Jue");
+    await user.click(screen.getByRole("button", { name: "Exporter JSON" }));
+
+    const preview = await screen.findByTestId("exported-json-preview");
+    expect(preview).toHaveTextContent('"schema_version":"wuwa_helper_v1"');
+  });
+});
