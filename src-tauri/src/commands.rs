@@ -1,6 +1,6 @@
 //! Typed Tauri IPC command handlers and pure testable implementations.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager, State};
@@ -361,6 +361,16 @@ pub fn estimate_refarm_gains_impl(
     state: &AppState,
     request: &EstimateRefarmRequest,
 ) -> Result<Vec<RefarmSlotEstimate>, IpcError> {
+    let mut seen_ids: HashSet<&str> = HashSet::with_capacity(request.echo_ids.len());
+    for id in &request.echo_ids {
+        if !seen_ids.insert(id.as_str()) {
+            return Err(IpcError::new(
+                "INVALID_INPUT",
+                format!("duplicate echo_id '{id}' in refarm request"),
+            ));
+        }
+    }
+
     let inventory = {
         let repo = state.lock_repo()?;
         repo.list_echoes()?
@@ -406,14 +416,11 @@ pub fn import_echoes_json_impl(
     raw_json: &str,
 ) -> Result<ImportEchoesSummary, IpcError> {
     let parsed = import_echoes_from_json(raw_json)?;
-    let mut imported_ids = Vec::with_capacity(parsed.imported.len());
+    let imported_ids: Vec<String> = parsed.imported.iter().map(|echo| echo.id.clone()).collect();
 
     {
-        let repo = state.lock_repo()?;
-        for echo in &parsed.imported {
-            repo.upsert_echo(echo)?;
-            imported_ids.push(echo.id.clone());
-        }
+        let mut repo = state.lock_repo()?;
+        repo.upsert_echoes_batch(&parsed.imported)?;
     }
 
     Ok(ImportEchoesSummary {
@@ -1090,6 +1097,12 @@ mod tests {
         assert!(estimates[0].expected_strong_gain_pct > estimates[1].expected_strong_gain_pct);
         assert!(estimates[0].expected_strong_gain_pct > 0.0);
 
+        let mut dup_req = request.clone();
+        dup_req.echo_ids = vec!["e-strong".to_string(), "e-strong".to_string()];
+        let dup_err = estimate_refarm_gains_impl(&state, &dup_req)
+            .expect_err("duplicate echo_ids must fail with INVALID_INPUT");
+        assert_eq!(dup_err.code, "INVALID_INPUT");
+
         let mut missing_req = request;
         missing_req.echo_ids.push("does-not-exist".to_string());
         let err = estimate_refarm_gains_impl(&state, &missing_req)
@@ -1157,6 +1170,50 @@ mod tests {
         let persisted = list_echoes_impl(&fresh_state).expect("list reimported echoes");
         assert_eq!(persisted.len(), 1);
         assert_eq!(persisted[0].id, "imp-1");
+
+        // Native snapshot containing a blank-name echo must cleanly skip the bad item
+        // while atomically persisting valid siblings.
+        let snapshot_with_blank_name = r#"{
+            "schema_version": 1,
+            "echoes": [
+                {
+                    "id": "imp-2",
+                    "name": "Mourning Aix",
+                    "cost": "Cost4",
+                    "sonata_set": "Celestial Light",
+                    "main_stat_kind": "CritDmg",
+                    "main_stat_value": 0.44,
+                    "substats": [],
+                    "locked_by_resonator": null
+                },
+                {
+                    "id": "imp-blank-name",
+                    "name": "   ",
+                    "cost": "Cost4",
+                    "sonata_set": "Celestial Light",
+                    "main_stat_kind": "CritRate",
+                    "main_stat_value": 0.22,
+                    "substats": [],
+                    "locked_by_resonator": null
+                }
+            ],
+            "builds": []
+        }"#;
+        let blank_summary = import_echoes_json_impl(&fresh_state, snapshot_with_blank_name)
+            .expect("import snapshot with blank-name echo");
+        assert_eq!(blank_summary.imported_count, 1);
+        assert_eq!(blank_summary.imported_ids, vec!["imp-2".to_string()]);
+        assert_eq!(blank_summary.skipped.len(), 1);
+        assert_eq!(
+            blank_summary.skipped[0].echo_id.as_deref(),
+            Some("imp-blank-name")
+        );
+        assert_eq!(
+            list_echoes_impl(&fresh_state)
+                .expect("list after blank-name import")
+                .len(),
+            2
+        );
     }
 
     #[test]

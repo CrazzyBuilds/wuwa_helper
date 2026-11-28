@@ -24,6 +24,21 @@ const ECHO_MAIN_STAT_PATH: &str = "<sqlite:echoes.main_stat_kind_json>";
 const ECHO_SUBSTATS_PATH: &str = "<sqlite:echoes.substats_json>";
 const TEAM_MEMBERS_PATH: &str = "<sqlite:teams.member_ids_json>";
 const COMBAT_EVENTS_PATH: &str = "<sqlite:combat_runs.events_json>";
+const UPSERT_ECHO_SQL: &str = "INSERT INTO echoes (
+                id, name, cost, sonata_set, main_stat_kind_json,
+                main_stat_value, substats_json, locked_by_resonator, updated_at
+            ) VALUES (
+                ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+            )
+            ON CONFLICT(id) DO UPDATE SET
+                name = excluded.name,
+                cost = excluded.cost,
+                sonata_set = excluded.sonata_set,
+                main_stat_kind_json = excluded.main_stat_kind_json,
+                main_stat_value = excluded.main_stat_value,
+                substats_json = excluded.substats_json,
+                locked_by_resonator = excluded.locked_by_resonator,
+                updated_at = excluded.updated_at";
 
 /// Saved Resonator build configuration persisted in SQLite.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -168,41 +183,10 @@ impl SqliteRepository {
 
     /// Validates and inserts or updates an [`Echo`] in local inventory storage.
     pub fn upsert_echo(&self, echo: &Echo) -> Result<(), DataError> {
-        echo.validate()?;
-        validate_non_empty("echo", "id", &echo.id)?;
-        validate_non_empty("echo", "name", &echo.name)?;
-        validate_non_empty("echo", "sonata_set", &echo.sonata_set)?;
-        if let Some(ref locked_by) = echo.locked_by_resonator {
-            validate_non_empty("echo", "locked_by_resonator", locked_by)?;
-        }
-
-        let main_stat_kind_json =
-            serde_json::to_string(&echo.main_stat_kind).map_err(|source| DataError::Json {
-                path: PathBuf::from(ECHO_MAIN_STAT_PATH),
-                source,
-            })?;
-        let substats_json =
-            serde_json::to_string(&echo.substats).map_err(|source| DataError::Json {
-                path: PathBuf::from(ECHO_SUBSTATS_PATH),
-                source,
-            })?;
+        let (main_stat_kind_json, substats_json) = prepare_echo_for_upsert(echo)?;
 
         self.conn.execute(
-            "INSERT INTO echoes (
-                id, name, cost, sonata_set, main_stat_kind_json,
-                main_stat_value, substats_json, locked_by_resonator, updated_at
-            ) VALUES (
-                ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
-            )
-            ON CONFLICT(id) DO UPDATE SET
-                name = excluded.name,
-                cost = excluded.cost,
-                sonata_set = excluded.sonata_set,
-                main_stat_kind_json = excluded.main_stat_kind_json,
-                main_stat_value = excluded.main_stat_value,
-                substats_json = excluded.substats_json,
-                locked_by_resonator = excluded.locked_by_resonator,
-                updated_at = excluded.updated_at",
+            UPSERT_ECHO_SQL,
             params![
                 echo.id,
                 echo.name,
@@ -214,6 +198,33 @@ impl SqliteRepository {
                 echo.locked_by_resonator,
             ],
         )?;
+        Ok(())
+    }
+
+    /// Validates all [`Echo`] items upfront and inserts or updates them atomically in one SQLite transaction.
+    pub fn upsert_echoes_batch(&mut self, echoes: &[Echo]) -> Result<(), DataError> {
+        let mut prepared = Vec::with_capacity(echoes.len());
+        for echo in echoes {
+            prepared.push((echo, prepare_echo_for_upsert(echo)?));
+        }
+
+        let tx = self.conn.transaction()?;
+        {
+            let mut stmt = tx.prepare(UPSERT_ECHO_SQL)?;
+            for (echo, (main_stat_kind_json, substats_json)) in &prepared {
+                stmt.execute(params![
+                    echo.id,
+                    echo.name,
+                    i64::from(echo.cost.cost_value()),
+                    echo.sonata_set,
+                    main_stat_kind_json,
+                    echo.main_stat_value,
+                    substats_json,
+                    echo.locked_by_resonator,
+                ])?;
+            }
+        }
+        tx.commit()?;
         Ok(())
     }
 
@@ -543,6 +554,28 @@ impl SqliteRepository {
         }
         Ok(runs)
     }
+}
+
+fn prepare_echo_for_upsert(echo: &Echo) -> Result<(String, String), DataError> {
+    echo.validate()?;
+    validate_non_empty("echo", "id", &echo.id)?;
+    validate_non_empty("echo", "name", &echo.name)?;
+    validate_non_empty("echo", "sonata_set", &echo.sonata_set)?;
+    if let Some(ref locked_by) = echo.locked_by_resonator {
+        validate_non_empty("echo", "locked_by_resonator", locked_by)?;
+    }
+
+    let main_stat_kind_json =
+        serde_json::to_string(&echo.main_stat_kind).map_err(|source| DataError::Json {
+            path: PathBuf::from(ECHO_MAIN_STAT_PATH),
+            source,
+        })?;
+    let substats_json =
+        serde_json::to_string(&echo.substats).map_err(|source| DataError::Json {
+            path: PathBuf::from(ECHO_SUBSTATS_PATH),
+            source,
+        })?;
+    Ok((main_stat_kind_json, substats_json))
 }
 
 fn echo_cost_from_i64(cost: i64) -> Result<EchoCost, DataError> {
@@ -1015,5 +1048,57 @@ mod tests {
             repo.insert_combat_run(&blank_floor),
             Err(DataError::Validation(_))
         ));
+    }
+
+    #[test]
+    fn upsert_echoes_batch_is_atomic_and_rolls_back_on_invalid_echo() {
+        let mut repo = SqliteRepository::open_in_memory().expect("open in-memory db");
+
+        let e1 = sample_echo("batch-1");
+        let e2 = sample_echo("batch-2");
+        repo.upsert_echoes_batch(&[e1.clone(), e2.clone()])
+            .expect("valid batch upsert succeeds");
+        assert_eq!(repo.list_echoes().expect("list"), vec![e1.clone(), e2.clone()]);
+
+        // Batch containing a valid echo followed by an invalid blank-name echo must fail atomically
+        // without committing the valid echo.
+        let valid_new = sample_echo("batch-3");
+        let blank_name = Echo {
+            id: "batch-bad-name".to_string(),
+            name: "   ".to_string(),
+            ..sample_echo("batch-bad-name")
+        };
+        assert!(matches!(
+            repo.upsert_echoes_batch(&[valid_new.clone(), blank_name]),
+            Err(DataError::Validation(_))
+        ));
+        assert_eq!(
+            repo.list_echoes().expect("list after failed validation batch"),
+            vec![e1.clone(), e2.clone()]
+        );
+
+        // Batch containing a valid echo followed by a domain-invalid duplicate-substat echo must also leave DB untouched.
+        let dup_substat = Echo {
+            id: "batch-bad-dup".to_string(),
+            substats: vec![
+                SubstatRoll {
+                    kind: SubstatKind::CritRate,
+                    value: 0.08,
+                },
+                SubstatRoll {
+                    kind: SubstatKind::CritRate,
+                    value: 0.09,
+                },
+            ],
+            ..sample_echo("batch-bad-dup")
+        };
+        assert!(matches!(
+            repo.upsert_echoes_batch(&[valid_new, dup_substat]),
+            Err(DataError::Domain(DomainError::DuplicateSubstat { .. }))
+        ));
+        assert_eq!(
+            repo.list_echoes().expect("list after failed domain batch"),
+            vec![e1, e2]
+        );
     }
 }

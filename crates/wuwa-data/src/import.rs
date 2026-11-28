@@ -166,12 +166,12 @@ pub fn import_echoes_from_json(raw: &str) -> Result<ImportEchoesResult, DataErro
                     let mut imported = Vec::with_capacity(native_echoes.len());
                     let mut skipped = Vec::new();
                     for (index, echo) in native_echoes.into_iter().enumerate() {
-                        match echo.validate() {
+                        match validate_imported_echo(&echo) {
                             Ok(()) => imported.push(echo),
-                            Err(err) => skipped.push(ImportItemIssue {
+                            Err(reason) => skipped.push(ImportItemIssue {
                                 index,
                                 echo_id: non_empty_option(&echo.id),
-                                reason: err.to_string(),
+                                reason,
                             }),
                         }
                     }
@@ -262,12 +262,12 @@ fn import_native_echo_values(source_format: &str, items: &[Value]) -> ImportEcho
             .as_object()
             .and_then(|obj| extract_optional_string(obj, &["id", "uid", "echo_id", "echoId"]));
         match serde_json::from_value::<Echo>(item.clone()) {
-            Ok(echo) => match echo.validate() {
+            Ok(echo) => match validate_imported_echo(&echo) {
                 Ok(()) => imported.push(echo),
-                Err(err) => skipped.push(ImportItemIssue {
+                Err(reason) => skipped.push(ImportItemIssue {
                     index,
                     echo_id: non_empty_option(&echo.id).or(echo_id),
-                    reason: err.to_string(),
+                    reason,
                 }),
             },
             Err(err) => skipped.push(ImportItemIssue {
@@ -294,12 +294,12 @@ fn import_community_echo_values(items: &[Value]) -> ImportEchoesResult {
             .as_object()
             .and_then(|obj| extract_optional_string(obj, &["id", "uid", "echo_id", "echoId"]));
         match parse_community_echo(index, item) {
-            Ok(echo) => match echo.validate() {
+            Ok(echo) => match validate_imported_echo(&echo) {
                 Ok(()) => imported.push(echo),
-                Err(err) => skipped.push(ImportItemIssue {
+                Err(reason) => skipped.push(ImportItemIssue {
                     index,
                     echo_id: non_empty_option(&echo.id).or(echo_id),
-                    reason: err.to_string(),
+                    reason,
                 }),
             },
             Err(reason) => skipped.push(ImportItemIssue {
@@ -315,6 +315,25 @@ fn import_community_echo_values(items: &[Value]) -> ImportEchoesResult {
         imported,
         skipped,
     }
+}
+
+fn validate_imported_echo(echo: &Echo) -> Result<(), String> {
+    echo.validate().map_err(|err| err.to_string())?;
+    if echo.id.trim().is_empty() {
+        return Err("echo.id must not be empty".to_string());
+    }
+    if echo.name.trim().is_empty() {
+        return Err("echo.name must not be empty".to_string());
+    }
+    if echo.sonata_set.trim().is_empty() {
+        return Err("echo.sonata_set must not be empty".to_string());
+    }
+    if let Some(ref locked_by) = echo.locked_by_resonator {
+        if locked_by.trim().is_empty() {
+            return Err("echo.locked_by_resonator must not be empty".to_string());
+        }
+    }
+    Ok(())
 }
 
 fn echo_uses_decimal_percentages(echo: &Echo) -> bool {
@@ -1970,5 +1989,105 @@ Energy Regen 10,0%
             .warnings
             .iter()
             .any(|w| w.contains("duplicate substat")));
+    }
+
+    #[test]
+    fn import_echoes_from_json_skips_blank_id_name_sonata_or_locked_by_fields() {
+        let native_snapshot = r#"{
+            "schema_version": 1,
+            "echoes": [
+                {
+                    "id": "valid-1",
+                    "name": "Jue",
+                    "cost": "Cost4",
+                    "sonata_set": "Celestial Light",
+                    "main_stat_kind": "CritRate",
+                    "main_stat_value": 0.22,
+                    "substats": [],
+                    "locked_by_resonator": null
+                },
+                {
+                    "id": "   ",
+                    "name": "Blank Id",
+                    "cost": "Cost4",
+                    "sonata_set": "Celestial Light",
+                    "main_stat_kind": "CritRate",
+                    "main_stat_value": 0.22,
+                    "substats": [],
+                    "locked_by_resonator": null
+                },
+                {
+                    "id": "blank-name",
+                    "name": "",
+                    "cost": "Cost4",
+                    "sonata_set": "Celestial Light",
+                    "main_stat_kind": "CritRate",
+                    "main_stat_value": 0.22,
+                    "substats": [],
+                    "locked_by_resonator": null
+                },
+                {
+                    "id": "blank-sonata",
+                    "name": "Jue",
+                    "cost": "Cost4",
+                    "sonata_set": "  ",
+                    "main_stat_kind": "CritRate",
+                    "main_stat_value": 0.22,
+                    "substats": [],
+                    "locked_by_resonator": null
+                },
+                {
+                    "id": "blank-lock",
+                    "name": "Jue",
+                    "cost": "Cost4",
+                    "sonata_set": "Celestial Light",
+                    "main_stat_kind": "CritRate",
+                    "main_stat_value": 0.22,
+                    "substats": [],
+                    "locked_by_resonator": "   "
+                }
+            ],
+            "builds": []
+        }"#;
+
+        let res = import_echoes_from_json(native_snapshot).expect("parse snapshot");
+        assert_eq!(res.source_format, "wuwa_helper_v1");
+        assert_eq!(res.imported.len(), 1);
+        assert_eq!(res.imported[0].id, "valid-1");
+        assert_eq!(res.skipped.len(), 4);
+        assert!(res.skipped[0].reason.contains("echo.id"));
+        assert!(res.skipped[1].reason.contains("echo.name"));
+        assert!(res.skipped[2].reason.contains("echo.sonata_set"));
+        assert!(res.skipped[3].reason.contains("echo.locked_by_resonator"));
+
+        let native_array = r#"[
+            {
+                "id": "arr-valid",
+                "name": "Jue",
+                "cost": "Cost4",
+                "sonata_set": "Celestial Light",
+                "main_stat_kind": "CritRate",
+                "main_stat_value": 0.22,
+                "substats": [],
+                "locked_by_resonator": null
+            },
+            {
+                "id": "arr-blank-name",
+                "name": "   ",
+                "cost": "Cost4",
+                "sonata_set": "Celestial Light",
+                "main_stat_kind": "CritRate",
+                "main_stat_value": 0.22,
+                "substats": [],
+                "locked_by_resonator": null
+            }
+        ]"#;
+
+        let arr_res = import_echoes_from_json(native_array).expect("parse native array");
+        assert_eq!(arr_res.source_format, "wuwa_helper_echo_array");
+        assert_eq!(arr_res.imported.len(), 1);
+        assert_eq!(arr_res.imported[0].id, "arr-valid");
+        assert_eq!(arr_res.skipped.len(), 1);
+        assert_eq!(arr_res.skipped[0].echo_id.as_deref(), Some("arr-blank-name"));
     }
 }
