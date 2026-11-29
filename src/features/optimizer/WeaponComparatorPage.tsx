@@ -1,4 +1,4 @@
-import { type FormEvent, useEffect, useMemo, useState } from "react";
+import { type FormEvent, useCallback, useEffect, useMemo, useState } from "react";
 import {
   type CompareWeaponsRequest,
   type Echo,
@@ -7,6 +7,8 @@ import {
   type ResonatorDefinition,
   type RotationStep,
   type RotationSummary,
+  type SavedStageBuffPreset,
+  type StageBuffPresetMode,
   type StaticCatalogResponse,
   type TeamRotationInput,
   type ToaFloorDefinition,
@@ -14,9 +16,12 @@ import {
   type WeaponEvaluation,
   type WeaponStats,
   compareWeaponsAb,
+  deleteCustomStageBuff,
   evaluateTeamRotation,
+  listCustomStageBuffs,
   listEchoes,
   parseIpcError,
+  upsertCustomStageBuff,
 } from "../../shared/ipc";
 import {
   buildRotationStepsForResonator,
@@ -28,12 +33,16 @@ import {
   formatSignedPercent,
   getWeaponStatsForRank,
   indexEchoesById,
+  mergeActiveBuffs,
 } from "../../shared/wuwaHelpers";
 
 export interface WeaponComparatorPageProps {
   catalog?: StaticCatalogResponse | null;
   echoes?: Echo[];
   onListEchoes?: () => Promise<Echo[]>;
+  onListCustomStageBuffs?: () => Promise<SavedStageBuffPreset[]>;
+  onUpsertCustomStageBuff?: (preset: SavedStageBuffPreset) => Promise<SavedStageBuffPreset>;
+  onDeleteCustomStageBuff?: (presetId: string) => Promise<boolean>;
   onCompareWeaponsAb?: (request: CompareWeaponsRequest) => Promise<WeaponComparisonResult>;
   onEvaluateTeamRotation?: (input: TeamRotationInput) => Promise<RotationSummary>;
 }
@@ -58,10 +67,22 @@ function computeClearability(dps: number, floor: ToaFloorDefinition) {
   return { requiredDps, marginPct, isClearable };
 }
 
+function slugifyPresetName(name: string): string {
+  const normalized = name
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "");
+  return normalized || "custom";
+}
+
 export function WeaponComparatorPage({
   catalog = null,
   echoes: externalEchoes,
   onListEchoes = listEchoes,
+  onListCustomStageBuffs = listCustomStageBuffs,
+  onUpsertCustomStageBuff = upsertCustomStageBuff,
+  onDeleteCustomStageBuff = deleteCustomStageBuff,
   onCompareWeaponsAb = compareWeaponsAb,
   onEvaluateTeamRotation = evaluateTeamRotation,
 }: WeaponComparatorPageProps) {
@@ -98,6 +119,16 @@ export function WeaponComparatorPage({
   const [stageDmgBonusPct, setStageDmgBonusPct] = useState<number>(() =>
     decimalToPct(toaFloors[0]?.stage_buffs?.elemental_dmg_bonus),
   );
+
+  // Custom Patch Stage / WhiWa Token Buff Presets
+  const [stagePresets, setStagePresets] = useState<SavedStageBuffPreset[]>([]);
+  const [selectedPresetId, setSelectedPresetId] = useState<string>("");
+  const [presetNameInput, setPresetNameInput] = useState<string>("");
+  const [presetModeInput, setPresetModeInput] = useState<StageBuffPresetMode>("ToA");
+  const [presetPatchInput, setPresetPatchInput] = useState<string>("2.8");
+  const [isSavingPreset, setIsSavingPreset] = useState<boolean>(false);
+  const [presetStatus, setPresetStatus] = useState<string | null>(null);
+  const [presetError, setPresetError] = useState<IpcError | null>(null);
 
   const [isComparing, setIsComparing] = useState(false);
   const [result, setResult] = useState<WeaponComparisonResult | null>(null);
@@ -167,6 +198,19 @@ export function WeaponComparatorPage({
   );
   const echoById = useMemo(() => indexEchoesById(loadedEchoes), [loadedEchoes]);
 
+  const refreshStagePresets = useCallback(async () => {
+    try {
+      const items = await onListCustomStageBuffs();
+      setStagePresets(items);
+    } catch {
+      // Non-blocking outside desktop runtime.
+    }
+  }, [onListCustomStageBuffs]);
+
+  useEffect(() => {
+    void refreshStagePresets();
+  }, [refreshStagePresets]);
+
   useEffect(() => {
     if (!selectedFloor) {
       return;
@@ -176,6 +220,87 @@ export function WeaponComparatorPage({
     setResShredPct(decimalToPct(selectedFloor.stage_buffs?.res_shred));
     setStageDmgBonusPct(decimalToPct(selectedFloor.stage_buffs?.elemental_dmg_bonus));
   }, [selectedFloor]);
+
+  const applyStagePreset = (presetId: string) => {
+    setSelectedPresetId(presetId);
+    setPresetError(null);
+    setPresetStatus(null);
+    const matched = stagePresets.find((preset) => preset.id === presetId);
+    if (!matched) {
+      return;
+    }
+    setOutroAmpPct(Math.min(100, Math.max(0, decimalToPct(matched.buffs.amplification_bonus))));
+    setTeamAtkPct(Math.min(100, Math.max(0, decimalToPct(matched.buffs.atk_pct))));
+    setStageDmgBonusPct(
+      Math.min(100, Math.max(0, decimalToPct(matched.buffs.elemental_dmg_bonus))),
+    );
+    setResShredPct(Math.min(50, Math.max(0, decimalToPct(matched.buffs.res_shred))));
+    setPresetNameInput(matched.name);
+    setPresetModeInput(matched.mode);
+    setPresetPatchInput(matched.patch_label);
+    setPresetStatus(`Preset « ${matched.name} » appliqué aux sliders de buffs.`);
+  };
+
+  const handleSaveStagePreset = async () => {
+    setPresetError(null);
+    setPresetStatus(null);
+    const trimmedName = presetNameInput.trim();
+    if (!trimmedName) {
+      setPresetError({
+        code: "INVALID_INPUT",
+        message: "Indiquez un nom de preset avant d'enregistrer.",
+      });
+      return;
+    }
+    const presetId = `preset-${presetModeInput.toLowerCase()}-${slugifyPresetName(trimmedName)}`;
+    const preset: SavedStageBuffPreset = {
+      id: presetId,
+      name: trimmedName,
+      mode: presetModeInput,
+      patch_label: presetPatchInput.trim(),
+      note: null,
+      buffs: mergeActiveBuffs({
+        amplification_bonus: outroAmpPct / 100,
+        atk_pct: teamAtkPct / 100,
+        elemental_dmg_bonus: stageDmgBonusPct / 100,
+        res_shred: resShredPct / 100,
+      }),
+    };
+
+    setIsSavingPreset(true);
+    try {
+      const saved = await onUpsertCustomStageBuff(preset);
+      await refreshStagePresets();
+      setSelectedPresetId(saved.id);
+      setPresetStatus(`Preset « ${saved.name} » enregistré (${saved.mode}).`);
+    } catch (err) {
+      setPresetError(parseIpcError(err));
+    } finally {
+      setIsSavingPreset(false);
+    }
+  };
+
+  const handleDeleteStagePreset = async () => {
+    if (!selectedPresetId) {
+      return;
+    }
+    setPresetError(null);
+    setPresetStatus(null);
+    const targetName =
+      stagePresets.find((preset) => preset.id === selectedPresetId)?.name ?? selectedPresetId;
+    setIsSavingPreset(true);
+    try {
+      await onDeleteCustomStageBuff(selectedPresetId);
+      setSelectedPresetId("");
+      setPresetNameInput("");
+      await refreshStagePresets();
+      setPresetStatus(`Preset « ${targetName} » supprimé.`);
+    } catch (err) {
+      setPresetError(parseIpcError(err));
+    } finally {
+      setIsSavingPreset(false);
+    }
+  };
 
   const buildEnemyProfile = (): EnemyProfile => {
     const baseResistance =
@@ -647,6 +772,100 @@ export function WeaponComparatorPage({
               <strong>Buff d'étage :</strong> {selectedFloor.stage_buff_note}
             </div>
           )}
+
+          <div className="stage-preset-bar" data-testid="comparator-stage-buff-presets">
+            <div className="stage-preset-bar-title">Presets Buffs Patch / Tokens WhiWa</div>
+            <div className="stage-preset-row">
+              <div className="field stage-preset-select-field">
+                <label htmlFor="cmp-stage-preset-select">Charger un preset</label>
+                <select
+                  id="cmp-stage-preset-select"
+                  value={selectedPresetId}
+                  onChange={(e) => applyStagePreset(e.target.value)}
+                >
+                  <option value="">
+                    -- Choisir un preset enregistré ({stagePresets.length}) --
+                  </option>
+                  {stagePresets.map((preset) => (
+                    <option key={preset.id} value={preset.id}>
+                      [{preset.mode}] {preset.name}
+                      {preset.patch_label ? ` (${preset.patch_label})` : ""}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <button
+                type="button"
+                className="btn btn-sm btn-danger"
+                onClick={() => void handleDeleteStagePreset()}
+                disabled={!selectedPresetId || isSavingPreset}
+              >
+                Supprimer
+              </button>
+            </div>
+
+            <div className="stage-preset-save-row">
+              <div className="field stage-preset-name-field">
+                <label htmlFor="cmp-preset-name">Nom du preset</label>
+                <input
+                  id="cmp-preset-name"
+                  type="text"
+                  placeholder="ex. WhiWa — Reveler Captain's Seal"
+                  value={presetNameInput}
+                  onChange={(e) => setPresetNameInput(e.target.value)}
+                />
+              </div>
+
+              <div className="field">
+                <label htmlFor="cmp-preset-mode">Mode</label>
+                <select
+                  id="cmp-preset-mode"
+                  value={presetModeInput}
+                  onChange={(e) => setPresetModeInput(e.target.value === "WhiWa" ? "WhiWa" : "ToA")}
+                >
+                  <option value="ToA">ToA</option>
+                  <option value="WhiWa">WhiWa</option>
+                </select>
+              </div>
+
+              <div className="field">
+                <label htmlFor="cmp-preset-patch">Patch / Cycle</label>
+                <input
+                  id="cmp-preset-patch"
+                  type="text"
+                  placeholder="ex. 2.8"
+                  value={presetPatchInput}
+                  onChange={(e) => setPresetPatchInput(e.target.value)}
+                />
+              </div>
+
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={() => void handleSaveStagePreset()}
+                disabled={isSavingPreset}
+              >
+                {isSavingPreset ? "..." : "Enregistrer preset"}
+              </button>
+            </div>
+
+            {presetStatus && (
+              <div
+                className="success-banner"
+                aria-live="polite"
+                data-testid="comparator-preset-status"
+              >
+                {presetStatus}
+              </div>
+            )}
+
+            {presetError && (
+              <div className="error-banner" role="alert" data-testid="comparator-preset-error">
+                <span className="error-code">{presetError.code}</span>
+                <span>{presetError.message}</span>
+              </div>
+            )}
+          </div>
 
           <div className="buff-sliders-grid">
             <div className="field">

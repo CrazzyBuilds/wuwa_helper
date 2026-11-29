@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use wuwa_capture::roi::HudCalibrationProfile;
 use wuwa_data::static_data::StaticDataset;
 use wuwa_data::storage::SqliteRepository;
+use wuwa_domain::stats::ActiveBuffs;
 use wuwa_domain::telemetry::{
     EndgameMode, FrameTelemetrySample, InputEvent, KeyboardLayout, LiveOverlaySnapshot,
 };
@@ -25,8 +26,29 @@ pub const KEYBOARD_LAYOUT_KEY: &str = "keyboard_layout";
 pub const CAPTURE_SETTINGS_KEY: &str = "capture_settings_json";
 /// SQLite `app_settings` key for persisted JSON Overlay HUD appearance settings.
 pub const OVERLAY_SETTINGS_KEY: &str = "overlay_settings_json";
+/// SQLite `app_settings` key for persisted JSON user-saved custom patch stage / WhiWa token buff presets.
+pub const CUSTOM_STAGE_BUFFS_KEY: &str = "custom_stage_buffs_json";
 /// Tauri event emitted to dashboard and overlay windows whenever [`OverlaySettings`] change.
 pub const SETTINGS_OVERLAY_CHANGED_EVENT: &str = "settings://overlay-changed";
+
+/// User-saved custom ToA patch stage buff or Whimpering Wastes token buff preset.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SavedStageBuffPreset {
+    /// Stable unique preset identifier.
+    pub id: String,
+    /// Human-readable display name (e.g., `"Patch 2.8 — Hazard F1 Havoc +30%"`).
+    pub name: String,
+    /// Endgame mode tag (`"ToA"` or `"WhiWa"`).
+    pub mode: String,
+    /// Patch or cycle label (e.g., `"2.8"` or `"Cycle Nov 2026"`).
+    pub patch_label: String,
+    /// Optional descriptive note for the stage buff or WhiWa token effect.
+    #[serde(default)]
+    pub note: Option<String>,
+    /// Numeric combat buff modifiers applied during simulation.
+    #[serde(default)]
+    pub buffs: ActiveBuffs,
+}
 
 /// User-configurable global hotkey accelerator strings.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -157,6 +179,13 @@ fn parse_persisted_capture_settings(raw: Option<String>) -> CaptureSettings {
     parsed
 }
 
+fn parse_persisted_custom_stage_buffs(raw: Option<String>) -> Vec<SavedStageBuffPreset> {
+    let Some(json) = raw else {
+        return Vec::new();
+    };
+    serde_json::from_str::<Vec<SavedStageBuffPreset>>(&json).unwrap_or_default()
+}
+
 /// Collected telemetry payload produced when a live telemetry session stops.
 #[derive(Debug, Clone)]
 pub struct CollectedLiveTelemetry {
@@ -180,6 +209,8 @@ pub struct CollectedLiveTelemetry {
     pub target_rotation_secs: f64,
     /// Display names for team slots 1..=3.
     pub member_names: [String; 3],
+    /// Optional Whimpering Wastes Grade `S` target score.
+    pub whiwa_target_s_score: Option<u32>,
     /// Telemetry frame samples captured during the live session.
     pub samples: Vec<FrameTelemetrySample>,
     /// Combat input events logged during the live session.
@@ -376,6 +407,30 @@ impl AppState {
         })?;
         let repo = self.lock_repo()?;
         repo.set_setting(OVERLAY_SETTINGS_KEY, &serialized)?;
+        Ok(())
+    }
+
+    /// Loads persisted custom patch stage / WhiWa token buff presets from SQLite `app_settings`,
+    /// safely falling back to an empty list when absent or corrupted.
+    pub fn load_custom_stage_buffs(&self) -> Result<Vec<SavedStageBuffPreset>, IpcError> {
+        let repo = self.lock_repo()?;
+        let raw = repo.get_setting(CUSTOM_STAGE_BUFFS_KEY)?;
+        Ok(parse_persisted_custom_stage_buffs(raw))
+    }
+
+    /// Persists custom patch stage / WhiWa token buff presets into SQLite `app_settings`.
+    pub fn save_custom_stage_buffs(
+        &self,
+        presets: &[SavedStageBuffPreset],
+    ) -> Result<(), IpcError> {
+        let serialized = serde_json::to_string(presets).map_err(|err| {
+            IpcError::new(
+                "SERIALIZATION_ERROR",
+                format!("failed to serialize SavedStageBuffPreset list: {err}"),
+            )
+        })?;
+        let repo = self.lock_repo()?;
+        repo.set_setting(CUSTOM_STAGE_BUFFS_KEY, &serialized)?;
         Ok(())
     }
 
@@ -788,6 +843,7 @@ mod tests {
                     theoretical_team_dps: None,
                     target_rotation_secs: 25.0,
                     member_names: ["A".to_string(), "B".to_string(), "C".to_string()],
+                    whiwa_target_s_score: None,
                     samples: Vec::new(),
                     inputs: Vec::new(),
                 }

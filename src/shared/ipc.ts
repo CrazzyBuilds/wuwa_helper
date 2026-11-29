@@ -410,8 +410,20 @@ export interface FullProfileImportSummary {
   imported_echoes: number;
   imported_builds: number;
   imported_teams: number;
+  imported_stage_buffs?: number;
   settings_restored: boolean;
   warnings: string[];
+}
+
+export type StageBuffPresetMode = "ToA" | "WhiWa";
+
+export interface SavedStageBuffPreset {
+  id: string;
+  name: string;
+  mode: StageBuffPresetMode;
+  patch_label: string;
+  note?: string | null;
+  buffs: ActiveBuffs;
 }
 
 export interface ParsedDiscordCard {
@@ -461,6 +473,7 @@ export interface RunAnalysisInput {
   member_names: [string, string, string];
   samples: FrameTelemetrySample[];
   inputs: InputEvent[];
+  whiwa_target_s_score?: number | null;
 }
 
 export interface DpsTimelinePoint {
@@ -504,6 +517,16 @@ export interface ExecutionFinding {
 
 export type DiagnosticVerdict = "Cleared" | "SkillIssueClearable" | "BuildGap" | "InsufficientData";
 
+export interface WhiwaScoreSummary {
+  final_score: number;
+  target_s_score: number;
+  target_ss_score: number;
+  target_sss_score: number;
+  points_per_sec: number;
+  projected_score: number;
+  grade: string;
+}
+
 export interface RunDiagnosticReport {
   mode: EndgameMode;
   floor_name: string;
@@ -525,6 +548,7 @@ export interface RunDiagnosticReport {
   findings: ExecutionFinding[];
   verdict: DiagnosticVerdict;
   summary_message: string;
+  whiwa_summary?: WhiwaScoreSummary | null;
 }
 
 export interface LiveOverlaySnapshot {
@@ -655,6 +679,7 @@ export interface StartLiveTelemetryRequest {
   member_names?: [string, string, string] | null;
   auto_mode?: boolean;
   keyboard_layout?: KeyboardLayout | null;
+  whiwa_target_s_score?: number | null;
 }
 
 export const OVERLAY_LOCK_CHANGED_EVENT = "overlay://lock-changed";
@@ -812,6 +837,24 @@ export function upsertTeam(team: SavedTeam, invoker?: CommandInvoker): Promise<v
 
 export function deleteTeam(id: string, invoker?: CommandInvoker): Promise<boolean> {
   return invokeCommand<boolean>("delete_team", { id }, invoker);
+}
+
+export function listCustomStageBuffs(invoker?: CommandInvoker): Promise<SavedStageBuffPreset[]> {
+  return invokeCommand<SavedStageBuffPreset[]>("list_custom_stage_buffs", undefined, invoker);
+}
+
+export function upsertCustomStageBuff(
+  preset: SavedStageBuffPreset,
+  invoker?: CommandInvoker,
+): Promise<SavedStageBuffPreset> {
+  return invokeCommand<SavedStageBuffPreset>("upsert_custom_stage_buff", { preset }, invoker);
+}
+
+export function deleteCustomStageBuff(
+  presetId: string,
+  invoker?: CommandInvoker,
+): Promise<boolean> {
+  return invokeCommand<boolean>("delete_custom_stage_buff", { preset_id: presetId }, invoker);
 }
 
 export function evaluateTeamRotation(

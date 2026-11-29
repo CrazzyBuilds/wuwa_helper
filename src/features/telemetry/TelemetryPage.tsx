@@ -8,6 +8,7 @@ import {
   DEFAULT_OVERLAY_SETTINGS,
   type DiagnosticVerdict,
   type DpsTimelinePoint,
+  type EndgameMode,
   type ExecutionFinding,
   type ExecutionFindingKind,
   type HotkeyConfig,
@@ -177,6 +178,21 @@ function getDeltaToneClass(delta: number, higherIsBetter: boolean): string {
   }
   const isImproved = higherIsBetter ? delta > 0 : delta < 0;
   return isImproved ? "compare-delta--positive" : "compare-delta--negative";
+}
+
+function getWhiwaGradeClass(grade: string): string {
+  switch (grade.trim().toUpperCase()) {
+    case "SSS":
+      return "whiwa-grade--sss";
+    case "SS":
+      return "whiwa-grade--ss";
+    case "S":
+      return "whiwa-grade--s";
+    case "A":
+      return "whiwa-grade--a";
+    default:
+      return "whiwa-grade--b";
+  }
 }
 
 function getLivePhaseMeta(status: string | undefined): { label: string; className: string } {
@@ -447,6 +463,8 @@ export function TelemetryPage({
   const [selectedTeamId, setSelectedTeamId] = useState<string>(activeTeamPreset?.teamId ?? "");
 
   const [selectedFloorId, setSelectedFloorId] = useState<string>(defaultFloor?.id ?? "");
+  const [mode, setMode] = useState<EndgameMode>("Toa");
+  const [whiwaTargetSInput, setWhiwaTargetSInput] = useState<string>("2250");
   const [bossHpInput, setBossHpInput] = useState<string>(
     defaultFloor ? String(defaultFloor.total_hp) : "2850000",
   );
@@ -979,15 +997,26 @@ export function TelemetryPage({
     }
 
     const matchedFloor = toaFloors.find((floor) => floor.id === selectedFloorId);
+    const parsedWhiwaTargetS = Math.round(Number(whiwaTargetSInput));
+    const effectiveWhiwaTargetS =
+      mode === "WhiWa"
+        ? Number.isFinite(parsedWhiwaTargetS) && parsedWhiwaTargetS > 0
+          ? parsedWhiwaTargetS
+          : 2250
+        : null;
     const request: StartLiveTelemetryRequest = {
-      mode: "Toa",
-      floor_id: selectedFloorId || null,
-      floor_name: matchedFloor
-        ? `${matchedFloor.tower} F${matchedFloor.floor} (${matchedFloor.boss_name})`
-        : null,
+      mode,
+      floor_id: mode === "Toa" ? selectedFloorId || null : null,
+      floor_name:
+        mode === "WhiWa"
+          ? "Whimpering Wastes"
+          : matchedFloor
+            ? `${matchedFloor.tower} F${matchedFloor.floor} (${matchedFloor.boss_name})`
+            : null,
       team_id: selectedTeamId || null,
-      total_boss_hp: Number.isFinite(bossHp) && bossHp > 0 ? bossHp : null,
-      three_star_time_limit_secs: Number.isFinite(timeLimit) && timeLimit > 0 ? timeLimit : null,
+      total_boss_hp: mode === "Toa" && Number.isFinite(bossHp) && bossHp > 0 ? bossHp : null,
+      three_star_time_limit_secs:
+        Number.isFinite(timeLimit) && timeLimit > 0 ? timeLimit : mode === "WhiWa" ? 120 : null,
       theoretical_team_dps:
         Number.isFinite(theoreticalDps) && theoreticalDps > 0 ? theoreticalDps : null,
       target_rotation_secs: targetRotation,
@@ -998,6 +1027,7 @@ export function TelemetryPage({
       ],
       auto_mode: autoMode,
       keyboard_layout: keyboardLayout,
+      whiwa_target_s_score: effectiveWhiwaTargetS,
     };
 
     setIsStartingLive(true);
@@ -1456,6 +1486,48 @@ export function TelemetryPage({
         </details>
 
         <div className="form-grid field-spaced">
+          <div className="field field-span-2">
+            <label htmlFor="telemetry-endgame-mode">Mode Endgame</label>
+            <select
+              id="telemetry-endgame-mode"
+              value={mode}
+              onChange={(e) => setMode(e.target.value === "WhiWa" ? "WhiWa" : "Toa")}
+            >
+              <option value="Toa">Tower of Adversity (ToA)</option>
+              <option value="WhiWa">Whimpering Wastes (WhiWa)</option>
+            </select>
+          </div>
+
+          {mode === "WhiWa" && (
+            <div className="field field-span-2" data-testid="whiwa-target-score-control">
+              <label htmlFor="telemetry-whiwa-target-s">Objectif Score S (WhiWa)</label>
+              <div className="whiwa-target-input-row">
+                <input
+                  id="telemetry-whiwa-target-s"
+                  type="number"
+                  step="50"
+                  min="1"
+                  value={whiwaTargetSInput}
+                  onChange={(e) => setWhiwaTargetSInput(e.target.value)}
+                />
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={() => setWhiwaTargetSInput("2250")}
+                >
+                  2250 (1 moitié)
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={() => setWhiwaTargetSInput("4500")}
+                >
+                  4500 (2 moitiés)
+                </button>
+              </div>
+            </div>
+          )}
+
           {savedTeams.length > 0 && (
             <div className="field field-span-2">
               <label htmlFor="telemetry-saved-team">Équipe sauvegardée</label>
@@ -1736,6 +1808,57 @@ export function TelemetryPage({
               </span>
             </div>
           </div>
+
+          {report.whiwa_summary && (
+            <div className="whiwa-score-card" data-testid="whiwa-score-summary-card">
+              <div className="whiwa-score-card-header">
+                <div>
+                  <span className="kv-label">Whimpering Wastes — Score &amp; Grade</span>
+                  <h3 className="whiwa-score-card-title">
+                    Score Final :{" "}
+                    <span data-testid="whiwa-final-score">
+                      {formatNumber(report.whiwa_summary.final_score, 0)} pts
+                    </span>
+                  </h3>
+                </div>
+                <span
+                  className={`whiwa-grade-badge ${getWhiwaGradeClass(report.whiwa_summary.grade)}`}
+                  data-testid="whiwa-grade-badge"
+                >
+                  {report.whiwa_summary.grade}
+                </span>
+              </div>
+
+              <div className="whiwa-score-metrics-grid">
+                <div className="result-tile">
+                  <div className="result-label">Paliers S / SS / SSS</div>
+                  <div className="result-value telemetry-value-compact" data-testid="whiwa-targets">
+                    {formatNumber(report.whiwa_summary.target_s_score, 0)} /{" "}
+                    {formatNumber(report.whiwa_summary.target_ss_score, 0)} /{" "}
+                    {formatNumber(report.whiwa_summary.target_sss_score, 0)}
+                  </div>
+                </div>
+                <div className="result-tile">
+                  <div className="result-label">Rythme (Points / sec)</div>
+                  <div
+                    className="result-value telemetry-value-compact"
+                    data-testid="whiwa-points-per-sec"
+                  >
+                    {report.whiwa_summary.points_per_sec.toFixed(1)} pts/s
+                  </div>
+                </div>
+                <div className="result-tile">
+                  <div className="result-label">Score Projeté</div>
+                  <div
+                    className="result-value telemetry-value-compact"
+                    data-testid="whiwa-projected-score"
+                  >
+                    {formatNumber(report.whiwa_summary.projected_score, 0)} pts
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
 
           <div className="telemetry-kpi-grid" data-testid="telemetry-kpi-grid">
             <div className="result-tile">

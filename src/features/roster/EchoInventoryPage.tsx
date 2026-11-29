@@ -1487,6 +1487,9 @@ export function EchoInventoryPage({
                     <span>{profileImportSummary.imported_echoes} écho(s)</span>
                     <span>· {profileImportSummary.imported_builds} build(s)</span>
                     <span>· {profileImportSummary.imported_teams} équipe(s)</span>
+                    {(profileImportSummary.imported_stage_buffs ?? 0) > 0 && (
+                      <span>· {profileImportSummary.imported_stage_buffs} preset(s) buff</span>
+                    )}
                     {profileImportSummary.settings_restored && (
                       <span className="badge-zero-touch">Paramètres restaurés</span>
                     )}

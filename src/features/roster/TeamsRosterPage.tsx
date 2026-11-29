@@ -7,19 +7,24 @@ import {
   type ResonatorDefinition,
   type RotationSummary,
   type SavedResonatorBuild,
+  type SavedStageBuffPreset,
   type SavedTeam,
+  type StageBuffPresetMode,
   type StaticCatalogResponse,
   type TeamMemberBuild,
   type TeamRotationInput,
   type ToaFloorDefinition,
   type WeaponStats,
+  deleteCustomStageBuff,
   deleteResonatorBuild,
   deleteTeam,
   evaluateTeamRotation,
+  listCustomStageBuffs,
   listEchoes,
   listResonatorBuilds,
   listTeams,
   parseIpcError,
+  upsertCustomStageBuff,
   upsertResonatorBuild,
   upsertTeam,
 } from "../../shared/ipc";
@@ -44,6 +49,9 @@ export interface TeamsRosterPageProps {
   onListTeams?: () => Promise<SavedTeam[]>;
   onUpsertTeam?: (team: SavedTeam) => Promise<void>;
   onDeleteTeam?: (id: string) => Promise<boolean>;
+  onListCustomStageBuffs?: () => Promise<SavedStageBuffPreset[]>;
+  onUpsertCustomStageBuff?: (preset: SavedStageBuffPreset) => Promise<SavedStageBuffPreset>;
+  onDeleteCustomStageBuff?: (presetId: string) => Promise<boolean>;
   onListEchoes?: () => Promise<Echo[]>;
   onEvaluateTeamRotation?: (input: TeamRotationInput) => Promise<RotationSummary>;
   onSendTeamToTelemetry?: (preset: TelemetryTeamPreset) => void;
@@ -101,6 +109,9 @@ export function TeamsRosterPage({
   onListTeams = listTeams,
   onUpsertTeam = upsertTeam,
   onDeleteTeam = deleteTeam,
+  onListCustomStageBuffs = listCustomStageBuffs,
+  onUpsertCustomStageBuff = upsertCustomStageBuff,
+  onDeleteCustomStageBuff = deleteCustomStageBuff,
   onListEchoes = listEchoes,
   onEvaluateTeamRotation = evaluateTeamRotation,
   onSendTeamToTelemetry,
@@ -151,6 +162,16 @@ export function TeamsRosterPage({
     String(initialBuffs.defIgnorePct),
   );
   const [buffResShredPct, setBuffResShredPct] = useState<string>(String(initialBuffs.resShredPct));
+
+  // Custom Patch Stage / WhiWa Token Buff Presets
+  const [stagePresets, setStagePresets] = useState<SavedStageBuffPreset[]>([]);
+  const [selectedPresetId, setSelectedPresetId] = useState<string>("");
+  const [presetNameInput, setPresetNameInput] = useState<string>("");
+  const [presetModeInput, setPresetModeInput] = useState<StageBuffPresetMode>("ToA");
+  const [presetPatchInput, setPresetPatchInput] = useState<string>("2.8");
+  const [isSavingPreset, setIsSavingPreset] = useState<boolean>(false);
+  const [presetStatus, setPresetStatus] = useState<string | null>(null);
+  const [presetError, setPresetError] = useState<IpcError | null>(null);
 
   // Simulation result
   const [isSimulating, setIsSimulating] = useState(false);
@@ -212,6 +233,100 @@ export function TeamsRosterPage({
     setBuffResShredPct(String(defaults.resShredPct));
   }, []);
 
+  const applyStagePreset = (presetId: string) => {
+    setSelectedPresetId(presetId);
+    setPresetError(null);
+    setPresetStatus(null);
+    const matched = stagePresets.find((preset) => preset.id === presetId);
+    if (!matched) {
+      return;
+    }
+    const skillOrLib = Math.max(
+      matched.buffs.skill_dmg_bonus ?? 0,
+      matched.buffs.liberation_dmg_bonus ?? 0,
+    );
+    setBuffAtkPct(String(decimalToPct(matched.buffs.atk_pct)));
+    setBuffElemPct(String(decimalToPct(matched.buffs.elemental_dmg_bonus)));
+    setBuffSkillLibPct(String(decimalToPct(skillOrLib)));
+    setBuffAmpPct(String(decimalToPct(matched.buffs.amplification_bonus)));
+    setBuffDefIgnorePct(String(decimalToPct(matched.buffs.def_ignore)));
+    setBuffResShredPct(String(decimalToPct(matched.buffs.res_shred)));
+    setPresetNameInput(matched.name);
+    setPresetModeInput(matched.mode);
+    setPresetPatchInput(matched.patch_label);
+    setPresetStatus(`Preset « ${matched.name} » appliqué aux champs de buffs.`);
+  };
+
+  const handleSaveStagePreset = async () => {
+    setPresetError(null);
+    setPresetStatus(null);
+    const trimmedName = presetNameInput.trim();
+    if (!trimmedName) {
+      setPresetError({
+        code: "INVALID_INPUT",
+        message: "Indiquez un nom de preset avant d'enregistrer.",
+      });
+      return;
+    }
+
+    const parseBuff = (raw: string): number => {
+      const parsed = Number(raw);
+      return Number.isFinite(parsed) && parsed >= 0 ? parsed / 100 : 0;
+    };
+    const skillLib = parseBuff(buffSkillLibPct);
+    const presetId = `preset-${presetModeInput.toLowerCase()}-${slugifyTeamName(trimmedName)}`;
+    const preset: SavedStageBuffPreset = {
+      id: presetId,
+      name: trimmedName,
+      mode: presetModeInput,
+      patch_label: presetPatchInput.trim(),
+      note: null,
+      buffs: mergeActiveBuffs({
+        atk_pct: parseBuff(buffAtkPct),
+        elemental_dmg_bonus: parseBuff(buffElemPct),
+        skill_dmg_bonus: skillLib,
+        liberation_dmg_bonus: skillLib,
+        amplification_bonus: parseBuff(buffAmpPct),
+        def_ignore: parseBuff(buffDefIgnorePct),
+        res_shred: parseBuff(buffResShredPct),
+      }),
+    };
+
+    setIsSavingPreset(true);
+    try {
+      const saved = await onUpsertCustomStageBuff(preset);
+      await refreshStagePresets();
+      setSelectedPresetId(saved.id);
+      setPresetStatus(`Preset « ${saved.name} » enregistré (${saved.mode}).`);
+    } catch (err) {
+      setPresetError(parseIpcError(err));
+    } finally {
+      setIsSavingPreset(false);
+    }
+  };
+
+  const handleDeleteStagePreset = async () => {
+    if (!selectedPresetId) {
+      return;
+    }
+    setPresetError(null);
+    setPresetStatus(null);
+    const targetName =
+      stagePresets.find((preset) => preset.id === selectedPresetId)?.name ?? selectedPresetId;
+    setIsSavingPreset(true);
+    try {
+      await onDeleteCustomStageBuff(selectedPresetId);
+      setSelectedPresetId("");
+      setPresetNameInput("");
+      await refreshStagePresets();
+      setPresetStatus(`Preset « ${targetName} » supprimé.`);
+    } catch (err) {
+      setPresetError(parseIpcError(err));
+    } finally {
+      setIsSavingPreset(false);
+    }
+  };
+
   const refreshBuilds = useCallback(async () => {
     try {
       const items = await onListResonatorBuilds();
@@ -235,6 +350,15 @@ export function TeamsRosterPage({
       }
     }
   }, [onListTeams]);
+
+  const refreshStagePresets = useCallback(async () => {
+    try {
+      const items = await onListCustomStageBuffs();
+      setStagePresets(items);
+    } catch {
+      // Non-blocking outside desktop runtime.
+    }
+  }, [onListCustomStageBuffs]);
 
   useEffect(() => {
     if (externalEchoes !== undefined) {
@@ -260,7 +384,8 @@ export function TeamsRosterPage({
     setLoadError(null);
     void refreshBuilds();
     void refreshTeams();
-  }, [refreshBuilds, refreshTeams]);
+    void refreshStagePresets();
+  }, [refreshBuilds, refreshStagePresets, refreshTeams]);
 
   // Hydrate catalog defaults when catalog arrives asynchronously
   useEffect(() => {
@@ -1131,6 +1256,96 @@ export function TeamsRosterPage({
               >
                 Réinitialiser depuis l'étage
               </button>
+            )}
+          </div>
+
+          <div className="stage-preset-bar" data-testid="roster-stage-buff-presets">
+            <div className="stage-preset-bar-title">Presets Buffs Patch / Tokens WhiWa</div>
+            <div className="stage-preset-row">
+              <div className="field stage-preset-select-field">
+                <label htmlFor="roster-stage-preset-select">Charger un preset</label>
+                <select
+                  id="roster-stage-preset-select"
+                  value={selectedPresetId}
+                  onChange={(e) => applyStagePreset(e.target.value)}
+                >
+                  <option value="">
+                    -- Choisir un preset enregistré ({stagePresets.length}) --
+                  </option>
+                  {stagePresets.map((preset) => (
+                    <option key={preset.id} value={preset.id}>
+                      [{preset.mode}] {preset.name}
+                      {preset.patch_label ? ` (${preset.patch_label})` : ""}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <button
+                type="button"
+                className="btn btn-sm btn-danger"
+                onClick={() => void handleDeleteStagePreset()}
+                disabled={!selectedPresetId || isSavingPreset}
+              >
+                Supprimer
+              </button>
+            </div>
+
+            <div className="stage-preset-save-row">
+              <div className="field stage-preset-name-field">
+                <label htmlFor="roster-preset-name">Nom du preset</label>
+                <input
+                  id="roster-preset-name"
+                  type="text"
+                  placeholder="ex. Patch 2.8 — Hazard F1 Havoc +30%"
+                  value={presetNameInput}
+                  onChange={(e) => setPresetNameInput(e.target.value)}
+                />
+              </div>
+
+              <div className="field">
+                <label htmlFor="roster-preset-mode">Mode</label>
+                <select
+                  id="roster-preset-mode"
+                  value={presetModeInput}
+                  onChange={(e) => setPresetModeInput(e.target.value === "WhiWa" ? "WhiWa" : "ToA")}
+                >
+                  <option value="ToA">ToA</option>
+                  <option value="WhiWa">WhiWa</option>
+                </select>
+              </div>
+
+              <div className="field">
+                <label htmlFor="roster-preset-patch">Patch / Cycle</label>
+                <input
+                  id="roster-preset-patch"
+                  type="text"
+                  placeholder="ex. 2.8"
+                  value={presetPatchInput}
+                  onChange={(e) => setPresetPatchInput(e.target.value)}
+                />
+              </div>
+
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={() => void handleSaveStagePreset()}
+                disabled={isSavingPreset}
+              >
+                {isSavingPreset ? "..." : "Enregistrer preset"}
+              </button>
+            </div>
+
+            {presetStatus && (
+              <div className="success-banner" aria-live="polite" data-testid="roster-preset-status">
+                {presetStatus}
+              </div>
+            )}
+
+            {presetError && (
+              <div className="error-banner" role="alert" data-testid="roster-preset-error">
+                <span className="error-code">{presetError.code}</span>
+                <span>{presetError.message}</span>
+              </div>
             )}
           </div>
 

@@ -893,4 +893,72 @@ describe("TelemetryPage", () => {
     expect(errBanner).toHaveAttribute("role", "alert");
     expect(errBanner).toHaveTextContent("INVALID_INPUT");
   });
+
+  it("supports WhiWa mode target S score input with quick presets and renders WhiWa Grade & Score card", async () => {
+    const user = userEvent.setup();
+    const mockStart = vi
+      .fn<(request: StartLiveTelemetryRequest) => Promise<boolean>>()
+      .mockResolvedValue(true);
+
+    const whiwaReport: RunDiagnosticReport = {
+      ...SAMPLE_REPORT,
+      mode: "WhiWa",
+      floor_name: "Whimpering Wastes — Infinite Torrents",
+      verdict: "Cleared",
+      summary_message:
+        "Whimpering Wastes: WhiWa Grade SS — Score 5600 / 4500 cible S (23.3 pts/s, projection 5600).",
+      whiwa_summary: {
+        final_score: 5600,
+        target_s_score: 4500,
+        target_ss_score: 5490,
+        target_sss_score: 6480,
+        points_per_sec: 23.3,
+        projected_score: 5600,
+        grade: "SS",
+      },
+    };
+
+    render(
+      <TelemetryPage
+        catalog={SAMPLE_CATALOG}
+        initialReport={whiwaReport}
+        onGetCaptureCapabilities={vi.fn().mockResolvedValue(WINDOWS_CAPABILITIES)}
+        onListCombatRuns={vi.fn().mockResolvedValue([])}
+        onListTeams={vi.fn().mockResolvedValue([])}
+        onStartLiveTelemetry={mockStart}
+      />,
+    );
+
+    // Post-run WhiWa Grade & Score card is rendered prominently
+    const whiwaCard = await screen.findByTestId("whiwa-score-summary-card");
+    expect(within(whiwaCard).getByTestId("whiwa-grade-badge")).toHaveTextContent("SS");
+    expect(within(whiwaCard).getByTestId("whiwa-final-score")).toHaveTextContent(
+      /5[\s\u202f,]?600/,
+    );
+    expect(within(whiwaCard).getByTestId("whiwa-targets")).toHaveTextContent(/4[\s\u202f,]?500/);
+    expect(within(whiwaCard).getByTestId("whiwa-points-per-sec")).toHaveTextContent("23.3 pts/s");
+    expect(within(whiwaCard).getByTestId("whiwa-projected-score")).toHaveTextContent(
+      /5[\s\u202f,]?600/,
+    );
+
+    // Switch mode to WhiWa -> target S score input appears with default 2250 and quick buttons
+    expect(screen.queryByTestId("whiwa-target-score-control")).not.toBeInTheDocument();
+    await user.selectOptions(screen.getByLabelText("Mode Endgame"), "WhiWa");
+
+    const targetControl = await screen.findByTestId("whiwa-target-score-control");
+    expect(within(targetControl).getByLabelText("Objectif Score S (WhiWa)")).toHaveValue(2250);
+
+    await user.click(within(targetControl).getByRole("button", { name: "4500 (2 moitiés)" }));
+    expect(within(targetControl).getByLabelText("Objectif Score S (WhiWa)")).toHaveValue(4500);
+
+    await user.click(screen.getByRole("button", { name: "Démarrer Capture Live" }));
+    await waitFor(() => {
+      expect(mockStart).toHaveBeenCalledWith(
+        expect.objectContaining({
+          mode: "WhiWa",
+          whiwa_target_s_score: 4500,
+        }),
+      );
+    });
+  });
 });

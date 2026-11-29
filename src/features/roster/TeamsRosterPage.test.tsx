@@ -5,6 +5,7 @@ import type {
   Echo,
   RotationSummary,
   SavedResonatorBuild,
+  SavedStageBuffPreset,
   SavedTeam,
   StaticCatalogResponse,
   TeamRotationInput,
@@ -754,5 +755,113 @@ describe("TeamsRosterPage", () => {
     const cartStep = evalArg.steps.find((s) => s.resonator_id === "cartethyia");
     expect(cartStep?.scaling_stat).toBe("Hp");
     expect(cartStep?.damage_kind).toBe("Basic");
+  });
+
+  it("loads, applies, saves, and deletes custom Patch Stage / WhiWa Token buff presets", async () => {
+    const user = userEvent.setup();
+    let presetStore: SavedStageBuffPreset[] = [
+      {
+        id: "preset-whiwa-seal",
+        name: "WhiWa — Reveler Captain's Seal",
+        mode: "WhiWa",
+        patch_label: "Cycle Nov 2026",
+        note: null,
+        buffs: {
+          atk_pct: 0.25,
+          flat_atk: 0,
+          hp_pct: 0,
+          flat_hp: 0,
+          def_pct: 0,
+          flat_def: 0,
+          crit_rate: 0,
+          crit_dmg: 0,
+          energy_regen: 0,
+          elemental_dmg_bonus: 0.35,
+          basic_dmg_bonus: 0,
+          heavy_dmg_bonus: 0,
+          skill_dmg_bonus: 0.2,
+          liberation_dmg_bonus: 0.2,
+          amplification_bonus: 0.15,
+          def_ignore: 0.1,
+          res_shred: 0.12,
+        },
+      },
+    ];
+
+    const mockListPresets = vi
+      .fn<() => Promise<SavedStageBuffPreset[]>>()
+      .mockImplementation(async () => [...presetStore]);
+    const mockUpsertPreset = vi
+      .fn<(preset: SavedStageBuffPreset) => Promise<SavedStageBuffPreset>>()
+      .mockImplementation(async (preset) => {
+        presetStore = [...presetStore.filter((p) => p.id !== preset.id), preset];
+        return preset;
+      });
+    const mockDeletePreset = vi
+      .fn<(presetId: string) => Promise<boolean>>()
+      .mockImplementation(async (presetId) => {
+        presetStore = presetStore.filter((p) => p.id !== presetId);
+        return true;
+      });
+
+    render(
+      <TeamsRosterPage
+        catalog={SAMPLE_CATALOG}
+        echoes={SAMPLE_ECHOES}
+        onListResonatorBuilds={vi.fn().mockResolvedValue([])}
+        onListTeams={vi.fn().mockResolvedValue([])}
+        onListCustomStageBuffs={mockListPresets}
+        onUpsertCustomStageBuff={mockUpsertPreset}
+        onDeleteCustomStageBuff={mockDeletePreset}
+      />,
+    );
+
+    const presetBar = await screen.findByTestId("roster-stage-buff-presets");
+    await waitFor(() => {
+      expect(mockListPresets).toHaveBeenCalledTimes(1);
+    });
+
+    // Apply saved WhiWa preset onto editable buff fields in 1 click
+    const presetSelect = within(presetBar).getByLabelText("Charger un preset");
+    await user.selectOptions(presetSelect, "preset-whiwa-seal");
+
+    expect(screen.getByLabelText("ATK %")).toHaveValue(25);
+    expect(screen.getByLabelText("Elemental DMG %")).toHaveValue(35);
+    expect(screen.getByLabelText("Skill/Lib DMG %")).toHaveValue(20);
+    expect(screen.getByLabelText("Amplification %")).toHaveValue(15);
+    expect(screen.getByLabelText("DEF Ignore %")).toHaveValue(10);
+    expect(screen.getByLabelText("RES Shred %")).toHaveValue(12);
+
+    // Save a new custom ToA patch preset
+    const nameInput = within(presetBar).getByLabelText("Nom du preset");
+    await user.clear(nameInput);
+    await user.type(nameInput, "Patch 2.8 — Hazard F1 Havoc +30%");
+    await user.selectOptions(within(presetBar).getByLabelText("Mode"), "ToA");
+    const patchInput = within(presetBar).getByLabelText("Patch / Cycle");
+    await user.clear(patchInput);
+    await user.type(patchInput, "2.8");
+
+    await user.click(within(presetBar).getByRole("button", { name: "Enregistrer preset" }));
+    await waitFor(() => {
+      expect(mockUpsertPreset).toHaveBeenCalledWith(
+        expect.objectContaining({
+          name: "Patch 2.8 — Hazard F1 Havoc +30%",
+          mode: "ToA",
+          patch_label: "2.8",
+          buffs: expect.objectContaining({
+            atk_pct: 0.25,
+            elemental_dmg_bonus: 0.35,
+            def_ignore: 0.1,
+            res_shred: 0.12,
+          }),
+        }),
+      );
+    });
+
+    // Delete the newly selected preset
+    await user.click(within(presetBar).getByRole("button", { name: "Supprimer" }));
+    await waitFor(() => {
+      expect(mockDeletePreset).toHaveBeenCalledTimes(1);
+    });
   });
 });

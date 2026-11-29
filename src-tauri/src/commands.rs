@@ -52,7 +52,7 @@ use wuwa_domain::telemetry::{
 use crate::error::IpcError;
 use crate::state::{
     hud_calibration_for_profile, AppState, CaptureSettings, CollectedLiveTelemetry, HotkeyConfig,
-    OverlaySettings, SETTINGS_OVERLAY_CHANGED_EVENT,
+    OverlaySettings, SavedStageBuffPreset, SETTINGS_OVERLAY_CHANGED_EVENT,
 };
 
 static RUN_ID_COUNTER: AtomicU64 = AtomicU64::new(1);
@@ -119,6 +119,9 @@ pub struct StartLiveTelemetryRequest {
     /// Optional keyboard layout override (`Azerty` or `Qwerty`); defaults to persisted app setting.
     #[serde(default)]
     pub keyboard_layout: Option<KeyboardLayout>,
+    /// Optional Whimpering Wastes Grade `S` target score (defaults to `2250` when `None` or `0`).
+    #[serde(default)]
+    pub whiwa_target_s_score: Option<u32>,
 }
 
 /// Complete static game catalog returned to the frontend from loaded versioned JSON data.
@@ -712,6 +715,9 @@ pub struct FullProfileBackupV1 {
     pub capture_settings: CaptureSettings,
     /// Configured Overlay HUD appearance and metric visibility settings.
     pub overlay_settings: OverlaySettings,
+    /// User-saved custom ToA patch stage / WhiWa token buff presets.
+    #[serde(default)]
+    pub custom_stage_buffs: Vec<SavedStageBuffPreset>,
 }
 
 /// Summary returned after restoring a [`FullProfileBackupV1`] JSON payload.
@@ -723,10 +729,128 @@ pub struct FullProfileImportSummary {
     pub imported_builds: usize,
     /// Number of saved team presets restored into SQLite.
     pub imported_teams: usize,
+    /// Number of custom patch stage / WhiWa token buff presets restored.
+    #[serde(default)]
+    pub imported_stage_buffs: usize,
     /// Whether keyboard layout, capture settings, and overlay settings were restored.
     pub settings_restored: bool,
     /// Non-fatal operational warnings encountered after restoring data (e.g., OS hotkey rebind notice).
     pub warnings: Vec<String>,
+}
+
+/// Validates and normalizes a [`SavedStageBuffPreset`] before persisting it.
+pub fn validate_and_normalize_stage_buff_preset(
+    preset: SavedStageBuffPreset,
+) -> Result<SavedStageBuffPreset, IpcError> {
+    let id = preset.id.trim().to_string();
+    if id.is_empty() {
+        return Err(IpcError::invalid_input(
+            "custom stage buff preset 'id' must not be empty",
+        ));
+    }
+
+    let name = preset.name.trim().to_string();
+    if name.is_empty() {
+        return Err(IpcError::invalid_input(
+            "custom stage buff preset 'name' must not be empty",
+        ));
+    }
+
+    let raw_mode = preset.mode.trim();
+    let mode = match raw_mode {
+        "ToA" => "ToA".to_string(),
+        "WhiWa" => "WhiWa".to_string(),
+        _ => {
+            return Err(IpcError::invalid_input(format!(
+                "unsupported custom stage buff preset mode '{raw_mode}' (expected 'ToA' or 'WhiWa')"
+            )));
+        }
+    };
+
+    preset.buffs.validate()?;
+
+    let patch_label = preset.patch_label.trim().to_string();
+    let note = preset
+        .note
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+
+    Ok(SavedStageBuffPreset {
+        id,
+        name,
+        mode,
+        patch_label,
+        note,
+        buffs: preset.buffs,
+    })
+}
+
+/// Pure implementation returning all persisted custom patch stage / WhiWa token buff presets.
+pub fn list_custom_stage_buffs_impl(
+    state: &AppState,
+) -> Result<Vec<SavedStageBuffPreset>, IpcError> {
+    state.load_custom_stage_buffs()
+}
+
+/// Tauri command wrapper returning all persisted custom patch stage / WhiWa token buff presets.
+#[tauri::command]
+pub fn list_custom_stage_buffs(
+    state: State<'_, AppState>,
+) -> Result<Vec<SavedStageBuffPreset>, IpcError> {
+    list_custom_stage_buffs_impl(state.inner())
+}
+
+/// Pure implementation validating and upserting a [`SavedStageBuffPreset`].
+pub fn upsert_custom_stage_buff_impl(
+    state: &AppState,
+    preset: SavedStageBuffPreset,
+) -> Result<SavedStageBuffPreset, IpcError> {
+    let normalized = validate_and_normalize_stage_buff_preset(preset)?;
+    let mut presets = state.load_custom_stage_buffs()?;
+    if let Some(existing) = presets.iter_mut().find(|item| item.id == normalized.id) {
+        *existing = normalized.clone();
+    } else {
+        presets.push(normalized.clone());
+    }
+    state.save_custom_stage_buffs(&presets)?;
+    Ok(normalized)
+}
+
+/// Tauri command wrapper validating and upserting a custom patch stage / WhiWa token buff preset.
+#[tauri::command]
+pub fn upsert_custom_stage_buff(
+    state: State<'_, AppState>,
+    preset: SavedStageBuffPreset,
+) -> Result<SavedStageBuffPreset, IpcError> {
+    upsert_custom_stage_buff_impl(state.inner(), preset)
+}
+
+/// Pure implementation deleting a persisted custom stage buff preset by ID.
+pub fn delete_custom_stage_buff_impl(
+    state: &AppState,
+    preset_id: &str,
+) -> Result<bool, IpcError> {
+    let target = preset_id.trim();
+    if target.is_empty() {
+        return Ok(false);
+    }
+    let mut presets = state.load_custom_stage_buffs()?;
+    let before = presets.len();
+    presets.retain(|item| item.id != target);
+    if presets.len() == before {
+        return Ok(false);
+    }
+    state.save_custom_stage_buffs(&presets)?;
+    Ok(true)
+}
+
+/// Tauri command wrapper deleting a persisted custom stage buff preset by ID.
+#[tauri::command(rename_all = "snake_case")]
+pub fn delete_custom_stage_buff(
+    state: State<'_, AppState>,
+    preset_id: String,
+) -> Result<bool, IpcError> {
+    delete_custom_stage_buff_impl(state.inner(), &preset_id)
 }
 
 /// Pure implementation for exporting the complete user profile (Echoes, Builds, Teams, and settings)
@@ -743,6 +867,7 @@ pub fn export_full_profile_json_impl(state: &AppState) -> Result<String, IpcErro
     let keyboard_layout = state.load_keyboard_layout()?;
     let capture_settings = state.load_capture_settings()?;
     let overlay_settings = state.load_overlay_settings()?;
+    let custom_stage_buffs = state.load_custom_stage_buffs()?;
 
     let backup = FullProfileBackupV1 {
         schema_version: FULL_PROFILE_SCHEMA_VERSION.to_string(),
@@ -752,6 +877,7 @@ pub fn export_full_profile_json_impl(state: &AppState) -> Result<String, IpcErro
         keyboard_layout,
         capture_settings,
         overlay_settings,
+        custom_stage_buffs,
     };
 
     serde_json::to_string_pretty(&backup).map_err(|err| {
@@ -787,6 +913,11 @@ fn import_full_profile_json_core(
     let normalized_capture = validate_and_normalize_capture_settings(backup.capture_settings)?;
     validate_overlay_settings(&backup.overlay_settings)?;
 
+    let mut normalized_stage_buffs = Vec::with_capacity(backup.custom_stage_buffs.len());
+    for preset in backup.custom_stage_buffs {
+        normalized_stage_buffs.push(validate_and_normalize_stage_buff_preset(preset)?);
+    }
+
     for echo in &backup.echoes {
         validate_echo(echo)?;
     }
@@ -808,6 +939,21 @@ fn import_full_profile_json_core(
         }
     }
 
+    if !normalized_stage_buffs.is_empty() {
+        let mut merged_stage_buffs = state.load_custom_stage_buffs()?;
+        for preset in &normalized_stage_buffs {
+            if let Some(existing) = merged_stage_buffs
+                .iter_mut()
+                .find(|item| item.id == preset.id)
+            {
+                *existing = preset.clone();
+            } else {
+                merged_stage_buffs.push(preset.clone());
+            }
+        }
+        state.save_custom_stage_buffs(&merged_stage_buffs)?;
+    }
+
     state.save_keyboard_layout(backup.keyboard_layout)?;
     state.save_capture_settings(&normalized_capture)?;
     state.save_overlay_settings(&backup.overlay_settings)?;
@@ -816,6 +962,7 @@ fn import_full_profile_json_core(
         imported_echoes: backup.echoes.len(),
         imported_builds: backup.resonator_builds.len(),
         imported_teams: backup.teams.len(),
+        imported_stage_buffs: normalized_stage_buffs.len(),
         settings_restored: true,
         warnings: Vec::new(),
     };
@@ -1334,6 +1481,7 @@ fn parse_stored_diagnostic_report(record: &CombatRunRecord) -> Result<RunDiagnos
                     findings,
                     verdict,
                     summary_message,
+                    whiwa_summary: None,
                 });
             }
         }
@@ -1602,6 +1750,7 @@ fn run_demo_telemetry_simulation_with_snapshot(
         ],
         samples,
         inputs,
+        whiwa_target_s_score: None,
     };
 
     let report = analyze_combat_run(&analysis_input)?;
@@ -1711,6 +1860,7 @@ struct LiveTelemetryRunMeta {
     theoretical_team_dps: Option<f64>,
     target_rotation_secs: f64,
     member_names: [String; 3],
+    whiwa_target_s_score: Option<u32>,
 }
 
 impl LiveTelemetryRunMeta {
@@ -1730,6 +1880,7 @@ impl LiveTelemetryRunMeta {
             theoretical_team_dps: self.theoretical_team_dps,
             target_rotation_secs: self.target_rotation_secs,
             member_names: self.member_names,
+            whiwa_target_s_score: self.whiwa_target_s_score,
             samples,
             inputs,
         }
@@ -1750,6 +1901,7 @@ impl LiveTelemetryRunMeta {
             member_names: self.member_names.clone(),
             samples,
             inputs,
+            whiwa_target_s_score: self.whiwa_target_s_score,
         }
     }
 }
@@ -2062,6 +2214,7 @@ pub fn start_live_telemetry_with_handle(
         theoretical_team_dps: request.theoretical_team_dps,
         target_rotation_secs,
         member_names,
+        whiwa_target_s_score: request.whiwa_target_s_score,
     };
 
     let join_handle = match thread::Builder::new()
@@ -2165,6 +2318,7 @@ pub fn stop_live_telemetry_with_handle(
         member_names: collected.member_names,
         samples: collected.samples,
         inputs: collected.inputs,
+        whiwa_target_s_score: collected.whiwa_target_s_score,
     };
 
     let report = if auto_mode && !has_samples {
@@ -2231,6 +2385,7 @@ pub fn toggle_live_telemetry_from_hotkey(app: &AppHandle) -> Result<bool, IpcErr
             member_names: None,
             auto_mode: true,
             keyboard_layout: None,
+            whiwa_target_s_score: None,
         }
     });
 
@@ -2460,6 +2615,7 @@ mod tests {
     use wuwa_domain::echo::{EchoCost, MainStatKind, SubstatRoll};
     use wuwa_domain::error::DomainError;
     use wuwa_domain::model::{Element, EnemyProfile};
+    use wuwa_domain::stats::ActiveBuffs;
 
     use super::*;
 
@@ -3484,6 +3640,7 @@ ATK% +9.4%
                 "Zhezhi".to_string(),
                 "Shorekeeper".to_string(),
             ],
+            whiwa_target_s_score: None,
         };
         let mut proc = LiveTelemetryProcessor::new(meta);
 
@@ -3586,6 +3743,7 @@ ATK% +9.4%
             theoretical_team_dps: None,
             target_rotation_secs: 25.0,
             member_names: ["A".to_string(), "B".to_string(), "C".to_string()],
+            whiwa_target_s_score: None,
         };
         let mut proc = LiveTelemetryProcessor::new(meta);
 
@@ -3642,6 +3800,7 @@ ATK% +9.4%
                 "Zhezhi".to_string(),
                 "Shorekeeper".to_string(),
             ],
+            whiwa_target_s_score: None,
         };
         let mut proc = LiveTelemetryProcessor::new(meta);
 
@@ -3709,6 +3868,7 @@ ATK% +9.4%
             member_names: collected.member_names,
             samples: collected.samples,
             inputs: collected.inputs,
+            whiwa_target_s_score: collected.whiwa_target_s_score,
         })
         .expect("manual run analysis");
 
@@ -4181,5 +4341,184 @@ ATK% +9.4%
         assert!(list_resonator_builds_impl(&clean_state)
             .expect("builds")
             .is_empty());
+    }
+
+    #[test]
+    fn custom_stage_buffs_crud_validation_and_corrupt_json_fallback() {
+        let state = test_state();
+
+        // Initially empty
+        assert!(list_custom_stage_buffs_impl(&state)
+            .expect("empty list")
+            .is_empty());
+
+        // Upsert ToA and WhiWa presets
+        let toa_preset = SavedStageBuffPreset {
+            id: "preset-patch-2-8-f1".to_string(),
+            name: "  Patch 2.8 — Hazard F1 Havoc +30%  ".to_string(),
+            mode: "ToA".to_string(),
+            patch_label: "2.8".to_string(),
+            note: Some("Havoc DMG +30%, RES Shred 10%".to_string()),
+            buffs: ActiveBuffs {
+                elemental_dmg_bonus: 0.30,
+                res_shred: 0.10,
+                ..ActiveBuffs::default()
+            },
+        };
+        let saved_toa = upsert_custom_stage_buff_impl(&state, toa_preset)
+            .expect("upsert ToA stage buff preset");
+        assert_eq!(saved_toa.name, "Patch 2.8 — Hazard F1 Havoc +30%");
+
+        let whiwa_preset = SavedStageBuffPreset {
+            id: "preset-whiwa-seal".to_string(),
+            name: "WhiWa — Reveler Captain's Seal".to_string(),
+            mode: "WhiWa".to_string(),
+            patch_label: "Cycle Nov 2026".to_string(),
+            note: None,
+            buffs: ActiveBuffs {
+                atk_pct: 0.25,
+                amplification_bonus: 0.20,
+                ..ActiveBuffs::default()
+            },
+        };
+        upsert_custom_stage_buff_impl(&state, whiwa_preset.clone())
+            .expect("upsert WhiWa token preset");
+
+        let listed = list_custom_stage_buffs_impl(&state).expect("list 2 presets");
+        assert_eq!(listed.len(), 2);
+        assert_eq!(listed[0], saved_toa);
+        assert_eq!(listed[1], whiwa_preset);
+
+        // Update existing preset in place
+        let mut updated_toa = saved_toa.clone();
+        updated_toa.buffs.def_ignore = 0.15;
+        upsert_custom_stage_buff_impl(&state, updated_toa.clone()).expect("update ToA preset");
+        let after_update = list_custom_stage_buffs_impl(&state).expect("list after update");
+        assert_eq!(after_update.len(), 2);
+        assert_eq!(after_update[0], updated_toa);
+
+        // Delete existing and non-existent presets
+        assert!(delete_custom_stage_buff_impl(&state, "preset-patch-2-8-f1").expect("delete ok"));
+        assert!(!delete_custom_stage_buff_impl(&state, "nonexistent").expect("delete missing"));
+        assert_eq!(
+            list_custom_stage_buffs_impl(&state).expect("remaining preset"),
+            vec![whiwa_preset]
+        );
+
+        // Validation errors: empty id, empty name, invalid mode, negative def_ignore
+        let empty_id = SavedStageBuffPreset {
+            id: "   ".to_string(),
+            name: "Valid Name".to_string(),
+            mode: "ToA".to_string(),
+            patch_label: "2.8".to_string(),
+            note: None,
+            buffs: ActiveBuffs::default(),
+        };
+        assert_eq!(
+            upsert_custom_stage_buff_impl(&state, empty_id)
+                .expect_err("empty id must fail")
+                .code,
+            "INVALID_INPUT"
+        );
+
+        let empty_name = SavedStageBuffPreset {
+            id: "valid-id".to_string(),
+            name: " ".to_string(),
+            mode: "ToA".to_string(),
+            patch_label: "2.8".to_string(),
+            note: None,
+            buffs: ActiveBuffs::default(),
+        };
+        assert_eq!(
+            upsert_custom_stage_buff_impl(&state, empty_name)
+                .expect_err("empty name must fail")
+                .code,
+            "INVALID_INPUT"
+        );
+
+        let bad_mode = SavedStageBuffPreset {
+            id: "valid-id".to_string(),
+            name: "Valid Name".to_string(),
+            mode: "Hologram".to_string(),
+            patch_label: "2.8".to_string(),
+            note: None,
+            buffs: ActiveBuffs::default(),
+        };
+        assert_eq!(
+            upsert_custom_stage_buff_impl(&state, bad_mode)
+                .expect_err("unsupported mode must fail")
+                .code,
+            "INVALID_INPUT"
+        );
+
+        let bad_buff = SavedStageBuffPreset {
+            id: "valid-id".to_string(),
+            name: "Bad Buff".to_string(),
+            mode: "WhiWa".to_string(),
+            patch_label: "2.8".to_string(),
+            note: None,
+            buffs: ActiveBuffs {
+                def_ignore: -0.10,
+                ..ActiveBuffs::default()
+            },
+        };
+        assert_eq!(
+            upsert_custom_stage_buff_impl(&state, bad_buff)
+                .expect_err("negative def_ignore must fail")
+                .code,
+            "INVALID_STAT"
+        );
+
+        // Corrupt persisted JSON falls back cleanly to empty Vec
+        {
+            let repo = state.lock_repo().expect("lock repo");
+            repo.set_setting(crate::state::CUSTOM_STAGE_BUFFS_KEY, "{not valid json")
+                .expect("write corrupt json");
+        }
+        assert!(list_custom_stage_buffs_impl(&state)
+            .expect("corrupt fallback")
+            .is_empty());
+    }
+
+    #[test]
+    fn full_profile_backup_roundtrips_custom_stage_buffs_and_accepts_legacy_backups() {
+        let source = test_state();
+        let preset = SavedStageBuffPreset {
+            id: "preset-whiwa-plunderer".to_string(),
+            name: "WhiWa — Plunderer Captain's Seal".to_string(),
+            mode: "WhiWa".to_string(),
+            patch_label: "2.8".to_string(),
+            note: Some("Electro DMG +40%".to_string()),
+            buffs: ActiveBuffs {
+                elemental_dmg_bonus: 0.40,
+                atk_pct: 0.20,
+                ..ActiveBuffs::default()
+            },
+        };
+        upsert_custom_stage_buff_impl(&source, preset.clone()).expect("seed stage buff");
+
+        let exported = export_full_profile_json_impl(&source).expect("export profile");
+        let dest = test_state();
+        let summary = import_full_profile_json_impl(&dest, &exported).expect("import profile");
+        assert_eq!(summary.imported_stage_buffs, 1);
+        assert_eq!(
+            list_custom_stage_buffs_impl(&dest).expect("restored stage buffs"),
+            vec![preset.clone()]
+        );
+
+        // Legacy backup JSON omitting `custom_stage_buffs` deserializes cleanly and keeps existing presets intact
+        let mut legacy_value: serde_json::Value =
+            serde_json::from_str(&exported).expect("parse exported json");
+        if let Some(obj) = legacy_value.as_object_mut() {
+            obj.remove("custom_stage_buffs");
+        }
+        let legacy_json = serde_json::to_string(&legacy_value).expect("serialize legacy json");
+        let legacy_summary =
+            import_full_profile_json_impl(&dest, &legacy_json).expect("import legacy profile");
+        assert_eq!(legacy_summary.imported_stage_buffs, 0);
+        assert_eq!(
+            list_custom_stage_buffs_impl(&dest).expect("existing buffs preserved"),
+            vec![preset]
+        );
     }
 }

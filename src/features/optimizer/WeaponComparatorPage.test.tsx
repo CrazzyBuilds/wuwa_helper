@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import type {
@@ -6,6 +6,7 @@ import type {
   Echo,
   IpcError,
   RotationSummary,
+  SavedStageBuffPreset,
   StaticCatalogResponse,
   TeamRotationInput,
   WeaponComparisonResult,
@@ -563,5 +564,104 @@ describe("WeaponComparatorPage", () => {
     const req = mockCompare.mock.calls[0][0];
     expect(req.steps[0].scaling_stat).toBe("Hp");
     expect(req.steps[0].damage_kind).toBe("Basic");
+  });
+
+  it("loads, applies, saves, and deletes custom Patch Stage / WhiWa Token buff presets onto sliders", async () => {
+    const user = userEvent.setup();
+    let presetStore: SavedStageBuffPreset[] = [
+      {
+        id: "preset-toa-2-8",
+        name: "Patch 2.8 — Spectro +30%",
+        mode: "ToA",
+        patch_label: "2.8",
+        note: null,
+        buffs: {
+          atk_pct: 0.22,
+          flat_atk: 0,
+          hp_pct: 0,
+          flat_hp: 0,
+          def_pct: 0,
+          flat_def: 0,
+          crit_rate: 0,
+          crit_dmg: 0,
+          energy_regen: 0,
+          elemental_dmg_bonus: 0.3,
+          basic_dmg_bonus: 0,
+          heavy_dmg_bonus: 0,
+          skill_dmg_bonus: 0,
+          liberation_dmg_bonus: 0,
+          amplification_bonus: 0.38,
+          def_ignore: 0,
+          res_shred: 0.15,
+        },
+      },
+    ];
+
+    const mockListPresets = vi
+      .fn<() => Promise<SavedStageBuffPreset[]>>()
+      .mockImplementation(async () => [...presetStore]);
+    const mockUpsertPreset = vi
+      .fn<(preset: SavedStageBuffPreset) => Promise<SavedStageBuffPreset>>()
+      .mockImplementation(async (preset) => {
+        presetStore = [...presetStore.filter((p) => p.id !== preset.id), preset];
+        return preset;
+      });
+    const mockDeletePreset = vi
+      .fn<(presetId: string) => Promise<boolean>>()
+      .mockImplementation(async (presetId) => {
+        presetStore = presetStore.filter((p) => p.id !== presetId);
+        return true;
+      });
+
+    render(
+      <WeaponComparatorPage
+        catalog={SAMPLE_CATALOG}
+        echoes={SAMPLE_ECHOES}
+        onListCustomStageBuffs={mockListPresets}
+        onUpsertCustomStageBuff={mockUpsertPreset}
+        onDeleteCustomStageBuff={mockDeletePreset}
+      />,
+    );
+
+    const presetBar = await screen.findByTestId("comparator-stage-buff-presets");
+    await waitFor(() => {
+      expect(mockListPresets).toHaveBeenCalledTimes(1);
+    });
+
+    await user.selectOptions(
+      within(presetBar).getByLabelText("Charger un preset"),
+      "preset-toa-2-8",
+    );
+
+    expect(screen.getByLabelText(/Buff Outro Amplification/)).toHaveValue("38");
+    expect(screen.getByLabelText(/Buff Équipe ATK%/)).toHaveValue("22");
+    expect(screen.getByLabelText(/Buff Étage DMG%/)).toHaveValue("30");
+    expect(screen.getByLabelText(/Réduction RES Ennemi/)).toHaveValue("15");
+
+    const nameInput = within(presetBar).getByLabelText("Nom du preset");
+    await user.clear(nameInput);
+    await user.type(nameInput, "WhiWa — Plunderer Seal");
+    await user.selectOptions(within(presetBar).getByLabelText("Mode"), "WhiWa");
+
+    await user.click(within(presetBar).getByRole("button", { name: "Enregistrer preset" }));
+    await waitFor(() => {
+      expect(mockUpsertPreset).toHaveBeenCalledWith(
+        expect.objectContaining({
+          name: "WhiWa — Plunderer Seal",
+          mode: "WhiWa",
+          buffs: expect.objectContaining({
+            amplification_bonus: 0.38,
+            atk_pct: 0.22,
+            elemental_dmg_bonus: 0.3,
+            res_shred: 0.15,
+          }),
+        }),
+      );
+    });
+
+    await user.click(within(presetBar).getByRole("button", { name: "Supprimer" }));
+    await waitFor(() => {
+      expect(mockDeletePreset).toHaveBeenCalledTimes(1);
+    });
   });
 });

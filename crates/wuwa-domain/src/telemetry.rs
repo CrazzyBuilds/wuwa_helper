@@ -87,6 +87,18 @@ const AUTO_RUN_TIMER_MISSING_COMPLETE_MS: u64 = 4_000;
 /// Consecutive frames at `<= 0.5%` boss HP required to trigger Auto-Stop (`Completed`).
 const AUTO_RUN_ZERO_HP_STREAK_COMPLETE: u8 = 2;
 
+/// Default Whimpering Wastes Grade `S` target score (single half).
+const DEFAULT_WHIWA_TARGET_S_SCORE: u32 = 2_250;
+
+/// Default Whimpering Wastes Grade `SS` target score (single half).
+const DEFAULT_WHIWA_TARGET_SS_SCORE: u32 = 2_750;
+
+/// Default Whimpering Wastes Grade `SSS` target score (single half).
+const DEFAULT_WHIWA_TARGET_SSS_SCORE: u32 = 3_250;
+
+/// Default Whimpering Wastes stage time limit in seconds when unspecified.
+const DEFAULT_WHIWA_STAGE_SECS: u32 = 120;
+
 /// Physical keyboard layout used to map Echo skill polling without colliding with movement keys.
 ///
 /// On AZERTY keyboards, `A` activates the Echo skill while `Q` is strafe-left.
@@ -464,6 +476,9 @@ pub struct RunAnalysisInput {
     pub samples: Vec<FrameTelemetrySample>,
     /// Read-only combat input events logged during the run.
     pub inputs: Vec<InputEvent>,
+    /// Optional Whimpering Wastes Grade `S` target score (defaults to `2250` when `None` or `0`).
+    #[serde(default)]
+    pub whiwa_target_s_score: Option<u32>,
 }
 
 /// Single point on the post-run DPS and pace timeline.
@@ -554,6 +569,25 @@ pub enum DiagnosticVerdict {
     InsufficientData,
 }
 
+/// Whimpering Wastes score pace, projection, and grade (`SSS` / `SS` / `S` / `A` / `B`) summary.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WhiwaScoreSummary {
+    /// Maximum Whimpering Wastes score observed across confident samples.
+    pub final_score: u32,
+    /// Target score for Grade `S`.
+    pub target_s_score: u32,
+    /// Target score for Grade `SS`.
+    pub target_ss_score: u32,
+    /// Target score for Grade `SSS`.
+    pub target_sss_score: u32,
+    /// Average scoring rate in points per second over `duration_secs`.
+    pub points_per_sec: f64,
+    /// Projected score across the full stage time limit (`three_star_time_limit_secs`, default `120s`).
+    pub projected_score: u32,
+    /// Achieved grade (`"SSS"`, `"SS"`, `"S"`, `"A"`, or `"B"`).
+    pub grade: String,
+}
+
 /// Full post-run combat telemetry and "Build vs Skill" diagnostic report.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RunDiagnosticReport {
@@ -597,6 +631,10 @@ pub struct RunDiagnosticReport {
     pub verdict: DiagnosticVerdict,
     /// Concise human-readable diagnostic summary.
     pub summary_message: String,
+    /// Whimpering Wastes score pace and grade summary, when `mode == EndgameMode::WhiWa`
+    /// and at least one confident `whiwa_score` reading is present.
+    #[serde(default)]
+    pub whiwa_summary: Option<WhiwaScoreSummary>,
 }
 
 /// Configuration for the streaming [`LiveOverlayTracker`].
@@ -1142,6 +1180,117 @@ fn collect_execution_findings(
     findings
 }
 
+/// Resolves Whimpering Wastes `S / SS / SSS` score thresholds from an optional Grade `S` target.
+fn resolve_whiwa_targets(whiwa_target_s_score: Option<u32>) -> (u32, u32, u32) {
+    match whiwa_target_s_score {
+        Some(target_s) if target_s > 0 => {
+            let target_ss = (f64::from(target_s) * 1.22)
+                .round()
+                .clamp(0.0, f64::from(u32::MAX)) as u32;
+            let target_sss = (f64::from(target_s) * 1.44)
+                .round()
+                .clamp(0.0, f64::from(u32::MAX)) as u32;
+            (target_s, target_ss, target_sss)
+        }
+        _ => (
+            DEFAULT_WHIWA_TARGET_S_SCORE,
+            DEFAULT_WHIWA_TARGET_SS_SCORE,
+            DEFAULT_WHIWA_TARGET_SSS_SCORE,
+        ),
+    }
+}
+
+/// Computes the [`WhiwaScoreSummary`] when `mode == EndgameMode::WhiWa` and at least one
+/// confident sample carries a `whiwa_score` reading.
+fn build_whiwa_score_summary(
+    input: &RunAnalysisInput,
+    confident_samples: &[&FrameTelemetrySample],
+    duration_secs: f64,
+) -> Option<WhiwaScoreSummary> {
+    if input.mode != EndgameMode::WhiWa {
+        return None;
+    }
+
+    let final_score = confident_samples
+        .iter()
+        .filter_map(|sample| sample.whiwa_score)
+        .max()?;
+
+    let (target_s_score, target_ss_score, target_sss_score) =
+        resolve_whiwa_targets(input.whiwa_target_s_score);
+    let points_per_sec = if duration_secs > 0.0 {
+        f64::from(final_score) / duration_secs
+    } else {
+        0.0
+    };
+    let stage_secs = f64::from(
+        input
+            .three_star_time_limit_secs
+            .unwrap_or(DEFAULT_WHIWA_STAGE_SECS)
+            .max(1),
+    );
+    let projected_score = (points_per_sec * stage_secs)
+        .round()
+        .clamp(0.0, f64::from(u32::MAX)) as u32;
+    let target_a_score = (u64::from(target_s_score) * 70 / 100) as u32;
+    let grade = if final_score >= target_sss_score {
+        "SSS"
+    } else if final_score >= target_ss_score {
+        "SS"
+    } else if final_score >= target_s_score {
+        "S"
+    } else if final_score >= target_a_score {
+        "A"
+    } else {
+        "B"
+    };
+
+    Some(WhiwaScoreSummary {
+        final_score,
+        target_s_score,
+        target_ss_score,
+        target_sss_score,
+        points_per_sec,
+        projected_score,
+        grade: grade.to_string(),
+    })
+}
+
+/// Builds a concise, human-readable summary message for a Whimpering Wastes scored run.
+fn build_whiwa_summary_message(
+    floor_name: &str,
+    verdict: DiagnosticVerdict,
+    summary: &WhiwaScoreSummary,
+    findings: &[ExecutionFinding],
+) -> String {
+    let score = summary.final_score;
+    let target_s = summary.target_s_score;
+    let grade = &summary.grade;
+    let pps = summary.points_per_sec;
+    let projected = summary.projected_score;
+
+    match verdict {
+        DiagnosticVerdict::Cleared => format!(
+            "{floor_name}: WhiWa Grade {grade} — Score {score} / {target_s} cible S ({pps:.1} pts/s, projection {projected})."
+        ),
+        DiagnosticVerdict::SkillIssueClearable => {
+            let hint = findings.first().map_or_else(
+                || "Maintenez ce rythme jusqu'à la fin du timer pour valider le rang S.".to_string(),
+                |f| f.message.clone(),
+            );
+            format!(
+                "{floor_name}: WhiWa Grade {grade} — Score {score} / {target_s} cible S ({pps:.1} pts/s, projection {projected}). Clearable via exécution : {hint}"
+            )
+        }
+        DiagnosticVerdict::BuildGap => format!(
+            "{floor_name}: WhiWa Grade {grade} — Score {score} / {target_s} cible S ({pps:.1} pts/s, projection {projected}). Écart de build/dégâts détecté pour atteindre la cible S."
+        ),
+        DiagnosticVerdict::InsufficientData => format!(
+            "{floor_name}: WhiWa Grade {grade} — Score {score} / {target_s} cible S ({pps:.1} pts/s, projection {projected})."
+        ),
+    }
+}
+
 /// Builds a concise, human-readable summary message for the diagnostic verdict.
 #[allow(clippy::too_many_arguments)]
 fn build_summary_message(
@@ -1292,6 +1441,7 @@ pub fn analyze_combat_run(input: &RunAnalysisInput) -> Result<RunDiagnosticRepor
                 0.0,
                 total_inputs,
             ),
+            whiwa_summary: None,
         });
     };
 
@@ -1333,6 +1483,7 @@ pub fn analyze_combat_run(input: &RunAnalysisInput) -> Result<RunDiagnosticRepor
                 0.0,
                 total_inputs,
             ),
+            whiwa_summary: None,
         });
     }
 
@@ -1389,42 +1540,56 @@ pub fn analyze_combat_run(input: &RunAnalysisInput) -> Result<RunDiagnosticRepor
         &field_shares,
     );
 
+    let whiwa_summary = build_whiwa_score_summary(input, &confident_samples, duration_secs);
+
     let within_time_limit = input
         .three_star_time_limit_secs
         .is_none_or(|limit| duration_secs <= f64::from(limit) + FLOAT_EPSILON);
 
-    let verdict = if !timeline.is_empty()
-        && boss_hp_remaining_pct <= BOSS_CLEARED_HP_PCT + FLOAT_EPSILON
-        && within_time_limit
-    {
-        DiagnosticVerdict::Cleared
-    } else if !timeline.is_empty() {
-        if let (Some(req), Some(theo)) = (required_dps, input.theoretical_team_dps) {
-            if theo + FLOAT_EPSILON < req {
-                DiagnosticVerdict::BuildGap
-            } else if observed_dps + FLOAT_EPSILON < req {
-                DiagnosticVerdict::SkillIssueClearable
+    let (verdict, summary_message) = if let Some(ref summary) = whiwa_summary {
+        let whiwa_verdict = if summary.final_score >= summary.target_s_score {
+            DiagnosticVerdict::Cleared
+        } else if summary.projected_score >= summary.target_s_score || !findings.is_empty() {
+            DiagnosticVerdict::SkillIssueClearable
+        } else {
+            DiagnosticVerdict::BuildGap
+        };
+        let msg = build_whiwa_summary_message(&input.floor_name, whiwa_verdict, summary, &findings);
+        (whiwa_verdict, msg)
+    } else {
+        let toa_verdict = if !timeline.is_empty()
+            && boss_hp_remaining_pct <= BOSS_CLEARED_HP_PCT + FLOAT_EPSILON
+            && within_time_limit
+        {
+            DiagnosticVerdict::Cleared
+        } else if !timeline.is_empty() {
+            if let (Some(req), Some(theo)) = (required_dps, input.theoretical_team_dps) {
+                if theo + FLOAT_EPSILON < req {
+                    DiagnosticVerdict::BuildGap
+                } else if observed_dps + FLOAT_EPSILON < req {
+                    DiagnosticVerdict::SkillIssueClearable
+                } else {
+                    DiagnosticVerdict::Cleared
+                }
             } else {
-                DiagnosticVerdict::Cleared
+                DiagnosticVerdict::InsufficientData
             }
         } else {
             DiagnosticVerdict::InsufficientData
-        }
-    } else {
-        DiagnosticVerdict::InsufficientData
+        };
+        let msg = build_summary_message(
+            &input.floor_name,
+            toa_verdict,
+            observed_dps,
+            input.theoretical_team_dps,
+            required_dps,
+            execution_efficiency_pct,
+            &findings,
+            duration_secs,
+            total_inputs,
+        );
+        (toa_verdict, msg)
     };
-
-    let summary_message = build_summary_message(
-        &input.floor_name,
-        verdict,
-        observed_dps,
-        input.theoretical_team_dps,
-        required_dps,
-        execution_efficiency_pct,
-        &findings,
-        duration_secs,
-        total_inputs,
-    );
 
     Ok(RunDiagnosticReport {
         mode: input.mode,
@@ -1447,6 +1612,7 @@ pub fn analyze_combat_run(input: &RunAnalysisInput) -> Result<RunDiagnosticRepor
         findings,
         verdict,
         summary_message,
+        whiwa_summary,
     })
 }
 
@@ -1808,6 +1974,7 @@ mod tests {
             member_names: default_members(),
             samples,
             inputs,
+            whiwa_target_s_score: None,
         };
 
         let report = analyze_combat_run(&input).expect("valid analysis");
@@ -1850,6 +2017,7 @@ mod tests {
             member_names: default_members(),
             samples,
             inputs: vec![],
+            whiwa_target_s_score: None,
         };
 
         let report = analyze_combat_run(&input).expect("valid analysis");
@@ -1877,6 +2045,7 @@ mod tests {
             member_names: default_members(),
             samples,
             inputs: vec![],
+            whiwa_target_s_score: None,
         };
 
         let report = analyze_combat_run(&input).expect("valid analysis");
@@ -1911,6 +2080,7 @@ mod tests {
             member_names: default_members(),
             samples,
             inputs: vec![],
+            whiwa_target_s_score: None,
         };
 
         let report = analyze_combat_run(&input).expect("valid analysis");
@@ -1937,6 +2107,7 @@ mod tests {
                 sample(5_000, Some(90.0), Some(1), None, 0.3),
             ],
             inputs: vec![],
+            whiwa_target_s_score: None,
         };
 
         let report = analyze_combat_run(&input).expect("clean insufficient data");
@@ -1959,6 +2130,7 @@ mod tests {
             member_names: default_members(),
             samples: vec![],
             inputs: vec![],
+            whiwa_target_s_score: None,
         };
         assert!(matches!(
             analyze_combat_run(&input),
@@ -2024,6 +2196,7 @@ mod tests {
             member_names: default_members(),
             samples,
             inputs,
+            whiwa_target_s_score: None,
         };
 
         let report = analyze_combat_run(&input).expect("valid analysis");
@@ -2144,6 +2317,7 @@ mod tests {
             member_names: default_members(),
             samples,
             inputs: vec![],
+            whiwa_target_s_score: None,
         };
 
         let report = analyze_combat_run(&input).expect("valid analysis");
@@ -2161,7 +2335,7 @@ mod tests {
                 timer_remaining_secs: Some(120.0),
                 active_slot: Some(1),
                 concerto_pct: Some(0.0),
-                whiwa_score: Some(0),
+                whiwa_score: None,
                 confidence: 0.95,
             },
             FrameTelemetrySample {
@@ -2170,7 +2344,7 @@ mod tests {
                 timer_remaining_secs: Some(60.0),
                 active_slot: Some(2),
                 concerto_pct: Some(50.0),
-                whiwa_score: Some(2_400),
+                whiwa_score: None,
                 confidence: 0.95,
             },
         ];
@@ -2184,14 +2358,239 @@ mod tests {
             member_names: default_members(),
             samples,
             inputs: vec![],
+            whiwa_target_s_score: None,
         };
 
         let report = analyze_combat_run(&input).expect("valid analysis");
         assert_eq!(report.mode, EndgameMode::WhiWa);
         assert_eq!(report.verdict, DiagnosticVerdict::InsufficientData);
+        assert!(report.whiwa_summary.is_none());
         assert!(report.observed_dps.is_finite());
         assert_eq!(report.observed_dps, 0.0);
         assert_eq!(report.duration_secs, 60.0);
+    }
+
+    #[test]
+    fn whiwa_score_grade_thresholds_and_cleared_verdicts_default_targets() {
+        let make_run = |final_score: u32, duration_ms: u64| RunAnalysisInput {
+            mode: EndgameMode::WhiWa,
+            floor_name: "Infinite Torrents".to_string(),
+            total_boss_hp: None,
+            three_star_time_limit_secs: Some(120),
+            theoretical_team_dps: None,
+            target_rotation_secs: 25.0,
+            member_names: default_members(),
+            samples: vec![
+                FrameTelemetrySample {
+                    timestamp_ms: 0,
+                    boss_hp_pct: None,
+                    timer_remaining_secs: Some(120.0),
+                    active_slot: Some(1),
+                    concerto_pct: Some(0.0),
+                    whiwa_score: Some(0),
+                    confidence: 0.95,
+                },
+                FrameTelemetrySample {
+                    timestamp_ms: duration_ms,
+                    boss_hp_pct: None,
+                    timer_remaining_secs: Some(0.0),
+                    active_slot: Some(1),
+                    concerto_pct: Some(50.0),
+                    whiwa_score: Some(final_score),
+                    confidence: 0.95,
+                },
+            ],
+            inputs: vec![],
+            whiwa_target_s_score: None,
+        };
+
+        // Grade S (>= 2250) => Cleared
+        let r_s = analyze_combat_run(&make_run(2_400, 120_000)).expect("whiwa S");
+        assert_eq!(r_s.verdict, DiagnosticVerdict::Cleared);
+        let s_summary = r_s.whiwa_summary.expect("whiwa_summary S");
+        assert_eq!(s_summary.final_score, 2_400);
+        assert_eq!(s_summary.target_s_score, 2_250);
+        assert_eq!(s_summary.target_ss_score, 2_750);
+        assert_eq!(s_summary.target_sss_score, 3_250);
+        assert!((s_summary.points_per_sec - 20.0).abs() < 1e-6);
+        assert_eq!(s_summary.projected_score, 2_400);
+        assert_eq!(s_summary.grade, "S");
+        assert!(r_s.summary_message.contains("Grade S"));
+        assert!(r_s.summary_message.contains("2400"));
+
+        // Grade SS (>= 2750) => Cleared
+        let r_ss = analyze_combat_run(&make_run(2_900, 120_000)).expect("whiwa SS");
+        assert_eq!(r_ss.verdict, DiagnosticVerdict::Cleared);
+        assert_eq!(r_ss.whiwa_summary.expect("summary SS").grade, "SS");
+
+        // Grade SSS (>= 3250) => Cleared
+        let r_sss = analyze_combat_run(&make_run(3_400, 120_000)).expect("whiwa SSS");
+        assert_eq!(r_sss.verdict, DiagnosticVerdict::Cleared);
+        assert_eq!(r_sss.whiwa_summary.expect("summary SSS").grade, "SSS");
+    }
+
+    #[test]
+    fn whiwa_verdict_distinguishes_skill_issue_clearable_from_build_gap() {
+        // Case 1: Stopped early at 60s with 1500 pts (Grade B < 70% of 2250 = 1575),
+        // but pace is 25 pts/s => projected_score = 3000 >= 2250 => SkillIssueClearable!
+        let early_good_pace = RunAnalysisInput {
+            mode: EndgameMode::WhiWa,
+            floor_name: "Respawning Waters".to_string(),
+            total_boss_hp: None,
+            three_star_time_limit_secs: Some(120),
+            theoretical_team_dps: None,
+            target_rotation_secs: 25.0,
+            member_names: default_members(),
+            samples: vec![
+                FrameTelemetrySample {
+                    timestamp_ms: 0,
+                    boss_hp_pct: None,
+                    timer_remaining_secs: Some(120.0),
+                    active_slot: Some(1),
+                    concerto_pct: None,
+                    whiwa_score: Some(0),
+                    confidence: 0.95,
+                },
+                FrameTelemetrySample {
+                    timestamp_ms: 60_000,
+                    boss_hp_pct: None,
+                    timer_remaining_secs: Some(60.0),
+                    active_slot: Some(1),
+                    concerto_pct: None,
+                    whiwa_score: Some(1_500),
+                    confidence: 0.95,
+                },
+            ],
+            inputs: vec![],
+            whiwa_target_s_score: None,
+        };
+        let r_pace = analyze_combat_run(&early_good_pace).expect("whiwa pace");
+        assert_eq!(r_pace.verdict, DiagnosticVerdict::SkillIssueClearable);
+        let pace_summary = r_pace.whiwa_summary.expect("pace summary");
+        assert_eq!(pace_summary.grade, "B");
+        assert_eq!(pace_summary.projected_score, 3_000);
+
+        // Case 2: Full 120s run with 1800 pts (Grade A: >= 1575, < 2250), no execution findings
+        // => BuildGap!
+        let build_gap_input = RunAnalysisInput {
+            mode: EndgameMode::WhiWa,
+            floor_name: "Respawning Waters".to_string(),
+            total_boss_hp: None,
+            three_star_time_limit_secs: Some(120),
+            theoretical_team_dps: None,
+            target_rotation_secs: 25.0,
+            member_names: default_members(),
+            samples: vec![
+                FrameTelemetrySample {
+                    timestamp_ms: 0,
+                    boss_hp_pct: None,
+                    timer_remaining_secs: Some(120.0),
+                    active_slot: Some(1),
+                    concerto_pct: None,
+                    whiwa_score: Some(0),
+                    confidence: 0.95,
+                },
+                FrameTelemetrySample {
+                    timestamp_ms: 120_000,
+                    boss_hp_pct: None,
+                    timer_remaining_secs: Some(0.0),
+                    active_slot: Some(1),
+                    concerto_pct: None,
+                    whiwa_score: Some(1_800),
+                    confidence: 0.95,
+                },
+            ],
+            inputs: vec![],
+            whiwa_target_s_score: None,
+        };
+        let r_gap = analyze_combat_run(&build_gap_input).expect("whiwa build gap");
+        assert_eq!(r_gap.verdict, DiagnosticVerdict::BuildGap);
+        let gap_summary = r_gap.whiwa_summary.expect("gap summary");
+        assert_eq!(gap_summary.grade, "A");
+        assert_eq!(gap_summary.projected_score, 1_800);
+
+        // Case 3: Full 120s run with 1800 pts, BUT support slot 2 stayed on-field > 38%
+        // => execution finding emitted => SkillIssueClearable!
+        let mut with_finding = build_gap_input;
+        with_finding.samples = vec![
+            FrameTelemetrySample {
+                timestamp_ms: 0,
+                boss_hp_pct: None,
+                timer_remaining_secs: Some(120.0),
+                active_slot: Some(2),
+                concerto_pct: None,
+                whiwa_score: Some(0),
+                confidence: 0.95,
+            },
+            FrameTelemetrySample {
+                timestamp_ms: 120_000,
+                boss_hp_pct: None,
+                timer_remaining_secs: Some(0.0),
+                active_slot: Some(2),
+                concerto_pct: None,
+                whiwa_score: Some(1_800),
+                confidence: 0.95,
+            },
+        ];
+        let r_finding = analyze_combat_run(&with_finding).expect("whiwa finding");
+        assert_eq!(r_finding.verdict, DiagnosticVerdict::SkillIssueClearable);
+        assert!(!r_finding.findings.is_empty());
+    }
+
+    #[test]
+    fn whiwa_custom_target_s_score_scales_ss_and_sss_thresholds() {
+        // Custom 2-halves target S = 4500 => SS = round(4500 * 1.22) = 5490, SSS = round(4500 * 1.44) = 6480.
+        let input = RunAnalysisInput {
+            mode: EndgameMode::WhiWa,
+            floor_name: "Infinite Torrents (2 Halves)".to_string(),
+            total_boss_hp: None,
+            three_star_time_limit_secs: Some(240),
+            theoretical_team_dps: None,
+            target_rotation_secs: 25.0,
+            member_names: default_members(),
+            samples: vec![
+                FrameTelemetrySample {
+                    timestamp_ms: 0,
+                    boss_hp_pct: None,
+                    timer_remaining_secs: Some(240.0),
+                    active_slot: Some(1),
+                    concerto_pct: None,
+                    whiwa_score: Some(0),
+                    confidence: 0.95,
+                },
+                FrameTelemetrySample {
+                    timestamp_ms: 120_000,
+                    boss_hp_pct: None,
+                    timer_remaining_secs: Some(120.0),
+                    active_slot: Some(1),
+                    concerto_pct: None,
+                    whiwa_score: Some(5_600),
+                    confidence: 0.95,
+                },
+                // Low-confidence corrupt reading must be ignored.
+                FrameTelemetrySample {
+                    timestamp_ms: 125_000,
+                    boss_hp_pct: None,
+                    timer_remaining_secs: Some(115.0),
+                    active_slot: Some(1),
+                    concerto_pct: None,
+                    whiwa_score: Some(99_999),
+                    confidence: 0.20,
+                },
+            ],
+            inputs: vec![],
+            whiwa_target_s_score: Some(4_500),
+        };
+
+        let report = analyze_combat_run(&input).expect("whiwa custom target");
+        assert_eq!(report.verdict, DiagnosticVerdict::Cleared);
+        let summary = report.whiwa_summary.expect("custom whiwa summary");
+        assert_eq!(summary.final_score, 5_600);
+        assert_eq!(summary.target_s_score, 4_500);
+        assert_eq!(summary.target_ss_score, 5_490);
+        assert_eq!(summary.target_sss_score, 6_480);
+        assert_eq!(summary.grade, "SS");
+        assert_eq!(summary.projected_score, 11_200);
     }
 
     #[test]
@@ -2211,6 +2610,7 @@ mod tests {
             member_names: default_members(),
             samples,
             inputs: vec![],
+            whiwa_target_s_score: None,
         };
 
         let report = analyze_combat_run(&input).expect("valid analysis");
@@ -2468,6 +2868,7 @@ mod tests {
                 sample(10_000, None, None, None, 0.1),
             ],
             inputs,
+            whiwa_target_s_score: None,
         };
 
         let report = analyze_combat_run(&input).expect("input-only analysis should succeed");

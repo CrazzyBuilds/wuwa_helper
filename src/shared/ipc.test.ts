@@ -11,6 +11,7 @@ import {
   SETTINGS_HOTKEYS_CHANGED_EVENT,
   SETTINGS_OVERLAY_CHANGED_EVENT,
   type SavedResonatorBuild,
+  type SavedStageBuffPreset,
   type SavedTeam,
   type StartLiveTelemetryRequest,
   TELEMETRY_RUN_COMPLETED_EVENT,
@@ -19,6 +20,7 @@ import {
   analyzeCombatRun,
   compareWeaponsAb,
   deleteCombatRun,
+  deleteCustomStageBuff,
   deleteResonatorBuild,
   deleteTeam,
   equipEchoLoadout,
@@ -37,6 +39,7 @@ import {
   importFullProfileJson,
   listCaptureTargets,
   listCombatRuns,
+  listCustomStageBuffs,
   listResonatorBuilds,
   listTeams,
   parseDiscordCardOcr,
@@ -52,6 +55,7 @@ import {
   stopWatchAndScanEchoes,
   updateCaptureSettings,
   updateOverlaySettings,
+  upsertCustomStageBuff,
   upsertResonatorBuild,
   upsertTeam,
 } from "./ipc";
@@ -387,6 +391,46 @@ describe("Phase 2 typed Tauri IPC client helpers", () => {
         cmd: "import_full_profile_json",
         args: { json_payload: '{"schema_version":"wuwa_helper_profile_v1"}' },
       },
+    ]);
+  });
+
+  it("dispatches Lot 7.1 custom stage buff CRUD and WhiWa target S score live telemetry commands", async () => {
+    const calls: Array<{ cmd: string; args?: Record<string, unknown> }> = [];
+    const invoker: CommandInvoker = async <T>(cmd: string, args?: Record<string, unknown>) => {
+      calls.push({ cmd, args });
+      return {} as T;
+    };
+
+    const preset: SavedStageBuffPreset = {
+      id: "preset-whiwa-seal",
+      name: "WhiWa — Reveler Captain's Seal",
+      mode: "WhiWa",
+      patch_label: "2.8",
+      note: "ATK +25%, Amp +20%",
+      buffs: {
+        ...EMPTY_BUFFS,
+        atk_pct: 0.25,
+        amplification_bonus: 0.2,
+      },
+    };
+    const whiwaReq: StartLiveTelemetryRequest = {
+      mode: "WhiWa",
+      floor_name: "Whimpering Wastes",
+      target_rotation_secs: 25,
+      auto_mode: true,
+      whiwa_target_s_score: 4500,
+    };
+
+    await listCustomStageBuffs(invoker);
+    await upsertCustomStageBuff(preset, invoker);
+    await deleteCustomStageBuff(preset.id, invoker);
+    await startLiveTelemetry(whiwaReq, invoker);
+
+    expect(calls).toEqual([
+      { cmd: "list_custom_stage_buffs", args: undefined },
+      { cmd: "upsert_custom_stage_buff", args: { preset } },
+      { cmd: "delete_custom_stage_buff", args: { preset_id: "preset-whiwa-seal" } },
+      { cmd: "start_live_telemetry", args: { request: whiwaReq } },
     ]);
   });
 });
