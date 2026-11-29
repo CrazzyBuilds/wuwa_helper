@@ -10,28 +10,28 @@ A **0-Touch** desktop companion, Echo/build optimizer, and combat rotation telem
 
 - **Echo Inventory & Importers (`Inventaire & Import`)**
   - Local SQLite persistence (`wuwa_helper.sqlite3` stored in your OS AppData folder).
-  - Manual Echo creation & deletion.
-  - Native JSON export/import (`wuwa_helper_v1`) and flexible community JSON import (`WuWa_Inventory_Kamera`, `FrequencyManager`, EN & FR stat labels, automatic `%` to decimal normalization, atomic batch upsert, per-item error reporting).
+  - Manual Echo creation, **1-click inline editing**, deletion, and **instant Search & Filters** (name, Cost `4/3/1`, Sonata Set, Equipped Resonator).
+  - **Full Profile Backup & Restore (`wuwa_helper_profile_v1`)** for Echoes, Resonator Builds, Teams, and Capture/Overlay/Keyboard settings in one JSON file, plus Echo-only export/import (`wuwa_helper_v1`) and flexible community JSON import (`WuWa_Inventory_Kamera`, `FrequencyManager`, EN & FR stat labels, automatic `%` to decimal normalization, atomic batch upsert).
   - Official WuWa Discord Bot (`/create`) **text & direct PNG/JPG/WebP image OCR** import (via native Windows `Windows.Media.Ocr`) + **0-Touch Passive Watch & Scan** (`F10` single capture or continuous change-detection while you browse Echoes in-game).
 - **Combinatorial Echo Optimizer & Farm Priority (`Optimiseur d'Échos`)**
-  - Searches your real inventory under `Cost ≤ 12`, Sonata Set piece count (enforcing distinct Echo species names), minimum Energy Regen threshold, and locked Resonator constraints (`4-3-3-1-1` and `4-4-1-1-1`).
-  - **Weak-Link Analyzer:** ranks equipped pieces by Roll Value upgrade headroom.
-  - **Expected Re-Farm DPS Gain:** simulates replacing each slot with median (50%) and strong (75%) substat rolls.
+  - Searches your real inventory under `Cost ≤ 12`, **single (`5p`) or hybrid (`3p + 2p` / `2p + 2p`) Sonata Sets** (enforcing distinct Echo species names, e.g. *3p Dream of the Lost + 2p Sun-sinking Eclipse*), minimum Energy Regen threshold, and locked Resonator constraints (`4-3-3-1-1` and `4-4-1-1-1`), with exact Lv25 5★ fixed secondary flat stats (`+150`/`+100` Flat ATK, `+2280` Flat HP).
+  - **WuWa 2.x Meta Build Guide & 1-Click Preset:** per-Resonator scaling stat (`ATK`/`HP`), primary damage type, recommended layout (`4-3-3-1-1` vs `4-4-1-1-1`), ER target, BiS Sonata, and substats — plus **1-click « Équiper ce loadout »** directly onto the Resonator in SQLite.
+  - **Weak-Link Analyzer & Expected Re-Farm DPS Gain:** ranks equipped pieces by Roll Value headroom and simulates replacing each slot with median (50%) and strong (75%) substat rolls.
 - **Roster & 3-Member Team Simulator (`Roster & Équipes`)**
   - Save your personal Resonator builds (level, Sequence `S0–S6`, weapon `R1–R5`, automatic count of locked Echoes) and 3-member teams locally in SQLite.
-  - **Built-in Outro Buff Presets:** 13 supports & sub-DPS (*Shorekeeper, Verina, Sanhua, Zhezhi, Yinlin, Changli, Mortefi, Roccia, Cantarella, Phoebe, Ciaccona, Brant, Baizhi*) carry their signature Outro buffs and automatically merge onto Slot 1 (Main DPS) in team simulations (toggleable).
+  - **Built-in Outro Buff Presets (`Équipe entière` vs `Swap-Cancel`):** 14 supports & sub-DPS (*Shorekeeper, Verina, Sanhua, Zhezhi, Yinlin, Changli, Mortefi, Roccia, Cantarella, Phoebe, Ciaccona, Brant, Phrolova, Baizhi*) carry their signature Outro buffs and automatically merge onto Slot 1 (Main DPS) in team simulations (toggleable), while respecting each Resonator's real scaling stat (`HP` for *Cartethyia*/*Shorekeeper*, `ATK` for standard DPS).
   - Simulate full 3-character team rotations with **editable ToA/WhiWa stage buffs** (`ATK%`, `Elemental DMG%`, `Skill/Lib DMG%`, `Amplification%`, `DEF Ignore%`, `RES Shred%`), per-member DPS share %, ER deficit alerts, and 3★ Clearability verdict.
   - **1-Click Telemetry Link:** send any simulated team's exact theoretical DPS, target rotation duration, floor, and 3 member names straight into `Télémétrie & Runs`.
 - **Fair A/B Weapon Comparator & ToA Clearability (`Comparateur A/B & ToA`)**
-  - Expanded v1 static catalog: **24 Resonators**, **20 Weapons (R1–R5)**, **16 Sonata Sets**, **6 Tower of Adversity Floors** (with numeric `stage_buffs` pre-filled & editable per patch).
+  - Expanded v1 static catalog: **24 Resonators** (with WuWa 2.x build metadata), **20 Weapons (R1–R5)**, **17 Sonata Sets** (including 2.x 3-piece sets *Dream of the Lost* & *Crown of Valor*), **6 Tower of Adversity Floors** (with numeric `stage_buffs` pre-filled & editable per patch).
   - Independently **re-optimizes your Echoes** for Weapon A and Weapon B (e.g. automatically flipping Cost-4 Crit Rate vs. Crit DMG and balancing ER).
   - Evaluates full team/solo rotations (including Amplification/Deepen, DEF Ignore, RES Shred, Negative Statuses) and checks **Tower of Adversity 3★ Clearability** against known floor HP pools.
-- **0-Touch Combat Telemetry & Movable Live Overlay (`Télémétrie & Runs` + Overlay HUD)**
+- **0-Touch Combat Telemetry & Movable Customizable Live Overlay (`Télémétrie & Runs` + Overlay HUD)**
   - **Automatic Windows Admin (UIPI) Detection:** warns clearly if WuWa Helper is not running elevated when capturing an Admin game.
   - **Multi-Monitor / Window Targeting & HUD Profiles:** target the *Wuthering Waves* window automatically (`Auto`), a specific window, or any display monitor, and switch between **`16:9`** and **`21:9` Ultrawide** normalized HUD calibration profiles.
   - **Customizable Global Hotkeys (saved in SQLite, re-registered live):** default `F7` Start/Stop Live Run · `F8` Toggle Overlay · `F9` Unlock/Lock Overlay Dragging (saves `(x, y)` position automatically) · `F10` Scan Current Screen Echo.
   - **Auto-Run Mode (ToA & WhiWa):** automatic start when the `MM:SS:CC` stage countdown begins decrementing, instant Auto-Pause on the white Leave/Exit pause modal (excising pause time from DPS/downtime), Auto-Reset on Restart, and Auto-Stop on clear/end — plus selectable **AZERTY (`A` = Echo)** / **QWERTY (`Q` = Echo)** keyboard layout.
-  - **Live Overlay HUD:** real-time 3★ Pace delta, Rolling DPS, Boss HP %, Rotation timer, Outro Buff countdown, Active Slot (`P1–P3`), and `EN ATTENTE` / `PAUSE` / `DEGRADED` status badges.
+  - **Customizable Live Overlay HUD:** adjustable opacity (`45%–100%`), compact mode, and per-metric visibility toggles for 3★ Pace delta, Rolling DPS, Boss HP %, Rotation timer, Outro Buff countdown, Active Slot (`P1–P3`), plus `EN ATTENTE` / `PAUSE` / `DEGRADED` status badges.
   - **Post-Run « Build vs Skill » Diagnostic, Clickable History & 2-Run Comparator:** inline SVG Boss HP & DPS timeline vs. 3★ Required & Theoretical Team DPS, active character field-time ribbon, execution findings, clickable & deletable SQLite run history, side-by-side **Essai A vs Essai B** delta comparison, plus a cross-platform **Demo Simulation** button.
 - **Direct Hit Damage Calculator (`Calculateur Direct`)**.
 
