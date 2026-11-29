@@ -1,6 +1,7 @@
 import { listen } from "@tauri-apps/api/event";
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import {
+  type CaptureDiagnosticsResult,
   type CaptureSettings,
   type CaptureTargetInfo,
   type CombatRunRecord,
@@ -44,6 +45,7 @@ import {
   setKeyboardLayout,
   startLiveTelemetry,
   stopLiveTelemetry,
+  testCaptureDiagnostics,
   updateCaptureSettings,
   updateOverlaySettings,
 } from "../../shared/ipc";
@@ -62,6 +64,7 @@ export interface TelemetryPageProps {
   onListCaptureTargets?: () => Promise<CaptureTargetInfo[]>;
   onGetCaptureSettings?: () => Promise<CaptureSettings>;
   onUpdateCaptureSettings?: (settings: CaptureSettings) => Promise<CaptureSettings>;
+  onTestCaptureDiagnostics?: () => Promise<CaptureDiagnosticsResult>;
   onGetOverlaySettings?: () => Promise<OverlaySettings>;
   onUpdateOverlaySettings?: (settings: OverlaySettings) => Promise<OverlaySettings>;
   onHotkeysChanged?: (hotkeys: HotkeyConfig) => void;
@@ -440,6 +443,7 @@ export function TelemetryPage({
   onListCaptureTargets = listCaptureTargets,
   onGetCaptureSettings = getCaptureSettings,
   onUpdateCaptureSettings = updateCaptureSettings,
+  onTestCaptureDiagnostics = testCaptureDiagnostics,
   onGetOverlaySettings = getOverlaySettings,
   onUpdateOverlaySettings = updateOverlaySettings,
   onHotkeysChanged,
@@ -489,6 +493,10 @@ export function TelemetryPage({
   const [isSavingSettings, setIsSavingSettings] = useState<boolean>(false);
   const [settingsSuccess, setSettingsSuccess] = useState<string | null>(null);
   const [settingsError, setSettingsError] = useState<IpcError | null>(null);
+  const [isTestingCapture, setIsTestingCapture] = useState<boolean>(false);
+  const [captureDiag, setCaptureDiag] = useState<CaptureDiagnosticsResult | null>(null);
+  const [captureDiagError, setCaptureDiagError] = useState<IpcError | null>(null);
+  const captureSettingsDetailsRef = useRef<HTMLDetailsElement>(null);
 
   // Overlay HUD appearance settings
   const [overlaySettingsForm, setOverlaySettingsForm] =
@@ -937,6 +945,22 @@ export function TelemetryPage({
     }
   };
 
+  const handleTestCaptureDiagnostics = async () => {
+    setCaptureDiagError(null);
+    setIsTestingCapture(true);
+    if (captureSettingsDetailsRef.current) {
+      captureSettingsDetailsRef.current.open = true;
+    }
+    try {
+      const diag = await onTestCaptureDiagnostics();
+      setCaptureDiag(diag);
+    } catch (err) {
+      setCaptureDiagError(parseIpcError(err));
+    } finally {
+      setIsTestingCapture(false);
+    }
+  };
+
   const handleSaveOverlaySettings = async () => {
     setOverlaySettingsError(null);
     setOverlaySettingsSuccess(null);
@@ -1178,7 +1202,11 @@ export function TelemetryPage({
           )}
         </div>
 
-        <details className="capture-settings-panel" data-testid="capture-settings-panel">
+        <details
+          ref={captureSettingsDetailsRef}
+          className="capture-settings-panel"
+          data-testid="capture-settings-panel"
+        >
           <summary>Paramètres Capture, Écran &amp; Raccourcis</summary>
           <div className="capture-settings-body">
             <div className="capture-settings-row">
@@ -1295,6 +1323,14 @@ export function TelemetryPage({
               >
                 {isSavingSettings ? "Enregistrement..." : "Enregistrer les paramètres"}
               </button>
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={() => void handleTestCaptureDiagnostics()}
+                disabled={isTestingCapture}
+              >
+                {isTestingCapture ? "Capture en cours..." : "Tester la capture (Aperçu Timer)"}
+              </button>
             </div>
 
             {settingsSuccess && (
@@ -1311,6 +1347,86 @@ export function TelemetryPage({
               <div className="error-banner" role="alert" data-testid="capture-settings-error">
                 <span className="error-code">{settingsError.code}</span>
                 <span>{settingsError.message}</span>
+              </div>
+            )}
+
+            {captureDiagError && (
+              <div className="error-banner" role="alert" data-testid="capture-diagnostics-error">
+                <span className="error-code">{captureDiagError.code}</span>
+                <span>{captureDiagError.message}</span>
+              </div>
+            )}
+
+            {captureDiag && (
+              <div className="capture-diagnostics-card" data-testid="capture-diagnostics-preview">
+                <div className="capture-diagnostics-header">
+                  <strong>Diagnostic visuel de capture</strong>
+                  <span className="text-muted">
+                    Cible : <code>{captureDiag.capture_target}</code> · HUD{" "}
+                    <code>{captureDiag.hud_profile}</code>
+                  </span>
+                </div>
+
+                {captureDiag.is_likely_black_frame && (
+                  <div
+                    className="warning-banner"
+                    role="alert"
+                    data-testid="capture-black-frame-warning"
+                  >
+                    ⚠️ Écran noir détecté ! Vérifiez que le jeu tourne en mode Fenêtré sans bordure
+                    (Borderless) ou sélectionnez directement votre Écran dans « Source de capture ».
+                  </div>
+                )}
+
+                <div className="capture-diagnostics-metrics">
+                  <div className="capture-diagnostics-metric">
+                    <span className="telemetry-live-metric-label">Résolution</span>
+                    <strong data-testid="diag-resolution">
+                      {captureDiag.frame_width}×{captureDiag.frame_height}
+                    </strong>
+                  </div>
+                  <div className="capture-diagnostics-metric">
+                    <span className="telemetry-live-metric-label">Luminosité moyenne</span>
+                    <strong data-testid="diag-brightness">
+                      {captureDiag.mean_brightness.toFixed(1)} / 255
+                    </strong>
+                  </div>
+                  <div className="capture-diagnostics-metric">
+                    <span className="telemetry-live-metric-label">OCR Timer brut</span>
+                    <strong data-testid="diag-raw-timer-ocr">
+                      {captureDiag.raw_timer_ocr?.trim()
+                        ? `"${captureDiag.raw_timer_ocr.trim()}"`
+                        : "vide"}
+                    </strong>
+                  </div>
+                  <div className="capture-diagnostics-metric">
+                    <span className="telemetry-live-metric-label">Timer parsé</span>
+                    <strong data-testid="diag-parsed-timer">
+                      {formatStageTimer(captureDiag.parsed_timer_secs)}
+                    </strong>
+                  </div>
+                </div>
+
+                <div className="capture-diagnostics-previews">
+                  <figure className="capture-diagnostics-figure">
+                    <figcaption>Zone Timer brute (stage_timer)</figcaption>
+                    <img
+                      src={captureDiag.timer_crop_png_base64}
+                      alt="Aperçu brut de la zone Timer capturée"
+                      className="capture-diagnostics-img"
+                      data-testid="diag-timer-crop-img"
+                    />
+                  </figure>
+                  <figure className="capture-diagnostics-figure">
+                    <figcaption>Filtre B&amp;W envoyé à l'OCR</figcaption>
+                    <img
+                      src={captureDiag.timer_bw_png_base64}
+                      alt="Aperçu noir et blanc du Timer envoyé à l'OCR"
+                      className="capture-diagnostics-img"
+                      data-testid="diag-timer-bw-img"
+                    />
+                  </figure>
+                </div>
               </div>
             )}
           </div>
@@ -1727,12 +1843,22 @@ export function TelemetryPage({
           >
             <div className="telemetry-live-strip-header">
               <span className="telemetry-live-strip-title">Statut Capture Live</span>
-              <span
-                className={`telemetry-live-phase-badge ${livePhaseMeta.className}`}
-                data-testid="live-phase-badge"
-              >
-                {livePhaseMeta.label}
-              </span>
+              <div className="action-group">
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={() => void handleTestCaptureDiagnostics()}
+                  disabled={isTestingCapture}
+                >
+                  {isTestingCapture ? "Capture..." : "Aperçu Timer"}
+                </button>
+                <span
+                  className={`telemetry-live-phase-badge ${livePhaseMeta.className}`}
+                  data-testid="live-phase-badge"
+                >
+                  {livePhaseMeta.label}
+                </span>
+              </div>
             </div>
             <div className="telemetry-live-strip-metrics">
               <div className="telemetry-live-metric">

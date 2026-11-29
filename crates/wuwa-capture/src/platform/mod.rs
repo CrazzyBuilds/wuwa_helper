@@ -265,6 +265,67 @@ pub(crate) fn is_wuwa_window_title(title: &str) -> bool {
     title.to_ascii_lowercase().contains("wuthering waves")
 }
 
+/// Computes a clamped monitor-relative capture region `(rel_x, rel_y, width, height)` for a
+/// window located at `(win_x, win_y, win_w, win_h)` on a monitor at `(mon_x, mon_y, mon_w, mon_h)`.
+///
+/// Returns `None` when the window covers at least 95% of the monitor area (borderless fullscreen
+/// or maximized, where full-monitor `Monitor::capture_image()` is faster and avoids clipping) or
+/// when bounds are degenerate/disjoint. Otherwise returns `Some((rel_x, rel_y, cap_w, cap_h))`
+/// guaranteed to lie strictly within `[0..mon_w, 0..mon_h]` with `cap_w > 0 && cap_h > 0`.
+#[allow(clippy::too_many_arguments)]
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+#[must_use]
+pub(crate) fn compute_monitor_relative_region(
+    mon_x: i32,
+    mon_y: i32,
+    mon_w: u32,
+    mon_h: u32,
+    win_x: i32,
+    win_y: i32,
+    win_w: u32,
+    win_h: u32,
+) -> Option<(u32, u32, u32, u32)> {
+    if mon_w == 0 || mon_h == 0 || win_w == 0 || win_h == 0 {
+        return None;
+    }
+
+    let mon_left = i64::from(mon_x);
+    let mon_top = i64::from(mon_y);
+    let mon_right = mon_left + i64::from(mon_w);
+    let mon_bottom = mon_top + i64::from(mon_h);
+
+    let win_left = i64::from(win_x);
+    let win_top = i64::from(win_y);
+    let win_right = win_left + i64::from(win_w);
+    let win_bottom = win_top + i64::from(win_h);
+
+    let inter_left = mon_left.max(win_left);
+    let inter_top = mon_top.max(win_top);
+    let inter_right = mon_right.min(win_right);
+    let inter_bottom = mon_bottom.min(win_bottom);
+
+    if inter_right <= inter_left || inter_bottom <= inter_top {
+        return None;
+    }
+
+    let cap_w = u32::try_from(inter_right - inter_left).ok()?;
+    let cap_h = u32::try_from(inter_bottom - inter_top).ok()?;
+    let rel_x = u32::try_from(inter_left - mon_left).ok()?;
+    let rel_y = u32::try_from(inter_top - mon_top).ok()?;
+
+    if cap_w == 0 || cap_h == 0 {
+        return None;
+    }
+
+    let inter_area = u128::from(cap_w) * u128::from(cap_h);
+    let mon_area = u128::from(mon_w) * u128::from(mon_h);
+    if inter_area.saturating_mul(100) >= mon_area.saturating_mul(95) {
+        return None;
+    }
+
+    Some((rel_x, rel_y, cap_w, cap_h))
+}
+
 /// Runtime summary of 0-Touch OS capture capabilities on the current platform.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PlatformCapabilities {
@@ -498,6 +559,59 @@ mod tests {
         assert!(is_wuwa_window_title("Wuthering Waves  "));
         assert!(is_wuwa_window_title("WUTHERING WAVES - DirectX 12"));
         assert!(!is_wuwa_window_title("Discord"));
+    }
+
+    #[test]
+    fn compute_monitor_relative_region_handles_fullscreen_windowed_multimonitor_and_clamping() {
+        // Exact borderless fullscreen -> None (capture full monitor)
+        assert_eq!(
+            compute_monitor_relative_region(0, 0, 1920, 1080, 0, 0, 1920, 1080),
+            None
+        );
+
+        // Maximized window with DWM invisible shadow borders (-8, -8, 1936, 1096) -> None
+        assert_eq!(
+            compute_monitor_relative_region(0, 0, 1920, 1080, -8, -8, 1936, 1096),
+            None
+        );
+
+        // >= 95% coverage (1900x1060 on 1920x1080 = ~97.1%) -> None
+        assert_eq!(
+            compute_monitor_relative_region(0, 0, 1920, 1080, 10, 10, 1900, 1060),
+            None
+        );
+
+        // Standard windowed game on primary monitor -> exact relative region
+        assert_eq!(
+            compute_monitor_relative_region(0, 0, 2560, 1440, 320, 180, 1920, 1080),
+            Some((320, 180, 1920, 1080))
+        );
+
+        // Windowed game on left-side secondary monitor with negative virtual coordinates
+        assert_eq!(
+            compute_monitor_relative_region(-1920, 0, 1920, 1080, -1800, 120, 1280, 720),
+            Some((120, 120, 1280, 720))
+        );
+
+        // Window extending past monitor edge is clamped strictly within [0..mon_w, 0..mon_h]
+        assert_eq!(
+            compute_monitor_relative_region(0, 0, 1920, 1080, 1500, 800, 800, 600),
+            Some((1500, 800, 420, 280))
+        );
+
+        // Disjoint window or zero dimensions -> None
+        assert_eq!(
+            compute_monitor_relative_region(0, 0, 1920, 1080, 2000, 0, 1280, 720),
+            None
+        );
+        assert_eq!(
+            compute_monitor_relative_region(0, 0, 0, 1080, 0, 0, 1280, 720),
+            None
+        );
+        assert_eq!(
+            compute_monitor_relative_region(0, 0, 1920, 1080, 100, 100, 0, 720),
+            None
+        );
     }
 
     #[cfg(not(target_os = "windows"))]

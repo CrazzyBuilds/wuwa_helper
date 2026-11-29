@@ -755,6 +755,20 @@ export interface CaptureSettings {
   hotkeys: HotkeyConfig;
 }
 
+export interface CaptureDiagnosticsResult {
+  capture_target: string;
+  hud_profile: string;
+  frame_width: number;
+  frame_height: number;
+  mean_brightness: number;
+  is_likely_black_frame: boolean;
+  raw_timer_ocr: string | null;
+  parsed_timer_secs: number | null;
+  pause_modal_visible: boolean;
+  timer_crop_png_base64: string;
+  timer_bw_png_base64: string;
+}
+
 export const DEFAULT_HOTKEY_CONFIG: HotkeyConfig = {
   toggle_run: "F7",
   toggle_overlay: "F8",
@@ -1104,6 +1118,12 @@ export function updateCaptureSettings(
   invoker?: CommandInvoker,
 ): Promise<CaptureSettings> {
   return invokeCommand<CaptureSettings>("update_capture_settings", { settings }, invoker);
+}
+
+export function testCaptureDiagnostics(
+  invoker?: CommandInvoker,
+): Promise<CaptureDiagnosticsResult> {
+  return invokeCommand<CaptureDiagnosticsResult>("test_capture_diagnostics", undefined, invoker);
 }
 
 export function getKeyboardLayout(invoker?: CommandInvoker): Promise<KeyboardLayout> {

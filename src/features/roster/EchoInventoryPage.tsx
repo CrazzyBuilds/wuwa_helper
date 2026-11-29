@@ -17,6 +17,7 @@ import {
   type ParsedDiscordCard,
   SCANNER_ECHO_DETECTED_EVENT,
   type StaticCatalogResponse,
+  type SubstatKind,
   type SubstatRoll,
   deleteEcho,
   exportFullProfileJson,
@@ -34,10 +35,13 @@ import {
   upsertEcho,
 } from "../../shared/ipc";
 import {
+  ALL_SUBSTATS,
   MAIN_STAT_OPTIONS,
+  SUBSTAT_LABELS,
   formatEchoCost,
   formatMainStat,
   formatSubstatRoll,
+  isFlatSubstat,
   mainStatKeyFromKind,
   mainStatKindFromKey,
 } from "../../shared/wuwaHelpers";
@@ -60,6 +64,19 @@ export interface EchoInventoryPageProps {
   onEchoesChanged?: (echoes: Echo[]) => void;
 }
 
+interface SubstatSlotInput {
+  kind: "" | SubstatKind;
+  value: string;
+}
+
+type FiveSubstatSlots = [
+  SubstatSlotInput,
+  SubstatSlotInput,
+  SubstatSlotInput,
+  SubstatSlotInput,
+  SubstatSlotInput,
+];
+
 interface ManualEchoFormState {
   id: string;
   name: string;
@@ -67,26 +84,54 @@ interface ManualEchoFormState {
   sonataSet: string;
   mainStatKey: string;
   mainStatPct: string;
-  critRatePct: string;
-  critDmgPct: string;
-  atkPct: string;
-  energyRegenPct: string;
+  substatSlots: FiveSubstatSlots;
   lockedByResonator: string;
 }
 
-const DEFAULT_MANUAL_FORM: ManualEchoFormState = {
-  id: "",
-  name: "",
-  cost: "Cost4",
-  sonataSet: "Celestial Light",
-  mainStatKey: "CritRate",
-  mainStatPct: "22.0",
-  critRatePct: "8.4",
-  critDmgPct: "16.8",
-  atkPct: "",
-  energyRegenPct: "",
-  lockedByResonator: "",
-};
+const DEFAULT_SUBSTAT_SLOTS: FiveSubstatSlots = [
+  { kind: "CritRate", value: "8.4" },
+  { kind: "CritDmg", value: "16.8" },
+  { kind: "AtkPct", value: "" },
+  { kind: "EnergyRegen", value: "" },
+  { kind: "", value: "" },
+];
+
+function createDefaultManualForm(): ManualEchoFormState {
+  return {
+    id: "",
+    name: "",
+    cost: "Cost4",
+    sonataSet: "Celestial Light",
+    mainStatKey: "CritRate",
+    mainStatPct: "22.0",
+    substatSlots: [
+      { ...DEFAULT_SUBSTAT_SLOTS[0] },
+      { ...DEFAULT_SUBSTAT_SLOTS[1] },
+      { ...DEFAULT_SUBSTAT_SLOTS[2] },
+      { ...DEFAULT_SUBSTAT_SLOTS[3] },
+      { ...DEFAULT_SUBSTAT_SLOTS[4] },
+    ],
+    lockedByResonator: "",
+  };
+}
+
+function buildSubstatSlotsFromEcho(substats: ReadonlyArray<SubstatRoll>): FiveSubstatSlots {
+  const slots: SubstatSlotInput[] = [];
+  for (let i = 0; i < 5; i += 1) {
+    const roll = substats[i];
+    if (roll) {
+      slots.push({
+        kind: roll.kind,
+        value: isFlatSubstat(roll.kind)
+          ? String(Math.round(roll.value))
+          : (roll.value * 100).toFixed(1),
+      });
+    } else {
+      slots.push({ kind: "", value: "" });
+    }
+  }
+  return slots as FiveSubstatSlots;
+}
 
 function defaultMainStatForCost(cost: EchoCost): { key: string; pct: string } {
   switch (cost) {
@@ -271,10 +316,9 @@ export function EchoInventoryPage({
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
 
-  const [manualForm, setManualForm] = useState<ManualEchoFormState>(DEFAULT_MANUAL_FORM);
+  const [manualForm, setManualForm] = useState<ManualEchoFormState>(createDefaultManualForm);
   const [editingEchoId, setEditingEchoId] = useState<string | null>(null);
   const [editingEchoOriginalName, setEditingEchoOriginalName] = useState<string | null>(null);
-  const [preservedSubstats, setPreservedSubstats] = useState<SubstatRoll[]>([]);
   const [isSavingManual, setIsSavingManual] = useState(false);
   const [manualError, setManualError] = useState<IpcError | null>(null);
 
@@ -476,41 +520,48 @@ export function EchoInventoryPage({
     }
 
     const substats: SubstatRoll[] = [];
-    const optionalSubstats: Array<{ kind: SubstatRoll["kind"]; raw: string; label: string }> = [
-      { kind: "CritRate", raw: manualForm.critRatePct, label: "Crit Rate %" },
-      { kind: "CritDmg", raw: manualForm.critDmgPct, label: "Crit DMG %" },
-      { kind: "AtkPct", raw: manualForm.atkPct, label: "ATK %" },
-      { kind: "EnergyRegen", raw: manualForm.energyRegenPct, label: "Energy Regen %" },
-    ];
+    const seenKinds = new Set<SubstatKind>();
 
-    for (const item of optionalSubstats) {
-      const trimmed = item.raw.trim();
-      if (!trimmed) {
+    for (let idx = 0; idx < manualForm.substatSlots.length; idx += 1) {
+      const slot = manualForm.substatSlots[idx];
+      const trimmedVal = slot.value.trim();
+      if (!slot.kind && !trimmedVal) {
         continue;
       }
-      const parsed = Number(trimmed);
-      if (!Number.isFinite(parsed) || parsed < 0) {
+      if (!slot.kind && trimmedVal) {
         setManualError({
           code: "INVALID_INPUT",
-          message: `Valeur invalide pour ${item.label}.`,
+          message: `Sélectionnez un type de substat pour le slot ${idx + 1}.`,
         });
         return;
       }
-      if (parsed > 0) {
-        substats.push({ kind: item.kind, value: Math.round(parsed * 10000) / 1_000_000 });
+      if (!trimmedVal) {
+        continue;
       }
-    }
-
-    const MANUAL_SUBSTAT_KINDS = new Set<SubstatRoll["kind"]>([
-      "CritRate",
-      "CritDmg",
-      "AtkPct",
-      "EnergyRegen",
-    ]);
-    for (const preserved of preservedSubstats) {
-      if (!MANUAL_SUBSTAT_KINDS.has(preserved.kind) && substats.length < 5) {
-        substats.push(preserved);
+      const kind = slot.kind as SubstatKind;
+      const parsed = Number(trimmedVal);
+      if (!Number.isFinite(parsed) || parsed < 0) {
+        setManualError({
+          code: "INVALID_INPUT",
+          message: `Valeur invalide pour ${SUBSTAT_LABELS[kind]} (slot ${idx + 1}).`,
+        });
+        return;
       }
+      if (parsed === 0) {
+        continue;
+      }
+      if (seenKinds.has(kind)) {
+        setManualError({
+          code: "DUPLICATE_SUBSTAT",
+          message: `Substat en double : ${SUBSTAT_LABELS[kind]} ne peut apparaître qu'une seule fois.`,
+        });
+        return;
+      }
+      seenKinds.add(kind);
+      substats.push({
+        kind,
+        value: isFlatSubstat(kind) ? Math.round(parsed) : Math.round(parsed * 10000) / 1_000_000,
+      });
     }
 
     const echoId =
@@ -536,8 +587,7 @@ export function EchoInventoryPage({
       if (wasEditing) {
         setEditingEchoId(null);
         setEditingEchoOriginalName(null);
-        setPreservedSubstats([]);
-        setManualForm(DEFAULT_MANUAL_FORM);
+        setManualForm(createDefaultManualForm());
         setStatusMessage(`Écho « ${payload.name} » (${payload.id}) mis à jour dans l'inventaire.`);
       } else {
         setManualForm((prev) => ({ ...prev, id: "", name: "" }));
@@ -551,22 +601,18 @@ export function EchoInventoryPage({
     }
   };
 
-  const handleStartEdit = (echo: Echo) => {
-    const findPct = (kind: SubstatRoll["kind"]): string => {
-      const found = echo.substats.find((roll) => roll.kind === kind);
-      return found ? (found.value * 100).toFixed(1) : "";
-    };
-    const otherSubstats = echo.substats.filter(
-      (roll) =>
-        roll.kind !== "CritRate" &&
-        roll.kind !== "CritDmg" &&
-        roll.kind !== "AtkPct" &&
-        roll.kind !== "EnergyRegen",
-    );
+  const handleUpdateSubstatSlot = (index: number, patch: Partial<SubstatSlotInput>) => {
+    setManualForm((prev) => {
+      const nextSlots = prev.substatSlots.map((slot, slotIdx) =>
+        slotIdx === index ? { ...slot, ...patch } : slot,
+      ) as FiveSubstatSlots;
+      return { ...prev, substatSlots: nextSlots };
+    });
+  };
 
+  const handleStartEdit = (echo: Echo) => {
     setEditingEchoId(echo.id);
     setEditingEchoOriginalName(echo.name);
-    setPreservedSubstats(otherSubstats);
     setManualError(null);
     setStatusMessage(null);
     setManualForm({
@@ -576,10 +622,7 @@ export function EchoInventoryPage({
       sonataSet: echo.sonata_set,
       mainStatKey: mainStatKeyFromKind(echo.main_stat_kind),
       mainStatPct: (echo.main_stat_value * 100).toFixed(1),
-      critRatePct: findPct("CritRate"),
-      critDmgPct: findPct("CritDmg"),
-      atkPct: findPct("AtkPct"),
-      energyRegenPct: findPct("EnergyRegen"),
+      substatSlots: buildSubstatSlotsFromEcho(echo.substats),
       lockedByResonator: echo.locked_by_resonator ?? "",
     });
   };
@@ -587,9 +630,8 @@ export function EchoInventoryPage({
   const handleCancelEdit = () => {
     setEditingEchoId(null);
     setEditingEchoOriginalName(null);
-    setPreservedSubstats([]);
     setManualError(null);
-    setManualForm(DEFAULT_MANUAL_FORM);
+    setManualForm(createDefaultManualForm());
   };
 
   const handleDelete = async (echo: Echo) => {
@@ -1258,61 +1300,7 @@ export function EchoInventoryPage({
                 />
               </div>
 
-              <div className="field">
-                <label htmlFor="manual-echo-cr">Substat Crit Rate (%)</label>
-                <input
-                  id="manual-echo-cr"
-                  type="number"
-                  step="any"
-                  placeholder="ex. 8.4"
-                  value={manualForm.critRatePct}
-                  onChange={(e) =>
-                    setManualForm((prev) => ({ ...prev, critRatePct: e.target.value }))
-                  }
-                />
-              </div>
-
-              <div className="field">
-                <label htmlFor="manual-echo-cd">Substat Crit DMG (%)</label>
-                <input
-                  id="manual-echo-cd"
-                  type="number"
-                  step="any"
-                  placeholder="ex. 16.8"
-                  value={manualForm.critDmgPct}
-                  onChange={(e) =>
-                    setManualForm((prev) => ({ ...prev, critDmgPct: e.target.value }))
-                  }
-                />
-              </div>
-
-              <div className="field">
-                <label htmlFor="manual-echo-atk">Substat ATK (%)</label>
-                <input
-                  id="manual-echo-atk"
-                  type="number"
-                  step="any"
-                  placeholder="optionnel"
-                  value={manualForm.atkPct}
-                  onChange={(e) => setManualForm((prev) => ({ ...prev, atkPct: e.target.value }))}
-                />
-              </div>
-
-              <div className="field">
-                <label htmlFor="manual-echo-er">Substat Energy Regen (%)</label>
-                <input
-                  id="manual-echo-er"
-                  type="number"
-                  step="any"
-                  placeholder="optionnel"
-                  value={manualForm.energyRegenPct}
-                  onChange={(e) =>
-                    setManualForm((prev) => ({ ...prev, energyRegenPct: e.target.value }))
-                  }
-                />
-              </div>
-
-              <div className="field">
+              <div className="field field-span-2">
                 <label htmlFor="manual-echo-lock">Verrouillé sur Résonateur (optionnel)</label>
                 <input
                   id="manual-echo-lock"
@@ -1324,6 +1312,64 @@ export function EchoInventoryPage({
                   }
                 />
               </div>
+            </div>
+
+            <div className="manual-substat-slots" data-testid="manual-substat-slots">
+              <div className="manual-substat-slots-header">
+                <span className="capture-hotkeys-title">
+                  Substats (5 slots — tous les 13 types)
+                </span>
+                <span className="text-muted">
+                  Saisissez en <code>%</code> pour les stats en pourcentage, en entier pour Flat
+                  ATK/HP/DEF
+                </span>
+              </div>
+              {manualForm.substatSlots.map((slot, idx) => {
+                const slotNum = idx + 1;
+                const flat = slot.kind !== "" && isFlatSubstat(slot.kind);
+                return (
+                  <div
+                    key={`substat-slot-${slotNum}`}
+                    className="manual-substat-row"
+                    data-testid={`manual-substat-slot-${slotNum}`}
+                  >
+                    <div className="field">
+                      <label htmlFor={`manual-substat-kind-${slotNum}`}>
+                        Substat {slotNum} — Type
+                      </label>
+                      <select
+                        id={`manual-substat-kind-${slotNum}`}
+                        value={slot.kind}
+                        onChange={(e) =>
+                          handleUpdateSubstatSlot(idx, {
+                            kind: e.target.value as "" | SubstatKind,
+                          })
+                        }
+                      >
+                        <option value="">(Vide)</option>
+                        {ALL_SUBSTATS.map((kind) => (
+                          <option key={kind} value={kind}>
+                            {SUBSTAT_LABELS[kind]}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div className="field">
+                      <label htmlFor={`manual-substat-val-${slotNum}`}>
+                        Substat {slotNum} — Valeur ({flat ? "flat" : "%"})
+                      </label>
+                      <input
+                        id={`manual-substat-val-${slotNum}`}
+                        type="number"
+                        step={flat ? "1" : "any"}
+                        placeholder={flat ? "ex. 320" : "ex. 8.4"}
+                        value={slot.value}
+                        onChange={(e) => handleUpdateSubstatSlot(idx, { value: e.target.value })}
+                      />
+                    </div>
+                  </div>
+                );
+              })}
             </div>
 
             {manualError && (

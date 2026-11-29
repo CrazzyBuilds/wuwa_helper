@@ -8,6 +8,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use base64::Engine as _;
+use image::codecs::png::PngEncoder;
+use image::{ExtendedColorType, ImageEncoder};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, State};
 use wuwa_capture::platform::{
@@ -19,7 +21,8 @@ use wuwa_capture::ports::{CaptureError, Frame, FrameSource, OcrEngine};
 use wuwa_capture::replay::{StubOcrEngine, SyntheticHudBuilder};
 use wuwa_capture::roi::{
     crop_roi_rgba, detect_frame_change, detect_pause_modal, extract_telemetry_sample,
-    extract_telemetry_sample_with_debug, HudCalibrationProfile,
+    extract_telemetry_sample_with_debug, preprocess_dark_panel_for_ocr,
+    threshold_hud_timer_to_bw_padded, HudCalibrationProfile,
 };
 use wuwa_data::import::{
     export_inventory_snapshot, import_echoes_from_json, parse_discord_card_ocr, ImportItemIssue,
@@ -2754,8 +2757,206 @@ pub fn scan_image_base64_discord_card(
     scan_image_bytes_with_ocr(&bytes, ocr.as_ref())
 }
 
-/// Pure testable helper capturing one frame, cropping the Echo details panel ROI, running OCR,
-/// and parsing the Echo card.
+/// Visual & OCR capture diagnostic snapshot returned by [`test_capture_diagnostics`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CaptureDiagnosticsResult {
+    /// Active capture target identifier (`"auto"`, `"window:<id>"`, or `"monitor:<id>"`).
+    pub capture_target: String,
+    /// Active HUD calibration profile (`"16:9"` or `"21:9"`).
+    pub hud_profile: String,
+    /// Captured full frame width in pixels.
+    pub frame_width: u32,
+    /// Captured full frame height in pixels.
+    pub frame_height: u32,
+    /// Mean Rec.709 frame luminance across `[0.0..=255.0]` (values `< 3.0` indicate a black frame).
+    pub mean_brightness: f64,
+    /// `true` when `mean_brightness < 3.0` (e.g., DX12 exclusive fullscreen or blocked capture).
+    pub is_likely_black_frame: bool,
+    /// Trimmed raw timer OCR string read from the `stage_timer` ROI, if any.
+    pub raw_timer_ocr: Option<String>,
+    /// Parsed remaining stage timer in seconds, if recognized.
+    pub parsed_timer_secs: Option<f64>,
+    /// Whether Wuthering Waves' bright-white Leave / Exit Confirmation modal was detected.
+    pub pause_modal_visible: bool,
+    /// PNG data URL (`data:image/png;base64,...`) of the exact cropped `stage_timer` ROI.
+    pub timer_crop_png_base64: String,
+    /// PNG data URL (`data:image/png;base64,...`) of the preprocessed B&W timer image fed to OCR.
+    pub timer_bw_png_base64: String,
+}
+
+fn compute_frame_mean_brightness(frame: &Frame) -> f64 {
+    let pixel_count = u64::from(frame.width()) * u64::from(frame.height());
+    if pixel_count == 0 {
+        return 0.0;
+    }
+
+    let mut sum = 0.0f64;
+    for px in frame.rgba().as_chunks::<4>().0 {
+        sum += 0.2126 * f64::from(px[0]) + 0.7152 * f64::from(px[1]) + 0.0722 * f64::from(px[2]);
+    }
+    (sum / pixel_count as f64).clamp(0.0, 255.0)
+}
+
+fn encode_rgba_to_png_data_url(width: u32, height: u32, rgba: &[u8]) -> Result<String, IpcError> {
+    let mut png_bytes = Vec::new();
+    let encoder = PngEncoder::new(&mut png_bytes);
+    encoder
+        .write_image(rgba, width, height, ExtendedColorType::Rgba8)
+        .map_err(|err| {
+            IpcError::new(
+                "IMAGE_ENCODE_FAILED",
+                format!("failed to encode diagnostic PNG ({width}x{height}): {err}"),
+            )
+        })?;
+    Ok(format!(
+        "data:image/png;base64,{}",
+        BASE64_STANDARD.encode(&png_bytes)
+    ))
+}
+
+/// Pure testable implementation of 1-click visual & OCR capture diagnostics.
+pub fn test_capture_diagnostics_with_sources(
+    frame_source: &mut dyn FrameSource,
+    ocr: Option<&dyn OcrEngine>,
+    capture_target: &str,
+    hud_profile_id: &str,
+) -> Result<CaptureDiagnosticsResult, IpcError> {
+    let frame = frame_source.next_frame()?.ok_or_else(|| {
+        IpcError::from(CaptureError::Unavailable(
+            "no screen frame available from capture source".to_string(),
+        ))
+    })?;
+
+    let profile = hud_calibration_for_profile(hud_profile_id);
+    let mean_brightness = compute_frame_mean_brightness(&frame);
+    let is_likely_black_frame = mean_brightness < 3.0;
+    let pause_modal_visible = detect_pause_modal(&frame, profile.pause_modal);
+    let (sample, raw_timer_ocr) = extract_telemetry_sample_with_debug(&frame, &profile, ocr);
+
+    let (crop_w, crop_h, crop_rgba) = crop_roi_rgba(&frame, profile.stage_timer)?;
+    let timer_crop_png_base64 = encode_rgba_to_png_data_url(crop_w, crop_h, &crop_rgba)?;
+
+    let bw_frame = threshold_hud_timer_to_bw_padded(
+        crop_w,
+        crop_h,
+        &crop_rgba,
+        185,
+        55,
+        24,
+        frame.timestamp_ms,
+    )?;
+    let timer_bw_png_base64 =
+        encode_rgba_to_png_data_url(bw_frame.width(), bw_frame.height(), bw_frame.rgba())?;
+
+    Ok(CaptureDiagnosticsResult {
+        capture_target: capture_target.to_string(),
+        hud_profile: hud_profile_id.to_string(),
+        frame_width: frame.width(),
+        frame_height: frame.height(),
+        mean_brightness,
+        is_likely_black_frame,
+        raw_timer_ocr,
+        parsed_timer_secs: sample.timer_remaining_secs,
+        pause_modal_visible,
+        timer_crop_png_base64,
+        timer_bw_png_base64,
+    })
+}
+
+/// Captures a single frame using the persisted capture target and HUD profile and returns
+/// frame brightness, timer OCR readout, and PNG previews of the `stage_timer` crop and B&W filter.
+pub fn test_capture_diagnostics_impl(state: &AppState) -> Result<CaptureDiagnosticsResult, IpcError> {
+    let settings = state.load_capture_settings().unwrap_or_default();
+    let mut frame_source = default_frame_source_for_target(Some(settings.capture_target.as_str()))?;
+    let ocr = default_ocr_engine().ok();
+    test_capture_diagnostics_with_sources(
+        frame_source.as_mut(),
+        ocr.as_deref(),
+        &settings.capture_target,
+        &settings.hud_profile,
+    )
+}
+
+/// Tauri command wrapper running 1-click visual & OCR capture diagnostics.
+#[tauri::command]
+pub fn test_capture_diagnostics(
+    state: State<'_, AppState>,
+) -> Result<CaptureDiagnosticsResult, IpcError> {
+    test_capture_diagnostics_impl(state.inner())
+}
+
+fn score_parsed_echo_card(card: &ParsedDiscordCard) -> isize {
+    let total_substats: usize = card.echoes.iter().map(|echo| echo.substats.len()).sum();
+    let positive = card
+        .echoes
+        .len()
+        .saturating_mul(100)
+        .saturating_add(total_substats.saturating_mul(10));
+    let positive_i = isize::try_from(positive).unwrap_or(isize::MAX);
+    let warnings_i = isize::try_from(card.warnings.len()).unwrap_or(isize::MAX);
+    positive_i.saturating_sub(warnings_i)
+}
+
+/// Runs dual-pass Echo panel OCR (Pass 1: dark-on-white contrast-inverted panel; Pass 2: raw RGBA
+/// crop when Pass 1 produced 0 echoes, `< 5` substats on the first echo, or any warnings) and
+/// returns the higher-scoring parsed card.
+fn scan_echo_panel_dual_pass(
+    w: u32,
+    h: u32,
+    rgba: &[u8],
+    timestamp_ms: u64,
+    ocr: &dyn OcrEngine,
+) -> Result<ParsedDiscordCard, IpcError> {
+    let preprocessed = preprocess_dark_panel_for_ocr(w, h, rgba, 16, timestamp_ms)?;
+    let pass1_ocr = ocr.read_text(&preprocessed);
+    let pass1_parsed = match &pass1_ocr {
+        Ok(text) => Some(parse_discord_card_ocr(text)),
+        Err(_) => None,
+    };
+
+    if let Some(Ok(card1)) = &pass1_parsed {
+        let is_complete_pass1 = !card1.echoes.is_empty()
+            && card1.echoes[0].substats.len() >= 5
+            && card1.warnings.is_empty();
+        if is_complete_pass1 {
+            return Ok(card1.clone());
+        }
+    }
+
+    let raw_crop = Frame::try_new(timestamp_ms, w, h, rgba.to_vec())?;
+    let pass2_ocr = ocr.read_text(&raw_crop);
+    let pass2_parsed = match &pass2_ocr {
+        Ok(text) => Some(parse_discord_card_ocr(text)),
+        Err(_) => None,
+    };
+
+    match (pass1_parsed, pass2_parsed) {
+        (Some(Ok(c1)), Some(Ok(c2))) => {
+            if score_parsed_echo_card(&c1) >= score_parsed_echo_card(&c2) {
+                Ok(c1)
+            } else {
+                Ok(c2)
+            }
+        }
+        (Some(Ok(c1)), _) => Ok(c1),
+        (_, Some(Ok(c2))) => Ok(c2),
+        (Some(Err(parse_err)), _) => Err(IpcError::from(parse_err)),
+        (_, Some(Err(parse_err))) => Err(IpcError::from(parse_err)),
+        (None, None) => match pass1_ocr {
+            Err(ocr_err) => Err(IpcError::from(ocr_err)),
+            Ok(_) => match pass2_ocr {
+                Err(ocr_err) => Err(IpcError::from(ocr_err)),
+                Ok(_) => Err(IpcError::new(
+                    "OCR_FAILED",
+                    "echo panel OCR returned no readable text",
+                )),
+            },
+        },
+    }
+}
+
+/// Pure testable helper capturing one frame, cropping the Echo details panel ROI, running dual-pass
+/// OCR (dark-on-white preprocessed + raw RGBA fallback), and parsing the Echo card.
 pub fn scan_screen_echo_with_sources(
     frame_source: &mut dyn FrameSource,
     ocr: &dyn OcrEngine,
@@ -2768,9 +2969,7 @@ pub fn scan_screen_echo_with_sources(
     })?;
 
     let (w, h, rgba) = crop_roi_rgba(&frame, profile.echo_details_panel)?;
-    let cropped = Frame::try_new(frame.timestamp_ms, w, h, rgba)?;
-    let raw_text = ocr.read_text(&cropped)?;
-    parse_discord_card_ocr(&raw_text).map_err(IpcError::from)
+    scan_echo_panel_dual_pass(w, h, &rgba, frame.timestamp_ms, ocr)
 }
 
 /// Captures a single screen frame using the persisted capture target and HUD profile
@@ -2859,21 +3058,22 @@ pub fn start_watch_and_scan_echoes(
                             } else if pending_stable_scan {
                                 pending_stable_scan = false;
                                 if let Ok((w, h, rgba)) = crop_roi_rgba(&curr_frame, roi) {
-                                    if let Ok(crop) = Frame::try_new(curr_frame.timestamp_ms, w, h, rgba) {
-                                        if let Ok(text) = ocr.read_text(&crop) {
-                                            if let Ok(mut parsed) = parse_discord_card_ocr(&text) {
-                                                parsed.echoes.retain(|echo| {
-                                                    seen_signatures
-                                                        .insert(echo_dedup_signature(echo))
-                                                });
-                                                if !parsed.echoes.is_empty() {
-                                                    let _ = worker_app.emit_to(
-                                                        "dashboard",
-                                                        "scanner://echo-detected",
-                                                        &parsed,
-                                                    );
-                                                }
-                                            }
+                                    if let Ok(mut parsed) = scan_echo_panel_dual_pass(
+                                        w,
+                                        h,
+                                        &rgba,
+                                        curr_frame.timestamp_ms,
+                                        ocr.as_ref(),
+                                    ) {
+                                        parsed.echoes.retain(|echo| {
+                                            seen_signatures.insert(echo_dedup_signature(echo))
+                                        });
+                                        if !parsed.echoes.is_empty() {
+                                            let _ = worker_app.emit_to(
+                                                "dashboard",
+                                                "scanner://echo-detected",
+                                                &parsed,
+                                            );
                                         }
                                     }
                                 }
@@ -5268,5 +5468,122 @@ ATK% +9.4%
         let still_present =
             get_toa_vigor_plan_impl(&dest).expect("existing toa plan preserved on legacy import");
         assert_eq!(still_present.plan, plan);
+    }
+
+    #[test]
+    fn scan_screen_echo_dual_pass_selects_parse_with_more_substats() {
+        use wuwa_capture::replay::MemoryFrameSource;
+
+        let profile = HudCalibrationProfile::default_16_9();
+        let frame = SyntheticHudBuilder::new(640, 360, profile.clone())
+            .timestamp_ms(900)
+            .build()
+            .expect("synthetic frame");
+        let (_, _, panel_w, panel_h) = profile
+            .echo_details_panel
+            .to_pixel_bounds(640, 360)
+            .expect("panel bounds");
+
+        // Preprocessed pass (padded +32px on both axes) returns 2 substats + warning,
+        // while raw RGBA pass returns all 5 substats cleanly — dual-pass must pick the 5-substat result.
+        let mut source_raw_wins = MemoryFrameSource::new([frame.clone()]);
+        let ocr_raw_wins = StubOcrEngine::with_fn(move |crop| {
+            if crop.width() == panel_w + 32 && crop.height() == panel_h + 32 {
+                Ok(
+                    "Reminiscence: Fenrico +25\nCOST 4\nCrit. DMG 44.0%\nATK 150\n+ ATK 7.9%\n+ Energy Regen 9.2%\n??? garbled\n"
+                        .to_string(),
+                )
+            } else {
+                Ok(
+                    "Reminiscence: Fenrico +25\nCOST 4\nCrit. DMG 44.0%\nATK 150\n+ ATK 7.9%\n+ Resonance Skill DMG Bonus 9.4%\n+ Basic Attack DMG Bonus 10.9%\n+ Energy Regen 9.2%\n+ HP 320\n"
+                        .to_string(),
+                )
+            }
+        });
+
+        let parsed = scan_screen_echo_with_sources(&mut source_raw_wins, &ocr_raw_wins, &profile)
+            .expect("dual-pass echo scan");
+        assert_eq!(parsed.echoes.len(), 1);
+        assert_eq!(parsed.echoes[0].substats.len(), 5);
+        assert!(parsed.warnings.is_empty());
+
+        // Conversely, when Pass 1 (preprocessed dark-on-white) returns 5 substats cleanly,
+        // Pass 1 wins immediately even if Pass 2 would return fewer substats.
+        let mut source_preproc_wins = MemoryFrameSource::new([frame]);
+        let ocr_preproc_wins = StubOcrEngine::with_fn(move |crop| {
+            if crop.width() == panel_w + 32 && crop.height() == panel_h + 32 {
+                Ok(
+                    "Havoc Dreadmane +25\nCOST 3\nHavoc DMG Bonus 30.0%\nATK 100\nATK 8.6%\nCrit. DMG 19.8%\nHeavy Attack DMG Bonus 10.1%\nATK 50\nResonance Liberation 8.6%\nDMG Bonus\n"
+                        .to_string(),
+                )
+            } else {
+                Ok("Havoc Dreadmane +25\nCOST 3\nHavoc DMG Bonus 30.0%\n".to_string())
+            }
+        });
+
+        let parsed_preproc =
+            scan_screen_echo_with_sources(&mut source_preproc_wins, &ocr_preproc_wins, &profile)
+                .expect("dual-pass preproc wins");
+        assert_eq!(parsed_preproc.echoes.len(), 1);
+        assert_eq!(parsed_preproc.echoes[0].substats.len(), 5);
+        assert!(parsed_preproc.warnings.is_empty());
+    }
+
+    #[test]
+    fn test_capture_diagnostics_reports_resolution_brightness_black_frame_and_png_previews() {
+        use wuwa_capture::replay::MemoryFrameSource;
+
+        let profile = HudCalibrationProfile::default_16_9();
+        let bright_frame = SyntheticHudBuilder::new(640, 360, profile.clone())
+            .timestamp_ms(1_500)
+            .background([60, 70, 90, 255])
+            .boss_hp_pct(80.0)
+            .build()
+            .expect("bright frame");
+        let black_frame = Frame::try_new(2_000, 640, 360, vec![0u8; 640 * 360 * 4])
+            .expect("black frame");
+
+        let mut source = MemoryFrameSource::new([bright_frame, black_frame]);
+        let ocr = StubOcrEngine::fixed("04:52:03");
+
+        let diag_ok = test_capture_diagnostics_with_sources(&mut source, Some(&ocr), "auto", "16:9")
+            .expect("diagnostics for bright frame");
+        assert_eq!(diag_ok.capture_target, "auto");
+        assert_eq!(diag_ok.hud_profile, "16:9");
+        assert_eq!(diag_ok.frame_width, 640);
+        assert_eq!(diag_ok.frame_height, 360);
+        assert!(diag_ok.mean_brightness > 40.0);
+        assert!(!diag_ok.is_likely_black_frame);
+        assert!(!diag_ok.pause_modal_visible);
+        assert_eq!(diag_ok.raw_timer_ocr.as_deref(), Some("04:52:03"));
+        assert!(diag_ok
+            .parsed_timer_secs
+            .is_some_and(|secs| (secs - 292.03).abs() < 1e-9));
+        assert!(diag_ok
+            .timer_crop_png_base64
+            .starts_with("data:image/png;base64,"));
+        assert!(diag_ok
+            .timer_bw_png_base64
+            .starts_with("data:image/png;base64,"));
+
+        // Verify both PNG data URLs decode cleanly as valid PNG images
+        for data_url in [&diag_ok.timer_crop_png_base64, &diag_ok.timer_bw_png_base64] {
+            let b64 = data_url
+                .strip_prefix("data:image/png;base64,")
+                .expect("png data url prefix");
+            let bytes = BASE64_STANDARD.decode(b64).expect("decode png base64");
+            let decoded = image::load_from_memory(&bytes).expect("decode valid PNG");
+            assert!(decoded.width() > 0 && decoded.height() > 0);
+        }
+
+        let diag_black =
+            test_capture_diagnostics_with_sources(&mut source, None, "window:42", "21:9")
+                .expect("diagnostics for black frame");
+        assert_eq!(diag_black.capture_target, "window:42");
+        assert_eq!(diag_black.hud_profile, "21:9");
+        assert!(diag_black.mean_brightness < 1.0);
+        assert!(diag_black.is_likely_black_frame);
+        assert_eq!(diag_black.raw_timer_ocr, None);
+        assert_eq!(diag_black.parsed_timer_secs, None);
     }
 }

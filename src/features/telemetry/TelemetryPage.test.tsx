@@ -2,6 +2,7 @@ import { fireEvent, render, screen, waitFor, within } from "@testing-library/rea
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import type {
+  CaptureDiagnosticsResult,
   CaptureSettings,
   CaptureTargetInfo,
   CombatRunRecord,
@@ -960,5 +961,74 @@ describe("TelemetryPage", () => {
         }),
       );
     });
+  });
+
+  it("runs 1-click capture diagnostics with timer previews and surfaces black-frame warning", async () => {
+    const user = userEvent.setup();
+    const normalDiag: CaptureDiagnosticsResult = {
+      capture_target: "auto",
+      hud_profile: "16:9",
+      frame_width: 1920,
+      frame_height: 1080,
+      mean_brightness: 84.6,
+      is_likely_black_frame: false,
+      raw_timer_ocr: "04:52:03",
+      parsed_timer_secs: 292.03,
+      pause_modal_visible: false,
+      timer_crop_png_base64: "data:image/png;base64,AAAA",
+      timer_bw_png_base64: "data:image/png;base64,BBBB",
+    };
+    const blackDiag: CaptureDiagnosticsResult = {
+      ...normalDiag,
+      mean_brightness: 0.2,
+      is_likely_black_frame: true,
+      raw_timer_ocr: null,
+      parsed_timer_secs: null,
+    };
+
+    const mockTestDiag = vi
+      .fn<() => Promise<CaptureDiagnosticsResult>>()
+      .mockResolvedValueOnce(normalDiag)
+      .mockResolvedValueOnce(blackDiag);
+
+    render(
+      <TelemetryPage
+        catalog={SAMPLE_CATALOG}
+        onGetCaptureCapabilities={vi.fn().mockResolvedValue(WINDOWS_CAPABILITIES)}
+        onListCombatRuns={vi.fn().mockResolvedValue([])}
+        onListTeams={vi.fn().mockResolvedValue([])}
+        onTestCaptureDiagnostics={mockTestDiag}
+      />,
+    );
+
+    const panel = await screen.findByTestId("capture-settings-panel");
+    await user.click(within(panel).getByText("Paramètres Capture, Écran & Raccourcis"));
+
+    const diagBtn = within(panel).getByRole("button", {
+      name: "Tester la capture (Aperçu Timer)",
+    });
+    await user.click(diagBtn);
+
+    const preview = await screen.findByTestId("capture-diagnostics-preview");
+    expect(within(preview).getByTestId("diag-resolution")).toHaveTextContent("1920×1080");
+    expect(within(preview).getByTestId("diag-brightness")).toHaveTextContent("84.6 / 255");
+    expect(within(preview).getByTestId("diag-raw-timer-ocr")).toHaveTextContent('"04:52:03"');
+    expect(within(preview).getByTestId("diag-parsed-timer")).toHaveTextContent("04:52.0");
+    expect(within(preview).getByTestId("diag-timer-crop-img")).toHaveAttribute(
+      "src",
+      "data:image/png;base64,AAAA",
+    );
+    expect(within(preview).getByTestId("diag-timer-bw-img")).toHaveAttribute(
+      "src",
+      "data:image/png;base64,BBBB",
+    );
+    expect(screen.queryByTestId("capture-black-frame-warning")).not.toBeInTheDocument();
+
+    // Second click returns a black frame -> renders prominent black frame alert
+    await user.click(diagBtn);
+    const blackWarning = await screen.findByTestId("capture-black-frame-warning");
+    expect(blackWarning).toHaveTextContent("⚠️ Écran noir détecté !");
+    expect(within(preview).getByTestId("diag-raw-timer-ocr")).toHaveTextContent("vide");
+    expect(within(preview).getByTestId("diag-parsed-timer")).toHaveTextContent("--");
   });
 });

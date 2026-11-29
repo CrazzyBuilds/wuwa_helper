@@ -337,6 +337,154 @@ pub fn threshold_bright_text_to_bw_padded(
     Frame::try_new(timestamp_ms, out_w_u32, out_h_u32, out)
 }
 
+/// Converts a dark-panel RGBA8 UI crop (light text on a dark translucent background, such as
+/// Wuthering Waves' Echo details panel) into a crisp dark-on-white grayscale padded [`Frame`].
+///
+/// Computes Rec.709 luminance (`0.0..=255.0`), stretches contrast linearly mapping dark panel
+/// pixels (`luma <= 85`) to `0` and bright text (`luma >= 215`) to `255`, then inverts
+/// (`255 - stretched`) so light text becomes dark ink on a clean white canvas padded with
+/// `border` pixels of pure white on every side.
+pub fn preprocess_dark_panel_for_ocr(
+    width: u32,
+    height: u32,
+    rgba: &[u8],
+    border: u32,
+    timestamp_ms: u64,
+) -> Result<Frame, CaptureError> {
+    let invalid = || CaptureError::InvalidFrame { width, height };
+    if width == 0 || height == 0 {
+        return Err(invalid());
+    }
+
+    let src_w = usize::try_from(width).map_err(|_| invalid())?;
+    let src_h = usize::try_from(height).map_err(|_| invalid())?;
+    let expected_len = src_w
+        .checked_mul(src_h)
+        .and_then(|px| px.checked_mul(4))
+        .ok_or_else(invalid)?;
+    if rgba.len() != expected_len {
+        return Err(invalid());
+    }
+
+    let pad_total = border.checked_mul(2).ok_or_else(invalid)?;
+    let out_w_u32 = width.checked_add(pad_total).ok_or_else(invalid)?;
+    let out_h_u32 = height.checked_add(pad_total).ok_or_else(invalid)?;
+    let out_w = usize::try_from(out_w_u32).map_err(|_| invalid())?;
+    let out_h = usize::try_from(out_h_u32).map_err(|_| invalid())?;
+    let border_us = usize::try_from(border).map_err(|_| invalid())?;
+    let out_len = out_w
+        .checked_mul(out_h)
+        .and_then(|px| px.checked_mul(4))
+        .ok_or_else(invalid)?;
+
+    let mut out = vec![255u8; out_len];
+
+    const DARK_CLIP: f64 = 85.0;
+    const BRIGHT_CLIP: f64 = 215.0;
+    const RANGE: f64 = BRIGHT_CLIP - DARK_CLIP;
+
+    for y in 0..src_h {
+        let src_row = y * src_w;
+        let dst_row = (y + border_us) * out_w + border_us;
+        for x in 0..src_w {
+            let src_idx = (src_row + x) * 4;
+            let r = f64::from(rgba[src_idx]);
+            let g = f64::from(rgba[src_idx + 1]);
+            let b = f64::from(rgba[src_idx + 2]);
+            let luma = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+            let stretched = if luma <= DARK_CLIP {
+                0.0
+            } else if luma >= BRIGHT_CLIP {
+                255.0
+            } else {
+                ((luma - DARK_CLIP) / RANGE) * 255.0
+            };
+            let inv = (255.0 - stretched).round().clamp(0.0, 255.0) as u8;
+            let dst_idx = (dst_row + x) * 4;
+            out[dst_idx] = inv;
+            out[dst_idx + 1] = inv;
+            out[dst_idx + 2] = inv;
+            out[dst_idx + 3] = 255;
+        }
+    }
+
+    Frame::try_new(timestamp_ms, out_w_u32, out_h_u32, out)
+}
+
+/// Converts a HUD countdown timer RGBA8 crop into a color-filtered black-on-white padded [`Frame`].
+///
+/// Marks a pixel as black ink ONLY when its Rec.709 luminance is `>= luma_threshold` AND either:
+/// - its RGB channel spread `max(r, g, b) - min(r, g, b) <= max_chroma` (pure white ToA digits), OR
+/// - it matches bright Whimpering Wastes cyan-white digits (`g >= 185 && b >= 200 && r >= 115 && b >= r`).
+///
+/// This cleanly strips colored combat damage numbers (magenta/pink crits, yellow/gold flashes,
+/// red VFX) while preserving crisp ToA and WhiWa timer digits on a white padded canvas.
+pub fn threshold_hud_timer_to_bw_padded(
+    width: u32,
+    height: u32,
+    rgba: &[u8],
+    luma_threshold: u8,
+    max_chroma: u8,
+    border: u32,
+    timestamp_ms: u64,
+) -> Result<Frame, CaptureError> {
+    let invalid = || CaptureError::InvalidFrame { width, height };
+    if width == 0 || height == 0 {
+        return Err(invalid());
+    }
+
+    let src_w = usize::try_from(width).map_err(|_| invalid())?;
+    let src_h = usize::try_from(height).map_err(|_| invalid())?;
+    let expected_len = src_w
+        .checked_mul(src_h)
+        .and_then(|px| px.checked_mul(4))
+        .ok_or_else(invalid)?;
+    if rgba.len() != expected_len {
+        return Err(invalid());
+    }
+
+    let pad_total = border.checked_mul(2).ok_or_else(invalid)?;
+    let out_w_u32 = width.checked_add(pad_total).ok_or_else(invalid)?;
+    let out_h_u32 = height.checked_add(pad_total).ok_or_else(invalid)?;
+    let out_w = usize::try_from(out_w_u32).map_err(|_| invalid())?;
+    let out_h = usize::try_from(out_h_u32).map_err(|_| invalid())?;
+    let border_us = usize::try_from(border).map_err(|_| invalid())?;
+    let out_len = out_w
+        .checked_mul(out_h)
+        .and_then(|px| px.checked_mul(4))
+        .ok_or_else(invalid)?;
+
+    let mut out = vec![255u8; out_len];
+    let threshold = f64::from(luma_threshold);
+
+    for y in 0..src_h {
+        let src_row = y * src_w;
+        let dst_row = (y + border_us) * out_w + border_us;
+        for x in 0..src_w {
+            let src_idx = (src_row + x) * 4;
+            let r_u8 = rgba[src_idx];
+            let g_u8 = rgba[src_idx + 1];
+            let b_u8 = rgba[src_idx + 2];
+            let luma = 0.2126 * f64::from(r_u8) + 0.7152 * f64::from(g_u8) + 0.0722 * f64::from(b_u8);
+            if luma >= threshold {
+                let max_ch = r_u8.max(g_u8).max(b_u8);
+                let min_ch = r_u8.min(g_u8).min(b_u8);
+                let is_low_sat = max_ch - min_ch <= max_chroma;
+                let is_whiwa_cyan = g_u8 >= 185 && b_u8 >= 200 && r_u8 >= 115 && b_u8 >= r_u8;
+                if is_low_sat || is_whiwa_cyan {
+                    let dst_idx = (dst_row + x) * 4;
+                    out[dst_idx] = 0;
+                    out[dst_idx + 1] = 0;
+                    out[dst_idx + 2] = 0;
+                    out[dst_idx + 3] = 255;
+                }
+            }
+        }
+    }
+
+    Frame::try_new(timestamp_ms, out_w_u32, out_h_u32, out)
+}
+
 /// Classification of a single vertical slice inside the boss HP bar ROI.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum HpColumnKind {
@@ -631,11 +779,12 @@ const fn is_timer_horizontal_space(ch: char) -> bool {
 
 #[inline]
 const fn is_timer_separator(ch: char) -> bool {
-    matches!(ch, ':' | ';' | '.')
+    matches!(ch, ':' | ';' | '.' | ',')
 }
 
-/// Normalizes OCR `O`/`o` confusions to `'0'` within alphanumeric tokens composed solely of
-/// digits and `O`/`o` that contain a digit or sit adjacent to a timer separator (`:`, `;`, `.`).
+/// Normalizes OCR `O`/`o` -> `'0'` and `I`/`l`/`|` -> `'1'` confusions within timer-like digit
+/// tokens composed solely of digits and those glyphs that contain a digit or sit adjacent to a
+/// timer separator (`:`, `;`, `.`, `,`).
 fn normalize_timer_ocr(ocr_text: &str) -> String {
     let chars: Vec<char> = ocr_text.chars().collect();
     let len = chars.len();
@@ -643,30 +792,30 @@ fn normalize_timer_ocr(ocr_text: &str) -> String {
     let mut i = 0;
 
     while i < len {
-        if !chars[i].is_ascii_alphanumeric() {
+        if !(chars[i].is_ascii_alphanumeric() || chars[i] == '|') {
             i += 1;
             continue;
         }
 
         let start = i;
-        let mut only_digits_or_o = true;
+        let mut only_timer_glyphs = true;
         let mut has_digit = false;
-        let mut has_o = false;
+        let mut has_fixable = false;
 
-        while i < len && chars[i].is_ascii_alphanumeric() {
+        while i < len && (chars[i].is_ascii_alphanumeric() || chars[i] == '|') {
             let ch = chars[i];
             if ch.is_ascii_digit() {
                 has_digit = true;
-            } else if matches!(ch, 'O' | 'o') {
-                has_o = true;
+            } else if matches!(ch, 'O' | 'o' | 'I' | 'l' | '|') {
+                has_fixable = true;
             } else {
-                only_digits_or_o = false;
+                only_timer_glyphs = false;
             }
             i += 1;
         }
         let end = i;
 
-        if only_digits_or_o && has_o {
+        if only_timer_glyphs && has_fixable {
             let mut prev = start;
             while prev > 0 && is_timer_horizontal_space(chars[prev - 1]) {
                 prev -= 1;
@@ -681,8 +830,10 @@ fn normalize_timer_ocr(ocr_text: &str) -> String {
 
             if has_digit || prev_is_sep || next_is_sep {
                 for ch in &mut out[start..end] {
-                    if matches!(*ch, 'O' | 'o') {
-                        *ch = '0';
+                    match *ch {
+                        'O' | 'o' => *ch = '0',
+                        'I' | 'l' | '|' => *ch = '1',
+                        _ => {}
                     }
                 }
             }
@@ -692,25 +843,40 @@ fn normalize_timer_ocr(ocr_text: &str) -> String {
     out.into_iter().collect()
 }
 
+fn parse_ascii_u32_slice(slice: &[char]) -> Option<u32> {
+    if slice.is_empty() || !slice.iter().all(char::is_ascii_digit) {
+        return None;
+    }
+    slice.iter().collect::<String>().parse::<u32>().ok()
+}
+
+fn centis_fraction(centis: u32, cs_len: usize) -> f64 {
+    if cs_len == 1 {
+        f64::from(centis) / 10.0
+    } else {
+        f64::from(centis) / 100.0
+    }
+}
+
 /// Extracts a `MM:SS:CC` or `MM:SS` countdown timer from OCR text and returns remaining seconds.
 ///
-/// Supports both ToA/WhiWa centisecond timers (e.g. `"04:52:03"`, `"04: 52: 03"`,
-/// `"01 : 20 : 05"`, `"O4:52:03"`, `"04.52.03"` → `292.03` / `80.05`) and minute-second timers
-/// (`"02:45"` → `165.0`), tolerating optional spaces around separators and `;`/`.` OCR separator
-/// confusions in 3-part timers while rejecting out-of-range seconds (`>= 60`) or invalid
-/// centiseconds (`>= 100`).
+/// Supports ToA/WhiWa centisecond timers (e.g. `"04:52:03"`, `"04: 52: 03"`, `"01 : 20 : 05"`,
+/// `"O4:52:03"`, `"0l:20:05"`, `"04.52.03"`, `"04,52,03"`, `"04:52,03"`), mixed single-dropped-
+/// colon 3-group outputs (`"04 52:03"`, `"04:52 03"`), space-separated 3-group outputs
+/// (`"04 52 03"`), and minute-second timers (`"02:45"` → `165.0`), while rejecting out-of-range
+/// seconds (`>= 60`) or invalid centiseconds (`>= 100`).
 #[must_use]
 pub fn parse_timer_text(ocr_text: &str) -> Option<f64> {
     let normalized = normalize_timer_ocr(ocr_text);
     let chars: Vec<char> = normalized.chars().collect();
     let len = chars.len();
 
+    // Tier 1a: Explicit 3-part `MM <sep1> SS <sep2> CC` (where sep is `:`, `;`, `.`, or `,`).
     for (sep1_idx, &sep1) in chars.iter().enumerate() {
         if !is_timer_separator(sep1) {
             continue;
         }
 
-        // Skip optional horizontal whitespace preceding sep1, then collect 1..=2 minute digits.
         let mut min_end = sep1_idx;
         while min_end > 0 && is_timer_horizontal_space(chars[min_end - 1]) {
             min_end -= 1;
@@ -724,7 +890,7 @@ pub fn parse_timer_text(ocr_text: &str) -> Option<f64> {
             continue;
         }
 
-        // Skip the second separator of an already-evaluated `MM:SS:CC` token.
+        // Skip the second separator of an already-evaluated 3-part timer.
         let mut before_min = min_start;
         while before_min > 0 && is_timer_horizontal_space(chars[before_min - 1]) {
             before_min -= 1;
@@ -739,7 +905,6 @@ pub fn parse_timer_text(ocr_text: &str) -> Option<f64> {
             }
         }
 
-        // Skip optional horizontal whitespace following sep1, then collect exactly 2 second digits.
         let mut sec_start = sep1_idx + 1;
         while sec_start < len && is_timer_horizontal_space(chars[sec_start]) {
             sec_start += 1;
@@ -752,21 +917,6 @@ pub fn parse_timer_text(ocr_text: &str) -> Option<f64> {
             continue;
         }
 
-        let mins: u32 = chars[min_start..min_end]
-            .iter()
-            .collect::<String>()
-            .parse()
-            .ok()?;
-        let secs: u32 = chars[sec_start..sec_end]
-            .iter()
-            .collect::<String>()
-            .parse()
-            .ok()?;
-        if secs >= 60 {
-            continue;
-        }
-
-        // Check for optional `<sep2> CC` centiseconds segment (`MM:SS:CC` / `MM.SS.CC` / `MM;SS;CC`).
         let mut sep2_idx = sec_end;
         while sep2_idx < len && is_timer_horizontal_space(chars[sep2_idx]) {
             sep2_idx += 1;
@@ -781,35 +931,188 @@ pub fn parse_timer_text(ocr_text: &str) -> Option<f64> {
                 cs_end += 1;
             }
             let cs_len = cs_end - cs_start;
-            if cs_len > 0 {
-                if !(1..=2).contains(&cs_len) {
-                    continue;
+            if !(1..=2).contains(&cs_len) {
+                continue;
+            }
+            let (Some(mins), Some(secs), Some(centis)) = (
+                parse_ascii_u32_slice(&chars[min_start..min_end]),
+                parse_ascii_u32_slice(&chars[sec_start..sec_end]),
+                parse_ascii_u32_slice(&chars[cs_start..cs_end]),
+            ) else {
+                continue;
+            };
+            if secs < 60 && centis < 100 {
+                return Some(f64::from(mins * 60 + secs) + centis_fraction(centis, cs_len));
+            }
+        }
+    }
+
+    // Tier 1b: Mixed single-dropped-colon 3-group patterns on the same line:
+    // - `MM SS<sep>CC` (e.g. `"04 52:03"`)
+    // - `MM<sep>SS CC` (e.g. `"04:52 03"`)
+    for (sep_idx, &sep) in chars.iter().enumerate() {
+        if !is_timer_separator(sep) {
+            continue;
+        }
+
+        // Collect digit group immediately left of `sep`.
+        let mut left_end = sep_idx;
+        while left_end > 0 && is_timer_horizontal_space(chars[left_end - 1]) {
+            left_end -= 1;
+        }
+        let mut left_start = left_end;
+        while left_start > 0 && chars[left_start - 1].is_ascii_digit() {
+            left_start -= 1;
+        }
+        let left_len = left_end - left_start;
+
+        // Collect digit group immediately right of `sep`.
+        let mut right_start = sep_idx + 1;
+        while right_start < len && is_timer_horizontal_space(chars[right_start]) {
+            right_start += 1;
+        }
+        let mut right_end = right_start;
+        while right_end < len && chars[right_end].is_ascii_digit() {
+            right_end += 1;
+        }
+        let right_len = right_end - right_start;
+
+        if left_len == 0 || right_len == 0 {
+            continue;
+        }
+
+        // Case A: `MM SS<sep>CC` (left is SS (2 digits), right is CC (1..=2 digits), preceded by horizontal space + MM (1..=2 digits <= 10)).
+        if left_len == 2 && (1..=2).contains(&right_len) {
+            let mut prev_ws_end = left_start;
+            while prev_ws_end > 0 && is_timer_horizontal_space(chars[prev_ws_end - 1]) {
+                prev_ws_end -= 1;
+            }
+            if prev_ws_end < left_start {
+                let mut pre_start = prev_ws_end;
+                while pre_start > 0 && chars[pre_start - 1].is_ascii_digit() {
+                    pre_start -= 1;
                 }
-                let centis: u32 = chars[cs_start..cs_end]
-                    .iter()
-                    .collect::<String>()
-                    .parse()
-                    .ok()?;
-                if centis >= 100 {
-                    continue;
+                let pre_len = prev_ws_end - pre_start;
+                if (1..=2).contains(&pre_len) {
+                    if let (Some(mins), Some(secs), Some(centis)) = (
+                        parse_ascii_u32_slice(&chars[pre_start..prev_ws_end]),
+                        parse_ascii_u32_slice(&chars[left_start..left_end]),
+                        parse_ascii_u32_slice(&chars[right_start..right_end]),
+                    ) {
+                        if mins <= 10 && secs < 60 && centis < 100 {
+                            return Some(
+                                f64::from(mins * 60 + secs) + centis_fraction(centis, right_len),
+                            );
+                        }
+                    }
                 }
-                let frac = if cs_len == 1 {
-                    f64::from(centis) / 10.0
-                } else {
-                    f64::from(centis) / 100.0
-                };
-                return Some(f64::from(mins * 60 + secs) + frac);
             }
         }
 
-        // Only accept 2-part `MM:SS` timers with ':' so decimal numbers (e.g. `12.34`) are ignored.
-        if sep1 == ':' {
+        // Case B: `MM<sep>SS CC` (left is MM (1..=2 digits <= 10), right is SS (2 digits < 60), followed by horizontal space + CC (1..=2 digits)).
+        if (1..=2).contains(&left_len) && right_len == 2 {
+            let mut next_ws_start = right_end;
+            while next_ws_start < len && is_timer_horizontal_space(chars[next_ws_start]) {
+                next_ws_start += 1;
+            }
+            if next_ws_start > right_end && next_ws_start < len && chars[next_ws_start].is_ascii_digit() {
+                let mut post_end = next_ws_start;
+                while post_end < len && chars[post_end].is_ascii_digit() {
+                    post_end += 1;
+                }
+                let post_len = post_end - next_ws_start;
+                if (1..=2).contains(&post_len) {
+                    if let (Some(mins), Some(secs), Some(centis)) = (
+                        parse_ascii_u32_slice(&chars[left_start..left_end]),
+                        parse_ascii_u32_slice(&chars[right_start..right_end]),
+                        parse_ascii_u32_slice(&chars[next_ws_start..post_end]),
+                    ) {
+                        if mins <= 10 && secs < 60 && centis < 100 {
+                            return Some(
+                                f64::from(mins * 60 + secs) + centis_fraction(centis, post_len),
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Tier 2: 2-part `MM:SS` timers (strictly requires `:` so decimal numbers like `12.34` are ignored,
+    // and skips tokens that were part of an invalid 3-part timer such as `04:52:100`).
+    for (sep1_idx, &sep1) in chars.iter().enumerate() {
+        if sep1 != ':' {
+            continue;
+        }
+
+        let mut min_end = sep1_idx;
+        while min_end > 0 && is_timer_horizontal_space(chars[min_end - 1]) {
+            min_end -= 1;
+        }
+        let mut min_start = min_end;
+        while min_start > 0 && chars[min_start - 1].is_ascii_digit() {
+            min_start -= 1;
+        }
+        let min_len = min_end - min_start;
+        if !(1..=2).contains(&min_len) {
+            continue;
+        }
+
+        // Skip if preceded by `<digit><sep>` (second separator of an invalid 3-part timer).
+        let mut before_min = min_start;
+        while before_min > 0 && is_timer_horizontal_space(chars[before_min - 1]) {
+            before_min -= 1;
+        }
+        if before_min > 0 && is_timer_separator(chars[before_min - 1]) {
+            let mut before_prev_sep = before_min - 1;
+            while before_prev_sep > 0 && is_timer_horizontal_space(chars[before_prev_sep - 1]) {
+                before_prev_sep -= 1;
+            }
+            if before_prev_sep > 0 && chars[before_prev_sep - 1].is_ascii_digit() {
+                continue;
+            }
+        }
+
+        let mut sec_start = sep1_idx + 1;
+        while sec_start < len && is_timer_horizontal_space(chars[sec_start]) {
+            sec_start += 1;
+        }
+        let mut sec_end = sec_start;
+        while sec_end < len && chars[sec_end].is_ascii_digit() {
+            sec_end += 1;
+        }
+        if sec_end - sec_start != 2 {
+            continue;
+        }
+
+        // Reject if followed by `<sep><digit>` (means it was an invalid 3-part timer like `04:52:100`).
+        let mut after_sec = sec_end;
+        while after_sec < len && is_timer_horizontal_space(chars[after_sec]) {
+            after_sec += 1;
+        }
+        if after_sec < len && is_timer_separator(chars[after_sec]) {
+            let mut after_sep2 = after_sec + 1;
+            while after_sep2 < len && is_timer_horizontal_space(chars[after_sep2]) {
+                after_sep2 += 1;
+            }
+            if after_sep2 < len && chars[after_sep2].is_ascii_digit() {
+                continue;
+            }
+        }
+
+        let (Some(mins), Some(secs)) = (
+            parse_ascii_u32_slice(&chars[min_start..min_end]),
+            parse_ascii_u32_slice(&chars[sec_start..sec_end]),
+        ) else {
+            continue;
+        };
+        if secs < 60 {
             return Some(f64::from(mins * 60 + secs));
         }
     }
 
-    // Fallback: accept 3-group space-separated `MM SS CC` (e.g. `"04 52 03"` or `"04 52 3"`)
-    // when WinRT OCR drops colons between countdown groups.
+    // Tier 3: Fallback 3-group space-separated `MM SS CC` (e.g. `"04 52 03"` or `"04 52 3"`)
+    // when WinRT OCR drops both colons between countdown groups.
     let tokens: Vec<&str> = normalized.split_whitespace().collect();
     for window in tokens.windows(3) {
         let (min_tok, sec_tok, cs_tok) = (window[0], window[1], window[2]);
@@ -835,12 +1138,7 @@ pub fn parse_timer_text(ocr_text: &str) -> Option<f64> {
             continue;
         };
         if mins <= 10 && secs < 60 && centis < 100 {
-            let frac = if cs_tok.len() == 1 {
-                f64::from(centis) / 10.0
-            } else {
-                f64::from(centis) / 100.0
-            };
-            return Some(f64::from(mins * 60 + secs) + frac);
+            return Some(f64::from(mins * 60 + secs) + centis_fraction(centis, cs_tok.len()));
         }
     }
 
@@ -911,30 +1209,44 @@ pub fn extract_telemetry_sample_with_debug(
     let (timer_remaining_secs, raw_timer_ocr, whiwa_score) = if let Some(engine) = ocr {
         let (timer, raw_timer) = if let Ok((w, h, rgba)) = crop_roi_rgba(frame, profile.stage_timer)
         {
-            let bw_text = threshold_bright_text_to_bw_padded(w, h, &rgba, 170, 24, frame.timestamp_ms)
-                .ok()
-                .and_then(|bw_frame| engine.read_text(&bw_frame).ok());
-            let bw_trimmed = bw_text
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(str::to_string);
-
-            if let Some(parsed) = bw_text.as_deref().and_then(parse_timer_text) {
-                (Some(parsed), bw_trimmed)
-            } else {
-                let raw_text = Frame::try_new(frame.timestamp_ms, w, h, rgba)
-                    .ok()
-                    .and_then(|crop| engine.read_text(&crop).ok());
-                let raw_trimmed = raw_text
-                    .as_deref()
+            let trim_non_empty = |opt: &Option<String>| {
+                opt.as_deref()
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
-                    .map(str::to_string);
-                if let Some(parsed) = raw_text.as_deref().and_then(parse_timer_text) {
-                    (Some(parsed), raw_trimmed)
+                    .map(str::to_string)
+            };
+
+            // Pass 1: Color-filtered HUD timer binarization (strips colored combat damage numbers).
+            let pass1_text =
+                threshold_hud_timer_to_bw_padded(w, h, &rgba, 185, 55, 24, frame.timestamp_ms)
+                    .ok()
+                    .and_then(|bw_frame| engine.read_text(&bw_frame).ok());
+            let pass1_trimmed = trim_non_empty(&pass1_text);
+
+            if let Some(parsed) = pass1_text.as_deref().and_then(parse_timer_text) {
+                (Some(parsed), pass1_trimmed)
+            } else {
+                // Pass 2: Broader luminance threshold for dimmer/shaded screens.
+                let pass2_text =
+                    threshold_bright_text_to_bw_padded(w, h, &rgba, 155, 24, frame.timestamp_ms)
+                        .ok()
+                        .and_then(|bw_frame| engine.read_text(&bw_frame).ok());
+                let pass2_trimmed = trim_non_empty(&pass2_text);
+
+                if let Some(parsed) = pass2_text.as_deref().and_then(parse_timer_text) {
+                    (Some(parsed), pass2_trimmed)
                 } else {
-                    (None, bw_trimmed.or(raw_trimmed))
+                    // Pass 3: Raw RGBA crop fallback.
+                    let pass3_text = Frame::try_new(frame.timestamp_ms, w, h, rgba)
+                        .ok()
+                        .and_then(|crop| engine.read_text(&crop).ok());
+                    let pass3_trimmed = trim_non_empty(&pass3_text);
+
+                    if let Some(parsed) = pass3_text.as_deref().and_then(parse_timer_text) {
+                        (Some(parsed), pass3_trimmed)
+                    } else {
+                        (None, pass1_trimmed.or(pass2_trimmed).or(pass3_trimmed))
+                    }
                 }
             }
         } else {
@@ -1529,5 +1841,125 @@ mod tests {
             .timer_remaining_secs
             .is_some_and(|v| (v - 292.03).abs() < 1e-9));
         assert_eq!(raw_ocr.as_deref(), Some("04 52 03"));
+    }
+
+    #[test]
+    fn preprocess_dark_panel_for_ocr_inverts_bright_text_and_clears_dark_background() {
+        // 3x1 RGBA: dark translucent panel, mid-dark shadow, bright white UI text
+        let rgba: Vec<u8> = vec![
+            35, 38, 45, 255, // dark panel background (luma ~38 <= 85) -> white (255)
+            75, 78, 82, 255, // translucent panel bg (luma ~78 <= 85) -> white (255)
+            225, 228, 232, 255, // bright light text (luma ~228 >= 215) -> black (0)
+        ];
+
+        let border = 8;
+        let out = preprocess_dark_panel_for_ocr(3, 1, &rgba, border, 999)
+            .expect("dark panel preprocessed frame");
+        assert_eq!(out.timestamp_ms, 999);
+        assert_eq!(out.width(), 3 + 2 * border);
+        assert_eq!(out.height(), 1 + 2 * border);
+
+        let pixel_at = |x: u32, y: u32| -> [u8; 4] {
+            let idx = (y as usize * out.width() as usize + x as usize) * 4;
+            [
+                out.rgba()[idx],
+                out.rgba()[idx + 1],
+                out.rgba()[idx + 2],
+                out.rgba()[idx + 3],
+            ]
+        };
+
+        // White border preserved
+        assert_eq!(pixel_at(0, 0), [255, 255, 255, 255]);
+        assert_eq!(
+            pixel_at(out.width() - 1, out.height() - 1),
+            [255, 255, 255, 255]
+        );
+
+        // Dark backgrounds become clean white (>= 240)
+        assert!(pixel_at(border, border)[0] >= 240);
+        assert!(pixel_at(border + 1, border)[0] >= 240);
+
+        // Bright text becomes crisp dark ink (<= 30)
+        assert!(pixel_at(border + 2, border)[0] <= 30);
+
+        // Invalid dimensions rejected cleanly
+        assert!(preprocess_dark_panel_for_ocr(0, 1, &[], 8, 0).is_err());
+        assert!(preprocess_dark_panel_for_ocr(3, 1, &[0; 4], 8, 0).is_err());
+    }
+
+    #[test]
+    fn threshold_hud_timer_to_bw_padded_keeps_white_and_whiwa_cyan_while_rejecting_damage_numbers() {
+        // 5x1 RGBA:
+        // (0,0) pure white ToA digit     (245, 245, 245) -> black ink
+        // (1,0) WhiWa cyan-white digit   (165, 240, 255) -> black ink
+        // (2,0) magenta damage number    (235,  65, 130) -> white (rejected!)
+        // (3,0) bright yellow/gold flash (255, 235,  90) -> white (rejected!)
+        // (4,0) bright pink crit number  (255, 175, 220) -> white (rejected!)
+        let rgba: Vec<u8> = vec![
+            245, 245, 245, 255, // ToA white
+            165, 240, 255, 255, // WhiWa cyan-white
+            235, 65, 130, 255, // magenta damage number
+            255, 235, 90, 255, // yellow/gold flash
+            255, 175, 220, 255, // bright pink damage number
+        ];
+
+        let border = 4;
+        let out = threshold_hud_timer_to_bw_padded(5, 1, &rgba, 185, 55, border, 321)
+            .expect("hud timer filtered frame");
+        assert_eq!(out.width(), 5 + 2 * border);
+        assert_eq!(out.height(), 1 + 2 * border);
+
+        let pixel_at = |x: u32, y: u32| -> [u8; 4] {
+            let idx = (y as usize * out.width() as usize + x as usize) * 4;
+            [
+                out.rgba()[idx],
+                out.rgba()[idx + 1],
+                out.rgba()[idx + 2],
+                out.rgba()[idx + 3],
+            ]
+        };
+
+        assert_eq!(pixel_at(border, border), [0, 0, 0, 255]); // white ToA digit kept
+        assert_eq!(pixel_at(border + 1, border), [0, 0, 0, 255]); // cyan WhiWa digit kept
+        assert_eq!(pixel_at(border + 2, border), [255, 255, 255, 255]); // magenta rejected
+        assert_eq!(pixel_at(border + 3, border), [255, 255, 255, 255]); // yellow rejected
+        assert_eq!(pixel_at(border + 4, border), [255, 255, 255, 255]); // bright pink rejected
+    }
+
+    #[test]
+    fn parse_timer_text_handles_mixed_dropped_colons_commas_and_one_glyph_confusions() {
+        assert!(
+            parse_timer_text("04 52:03").is_some_and(|v| (v - 292.03).abs() < 1e-9),
+            "expected 292.03 for '04 52:03', got {:?}",
+            parse_timer_text("04 52:03")
+        );
+        assert!(
+            parse_timer_text("04:52 03").is_some_and(|v| (v - 292.03).abs() < 1e-9),
+            "expected 292.03 for '04:52 03', got {:?}",
+            parse_timer_text("04:52 03")
+        );
+        assert!(
+            parse_timer_text("0l:20:05").is_some_and(|v| (v - 80.05).abs() < 1e-9),
+            "expected 80.05 for '0l:20:05', got {:?}",
+            parse_timer_text("0l:20:05")
+        );
+        assert!(
+            parse_timer_text("0I:20:|5").is_some_and(|v| (v - 80.15).abs() < 1e-9),
+            "expected 80.15 for '0I:20:|5', got {:?}",
+            parse_timer_text("0I:20:|5")
+        );
+        assert!(
+            parse_timer_text("04,52,03").is_some_and(|v| (v - 292.03).abs() < 1e-9),
+            "expected 292.03 for '04,52,03', got {:?}",
+            parse_timer_text("04,52,03")
+        );
+        assert!(
+            parse_timer_text("04:52,03").is_some_and(|v| (v - 292.03).abs() < 1e-9),
+            "expected 292.03 for '04:52,03', got {:?}",
+            parse_timer_text("04:52,03")
+        );
+        // Comma-only 2-part decimal should still be rejected
+        assert_eq!(parse_timer_text("12,34"), None);
     }
 }

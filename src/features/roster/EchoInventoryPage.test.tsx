@@ -720,7 +720,7 @@ describe("EchoInventoryPage", () => {
     ).toBeInTheDocument();
   });
 
-  it("edits an existing echo in-place, preserves extra substats, and updates via upsertEcho", async () => {
+  it("edits an existing echo in-place across all 5 configurable substat slots including flat and elemental DMG% types", async () => {
     const user = userEvent.setup();
     const original: Echo = {
       id: "echo-edit-1",
@@ -755,8 +755,20 @@ describe("EchoInventoryPage", () => {
     expect(screen.getByLabelText("Nom de l'Écho")).toHaveValue("Jue");
     expect(screen.getByLabelText("ID (optionnel)")).toBeDisabled();
 
-    const cdInput = screen.getByLabelText("Substat Crit DMG (%)");
-    await user.type(cdInput, "18.6");
+    // Existing substats are loaded into slots 1 and 2
+    expect(screen.getByLabelText("Substat 1 — Type")).toHaveValue("CritRate");
+    expect(screen.getByLabelText("Substat 1 — Valeur (%)")).toHaveValue(8.4);
+    expect(screen.getByLabelText("Substat 2 — Type")).toHaveValue("SkillDmgPct");
+    expect(screen.getByLabelText("Substat 2 — Valeur (%)")).toHaveValue(9.4);
+
+    // Populate slots 3, 4, and 5 with CritDmg, LiberationDmgPct, and FlatHp
+    await user.selectOptions(screen.getByLabelText("Substat 3 — Type"), "CritDmg");
+    await user.type(screen.getByLabelText("Substat 3 — Valeur (%)"), "18.6");
+    await user.selectOptions(screen.getByLabelText("Substat 4 — Type"), "LiberationDmgPct");
+    await user.type(screen.getByLabelText("Substat 4 — Valeur (%)"), "8.6");
+    await user.selectOptions(screen.getByLabelText("Substat 5 — Type"), "FlatHp");
+    await user.type(screen.getByLabelText("Substat 5 — Valeur (flat)"), "320");
+
     await user.click(screen.getByRole("button", { name: "Mettre à jour l'écho" }));
 
     await waitFor(() => {
@@ -771,8 +783,10 @@ describe("EchoInventoryPage", () => {
       main_stat_value: 0.22,
       substats: [
         { kind: "CritRate", value: 0.084 },
-        { kind: "CritDmg", value: 0.186 },
         { kind: "SkillDmgPct", value: 0.094 },
+        { kind: "CritDmg", value: 0.186 },
+        { kind: "LiberationDmgPct", value: 0.086 },
+        { kind: "FlatHp", value: 320 },
       ],
       locked_by_resonator: "jinhsi",
     });

@@ -770,7 +770,7 @@ fn normalize_stat_key(raw: &str) -> String {
     out
 }
 
-fn parse_main_stat_label(label: &str) -> Result<MainStatKind, String> {
+fn parse_main_stat_label_direct(label: &str) -> Result<MainStatKind, String> {
     let key = normalize_stat_key(label);
     match key.as_str() {
         "critrate"
@@ -817,6 +817,100 @@ fn parse_main_stat_label(label: &str) -> Result<MainStatKind, String> {
             .map(MainStatKind::ElementalDmg)
             .ok_or_else(|| format!("unknown main stat label '{label}'")),
     }
+}
+
+fn parse_main_stat_label(label: &str) -> Result<MainStatKind, String> {
+    if let Ok(kind) = parse_main_stat_label_direct(label) {
+        return Ok(kind);
+    }
+    if let Some(suffix) = strip_noise_prefix_to_stat_label(label, true) {
+        return parse_main_stat_label_direct(suffix);
+    }
+    Err(format!("unknown main stat label '{label}'"))
+}
+
+/// Returns `true` if a leading token looks like OCR stat-icon noise (e.g. `(.`, `W`, `N`, `3%`,
+/// `W%`, `%`, `9`, `:`, `+`, `[`, `‘`) rather than a normal English/French word.
+fn is_ocr_icon_noise_token(token: &str) -> bool {
+    let char_count = token.chars().count();
+    if char_count == 0 {
+        return false;
+    }
+    if char_count <= 2 {
+        return true;
+    }
+    char_count <= 4 && !token.chars().all(char::is_alphabetic)
+}
+
+/// Scans forward across up to 3 leading OCR icon noise tokens (e.g. `(. `, `W `, `N `, `3% `,
+/// `W% `, `% `, `9 `, `: + `, `[ + `) and returns the first remaining suffix that matches a
+/// known main stat or substat label.
+fn strip_noise_prefix_to_stat_label(label: &str, for_main_stat: bool) -> Option<&str> {
+    let trimmed = label.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+
+    let matches_suffix = |suffix: &str| -> bool {
+        if for_main_stat {
+            parse_main_stat_label_direct(suffix).is_ok()
+        } else {
+            parse_substat_from_label_direct(suffix, 10.0, true).is_ok()
+        }
+    };
+
+    // Collect whitespace-delimited token spans `(start_byte, end_byte)`.
+    let mut spans: Vec<(usize, usize)> = Vec::new();
+    let mut in_token = false;
+    let mut tok_start = 0usize;
+    for (idx, ch) in trimmed.char_indices() {
+        if ch.is_whitespace() {
+            if in_token {
+                spans.push((tok_start, idx));
+                in_token = false;
+            }
+        } else if !in_token {
+            tok_start = idx;
+            in_token = true;
+        }
+    }
+    if in_token {
+        spans.push((tok_start, trimmed.len()));
+    }
+
+    // Try dropping 1..=3 leading noise tokens separated by whitespace.
+    let max_drop = spans.len().saturating_sub(1).min(3);
+    for drop_count in 1..=max_drop {
+        let all_noise = spans[..drop_count]
+            .iter()
+            .all(|&(s, e)| is_ocr_icon_noise_token(&trimmed[s..e]));
+        if !all_noise {
+            break;
+        }
+        let suffix_start = spans[drop_count].0;
+        let suffix = trimmed[suffix_start..].trim_start();
+        if !suffix.is_empty() && matches_suffix(suffix) {
+            return Some(suffix);
+        }
+    }
+
+    // Also handle noise attached without whitespace right before an ASCII letter (e.g. `3%Crit. DMG`).
+    if let Some(&(first_start, first_end)) = spans.first() {
+        let first_tok = &trimmed[first_start..first_end];
+        for (rel_idx, ch) in first_tok.char_indices().skip(1) {
+            if ch.is_ascii_alphabetic() {
+                let prefix = &first_tok[..rel_idx];
+                if !prefix.chars().all(char::is_alphabetic) && is_ocr_icon_noise_token(prefix) {
+                    let suffix = &trimmed[first_start + rel_idx..];
+                    if matches_suffix(suffix) {
+                        return Some(suffix);
+                    }
+                }
+            }
+        }
+    }
+
+    None
 }
 
 fn parse_element_dmg_key(key: &str) -> Option<Element> {
@@ -868,12 +962,13 @@ fn parse_element_dmg_key(key: &str) -> Option<Element> {
     None
 }
 
-fn parse_substat_from_label(
+fn parse_substat_from_label_direct(
     label: &str,
     raw_number: f64,
     had_percent: bool,
 ) -> Result<SubstatRoll, String> {
-    let label_has_percent = label.contains('%');
+    let label_has_percent = label.trim_end().ends_with('%');
+    let is_pct_value = label_has_percent || had_percent || (raw_number > 0.0 && raw_number <= 1.0);
     let key = normalize_stat_key(label);
 
     let kind = match key.as_str() {
@@ -899,7 +994,7 @@ fn parse_substat_from_label(
             SubstatKind::FlatAtk
         }
         "atk" | "atq" | "attack" | "attaque" => {
-            if label_has_percent || had_percent || (raw_number > 0.0 && raw_number <= 1.0) {
+            if is_pct_value {
                 SubstatKind::AtkPct
             } else {
                 SubstatKind::FlatAtk
@@ -908,7 +1003,7 @@ fn parse_substat_from_label(
         "hppct" | "hppercent" | "hppercentage" | "pvpct" | "healthpct" => SubstatKind::HpPct,
         "flathp" | "hpflat" | "flatpv" | "pvflat" | "pvfixe" | "hpfixe" => SubstatKind::FlatHp,
         "hp" | "pv" | "health" | "vie" => {
-            if label_has_percent || had_percent || (raw_number > 0.0 && raw_number <= 1.0) {
+            if is_pct_value {
                 SubstatKind::HpPct
             } else {
                 SubstatKind::FlatHp
@@ -917,7 +1012,7 @@ fn parse_substat_from_label(
         "defpct" | "defpercent" | "defpercentage" | "defensepct" => SubstatKind::DefPct,
         "flatdef" | "defflat" | "deffixe" | "defensefixe" => SubstatKind::FlatDef,
         "def" | "defense" => {
-            if label_has_percent || had_percent || (raw_number > 0.0 && raw_number <= 1.0) {
+            if is_pct_value {
                 SubstatKind::DefPct
             } else {
                 SubstatKind::FlatDef
@@ -946,6 +1041,7 @@ fn parse_substat_from_label(
         | "dgtattaquenormale"
         | "degatsdattaquenormale"
         | "bonusdedegatsdattaquenormale" => SubstatKind::BasicDmgPct,
+        "basicattack" if is_pct_value => SubstatKind::BasicDmgPct,
         "heavyattackdmgbonus"
         | "heavyattackdmg"
         | "heavydmgbonus"
@@ -959,6 +1055,7 @@ fn parse_substat_from_label(
         | "dgtattaquelourde"
         | "degatsdattaquelourde"
         | "bonusdedegatsdattaquelourde" => SubstatKind::HeavyDmgPct,
+        "heavyattack" if is_pct_value => SubstatKind::HeavyDmgPct,
         "resonanceskilldmgbonus"
         | "resonanceskilldmg"
         | "skilldmgbonus"
@@ -971,6 +1068,7 @@ fn parse_substat_from_label(
         | "dgtdecompetencederesonance"
         | "degatsdecompetenceresonatrice"
         | "degatsdecompetencederesonance" => SubstatKind::SkillDmgPct,
+        "resonanceskill" if is_pct_value => SubstatKind::SkillDmgPct,
         "resonanceliberationdmgbonus"
         | "resonanceliberationdmg"
         | "liberationdmgbonus"
@@ -983,6 +1081,7 @@ fn parse_substat_from_label(
         | "dgtdeliberationderesonance"
         | "degatsdeliberationresonatrice"
         | "degatsdeliberationderesonance" => SubstatKind::LiberationDmgPct,
+        "resonanceliberation" if is_pct_value => SubstatKind::LiberationDmgPct,
         _ => match fuzzy_match_substat_key(&key) {
             Some(matched) => matched,
             None => return Err(format!("unknown substat label '{label}'")),
@@ -996,6 +1095,20 @@ fn parse_substat_from_label(
     };
 
     Ok(SubstatRoll { kind, value })
+}
+
+fn parse_substat_from_label(
+    label: &str,
+    raw_number: f64,
+    had_percent: bool,
+) -> Result<SubstatRoll, String> {
+    if let Ok(roll) = parse_substat_from_label_direct(label, raw_number, had_percent) {
+        return Ok(roll);
+    }
+    if let Some(suffix) = strip_noise_prefix_to_stat_label(label, false) {
+        return parse_substat_from_label_direct(suffix, raw_number, had_percent);
+    }
+    Err(format!("unknown substat label '{label}'"))
 }
 
 /// Computes the Levenshtein edit distance between two ASCII-normalized strings.
@@ -1161,15 +1274,22 @@ fn pre_join_ocr_lines(raw_text: &str) -> Vec<String> {
                 value_count += 1;
             }
 
-            if label_count >= 2 && value_count == label_count {
-                for offset in 0..label_count {
+            if label_count >= 2 && value_count >= 2 {
+                let pairs = label_count.min(value_count);
+                for offset in 0..pairs {
                     joined.push(format!(
                         "{} {}",
                         unwrapped[idx + offset],
                         unwrapped[val_start + offset]
                     ));
                 }
-                idx += label_count * 2;
+                for offset in pairs..label_count {
+                    joined.push(unwrapped[idx + offset].clone());
+                }
+                for offset in pairs..value_count {
+                    joined.push(unwrapped[val_start + offset].clone());
+                }
+                idx += label_count + value_count;
                 continue;
             }
 
@@ -1189,7 +1309,12 @@ fn pre_join_ocr_lines(raw_text: &str) -> Vec<String> {
 
 fn is_bare_stat_label_line(line: &str) -> bool {
     let stripped = strip_bullet_prefix(line);
-    split_stat_label_and_value(stripped).is_none() && is_known_stat_label(stripped)
+    if split_stat_label_and_value(stripped).is_some() {
+        return false;
+    }
+    is_known_stat_label(stripped)
+        || strip_noise_prefix_to_stat_label(stripped, true).is_some()
+        || strip_noise_prefix_to_stat_label(stripped, false).is_some()
 }
 
 fn take_recovered_echo_name(
@@ -1254,19 +1379,44 @@ fn looks_like_main_stat_line(line: &str) -> bool {
 }
 
 fn is_partial_stat_prefix(label: &str) -> bool {
-    let key = normalize_stat_key(label);
+    let matches_key = |candidate: &str| {
+        let key = normalize_stat_key(candidate);
+        matches!(
+            key.as_str(),
+            "resonanceliberation"
+                | "resonanceskill"
+                | "heavyattack"
+                | "basicattack"
+                | "havoc"
+                | "spectro"
+                | "aero"
+                | "glacio"
+                | "fusion"
+                | "electro"
+        )
+    };
+    if matches_key(label) {
+        return true;
+    }
+    let mut parts = label.split_whitespace();
+    if let Some(first) = parts.next() {
+        if is_ocr_icon_noise_token(first) {
+            let rest = label.trim_start()[first.len()..].trim_start();
+            if !rest.is_empty() && matches_key(rest) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Returns `true` for orphan wrapped stat continuation lines such as `"DMG Bonus"` or `"Bonus"`
+/// left behind on the next line after `"9 Resonance Liberation 8.6%"`.
+fn is_orphan_stat_continuation_line(line: &str) -> bool {
+    let key = normalize_stat_key(line);
     matches!(
         key.as_str(),
-        "resonanceliberation"
-            | "resonanceskill"
-            | "heavyattack"
-            | "basicattack"
-            | "havoc"
-            | "spectro"
-            | "aero"
-            | "glacio"
-            | "fusion"
-            | "electro"
+        "dmgbonus" | "damagebonus" | "bonus" | "bonusdedgt" | "bonusdedegats"
     )
 }
 
@@ -2010,6 +2160,10 @@ fn process_discord_echo_line(
         return;
     }
 
+    if is_orphan_stat_continuation_line(stripped) {
+        return;
+    }
+
     let (explicit_main, explicit_sub, stat_text) =
         if let Some(rest) = strip_prefix_ci(
             stripped,
@@ -2079,7 +2233,7 @@ fn process_discord_echo_line(
     } else {
         match parse_substat_from_label(&label, number, had_percent) {
             Ok(roll) => {
-                let is_pct_label = had_percent || label.contains('%');
+                let is_pct_label = had_percent || label.trim_end().ends_with('%');
                 if !explicit_sub
                     && !has_leading_substat_marker
                     && draft.substats.is_empty()
@@ -2105,6 +2259,30 @@ fn process_discord_echo_line(
                 draft.substats.push(roll);
             }
             Err(err) => {
+                // Recover Flat HP (300..=600) when a short mangled OCR prefix precedes the integer
+                // (e.g. `‘ B P 320`, `I P 320`, `+ 320`) after main stat & secondary main stat.
+                let compact_chars: Vec<char> = label.chars().filter(|c| !c.is_whitespace()).collect();
+                let is_short_mangled_prefix = !compact_chars.is_empty()
+                    && compact_chars.len() <= 5
+                    && !compact_chars.iter().any(char::is_ascii_digit);
+                if !explicit_main
+                    && draft.main_stat.is_some()
+                    && draft.skipped_secondary_main
+                    && !had_percent
+                    && is_short_mangled_prefix
+                    && (300.0..=600.0).contains(&number)
+                    && (number - number.round()).abs() < 1e-9
+                    && !draft
+                        .substats
+                        .iter()
+                        .any(|roll| roll.kind == SubstatKind::FlatHp)
+                {
+                    draft.substats.push(SubstatRoll {
+                        kind: SubstatKind::FlatHp,
+                        value: number,
+                    });
+                    return;
+                }
                 warnings.push(format!(
                     "echo block {}: invalid substat '{}' ({err})",
                     draft.block_index, line
@@ -3205,5 +3383,133 @@ Dream of the Lost @ (3/3)
                 found.value
             );
         }
+    }
+
+    #[test]
+    fn parses_real_playtest_backpack_havoc_dreadmane_with_icon_prefixes_and_wrapped_dmg_bonus() {
+        let ocr = r#"
+Havoc Dreadmane +25
+COST 3
+(. Havoc DMG Bonus 30.0%
+W ATK 100
+W ATK 8.6%
+% Crit. DMG 19.8%
+W% Heavy Attack DMG Bonus 10.1%
+W ATK 50
+9 Resonance Liberation 8.6%
+DMG Bonus
+"#;
+
+        let parsed = parse_discord_card_ocr(ocr).expect("parse real backpack Havoc Dreadmane");
+        assert!(
+            parsed.warnings.is_empty(),
+            "expected zero warnings, got {:?}",
+            parsed.warnings
+        );
+        assert_eq!(parsed.echoes.len(), 1);
+
+        let echo = &parsed.echoes[0];
+        assert_eq!(echo.name, "Havoc Dreadmane");
+        assert_eq!(echo.cost, EchoCost::Cost3);
+        assert_eq!(
+            echo.main_stat_kind,
+            MainStatKind::ElementalDmg(Element::Havoc)
+        );
+        assert!((echo.main_stat_value - 0.30).abs() < 1e-9);
+        assert_eq!(echo.substats.len(), 5);
+
+        let expected = [
+            (SubstatKind::AtkPct, 0.086),
+            (SubstatKind::CritDmg, 0.198),
+            (SubstatKind::HeavyDmgPct, 0.101),
+            (SubstatKind::FlatAtk, 50.0),
+            (SubstatKind::LiberationDmgPct, 0.086),
+        ];
+        for (actual, (exp_kind, exp_val)) in echo.substats.iter().zip(expected) {
+            assert_eq!(actual.kind, exp_kind);
+            assert!(
+                (actual.value - exp_val).abs() < 1e-9,
+                "expected {exp_kind:?} = {exp_val}, got {}",
+                actual.value
+            );
+        }
+    }
+
+    #[test]
+    fn parses_real_playtest_character_screen_fenrico_with_all_five_substats() {
+        let ocr = r#"
+Reminiscence: Fenrico +25
+COST 4
+3% Crit. DMG 44.0%
+X ATK 150
++ ATK 7.9%
++ Resonance Skill DMG Bonus 9.4%
++ Basic Attack DMG Bonus 10.9%
+: + Energy Regen 9.2%
+‘ B P 320
+Dreamof the Lost @ (3/3)
+"#;
+
+        let parsed =
+            parse_discord_card_ocr(ocr).expect("parse real character screen Reminiscence: Fenrico");
+        assert!(
+            parsed.warnings.is_empty(),
+            "expected zero warnings, got {:?}",
+            parsed.warnings
+        );
+        assert_eq!(parsed.echoes.len(), 1);
+
+        let echo = &parsed.echoes[0];
+        assert_eq!(echo.name, "Reminiscence: Fenrico");
+        assert_eq!(echo.cost, EchoCost::Cost4);
+        assert_eq!(echo.sonata_set, "Dreamof the Lost");
+        assert_eq!(echo.main_stat_kind, MainStatKind::CritDmg);
+        assert!((echo.main_stat_value - 0.44).abs() < 1e-9);
+        assert_eq!(echo.substats.len(), 5);
+
+        let expected = [
+            (SubstatKind::AtkPct, 0.079),
+            (SubstatKind::SkillDmgPct, 0.094),
+            (SubstatKind::BasicDmgPct, 0.109),
+            (SubstatKind::EnergyRegen, 0.092),
+            (SubstatKind::FlatHp, 320.0),
+        ];
+        for (actual, (exp_kind, exp_val)) in echo.substats.iter().zip(expected) {
+            assert_eq!(actual.kind, exp_kind);
+            assert!(
+                (actual.value - exp_val).abs() < 1e-9,
+                "expected {exp_kind:?} = {exp_val}, got {}",
+                actual.value
+            );
+        }
+    }
+
+    #[test]
+    fn pre_join_zips_column_split_blocks_even_when_one_value_is_dropped() {
+        let ocr = r#"
+Reminiscence: Fenrico +25
+COST 4
+3% Crit. DMG
+W ATK
++ ATK
+44.0%
+150
++ Resonance Skill DMG Bonus 9.4%
++ Basic Attack DMG Bonus 10.9%
+[ + Energy Regen 9.2%
+I P 320
+"#;
+
+        let parsed = parse_discord_card_ocr(ocr).expect("parse mismatched column split");
+        assert_eq!(parsed.echoes.len(), 1);
+        let echo = &parsed.echoes[0];
+        assert_eq!(echo.main_stat_kind, MainStatKind::CritDmg);
+        assert!((echo.main_stat_value - 0.44).abs() < 1e-9);
+        assert_eq!(echo.substats.len(), 4);
+        assert_eq!(echo.substats[0].kind, SubstatKind::SkillDmgPct);
+        assert_eq!(echo.substats[1].kind, SubstatKind::BasicDmgPct);
+        assert_eq!(echo.substats[2].kind, SubstatKind::EnergyRegen);
+        assert_eq!(echo.substats[3].kind, SubstatKind::FlatHp);
+        assert!((echo.substats[3].value - 320.0).abs() < 1e-9);
     }
 }

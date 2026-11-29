@@ -7,7 +7,7 @@
 //!   zero `SendInput`, zero memory reads).
 
 use std::marker::PhantomData;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use windows::Graphics::Imaging::{BitmapPixelFormat, SoftwareBitmap};
 use windows::Media::Ocr::OcrEngine as WinRtOcrEngine;
@@ -24,9 +24,9 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 use xcap::{Monitor, Window};
 
 use crate::platform::{
-    echo_vkey_for_layout, group_ocr_words_into_rows, is_wuwa_window_title,
-    parse_capture_target_id, upscale_rgba_2x, CaptureTargetInfo, ParsedCaptureTarget,
-    PlatformCapabilities,
+    compute_monitor_relative_region, echo_vkey_for_layout, group_ocr_words_into_rows,
+    is_wuwa_window_title, parse_capture_target_id, upscale_rgba_2x, CaptureTargetInfo,
+    ParsedCaptureTarget, PlatformCapabilities,
 };
 use crate::ports::{
     CaptureError, CombatAction, Frame, FrameSource, InputEvent, InputSource, KeyboardLayout,
@@ -129,15 +129,36 @@ pub fn list_capture_targets() -> Vec<CaptureTargetInfo> {
     targets
 }
 
-/// Passive screen/window capturer backed by [`xcap::Window`] and [`xcap::Monitor`].
+/// TTL for caching the resolved monitor ID and optional monitor-relative window crop rectangle.
 ///
-/// Resolves the target window or monitor dynamically on each capture using only its string
-/// identifier (zero raw `HWND`/`HMONITOR` stored) so the capturer remains `Send + Sync`
-/// without `unsafe` and survives display hotplug or resolution changes gracefully.
+/// Avoids calling `Window::all()` on every 10 Hz telemetry tick while automatically refreshing
+/// within 3 seconds (or immediately on capture failure) if the user moves or resizes the window.
+const CAPTURE_PLAN_CACHE_TTL: Duration = Duration::from_secs(3);
+
+/// Lightweight cached capture plan storing strictly primitive integer coordinates/IDs
+/// (zero raw OS handles, `Send + Sync`, zero `unsafe`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct CachedCapturePlan {
+    monitor_id: u32,
+    region: Option<(u32, u32, u32, u32)>,
+}
+
+/// Passive screen/window capturer backed strictly by [`xcap::Monitor`] capture APIs.
+///
+/// Strictly enforces ADR-0001 and DX11/DX12 swapchain compatibility:
+/// - NEVER calls `Window::capture_image()` (`PrintWindow`) or `OpenProcess` on the game window.
+/// - For `"auto"` and `"window:<id>"` targets, locates the window's host monitor via
+///   `Window::current_monitor()` (`MonitorFromWindow`), then captures either the full monitor via
+///   `Monitor::capture_image()` (borderless fullscreen / >= 95% coverage) or the clamped window
+///   rectangle via `Monitor::capture_region()` (windowed mode).
+/// - Caches the resolved primitive plan (`monitor_id` + optional relative region) for 3 seconds
+///   and invalidates immediately on any capture failure.
 #[derive(Debug)]
 pub struct WindowsScreenCapturer {
     started_at: Instant,
     target_id: Option<String>,
+    cached_plan: Option<CachedCapturePlan>,
+    cached_at: Option<Instant>,
 }
 
 impl WindowsScreenCapturer {
@@ -169,10 +190,12 @@ impl WindowsScreenCapturer {
         Ok(Self {
             started_at: Instant::now(),
             target_id: normalized_target,
+            cached_plan: None,
+            cached_at: None,
         })
     }
 
-    fn capture_primary_monitor(&self) -> Result<Frame, CaptureError> {
+    fn resolve_primary_monitor_plan() -> Result<CachedCapturePlan, CaptureError> {
         let monitors = Monitor::all().map_err(|err| {
             CaptureError::Unavailable(format!("failed to enumerate monitors: {err}"))
         })?;
@@ -185,121 +208,179 @@ impl WindowsScreenCapturer {
                 CaptureError::Unavailable("no active display monitors found".to_string())
             })?;
 
-        let image = primary.capture_image().map_err(|err| {
-            CaptureError::Unavailable(format!("failed to capture primary monitor: {err}"))
+        let monitor_id = primary.id().map_err(|err| {
+            CaptureError::Unavailable(format!("failed to read primary monitor id: {err}"))
         })?;
 
-        let (width, height) = image.dimensions();
-        let rgba = image.into_raw();
-        let timestamp_ms = u64::try_from(self.started_at.elapsed().as_millis()).unwrap_or(u64::MAX);
-
-        Frame::try_new(timestamp_ms, width, height, rgba)
+        Ok(CachedCapturePlan {
+            monitor_id,
+            region: None,
+        })
     }
 
-    fn capture_window_by_id(&self, window_id: u32) -> Result<Frame, CaptureError> {
-        let windows = Window::all().map_err(|err| {
-            CaptureError::Unavailable(format!("failed to enumerate windows: {err}"))
+    fn resolve_window_plan(window: &Window) -> Result<CachedCapturePlan, CaptureError> {
+        let monitor = window.current_monitor().map_err(|err| {
+            CaptureError::Unavailable(format!("failed to resolve window host monitor: {err}"))
+        })?;
+        let monitor_id = monitor.id().map_err(|err| {
+            CaptureError::Unavailable(format!("failed to read host monitor id: {err}"))
         })?;
 
-        let target = windows
-            .into_iter()
-            .find(|window| window.id().ok() == Some(window_id))
-            .ok_or_else(|| {
-                CaptureError::Unavailable(format!(
-                    "target window 'window:{window_id}' is no longer available"
-                ))
-            })?;
+        let region = match (
+            monitor.x(),
+            monitor.y(),
+            monitor.width(),
+            monitor.height(),
+            window.x(),
+            window.y(),
+            window.width(),
+            window.height(),
+        ) {
+            (Ok(mon_x), Ok(mon_y), Ok(mon_w), Ok(mon_h), Ok(win_x), Ok(win_y), Ok(win_w), Ok(win_h)) => {
+                compute_monitor_relative_region(
+                    mon_x, mon_y, mon_w, mon_h, win_x, win_y, win_w, win_h,
+                )
+            }
+            _ => None,
+        };
 
-        if target.is_minimized().unwrap_or(false) {
-            return Err(CaptureError::Unavailable(format!(
-                "target window 'window:{window_id}' is currently minimized"
-            )));
+        Ok(CachedCapturePlan { monitor_id, region })
+    }
+
+    fn resolve_plan(&self) -> Result<CachedCapturePlan, CaptureError> {
+        match parse_capture_target_id(self.target_id.as_deref())? {
+            ParsedCaptureTarget::Monitor(monitor_id) => {
+                let monitors = Monitor::all().map_err(|err| {
+                    CaptureError::Unavailable(format!("failed to enumerate monitors: {err}"))
+                })?;
+                let exists = monitors
+                    .iter()
+                    .any(|monitor| monitor.id().ok() == Some(monitor_id));
+                if !exists {
+                    return Err(CaptureError::Unavailable(format!(
+                        "target monitor 'monitor:{monitor_id}' is no longer available"
+                    )));
+                }
+                Ok(CachedCapturePlan {
+                    monitor_id,
+                    region: None,
+                })
+            }
+            ParsedCaptureTarget::Window(window_id) => {
+                let windows = Window::all().map_err(|err| {
+                    CaptureError::Unavailable(format!("failed to enumerate windows: {err}"))
+                })?;
+                let target = windows
+                    .into_iter()
+                    .find(|window| window.id().ok() == Some(window_id))
+                    .ok_or_else(|| {
+                        CaptureError::Unavailable(format!(
+                            "target window 'window:{window_id}' is no longer available"
+                        ))
+                    })?;
+                if target.is_minimized().unwrap_or(false) {
+                    return Err(CaptureError::Unavailable(format!(
+                        "target window 'window:{window_id}' is currently minimized"
+                    )));
+                }
+                Self::resolve_window_plan(&target)
+            }
+            ParsedCaptureTarget::Auto => {
+                let wuwa_plan = Window::all().ok().and_then(|windows| {
+                    windows
+                        .into_iter()
+                        .find(|window| {
+                            if window.is_minimized().unwrap_or(true) {
+                                return false;
+                            }
+                            let matches_title = window
+                                .title()
+                                .ok()
+                                .is_some_and(|title| is_wuwa_window_title(&title));
+                            if !matches_title {
+                                return false;
+                            }
+                            let w = window.width().unwrap_or(0);
+                            let h = window.height().unwrap_or(0);
+                            w >= 640 && h >= 360
+                        })
+                        .and_then(|window| Self::resolve_window_plan(&window).ok())
+                });
+
+                if let Some(plan) = wuwa_plan {
+                    Ok(plan)
+                } else {
+                    Self::resolve_primary_monitor_plan()
+                }
+            }
         }
-
-        let image = target.capture_image().map_err(|err| {
-            CaptureError::Unavailable(format!(
-                "failed to capture target window 'window:{window_id}': {err}"
-            ))
-        })?;
-
-        let (width, height) = image.dimensions();
-        let rgba = image.into_raw();
-        let timestamp_ms = u64::try_from(self.started_at.elapsed().as_millis()).unwrap_or(u64::MAX);
-
-        Frame::try_new(timestamp_ms, width, height, rgba)
     }
 
-    fn capture_monitor_by_id(&self, monitor_id: u32) -> Result<Frame, CaptureError> {
+    fn capture_with_plan(&self, plan: CachedCapturePlan) -> Result<Frame, CaptureError> {
         let monitors = Monitor::all().map_err(|err| {
             CaptureError::Unavailable(format!("failed to enumerate monitors: {err}"))
         })?;
-
         let target = monitors
             .into_iter()
-            .find(|monitor| monitor.id().ok() == Some(monitor_id))
+            .find(|monitor| monitor.id().ok() == Some(plan.monitor_id))
             .ok_or_else(|| {
                 CaptureError::Unavailable(format!(
-                    "target monitor 'monitor:{monitor_id}' is no longer available"
+                    "target monitor 'monitor:{}' is no longer available",
+                    plan.monitor_id
                 ))
             })?;
 
-        let image = target.capture_image().map_err(|err| {
-            CaptureError::Unavailable(format!(
-                "failed to capture target monitor 'monitor:{monitor_id}': {err}"
-            ))
-        })?;
+        let image = match plan.region {
+            Some((rel_x, rel_y, cap_w, cap_h)) => {
+                target.capture_region(rel_x, rel_y, cap_w, cap_h).map_err(|err| {
+                    CaptureError::Unavailable(format!(
+                        "failed to capture monitor:{} region ({rel_x},{rel_y} {cap_w}x{cap_h}): {err}",
+                        plan.monitor_id
+                    ))
+                })?
+            }
+            None => target.capture_image().map_err(|err| {
+                CaptureError::Unavailable(format!(
+                    "failed to capture monitor:{}: {err}",
+                    plan.monitor_id
+                ))
+            })?,
+        };
 
         let (width, height) = image.dimensions();
         let rgba = image.into_raw();
         let timestamp_ms = u64::try_from(self.started_at.elapsed().as_millis()).unwrap_or(u64::MAX);
 
         Frame::try_new(timestamp_ms, width, height, rgba)
-    }
-
-    fn capture_auto(&self) -> Result<Frame, CaptureError> {
-        let wuwa_image = Window::all().ok().and_then(|windows| {
-            windows
-                .into_iter()
-                .find(|window| {
-                    if window.is_minimized().unwrap_or(true) {
-                        return false;
-                    }
-                    let matches_title = window
-                        .title()
-                        .ok()
-                        .is_some_and(|title| is_wuwa_window_title(&title));
-                    if !matches_title {
-                        return false;
-                    }
-                    let w = window.width().unwrap_or(0);
-                    let h = window.height().unwrap_or(0);
-                    w >= 640 && h >= 360
-                })
-                .and_then(|window| window.capture_image().ok())
-        });
-
-        if let Some(image) = wuwa_image {
-            let (width, height) = image.dimensions();
-            let rgba = image.into_raw();
-            let timestamp_ms =
-                u64::try_from(self.started_at.elapsed().as_millis()).unwrap_or(u64::MAX);
-            if let Ok(frame) = Frame::try_new(timestamp_ms, width, height, rgba) {
-                return Ok(frame);
-            }
-        }
-
-        self.capture_primary_monitor()
     }
 }
 
 impl FrameSource for WindowsScreenCapturer {
     fn next_frame(&mut self) -> Result<Option<Frame>, CaptureError> {
-        let frame = match parse_capture_target_id(self.target_id.as_deref())? {
-            ParsedCaptureTarget::Auto => self.capture_auto()?,
-            ParsedCaptureTarget::Window(id) => self.capture_window_by_id(id)?,
-            ParsedCaptureTarget::Monitor(id) => self.capture_monitor_by_id(id)?,
-        };
-        Ok(Some(frame))
+        if let (Some(plan), Some(cached_at)) = (self.cached_plan, self.cached_at) {
+            if cached_at.elapsed() < CAPTURE_PLAN_CACHE_TTL {
+                if let Ok(frame) = self.capture_with_plan(plan) {
+                    return Ok(Some(frame));
+                }
+                // Invalidate stale cache immediately on capture failure and re-resolve once.
+                self.cached_plan = None;
+                self.cached_at = None;
+            }
+        }
+
+        let plan = self.resolve_plan()?;
+        match self.capture_with_plan(plan) {
+            Ok(frame) => {
+                self.cached_plan = Some(plan);
+                self.cached_at = Some(Instant::now());
+                Ok(Some(frame))
+            }
+            Err(err) => {
+                self.cached_plan = None;
+                self.cached_at = None;
+                Err(err)
+            }
+        }
     }
 }
 

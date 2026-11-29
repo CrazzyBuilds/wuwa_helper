@@ -2706,3 +2706,105 @@ kbd {
     grid-template-columns: 1fr;
   }
 }
+
+.capture-diagnostics-card {
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: rgba(15, 23, 42, 0.85);
+  border: 1px solid rgba(56, 189, 248, 0.3);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.capture-diagnostics-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 0.84rem;
+}
+
+.capture-diagnostics-metrics {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(145px, 1fr));
+  gap: 8px;
+}
+
+.capture-diagnostics-metric {
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--bg-input);
+  border: 1px solid var(--border-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-variant-numeric: tabular-nums;
+}
+
+.capture-diagnostics-previews {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.capture-diagnostics-figure {
+  margin: 0;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--bg-input);
+  border: 1px solid var(--border-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.capture-diagnostics-figure figcaption {
+  font-size: 0.74rem;
+  color: var(--text-muted);
+}
+
+.capture-diagnostics-img {
+  width: 100%;
+  max-height: 96px;
+  object-fit: contain;
+  border-radius: 4px;
+  background: #020617;
+  border: 1px solid var(--border-subtle);
+  image-rendering: pixelated;
+}
+
+.manual-substat-slots {
+  margin-top: 14px;
+  padding: 12px;
+  border-radius: 10px;
+  background: rgba(14, 20, 32, 0.65);
+  border: 1px solid var(--border-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.manual-substat-slots-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 0.78rem;
+}
+
+.manual-substat-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr);
+  gap: 10px;
+  align-items: end;
+}
+
+@media (max-width: 780px) {
+  .capture-diagnostics-previews,
+  .manual-substat-row {
+    grid-template-columns: 1fr;
+  }
+}
