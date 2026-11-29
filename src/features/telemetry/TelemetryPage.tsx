@@ -521,8 +521,7 @@ export function TelemetryPage({
   const isLiveReady = Boolean(
     capabilities?.screen_capture_available && capabilities.input_polling_available,
   );
-  const captureUnavailableOnPlatform =
-    capabilities !== null && !capabilities.screen_capture_available;
+  const captureUnavailableOnPlatform = capabilities !== null && !isLiveReady;
 
   const verdictMeta = report ? VERDICT_META[report.verdict] : null;
 

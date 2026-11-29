@@ -125,25 +125,72 @@ function readFileAsBase64(file: File): Promise<string> {
   });
 }
 
-function mergeParsedCards(
+function fnv1aHex(input: string): string {
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < input.length; i += 1) {
+    hash ^= input.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return (hash >>> 0).toString(16).padStart(8, "0");
+}
+
+export function buildEchoSignature(echo: Echo): string {
+  const sortedSubstats = [...echo.substats]
+    .sort((a, b) => a.kind.localeCompare(b.kind) || a.value - b.value)
+    .map((roll) => `${roll.kind}:${roll.value.toFixed(4)}`)
+    .join(",");
+
+  return [
+    echo.name.trim().toLowerCase(),
+    echo.cost,
+    echo.sonata_set.trim().toLowerCase(),
+    JSON.stringify(echo.main_stat_kind),
+    echo.main_stat_value.toFixed(4),
+    sortedSubstats,
+  ].join("|");
+}
+
+export function mergeParsedCards(
   existing: ParsedDiscordCard | null,
   incoming: ParsedDiscordCard,
+  options?: { normalizeScannedIds?: boolean },
 ): ParsedDiscordCard {
-  if (!existing) {
-    return incoming;
+  const normalizeScannedIds = options?.normalizeScannedIds ?? true;
+  const mergedEchoes: Echo[] = [...(existing?.echoes ?? [])];
+  const seenSignatures = new Set(mergedEchoes.map(buildEchoSignature));
+  const usedIds = new Set(mergedEchoes.map((echo) => echo.id));
+
+  for (const echo of incoming.echoes) {
+    const signature = buildEchoSignature(echo);
+    if (seenSignatures.has(signature)) {
+      continue;
+    }
+    seenSignatures.add(signature);
+
+    const needsDeterministicId =
+      usedIds.has(echo.id) || (normalizeScannedIds && echo.id.startsWith("discord-echo-"));
+    let finalId = echo.id;
+    if (needsDeterministicId) {
+      const baseId = `scan-${fnv1aHex(signature)}`;
+      finalId = baseId;
+      let suffix = 2;
+      while (usedIds.has(finalId)) {
+        finalId = `${baseId}-${suffix}`;
+        suffix += 1;
+      }
+    }
+
+    usedIds.add(finalId);
+    mergedEchoes.push(finalId === echo.id ? echo : { ...echo, id: finalId });
   }
-  const seenIds = new Set(existing.echoes.map((echo) => echo.id));
-  const mergedEchoes = [
-    ...existing.echoes,
-    ...incoming.echoes.filter((echo) => !seenIds.has(echo.id)),
-  ];
+
   return {
-    resonator_name: incoming.resonator_name ?? existing.resonator_name,
-    resonator_level: incoming.resonator_level ?? existing.resonator_level,
-    weapon_name: incoming.weapon_name ?? existing.weapon_name,
-    weapon_rank: incoming.weapon_rank ?? existing.weapon_rank,
+    resonator_name: incoming.resonator_name ?? existing?.resonator_name ?? null,
+    resonator_level: incoming.resonator_level ?? existing?.resonator_level ?? null,
+    weapon_name: incoming.weapon_name ?? existing?.weapon_name ?? null,
+    weapon_rank: incoming.weapon_rank ?? existing?.weapon_rank ?? null,
     echoes: mergedEchoes,
-    warnings: [...existing.warnings, ...incoming.warnings],
+    warnings: [...(existing?.warnings ?? []), ...incoming.warnings],
   };
 }
 
@@ -464,7 +511,7 @@ export function EchoInventoryPage({
     setIsScanningScreen(true);
     try {
       const parsed = await onScanScreenEchoOnce();
-      setParsedCard(parsed);
+      setParsedCard((prev) => mergeParsedCards(prev, parsed));
       setStatusMessage(
         `Scan écran F10 terminé (${parsed.echoes.length} écho(s) détecté(s)) — vérifiez l'aperçu ci-dessous.`,
       );
@@ -482,10 +529,14 @@ export function EchoInventoryPage({
     try {
       if (!isWatchScanning) {
         const started = await onStartWatchAndScanEchoes();
-        setIsWatchScanning(started);
+        setIsWatchScanning(true);
         if (started) {
           setStatusMessage(
             "Watch & Scan Passif activé : parcourez vos Échos en jeu, les nouveaux seront ajoutés à l'aperçu automatiquement.",
+          );
+        } else {
+          setStatusMessage(
+            "Watch & Scan passif déjà actif en arrière-plan — cliquez sur « Arrêter Watch & Scan Passif » pour l'interrompre.",
           );
         }
       } else {

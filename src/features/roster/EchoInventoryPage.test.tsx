@@ -7,7 +7,7 @@ import type {
   ParsedDiscordCard,
   StaticCatalogResponse,
 } from "../../shared/ipc";
-import { EchoInventoryPage } from "./EchoInventoryPage";
+import { EchoInventoryPage, mergeParsedCards } from "./EchoInventoryPage";
 
 const SAMPLE_CATALOG: StaticCatalogResponse = {
   schema_version: "v1",
@@ -429,5 +429,135 @@ describe("EchoInventoryPage", () => {
       expect(mockStopWatch).toHaveBeenCalledTimes(1);
     });
     expect(screen.queryByTestId("watch-scan-active-badge")).not.toBeInTheDocument();
+  });
+
+  it("accumulates distinct scanned echoes sharing discord-echo-1 with unique deterministic IDs and deduplicates identical echoes", async () => {
+    const firstEcho: Echo = {
+      id: "discord-echo-1",
+      name: "Jue",
+      cost: "Cost4",
+      sonata_set: "Celestial Light",
+      main_stat_kind: "CritRate",
+      main_stat_value: 0.22,
+      substats: [
+        { kind: "CritRate", value: 0.084 },
+        { kind: "CritDmg", value: 0.168 },
+      ],
+      locked_by_resonator: null,
+    };
+    const secondEcho: Echo = {
+      id: "discord-echo-1",
+      name: "Mourning Aix",
+      cost: "Cost4",
+      sonata_set: "Celestial Light",
+      main_stat_kind: "CritDmg",
+      main_stat_value: 0.44,
+      substats: [{ kind: "EnergyRegen", value: 0.116 }],
+      locked_by_resonator: null,
+    };
+    const duplicateFirstEcho: Echo = {
+      ...firstEcho,
+      substats: [
+        { kind: "CritDmg", value: 0.168 },
+        { kind: "CritRate", value: 0.084 },
+      ],
+    };
+
+    const card1: ParsedDiscordCard = {
+      resonator_name: "Jinhsi",
+      resonator_level: 90,
+      weapon_name: null,
+      weapon_rank: null,
+      echoes: [firstEcho],
+      warnings: [],
+    };
+    const card2: ParsedDiscordCard = {
+      resonator_name: null,
+      resonator_level: null,
+      weapon_name: null,
+      weapon_rank: null,
+      echoes: [secondEcho],
+      warnings: [],
+    };
+    const card3: ParsedDiscordCard = {
+      resonator_name: null,
+      resonator_level: null,
+      weapon_name: null,
+      weapon_rank: null,
+      echoes: [duplicateFirstEcho],
+      warnings: [],
+    };
+
+    const afterFirst = mergeParsedCards(null, card1);
+    const afterSecond = mergeParsedCards(afterFirst, card2);
+    const afterDuplicate = mergeParsedCards(afterSecond, card3);
+
+    expect(afterDuplicate.echoes).toHaveLength(2);
+    expect(afterDuplicate.echoes[0]?.name).toBe("Jue");
+    expect(afterDuplicate.echoes[1]?.name).toBe("Mourning Aix");
+    expect(afterDuplicate.echoes[0]?.id).toMatch(/^scan-[0-9a-f]{8}$/);
+    expect(afterDuplicate.echoes[1]?.id).toMatch(/^scan-[0-9a-f]{8}$/);
+    expect(afterDuplicate.echoes[0]?.id).not.toBe(afterDuplicate.echoes[1]?.id);
+
+    // Also verify end-to-end via repeated F10 clicks + 1-click import into SQLite
+    const user = userEvent.setup();
+    const mockList = vi.fn<() => Promise<Echo[]>>().mockResolvedValue([]);
+    const mockScanScreen = vi
+      .fn<() => Promise<ParsedDiscordCard>>()
+      .mockResolvedValueOnce(card1)
+      .mockResolvedValueOnce(card2);
+    const mockUpsert = vi.fn<(echo: Echo) => Promise<void>>().mockResolvedValue(undefined);
+
+    render(
+      <EchoInventoryPage
+        catalog={SAMPLE_CATALOG}
+        onListEchoes={mockList}
+        onScanScreenEchoOnce={mockScanScreen}
+        onUpsertEcho={mockUpsert}
+      />,
+    );
+
+    const scanBtn = screen.getByRole("button", { name: "Scanner l'écran maintenant (F10)" });
+    await user.click(scanBtn);
+    await user.click(scanBtn);
+
+    const preview = await screen.findByTestId("discord-ocr-preview");
+    expect(preview).toHaveTextContent("Jue");
+    expect(preview).toHaveTextContent("Mourning Aix");
+
+    await user.click(screen.getByRole("button", { name: "Importer ces échos" }));
+    await waitFor(() => {
+      expect(mockUpsert).toHaveBeenCalledTimes(2);
+    });
+    const firstImportedId = mockUpsert.mock.calls[0]?.[0]?.id;
+    const secondImportedId = mockUpsert.mock.calls[1]?.[0]?.id;
+    expect(firstImportedId).toMatch(/^scan-[0-9a-f]{8}$/);
+    expect(secondImportedId).toMatch(/^scan-[0-9a-f]{8}$/);
+    expect(firstImportedId).not.toBe(secondImportedId);
+  });
+
+  it("recovers Watch & Scan active toggle state when backend reports scanner is already running", async () => {
+    const user = userEvent.setup();
+    const mockList = vi.fn<() => Promise<Echo[]>>().mockResolvedValue([]);
+    const mockStartWatch = vi.fn<() => Promise<boolean>>().mockResolvedValue(false);
+    const mockStopWatch = vi.fn<() => Promise<boolean>>().mockResolvedValue(true);
+
+    render(
+      <EchoInventoryPage
+        catalog={SAMPLE_CATALOG}
+        onListEchoes={mockList}
+        onStartWatchAndScanEchoes={mockStartWatch}
+        onStopWatchAndScanEchoes={mockStopWatch}
+      />,
+    );
+
+    await user.click(screen.getByRole("button", { name: "Watch & Scan Passif" }));
+    expect(await screen.findByTestId("watch-scan-active-badge")).toHaveTextContent("Écoute active");
+    expect(screen.getByText(/Watch & Scan passif déjà actif en arrière-plan/)).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Arrêter Watch & Scan Passif" }));
+    await waitFor(() => {
+      expect(mockStopWatch).toHaveBeenCalledTimes(1);
+    });
   });
 });

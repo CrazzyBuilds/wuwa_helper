@@ -246,4 +246,26 @@ describe("TelemetryPage", () => {
       "Clear 3★ validé ✅",
     );
   });
+
+  it("disables live telemetry capture when input polling is unavailable even if screen capture is available", async () => {
+    const mockCaps = vi.fn<() => Promise<PlatformCapabilities>>().mockResolvedValue({
+      os: "windows",
+      screen_capture_available: true,
+      input_polling_available: false,
+      native_ocr_available: true,
+      notes: "Input polling restricted.",
+    });
+    const mockRuns = vi.fn<(limit: number) => Promise<CombatRunRecord[]>>().mockResolvedValue([]);
+
+    render(
+      <TelemetryPage
+        catalog={SAMPLE_CATALOG}
+        onGetCaptureCapabilities={mockCaps}
+        onListCombatRuns={mockRuns}
+      />,
+    );
+
+    expect(await screen.findByTestId("capture-unavailable-badge")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Démarrer Capture Live" })).toBeDisabled();
+  });
 });
