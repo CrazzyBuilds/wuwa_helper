@@ -323,4 +323,111 @@ describe("EchoInventoryPage", () => {
     const preview = await screen.findByTestId("exported-json-preview");
     expect(preview).toHaveTextContent('"schema_version":"wuwa_helper_v1"');
   });
+
+  it("scans an uploaded PNG Discord card image via base64 OCR and populates preview for 1-click import", async () => {
+    const user = userEvent.setup();
+    const scannedEcho: Echo = {
+      id: "png-echo-1",
+      name: "Fallacy of No Return",
+      cost: "Cost4",
+      sonata_set: "Rejuvenating Glow",
+      main_stat_kind: "HpPct",
+      main_stat_value: 0.33,
+      substats: [{ kind: "EnergyRegen", value: 0.116 }],
+      locked_by_resonator: "shorekeeper",
+    };
+    const scannedCard: ParsedDiscordCard = {
+      resonator_name: "Shorekeeper",
+      resonator_level: 90,
+      weapon_name: "Stellar Symphony",
+      weapon_rank: 1,
+      echoes: [scannedEcho],
+      warnings: [],
+    };
+
+    const mockList = vi.fn<() => Promise<Echo[]>>().mockResolvedValue([]);
+    const mockScanImage = vi
+      .fn<(imageBase64: string) => Promise<ParsedDiscordCard>>()
+      .mockResolvedValue(scannedCard);
+    const mockUpsert = vi.fn<(echo: Echo) => Promise<void>>().mockResolvedValue(undefined);
+
+    render(
+      <EchoInventoryPage
+        catalog={SAMPLE_CATALOG}
+        onListEchoes={mockList}
+        onScanImageBase64DiscordCard={mockScanImage}
+        onUpsertEcho={mockUpsert}
+      />,
+    );
+
+    const fileInput = screen.getByLabelText(
+      "Importer une image de carte Discord (PNG / JPEG / WebP)",
+    );
+    const pngFile = new File(["fake-png-bytes"], "discord-card.png", { type: "image/png" });
+    await user.upload(fileInput, pngFile);
+
+    await waitFor(() => {
+      expect(mockScanImage).toHaveBeenCalledTimes(1);
+    });
+    expect(mockScanImage.mock.calls[0]?.[0]).toBeTruthy();
+
+    const preview = await screen.findByTestId("discord-ocr-preview");
+    expect(preview).toHaveTextContent("Shorekeeper Lv.90");
+    expect(preview).toHaveTextContent("Fallacy of No Return");
+
+    await user.click(screen.getByRole("button", { name: "Importer ces échos" }));
+    await waitFor(() => {
+      expect(mockUpsert).toHaveBeenCalledWith(scannedEcho);
+    });
+  });
+
+  it("triggers one-shot F10 screen scan and toggles passive Watch & Scan mode", async () => {
+    const user = userEvent.setup();
+    const screenEcho: Echo = {
+      id: "screen-echo-1",
+      name: "Crownless",
+      cost: "Cost4",
+      sonata_set: "Sun-sinking Eclipse",
+      main_stat_kind: "CritRate",
+      main_stat_value: 0.22,
+      substats: [{ kind: "CritDmg", value: 0.186 }],
+      locked_by_resonator: null,
+    };
+    const mockList = vi.fn<() => Promise<Echo[]>>().mockResolvedValue([]);
+    const mockScanScreen = vi.fn<() => Promise<ParsedDiscordCard>>().mockResolvedValue({
+      resonator_name: null,
+      resonator_level: null,
+      weapon_name: null,
+      weapon_rank: null,
+      echoes: [screenEcho],
+      warnings: [],
+    });
+    const mockStartWatch = vi.fn<() => Promise<boolean>>().mockResolvedValue(true);
+    const mockStopWatch = vi.fn<() => Promise<boolean>>().mockResolvedValue(true);
+
+    render(
+      <EchoInventoryPage
+        catalog={SAMPLE_CATALOG}
+        onListEchoes={mockList}
+        onScanScreenEchoOnce={mockScanScreen}
+        onStartWatchAndScanEchoes={mockStartWatch}
+        onStopWatchAndScanEchoes={mockStopWatch}
+      />,
+    );
+
+    await user.click(screen.getByRole("button", { name: "Scanner l'écran maintenant (F10)" }));
+    const preview = await screen.findByTestId("discord-ocr-preview");
+    expect(preview).toHaveTextContent("Crownless");
+    expect(mockScanScreen).toHaveBeenCalledTimes(1);
+
+    await user.click(screen.getByRole("button", { name: "Watch & Scan Passif" }));
+    expect(mockStartWatch).toHaveBeenCalledTimes(1);
+    expect(await screen.findByTestId("watch-scan-active-badge")).toHaveTextContent("Écoute active");
+
+    await user.click(screen.getByRole("button", { name: "Arrêter Watch & Scan Passif" }));
+    await waitFor(() => {
+      expect(mockStopWatch).toHaveBeenCalledTimes(1);
+    });
+    expect(screen.queryByTestId("watch-scan-active-badge")).not.toBeInTheDocument();
+  });
 });

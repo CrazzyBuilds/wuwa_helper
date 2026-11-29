@@ -1,10 +1,13 @@
+import { listen } from "@tauri-apps/api/event";
 import { useEffect, useState } from "react";
 import { DamagePreview } from "../features/optimizer/DamagePreview";
 import { EchoOptimizerPage } from "../features/optimizer/EchoOptimizerPage";
 import { WeaponComparatorPage } from "../features/optimizer/WeaponComparatorPage";
 import { OverlayHud } from "../features/overlay/OverlayHud";
 import { EchoInventoryPage } from "../features/roster/EchoInventoryPage";
+import { TelemetryPage } from "../features/telemetry/TelemetryPage";
 import {
+  type CombatRunRecord,
   type CompareWeaponsRequest,
   type DamageResult,
   type DirectHitInput,
@@ -12,11 +15,17 @@ import {
   type EstimateRefarmRequest,
   type ImportEchoesSummary,
   type IpcError,
+  OVERLAY_LOCK_CHANGED_EVENT,
   type OptimizeEchoesRequest,
   type OptimizeEchoesResponse,
+  type OverlayLockChangedPayload,
+  type OverlayStateResponse,
   type ParsedDiscordCard,
+  type PlatformCapabilities,
   type RefarmSlotEstimate,
   type RotationSummary,
+  type RunDiagnosticReport,
+  type StartLiveTelemetryRequest,
   type StaticCatalogResponse,
   type TeamRotationInput,
   type WeaponComparisonResult,
@@ -26,17 +35,29 @@ import {
   estimateRefarmGains,
   evaluateTeamRotation,
   exportInventoryJson,
+  getCaptureCapabilities,
+  getOverlayState,
   getStaticCatalog,
   importEchoesJson,
+  isTauriRuntime,
+  listCombatRuns,
   listEchoes,
   optimizeEchoLoadout,
   parseDiscordCardOcr,
   parseIpcError,
+  runDemoTelemetrySimulation,
+  scanImageBase64DiscordCard,
+  scanScreenEchoOnce,
+  setOverlayLocked,
+  startLiveTelemetry,
+  startWatchAndScanEchoes,
+  stopLiveTelemetry,
+  stopWatchAndScanEchoes,
   toggleOverlayWindow,
   upsertEcho,
 } from "../shared/ipc";
 
-export type DashboardTabId = "inventory" | "optimizer" | "comparator" | "calculator";
+export type DashboardTabId = "inventory" | "optimizer" | "comparator" | "calculator" | "telemetry";
 
 interface TabDefinition {
   id: DashboardTabId;
@@ -48,6 +69,7 @@ const DASHBOARD_TABS: ReadonlyArray<TabDefinition> = [
   { id: "optimizer", label: "Optimiseur d'Échos" },
   { id: "comparator", label: "Comparateur A/B & ToA" },
   { id: "calculator", label: "Calculateur Direct" },
+  { id: "telemetry", label: "Télémétrie & Runs" },
 ];
 
 export interface AppProps {
@@ -56,16 +78,30 @@ export interface AppProps {
   onGetStaticCatalog?: () => Promise<StaticCatalogResponse>;
   onComputeDirectDamage?: (input: DirectHitInput) => Promise<DamageResult>;
   onToggleOverlay?: () => Promise<boolean>;
+  onGetOverlayState?: () => Promise<OverlayStateResponse>;
+  onSetOverlayLocked?: (locked: boolean) => Promise<OverlayStateResponse>;
   onListEchoes?: () => Promise<Echo[]>;
   onUpsertEcho?: (echo: Echo) => Promise<void>;
   onDeleteEcho?: (id: string) => Promise<boolean>;
   onImportEchoesJson?: (rawJson: string) => Promise<ImportEchoesSummary>;
   onExportInventoryJson?: () => Promise<string>;
   onParseDiscordCardOcr?: (rawText: string) => Promise<ParsedDiscordCard>;
+  onScanImageBase64DiscordCard?: (imageBase64: string) => Promise<ParsedDiscordCard>;
+  onScanScreenEchoOnce?: () => Promise<ParsedDiscordCard>;
+  onStartWatchAndScanEchoes?: () => Promise<boolean>;
+  onStopWatchAndScanEchoes?: () => Promise<boolean>;
   onOptimizeEchoLoadout?: (request: OptimizeEchoesRequest) => Promise<OptimizeEchoesResponse>;
   onEstimateRefarmGains?: (request: EstimateRefarmRequest) => Promise<RefarmSlotEstimate[]>;
   onCompareWeaponsAb?: (request: CompareWeaponsRequest) => Promise<WeaponComparisonResult>;
   onEvaluateTeamRotation?: (input: TeamRotationInput) => Promise<RotationSummary>;
+  onGetCaptureCapabilities?: () => Promise<PlatformCapabilities>;
+  onListCombatRuns?: (limit: number) => Promise<CombatRunRecord[]>;
+  onRunDemoTelemetrySimulation?: (
+    floorId?: string | null,
+    theoreticalTeamDps?: number | null,
+  ) => Promise<RunDiagnosticReport>;
+  onStartLiveTelemetry?: (request: StartLiveTelemetryRequest) => Promise<boolean>;
+  onStopLiveTelemetry?: () => Promise<RunDiagnosticReport | null>;
 }
 
 export function App({
@@ -74,22 +110,35 @@ export function App({
   onGetStaticCatalog = getStaticCatalog,
   onComputeDirectDamage = computeDirectDamage,
   onToggleOverlay = toggleOverlayWindow,
+  onGetOverlayState = getOverlayState,
+  onSetOverlayLocked = setOverlayLocked,
   onListEchoes = listEchoes,
   onUpsertEcho = upsertEcho,
   onDeleteEcho = deleteEcho,
   onImportEchoesJson = importEchoesJson,
   onExportInventoryJson = exportInventoryJson,
   onParseDiscordCardOcr = parseDiscordCardOcr,
+  onScanImageBase64DiscordCard = scanImageBase64DiscordCard,
+  onScanScreenEchoOnce = scanScreenEchoOnce,
+  onStartWatchAndScanEchoes = startWatchAndScanEchoes,
+  onStopWatchAndScanEchoes = stopWatchAndScanEchoes,
   onOptimizeEchoLoadout = optimizeEchoLoadout,
   onEstimateRefarmGains = estimateRefarmGains,
   onCompareWeaponsAb = compareWeaponsAb,
   onEvaluateTeamRotation = evaluateTeamRotation,
+  onGetCaptureCapabilities = getCaptureCapabilities,
+  onListCombatRuns = listCombatRuns,
+  onRunDemoTelemetrySimulation = runDemoTelemetrySimulation,
+  onStartLiveTelemetry = startLiveTelemetry,
+  onStopLiveTelemetry = stopLiveTelemetry,
 }: AppProps) {
   const [hash, setHash] = useState<string>(() => window.location.hash);
   const [activeTab, setActiveTab] = useState<DashboardTabId>(initialTab);
   const [overlayVisible, setOverlayVisible] = useState(false);
+  const [overlayLocked, setOverlayLockedState] = useState(true);
   const [overlayError, setOverlayError] = useState<IpcError | null>(null);
   const [isTogglingOverlay, setIsTogglingOverlay] = useState(false);
+  const [isTogglingLock, setIsTogglingLock] = useState(false);
 
   const [catalog, setCatalog] = useState<StaticCatalogResponse | null>(initialCatalog ?? null);
   const [catalogHint, setCatalogHint] = useState<string | null>(null);
@@ -104,6 +153,47 @@ export function App({
       window.removeEventListener("hashchange", handleHashChange);
     };
   }, []);
+
+  useEffect(() => {
+    if (hash === "#/overlay" || !isTauriRuntime()) {
+      return;
+    }
+
+    let cancelled = false;
+    let unlistenLock: (() => void) | null = null;
+
+    onGetOverlayState()
+      .then((state) => {
+        if (!cancelled) {
+          setOverlayVisible(state.visible);
+          setOverlayLockedState(state.locked);
+        }
+      })
+      .catch(() => {
+        // Ignore overlay state hydration errors in non-desktop environments.
+      });
+
+    void listen<OverlayLockChangedPayload>(OVERLAY_LOCK_CHANGED_EVENT, (event) => {
+      if (!cancelled) {
+        setOverlayLockedState(event.payload.locked);
+      }
+    })
+      .then((unlisten) => {
+        if (cancelled) {
+          unlisten();
+        } else {
+          unlistenLock = unlisten;
+        }
+      })
+      .catch(() => {
+        // Ignore event subscription errors.
+      });
+
+    return () => {
+      cancelled = true;
+      unlistenLock?.();
+    };
+  }, [hash, onGetOverlayState]);
 
   useEffect(() => {
     if (hash === "#/overlay" || initialCatalog !== undefined) {
@@ -152,6 +242,20 @@ export function App({
     }
   };
 
+  const handleToggleOverlayLock = async () => {
+    setIsTogglingLock(true);
+    setOverlayError(null);
+    try {
+      const nextState = await onSetOverlayLocked(!overlayLocked);
+      setOverlayVisible(nextState.visible);
+      setOverlayLockedState(nextState.locked);
+    } catch (err) {
+      setOverlayError(parseIpcError(err));
+    } finally {
+      setIsTogglingLock(false);
+    }
+  };
+
   return (
     <div className="dashboard-shell">
       <header className="dashboard-header">
@@ -167,6 +271,9 @@ export function App({
         </div>
 
         <div className="dashboard-actions">
+          <span className="hotkey-hint-bar" data-testid="header-hotkey-hint">
+            <kbd>F8</kbd> Overlay · <kbd>F9</kbd> Déplacer · <kbd>F10</kbd> Scan
+          </span>
           <button
             type="button"
             className="btn"
@@ -174,6 +281,14 @@ export function App({
             disabled={isTogglingOverlay}
           >
             {overlayVisible ? "Hide Overlay" : "Show Overlay"}
+          </button>
+          <button
+            type="button"
+            className={`btn ${overlayLocked ? "" : "btn-primary"}`}
+            onClick={handleToggleOverlayLock}
+            disabled={isTogglingLock}
+          >
+            {overlayLocked ? "Déverrouiller Overlay (F9)" : "Verrouiller Overlay (F9)"}
           </button>
         </div>
       </header>
@@ -222,6 +337,10 @@ export function App({
             onImportEchoesJson={onImportEchoesJson}
             onExportInventoryJson={onExportInventoryJson}
             onParseDiscordCardOcr={onParseDiscordCardOcr}
+            onScanImageBase64DiscordCard={onScanImageBase64DiscordCard}
+            onScanScreenEchoOnce={onScanScreenEchoOnce}
+            onStartWatchAndScanEchoes={onStartWatchAndScanEchoes}
+            onStopWatchAndScanEchoes={onStopWatchAndScanEchoes}
             onEchoesChanged={setSharedEchoes}
           />
         )}
@@ -247,6 +366,17 @@ export function App({
         )}
 
         {activeTab === "calculator" && <DamagePreview onCompute={onComputeDirectDamage} />}
+
+        {activeTab === "telemetry" && (
+          <TelemetryPage
+            catalog={catalog}
+            onGetCaptureCapabilities={onGetCaptureCapabilities}
+            onListCombatRuns={onListCombatRuns}
+            onRunDemoTelemetrySimulation={onRunDemoTelemetrySimulation}
+            onStartLiveTelemetry={onStartLiveTelemetry}
+            onStopLiveTelemetry={onStopLiveTelemetry}
+          />
+        )}
       </main>
     </div>
   );

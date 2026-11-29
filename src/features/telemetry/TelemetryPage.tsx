@@ -1,0 +1,967 @@
+import { useCallback, useEffect, useId, useState } from "react";
+import {
+  type CombatRunRecord,
+  type DiagnosticVerdict,
+  type DpsTimelinePoint,
+  type ExecutionFinding,
+  type ExecutionFindingKind,
+  type IpcError,
+  type PlatformCapabilities,
+  type RunDiagnosticReport,
+  type StartLiveTelemetryRequest,
+  type StaticCatalogResponse,
+  type ToaFloorDefinition,
+  getCaptureCapabilities,
+  listCombatRuns,
+  parseIpcError,
+  runDemoTelemetrySimulation,
+  startLiveTelemetry,
+  stopLiveTelemetry,
+} from "../../shared/ipc";
+import { formatNumber } from "../../shared/wuwaHelpers";
+
+export interface TelemetryPageProps {
+  catalog?: StaticCatalogResponse | null;
+  initialReport?: RunDiagnosticReport | null;
+  onGetCaptureCapabilities?: () => Promise<PlatformCapabilities>;
+  onListCombatRuns?: (limit: number) => Promise<CombatRunRecord[]>;
+  onRunDemoTelemetrySimulation?: (
+    floorId?: string | null,
+    theoreticalTeamDps?: number | null,
+  ) => Promise<RunDiagnosticReport>;
+  onStartLiveTelemetry?: (request: StartLiveTelemetryRequest) => Promise<boolean>;
+  onStopLiveTelemetry?: () => Promise<RunDiagnosticReport | null>;
+}
+
+const VERDICT_META: Record<
+  DiagnosticVerdict,
+  { badge: string; bannerClass: string; pillClass: string }
+> = {
+  Cleared: {
+    badge: "Clear 3★ validé ✅",
+    bannerClass: "telemetry-verdict--cleared",
+    pillClass: "telemetry-verdict-pill--cleared",
+  },
+  SkillIssueClearable: {
+    badge: "Clearable sans changer de build 🎯",
+    bannerClass: "telemetry-verdict--skill",
+    pillClass: "telemetry-verdict-pill--skill",
+  },
+  BuildGap: {
+    badge: "Build / Team Gap ⚠️",
+    bannerClass: "telemetry-verdict--build",
+    pillClass: "telemetry-verdict-pill--build",
+  },
+  InsufficientData: {
+    badge: "Données insuffisantes",
+    bannerClass: "telemetry-verdict--insufficient",
+    pillClass: "telemetry-verdict-pill--insufficient",
+  },
+};
+
+const FINDING_META: Record<ExecutionFindingKind, { title: string; unit: "s" | "%" }> = {
+  RotationTooLong: { title: "Rotation trop longue", unit: "s" },
+  ExcessiveDowntime: { title: "Downtime excessif", unit: "s" },
+  ExcessiveDodging: { title: "Esquives excessives", unit: "%" },
+  SupportFieldTimeHigh: { title: "Temps terrain Support élevé", unit: "%" },
+  PotentialErDeficit: { title: "Déficit potentiel d'Energy Regen", unit: "s" },
+};
+
+function formatFindingMetric(value: number, unit: "s" | "%"): string {
+  return `${value.toFixed(1)}${unit}`;
+}
+
+function formatRunTimestamp(iso: string): string {
+  const parsed = new Date(iso);
+  if (Number.isNaN(parsed.getTime())) {
+    return iso;
+  }
+  return parsed.toLocaleString("fr-FR", {
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+}
+
+function getSeverityMeta(severity: string): { label: string; className: string } {
+  const normalized = severity.trim().toLowerCase();
+  if (normalized === "high") {
+    return { label: "Élevée", className: "finding-severity--high" };
+  }
+  if (normalized === "medium") {
+    return { label: "Modérée", className: "finding-severity--medium" };
+  }
+  return { label: "Info", className: "finding-severity--low" };
+}
+
+interface TimelineChartProps {
+  timeline: ReadonlyArray<DpsTimelinePoint>;
+  requiredDps: number | null;
+  theoreticalDps: number | null;
+}
+
+function TelemetryTimelineChart({ timeline, requiredDps, theoreticalDps }: TimelineChartProps) {
+  const chartTitleId = useId();
+  if (timeline.length === 0) {
+    return (
+      <p className="empty-state">
+        Aucun point temporel enregistré pour tracer la courbe DPS / Boss HP.
+      </p>
+    );
+  }
+
+  const width = 680;
+  const height = 240;
+  const padLeft = 58;
+  const padRight = 50;
+  const padTop = 20;
+  const padBottom = 34;
+  const plotW = width - padLeft - padRight;
+  const plotH = height - padTop - padBottom;
+
+  const maxTime = Math.max(
+    1,
+    ...timeline.map((point) => (Number.isFinite(point.elapsed_secs) ? point.elapsed_secs : 0)),
+  );
+  const rawMaxDps = Math.max(
+    1000,
+    requiredDps ?? 0,
+    theoreticalDps ?? 0,
+    ...timeline.map((point) =>
+      Math.max(
+        Number.isFinite(point.rolling_dps) ? point.rolling_dps : 0,
+        Number.isFinite(point.cumulative_dps) ? point.cumulative_dps : 0,
+      ),
+    ),
+  );
+  const maxDps = Math.ceil((rawMaxDps * 1.12) / 1000) * 1000;
+
+  const xForTime = (t: number) => padLeft + (Math.max(0, t) / maxTime) * plotW;
+  const yForDps = (dps: number) =>
+    padTop + plotH - (Math.max(0, Math.min(maxDps, dps)) / maxDps) * plotH;
+  const yForHp = (hpPct: number) =>
+    padTop + plotH - (Math.max(0, Math.min(100, hpPct)) / 100) * plotH;
+
+  const dpsPoints = timeline
+    .map(
+      (point) =>
+        `${xForTime(point.elapsed_secs).toFixed(1)},${yForDps(point.rolling_dps).toFixed(1)}`,
+    )
+    .join(" ");
+  const hpPoints = timeline
+    .map(
+      (point) =>
+        `${xForTime(point.elapsed_secs).toFixed(1)},${yForHp(point.boss_hp_pct).toFixed(1)}`,
+    )
+    .join(" ");
+
+  const gridLines = [0, 0.25, 0.5, 0.75, 1];
+  const requiredY = requiredDps !== null && requiredDps > 0 ? yForDps(requiredDps) : null;
+  const theoreticalY =
+    theoreticalDps !== null && theoreticalDps > 0 ? yForDps(theoreticalDps) : null;
+
+  return (
+    <div className="telemetry-chart-wrapper">
+      <svg
+        viewBox={`0 0 ${width} ${height}`}
+        className="telemetry-chart-svg"
+        role="img"
+        aria-labelledby={chartTitleId}
+        data-testid="telemetry-timeline-chart"
+      >
+        <title id={chartTitleId}>Courbe temporelle DPS observé et pourcentage PV du boss</title>
+
+        {gridLines.map((ratio) => {
+          const y = padTop + plotH * (1 - ratio);
+          const dpsLabel = `${Math.round((maxDps * ratio) / 1000)}k`;
+          const hpLabel = `${Math.round(ratio * 100)}%`;
+          return (
+            <g key={`grid-${ratio}`}>
+              <line
+                x1={padLeft}
+                y1={y}
+                x2={width - padRight}
+                y2={y}
+                stroke="rgba(148, 163, 184, 0.16)"
+                strokeWidth="1"
+              />
+              <text
+                x={padLeft - 8}
+                y={y + 4}
+                textAnchor="end"
+                className="telemetry-chart-axis-text"
+              >
+                {dpsLabel}
+              </text>
+              <text
+                x={width - padRight + 8}
+                y={y + 4}
+                textAnchor="start"
+                className="telemetry-chart-axis-text"
+              >
+                {hpLabel}
+              </text>
+            </g>
+          );
+        })}
+
+        {theoreticalY !== null && (
+          <g>
+            <line
+              x1={padLeft}
+              y1={theoreticalY}
+              x2={width - padRight}
+              y2={theoreticalY}
+              stroke="#34d399"
+              strokeWidth="1.5"
+              strokeDasharray="6 4"
+            />
+            <text
+              x={padLeft + 6}
+              y={Math.max(padTop + 11, theoreticalY - 4)}
+              className="telemetry-chart-ref-text telemetry-chart-ref-text--theoretical"
+            >
+              DPS Théorique ({formatNumber(theoreticalDps ?? 0, 0)})
+            </text>
+          </g>
+        )}
+
+        {requiredY !== null && (
+          <g>
+            <line
+              x1={padLeft}
+              y1={requiredY}
+              x2={width - padRight}
+              y2={requiredY}
+              stroke="#fbbf24"
+              strokeWidth="1.5"
+              strokeDasharray="4 4"
+            />
+            <text
+              x={width - padRight - 6}
+              y={Math.max(padTop + 11, requiredY - 4)}
+              textAnchor="end"
+              className="telemetry-chart-ref-text telemetry-chart-ref-text--required"
+            >
+              DPS Requis 3★ ({formatNumber(requiredDps ?? 0, 0)})
+            </text>
+          </g>
+        )}
+
+        <polyline
+          fill="none"
+          stroke="#f87171"
+          strokeWidth="2.2"
+          strokeLinejoin="round"
+          strokeLinecap="round"
+          points={hpPoints}
+          data-testid="chart-boss-hp-line"
+        />
+
+        <polyline
+          fill="none"
+          stroke="#38bdf8"
+          strokeWidth="2.4"
+          strokeLinejoin="round"
+          strokeLinecap="round"
+          points={dpsPoints}
+          data-testid="chart-observed-dps-line"
+        />
+
+        <text x={padLeft} y={height - 10} textAnchor="start" className="telemetry-chart-axis-text">
+          0s
+        </text>
+        <text
+          x={padLeft + plotW / 2}
+          y={height - 10}
+          textAnchor="middle"
+          className="telemetry-chart-axis-text"
+        >
+          {(maxTime / 2).toFixed(0)}s
+        </text>
+        <text
+          x={width - padRight}
+          y={height - 10}
+          textAnchor="end"
+          className="telemetry-chart-axis-text"
+        >
+          {maxTime.toFixed(0)}s
+        </text>
+      </svg>
+
+      <div className="telemetry-chart-legend">
+        <span className="telemetry-legend-item">
+          <span className="telemetry-legend-swatch telemetry-swatch-dps" />
+          DPS Observé (Rolling)
+        </span>
+        <span className="telemetry-legend-item">
+          <span className="telemetry-legend-swatch telemetry-swatch-hp" />
+          PV Boss (%)
+        </span>
+        {requiredDps !== null && (
+          <span className="telemetry-legend-item">
+            <span className="telemetry-legend-swatch telemetry-swatch-required" />
+            DPS Requis 3★
+          </span>
+        )}
+        {theoreticalDps !== null && (
+          <span className="telemetry-legend-item">
+            <span className="telemetry-legend-swatch telemetry-swatch-theoretical" />
+            DPS Théorique
+          </span>
+        )}
+      </div>
+    </div>
+  );
+}
+
+export function TelemetryPage({
+  catalog = null,
+  initialReport = null,
+  onGetCaptureCapabilities = getCaptureCapabilities,
+  onListCombatRuns = listCombatRuns,
+  onRunDemoTelemetrySimulation = runDemoTelemetrySimulation,
+  onStartLiveTelemetry = startLiveTelemetry,
+  onStopLiveTelemetry = stopLiveTelemetry,
+}: TelemetryPageProps) {
+  const toaFloors = catalog?.toa_floors ?? [];
+  const defaultFloor: ToaFloorDefinition | undefined = toaFloors[0];
+
+  const [capabilities, setCapabilities] = useState<PlatformCapabilities | null>(null);
+  const [capabilitiesHint, setCapabilitiesHint] = useState<string | null>(null);
+
+  const [selectedFloorId, setSelectedFloorId] = useState<string>(defaultFloor?.id ?? "");
+  const [bossHpInput, setBossHpInput] = useState<string>(
+    defaultFloor ? String(defaultFloor.total_hp) : "2850000",
+  );
+  const [timeLimitInput, setTimeLimitInput] = useState<string>(
+    defaultFloor ? String(defaultFloor.three_star_time_limit_secs) : "120",
+  );
+  const [theoreticalDpsInput, setTheoreticalDpsInput] = useState<string>("45000");
+  const [targetRotationInput, setTargetRotationInput] = useState<string>("25");
+  const [member1, setMember1] = useState<string>("Jinhsi");
+  const [member2, setMember2] = useState<string>("Zhezhi");
+  const [member3, setMember3] = useState<string>("Shorekeeper");
+
+  const [isLiveRunning, setIsLiveRunning] = useState<boolean>(false);
+  const [isStartingLive, setIsStartingLive] = useState<boolean>(false);
+  const [isRunningDemo, setIsRunningDemo] = useState<boolean>(false);
+  const [actionError, setActionError] = useState<IpcError | null>(null);
+  const [statusMessage, setStatusMessage] = useState<string | null>(null);
+
+  const [report, setReport] = useState<RunDiagnosticReport | null>(initialReport);
+  const [combatRuns, setCombatRuns] = useState<CombatRunRecord[]>([]);
+  const [isLoadingRuns, setIsLoadingRuns] = useState<boolean>(false);
+  const [runsError, setRunsError] = useState<IpcError | null>(null);
+
+  useEffect(() => {
+    if (!selectedFloorId && toaFloors.length > 0) {
+      const first = toaFloors[0];
+      setSelectedFloorId(first.id);
+      setBossHpInput(String(first.total_hp));
+      setTimeLimitInput(String(first.three_star_time_limit_secs));
+    }
+  }, [selectedFloorId, toaFloors]);
+
+  const refreshRuns = useCallback(async () => {
+    setIsLoadingRuns(true);
+    setRunsError(null);
+    try {
+      const items = await onListCombatRuns(20);
+      setCombatRuns(items);
+    } catch (err) {
+      const parsed = parseIpcError(err);
+      if (parsed.code !== "TAURI_UNAVAILABLE") {
+        setRunsError(parsed);
+      }
+    } finally {
+      setIsLoadingRuns(false);
+    }
+  }, [onListCombatRuns]);
+
+  useEffect(() => {
+    let active = true;
+    onGetCaptureCapabilities()
+      .then((caps) => {
+        if (active) {
+          setCapabilities(caps);
+          setCapabilitiesHint(null);
+        }
+      })
+      .catch((err) => {
+        if (!active) {
+          return;
+        }
+        const parsed = parseIpcError(err);
+        setCapabilitiesHint(
+          parsed.code === "TAURI_UNAVAILABLE"
+            ? "Mode aperçu navigateur : capacités capture/OCR indisponibles hors runtime desktop."
+            : `Capacités indisponibles (${parsed.code}) : ${parsed.message}`,
+        );
+      });
+
+    void refreshRuns();
+
+    return () => {
+      active = false;
+    };
+  }, [onGetCaptureCapabilities, refreshRuns]);
+
+  const handleFloorChange = (floorId: string) => {
+    setSelectedFloorId(floorId);
+    const matched = toaFloors.find((floor) => floor.id === floorId);
+    if (matched) {
+      setBossHpInput(String(matched.total_hp));
+      setTimeLimitInput(String(matched.three_star_time_limit_secs));
+    }
+  };
+
+  const handleRunDemoSimulation = async () => {
+    setActionError(null);
+    setStatusMessage(null);
+    setIsRunningDemo(true);
+    try {
+      const parsedTheoretical = Number(theoreticalDpsInput);
+      const effectiveTheoretical =
+        Number.isFinite(parsedTheoretical) && parsedTheoretical > 0 ? parsedTheoretical : null;
+      const result = await onRunDemoTelemetrySimulation(
+        selectedFloorId || null,
+        effectiveTheoretical,
+      );
+      setReport(result);
+      setStatusMessage(
+        `Simulation Démo ToA terminée (${result.floor_name}) : rapport Build vs Skill généré et enregistré dans SQLite.`,
+      );
+      await refreshRuns();
+    } catch (err) {
+      setActionError(parseIpcError(err));
+    } finally {
+      setIsRunningDemo(false);
+    }
+  };
+
+  const handleStartLive = async () => {
+    setActionError(null);
+    setStatusMessage(null);
+
+    const bossHp = Number(bossHpInput);
+    const timeLimit = Number(timeLimitInput);
+    const theoreticalDps = Number(theoreticalDpsInput);
+    const targetRotation = Number(targetRotationInput);
+
+    if (!Number.isFinite(targetRotation) || targetRotation <= 0) {
+      setActionError({
+        code: "INVALID_INPUT",
+        message: "La durée de rotation cible doit être un nombre strictement positif.",
+      });
+      return;
+    }
+
+    const matchedFloor = toaFloors.find((floor) => floor.id === selectedFloorId);
+    const request: StartLiveTelemetryRequest = {
+      mode: "Toa",
+      floor_id: selectedFloorId || null,
+      floor_name: matchedFloor
+        ? `${matchedFloor.tower} F${matchedFloor.floor} (${matchedFloor.boss_name})`
+        : null,
+      total_boss_hp: Number.isFinite(bossHp) && bossHp > 0 ? bossHp : null,
+      three_star_time_limit_secs: Number.isFinite(timeLimit) && timeLimit > 0 ? timeLimit : null,
+      theoretical_team_dps:
+        Number.isFinite(theoreticalDps) && theoreticalDps > 0 ? theoreticalDps : null,
+      target_rotation_secs: targetRotation,
+      member_names: [
+        member1.trim() || "Slot 1",
+        member2.trim() || "Slot 2",
+        member3.trim() || "Slot 3",
+      ],
+    };
+
+    setIsStartingLive(true);
+    try {
+      const started = await onStartLiveTelemetry(request);
+      setIsLiveRunning(true);
+      if (started) {
+        setStatusMessage("Capture live 0-Touch démarrée : l'overlay reçoit les ticks temps réel.");
+      } else {
+        setStatusMessage(
+          "Une capture live est déjà en cours — cliquez sur « Arrêter & Analyser » pour générer le rapport.",
+        );
+      }
+    } catch (err) {
+      setActionError(parseIpcError(err));
+      setIsLiveRunning(false);
+    } finally {
+      setIsStartingLive(false);
+    }
+  };
+
+  const handleStopLive = async () => {
+    setActionError(null);
+    setStatusMessage(null);
+    setIsStartingLive(true);
+    try {
+      const diagnostic = await onStopLiveTelemetry();
+      setIsLiveRunning(false);
+      if (diagnostic) {
+        setReport(diagnostic);
+        setStatusMessage("Capture arrêtée : rapport post-run Build vs Skill généré.");
+      } else {
+        setStatusMessage("Capture arrêtée (aucun échantillon de combat suffisant enregistré).");
+      }
+      await refreshRuns();
+    } catch (err) {
+      setActionError(parseIpcError(err));
+    } finally {
+      setIsStartingLive(false);
+    }
+  };
+
+  const isLiveReady = Boolean(
+    capabilities?.screen_capture_available && capabilities.input_polling_available,
+  );
+  const captureUnavailableOnPlatform =
+    capabilities !== null && !capabilities.screen_capture_available;
+
+  const verdictMeta = report ? VERDICT_META[report.verdict] : null;
+
+  return (
+    <div className="page-stack">
+      <section className="card card-wide" aria-labelledby="telemetry-controls-heading">
+        <div className="section-header-row">
+          <div>
+            <h2 id="telemetry-controls-heading" className="card-title">
+              Télémétrie 0-Touch &amp; Diagnostic « Build vs Skill »
+            </h2>
+            <p className="card-description">
+              Comparez votre DPS observé en combat au DPS théorique de votre build et au seuil 3★
+              ToA pour isoler instantanément les écarts d'exécution.
+            </p>
+          </div>
+
+          <div className="telemetry-platform-stack">
+            {capabilities ? (
+              <span
+                className={isLiveReady ? "badge-zero-touch" : "badge-sonata"}
+                data-testid="platform-capabilities-badge"
+              >
+                {isLiveReady
+                  ? `${capabilities.os} DXGI/OCR/Inputs Ready ✅`
+                  : `${capabilities.os} — Mode Démo / Replay ℹ️`}
+              </span>
+            ) : (
+              <span className="badge-cost" data-testid="platform-capabilities-badge">
+                Détection plateforme...
+              </span>
+            )}
+          </div>
+        </div>
+
+        <div className="hotkey-cheat-sheet" aria-label="Raccourcis clavier globaux">
+          <span className="hotkey-chip">
+            <kbd>F8</kbd> Overlay
+          </span>
+          <span className="hotkey-chip">
+            <kbd>F9</kbd> Déplacer / Verrouiller
+          </span>
+          <span className="hotkey-chip">
+            <kbd>F10</kbd> Scanner Écho
+          </span>
+          {capabilities?.notes && <span className="text-muted">{capabilities.notes}</span>}
+          {!capabilities && capabilitiesHint && (
+            <span className="text-muted">{capabilitiesHint}</span>
+          )}
+        </div>
+
+        <div className="form-grid field-spaced">
+          <div className="field field-span-2">
+            <label htmlFor="telemetry-toa-floor">Étage ToA (Benchmark)</label>
+            {toaFloors.length > 0 ? (
+              <select
+                id="telemetry-toa-floor"
+                value={selectedFloorId}
+                onChange={(e) => handleFloorChange(e.target.value)}
+              >
+                {toaFloors.map((floor) => (
+                  <option key={floor.id} value={floor.id}>
+                    {floor.tower} F{floor.floor} — {floor.boss_name} (
+                    {formatNumber(floor.total_hp, 0)} HP / {floor.three_star_time_limit_secs}s)
+                  </option>
+                ))}
+              </select>
+            ) : (
+              <input
+                id="telemetry-toa-floor"
+                type="text"
+                placeholder="ex. hazard-4"
+                value={selectedFloorId}
+                onChange={(e) => setSelectedFloorId(e.target.value)}
+              />
+            )}
+          </div>
+
+          <div className="field">
+            <label htmlFor="telemetry-boss-hp">PV Totaux du Boss</label>
+            <input
+              id="telemetry-boss-hp"
+              type="number"
+              step="10000"
+              value={bossHpInput}
+              onChange={(e) => setBossHpInput(e.target.value)}
+            />
+          </div>
+
+          <div className="field">
+            <label htmlFor="telemetry-time-limit">Limite 3★ (s)</label>
+            <input
+              id="telemetry-time-limit"
+              type="number"
+              step="1"
+              value={timeLimitInput}
+              onChange={(e) => setTimeLimitInput(e.target.value)}
+            />
+          </div>
+
+          <div className="field">
+            <label htmlFor="telemetry-theoretical-dps">DPS Théorique de l'équipe</label>
+            <input
+              id="telemetry-theoretical-dps"
+              type="number"
+              step="500"
+              value={theoreticalDpsInput}
+              onChange={(e) => setTheoreticalDpsInput(e.target.value)}
+            />
+          </div>
+
+          <div className="field">
+            <label htmlFor="telemetry-target-rotation">Durée de rotation cible (s)</label>
+            <input
+              id="telemetry-target-rotation"
+              type="number"
+              step="0.5"
+              value={targetRotationInput}
+              onChange={(e) => setTargetRotationInput(e.target.value)}
+            />
+          </div>
+
+          <div className="field">
+            <label htmlFor="telemetry-member-1">Perso Slot 1 (Main DPS)</label>
+            <input
+              id="telemetry-member-1"
+              type="text"
+              value={member1}
+              onChange={(e) => setMember1(e.target.value)}
+            />
+          </div>
+
+          <div className="field">
+            <label htmlFor="telemetry-member-2">Perso Slot 2 (Sub-DPS)</label>
+            <input
+              id="telemetry-member-2"
+              type="text"
+              value={member2}
+              onChange={(e) => setMember2(e.target.value)}
+            />
+          </div>
+
+          <div className="field">
+            <label htmlFor="telemetry-member-3">Perso Slot 3 (Support)</label>
+            <input
+              id="telemetry-member-3"
+              type="text"
+              value={member3}
+              onChange={(e) => setMember3(e.target.value)}
+            />
+          </div>
+        </div>
+
+        <div className="form-footer">
+          {!isLiveRunning ? (
+            <button
+              type="button"
+              className="btn"
+              onClick={() => void handleStartLive()}
+              disabled={isStartingLive || captureUnavailableOnPlatform}
+              title={
+                captureUnavailableOnPlatform
+                  ? "CAPTURE_UNAVAILABLE sur cet OS : utilisez la Simulation Démo ToA"
+                  : undefined
+              }
+            >
+              {isStartingLive ? "Démarrage..." : "Démarrer Capture Live"}
+            </button>
+          ) : (
+            <button
+              type="button"
+              className="btn btn-danger"
+              onClick={() => void handleStopLive()}
+              disabled={isStartingLive}
+            >
+              {isStartingLive ? "Analyse..." : "Arrêter & Analyser"}
+            </button>
+          )}
+
+          <button
+            type="button"
+            className="btn btn-primary"
+            onClick={() => void handleRunDemoSimulation()}
+            disabled={isRunningDemo}
+          >
+            {isRunningDemo ? "Simulation en cours..." : "Lancer Simulation Démo ToA"}
+          </button>
+
+          {captureUnavailableOnPlatform && (
+            <span className="badge-warn" data-testid="capture-unavailable-badge">
+              CAPTURE_UNAVAILABLE sur {capabilities.os} — Démo &amp; Replay actifs
+            </span>
+          )}
+        </div>
+
+        {statusMessage && (
+          <div className="success-banner" aria-live="polite">
+            {statusMessage}
+          </div>
+        )}
+
+        {actionError && (
+          <div className="error-banner" role="alert">
+            <span className="error-code">{actionError.code}</span>
+            <span>{actionError.message}</span>
+          </div>
+        )}
+      </section>
+
+      {report && verdictMeta && (
+        <section
+          className="card card-wide"
+          aria-labelledby="diagnostic-report-heading"
+          data-testid="telemetry-diagnostic-report"
+        >
+          <div className={`telemetry-verdict-banner ${verdictMeta.bannerClass}`}>
+            <div className="telemetry-verdict-top">
+              <div>
+                <h2 id="diagnostic-report-heading" className="card-title">
+                  Diagnostic Post-Run — {report.floor_name}
+                </h2>
+                <p className="telemetry-verdict-summary">{report.summary_message}</p>
+              </div>
+              <span
+                className={`telemetry-verdict-pill ${verdictMeta.pillClass}`}
+                data-testid="telemetry-verdict-badge"
+              >
+                {verdictMeta.badge}
+              </span>
+            </div>
+          </div>
+
+          <div className="telemetry-kpi-grid" data-testid="telemetry-kpi-grid">
+            <div className="result-tile">
+              <div className="result-label">DPS Observé</div>
+              <div className="result-value">{formatNumber(report.observed_dps, 0)}</div>
+            </div>
+            <div className="result-tile">
+              <div className="result-label">DPS Théorique</div>
+              <div className="result-value">
+                {report.theoretical_team_dps !== null
+                  ? formatNumber(report.theoretical_team_dps, 0)
+                  : "--"}
+              </div>
+            </div>
+            <div className="result-tile">
+              <div className="result-label">DPS Requis 3★</div>
+              <div className="result-value">
+                {report.required_dps !== null ? formatNumber(report.required_dps, 0) : "--"}
+              </div>
+            </div>
+            <div className="result-tile">
+              <div className="result-label">Efficacité %</div>
+              <div className="result-value">
+                {report.execution_efficiency_pct !== null
+                  ? `${report.execution_efficiency_pct.toFixed(1)}%`
+                  : "--"}
+              </div>
+            </div>
+            <div className="result-tile">
+              <div className="result-label">Rotation Moy. vs Cible</div>
+              <div className="result-value telemetry-value-compact">
+                {report.measured_avg_rotation_secs !== null
+                  ? `${report.measured_avg_rotation_secs.toFixed(1)}s`
+                  : "--"}{" "}
+                <span className="text-muted">/ {report.target_rotation_secs.toFixed(1)}s</span>
+              </div>
+            </div>
+            <div className="result-tile">
+              <div className="result-label">Downtime</div>
+              <div className="result-value telemetry-value-compact">
+                {report.downtime_secs.toFixed(1)}s
+              </div>
+            </div>
+            <div className="result-tile">
+              <div className="result-label">Esquives</div>
+              <div className="result-value telemetry-value-compact">{report.dodge_count}</div>
+            </div>
+          </div>
+
+          <div className="telemetry-section-block">
+            <h3 className="subsection-title">Courbe Temps Réel — PV Boss % &amp; DPS Observé</h3>
+            <TelemetryTimelineChart
+              timeline={report.timeline}
+              requiredDps={report.required_dps}
+              theoreticalDps={report.theoretical_team_dps}
+            />
+          </div>
+
+          <div className="telemetry-section-block">
+            <h3 className="subsection-title">Répartition du Temps Terrain (Field-Time)</h3>
+            {report.field_shares.length === 0 ? (
+              <p className="empty-state">Aucune donnée de répartition terrain disponible.</p>
+            ) : (
+              <div data-testid="field-time-ribbon">
+                <div className="field-ribbon-track">
+                  {report.field_shares.map((share) => (
+                    <div
+                      key={`slot-bar-${share.slot}`}
+                      className={`field-ribbon-segment field-ribbon-slot-${share.slot}`}
+                      style={{ width: `${Math.max(0, Math.min(100, share.share_pct))}%` }}
+                      title={`Slot ${share.slot} (${share.member_name}) : ${share.share_pct.toFixed(1)}%`}
+                    >
+                      {share.share_pct >= 12 ? `${share.share_pct.toFixed(0)}%` : ""}
+                    </div>
+                  ))}
+                </div>
+                <div className="field-ribbon-legend">
+                  {report.field_shares.map((share) => (
+                    <div key={`slot-legend-${share.slot}`} className="field-ribbon-legend-item">
+                      <span
+                        className={`field-ribbon-dot field-ribbon-slot-${share.slot}`}
+                        aria-hidden="true"
+                      />
+                      <strong>
+                        Slot {share.slot} · {share.member_name}
+                      </strong>
+                      <span className="text-muted">
+                        {share.share_pct.toFixed(1)}% ({share.total_secs.toFixed(1)}s)
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+
+          <div className="telemetry-section-block">
+            <h3 className="subsection-title">
+              Pistes d'amélioration détectées ({report.findings.length})
+            </h3>
+            {report.findings.length === 0 ? (
+              <p className="empty-state">
+                Aucune anomalie d'exécution majeure détectée sur ce run.
+              </p>
+            ) : (
+              <div className="findings-grid" data-testid="telemetry-findings">
+                {report.findings.map((finding: ExecutionFinding) => {
+                  const meta = FINDING_META[finding.kind];
+                  const severity = getSeverityMeta(finding.severity);
+                  return (
+                    <article
+                      key={`${finding.kind}-${finding.metric_value.toFixed(2)}-${finding.target_value.toFixed(2)}`}
+                      className="finding-card"
+                    >
+                      <div className="finding-card-header">
+                        <h4 className="finding-card-title">{meta.title}</h4>
+                        <span className={`finding-severity-pill ${severity.className}`}>
+                          {severity.label}
+                        </span>
+                      </div>
+                      <div className="finding-metrics-row">
+                        <span>
+                          Mesuré :{" "}
+                          <strong>{formatFindingMetric(finding.metric_value, meta.unit)}</strong>
+                        </span>
+                        <span>
+                          Cible :{" "}
+                          <strong>{formatFindingMetric(finding.target_value, meta.unit)}</strong>
+                        </span>
+                      </div>
+                      <p className="finding-card-message">{finding.message}</p>
+                    </article>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        </section>
+      )}
+
+      <section className="card card-wide" aria-labelledby="combat-runs-history-heading">
+        <div className="section-header-row">
+          <div>
+            <h2 id="combat-runs-history-heading" className="card-title">
+              Historique des Runs SQLite ({combatRuns.length})
+            </h2>
+            <p className="card-description">
+              Sessions live et simulations démo persistées localement pour suivre votre progression.
+            </p>
+          </div>
+          <button
+            type="button"
+            className="btn"
+            onClick={() => void refreshRuns()}
+            disabled={isLoadingRuns}
+          >
+            {isLoadingRuns ? "Actualisation..." : "Actualiser"}
+          </button>
+        </div>
+
+        {runsError && (
+          <div className="error-banner" role="alert">
+            <span className="error-code">{runsError.code}</span>
+            <span>{runsError.message}</span>
+          </div>
+        )}
+
+        {combatRuns.length === 0 ? (
+          <p className="empty-state">
+            Aucun run enregistré pour le moment. Lancez une simulation démo ToA ou une capture live.
+          </p>
+        ) : (
+          <div className="runs-table-wrap" data-testid="combat-runs-history">
+            <table className="runs-table">
+              <thead>
+                <tr>
+                  <th>Date</th>
+                  <th>Mode</th>
+                  <th>Étage</th>
+                  <th>Durée</th>
+                  <th>DPS Observé / Requis</th>
+                  <th>PV Boss Restants</th>
+                </tr>
+              </thead>
+              <tbody>
+                {combatRuns.map((run) => (
+                  <tr key={run.id}>
+                    <td>{formatRunTimestamp(run.created_at)}</td>
+                    <td>
+                      <span className="badge-sonata">{run.mode}</span>
+                    </td>
+                    <td>{run.floor_id ?? "--"}</td>
+                    <td>{run.duration_secs.toFixed(1)}s</td>
+                    <td>
+                      <strong>{formatNumber(run.observed_dps, 0)}</strong>
+                      <span className="text-muted">
+                        {" "}
+                        / {run.required_dps !== null ? formatNumber(run.required_dps, 0) : "--"}
+                      </span>
+                    </td>
+                    <td>{run.boss_hp_remaining_pct.toFixed(1)}%</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </section>
+    </div>
+  );
+}

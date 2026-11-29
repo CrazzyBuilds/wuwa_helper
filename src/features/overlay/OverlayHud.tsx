@@ -1,29 +1,298 @@
-export function OverlayHud() {
+import { listen } from "@tauri-apps/api/event";
+import { getCurrentWindow } from "@tauri-apps/api/window";
+import { useEffect, useState } from "react";
+import {
+  type LiveOverlaySnapshot,
+  OVERLAY_LOCK_CHANGED_EVENT,
+  type OverlayLockChangedPayload,
+  type OverlayStateResponse,
+  TELEMETRY_OVERLAY_TICK_EVENT,
+  getOverlayState,
+  isTauriRuntime,
+  saveOverlayPosition,
+} from "../../shared/ipc";
+import { formatNumber } from "../../shared/wuwaHelpers";
+
+export interface OverlayHudProps {
+  initialSnapshot?: LiveOverlaySnapshot | null;
+  initialLocked?: boolean;
+  onGetOverlayState?: () => Promise<OverlayStateResponse>;
+  onSavePosition?: (x: number, y: number) => Promise<void>;
+  getWindowPosition?: () => Promise<{ x: number; y: number }>;
+}
+
+function formatPaceDelta(paceDeltaSecs: number | null | undefined): {
+  label: string;
+  tone: "ahead" | "behind" | "neutral";
+} {
+  if (paceDeltaSecs === null || paceDeltaSecs === undefined || !Number.isFinite(paceDeltaSecs)) {
+    return { label: "--", tone: "neutral" };
+  }
+  const sign = paceDeltaSecs >= 0 ? "+" : "";
+  return {
+    label: `${sign}${paceDeltaSecs.toFixed(1)}s`,
+    tone: paceDeltaSecs >= 0 ? "ahead" : "behind",
+  };
+}
+
+function formatRotationSeconds(secs: number | undefined): string {
+  if (secs === undefined || !Number.isFinite(secs) || secs < 0) {
+    return "00:00.0";
+  }
+  return `${secs.toFixed(1)}s`;
+}
+
+function clampPct(value: number | null | undefined): number {
+  if (value === null || value === undefined || !Number.isFinite(value)) {
+    return 0;
+  }
+  return Math.max(0, Math.min(100, value));
+}
+
+export function OverlayHud({
+  initialSnapshot = null,
+  initialLocked,
+  onGetOverlayState = getOverlayState,
+  onSavePosition = saveOverlayPosition,
+  getWindowPosition,
+}: OverlayHudProps) {
+  const [snapshot, setSnapshot] = useState<LiveOverlaySnapshot | null>(initialSnapshot);
+  const [locked, setLocked] = useState<boolean>(initialLocked ?? true);
+
+  useEffect(() => {
+    setSnapshot(initialSnapshot);
+  }, [initialSnapshot]);
+
+  useEffect(() => {
+    if (initialLocked !== undefined) {
+      setLocked(initialLocked);
+    }
+  }, [initialLocked]);
+
+  useEffect(() => {
+    if (!isTauriRuntime()) {
+      return;
+    }
+
+    let cancelled = false;
+    let unlistenTick: (() => void) | null = null;
+    let unlistenLock: (() => void) | null = null;
+
+    if (initialLocked === undefined) {
+      onGetOverlayState()
+        .then((state) => {
+          if (!cancelled) {
+            setLocked(state.locked);
+          }
+        })
+        .catch(() => {
+          // Keep default locked state if overlay state cannot be queried.
+        });
+    }
+
+    void listen<LiveOverlaySnapshot>(TELEMETRY_OVERLAY_TICK_EVENT, (event) => {
+      if (!cancelled) {
+        setSnapshot(event.payload);
+      }
+    })
+      .then((unlisten) => {
+        if (cancelled) {
+          unlisten();
+        } else {
+          unlistenTick = unlisten;
+        }
+      })
+      .catch(() => {
+        // Ignore event subscription errors outside full Tauri runtime.
+      });
+
+    void listen<OverlayLockChangedPayload>(OVERLAY_LOCK_CHANGED_EVENT, (event) => {
+      if (!cancelled) {
+        setLocked(event.payload.locked);
+      }
+    })
+      .then((unlisten) => {
+        if (cancelled) {
+          unlisten();
+        } else {
+          unlistenLock = unlisten;
+        }
+      })
+      .catch(() => {
+        // Ignore event subscription errors outside full Tauri runtime.
+      });
+
+    return () => {
+      cancelled = true;
+      unlistenTick?.();
+      unlistenLock?.();
+    };
+  }, [initialLocked, onGetOverlayState]);
+
+  useEffect(() => {
+    if (locked || !isTauriRuntime()) {
+      return;
+    }
+
+    let cancelled = false;
+    let unlistenMoved: (() => void) | null = null;
+    let saveTimer: ReturnType<typeof setTimeout> | null = null;
+
+    void getCurrentWindow()
+      .onMoved(({ payload }) => {
+        if (cancelled) {
+          return;
+        }
+        if (saveTimer !== null) {
+          clearTimeout(saveTimer);
+        }
+        saveTimer = setTimeout(() => {
+          saveTimer = null;
+          void onSavePosition(Math.round(payload.x), Math.round(payload.y)).catch(() => {
+            // Swallow persistence errors cleanly.
+          });
+        }, 150);
+      })
+      .then((unlisten) => {
+        if (cancelled) {
+          unlisten();
+        } else {
+          unlistenMoved = unlisten;
+        }
+      })
+      .catch(() => {
+        // Ignore window move listener errors outside desktop runtime.
+      });
+
+    return () => {
+      cancelled = true;
+      if (saveTimer !== null) {
+        clearTimeout(saveTimer);
+      }
+      unlistenMoved?.();
+    };
+  }, [locked, onSavePosition]);
+
+  const handleMouseUp = () => {
+    if (locked) {
+      return;
+    }
+
+    const resolvePosition = async (): Promise<{ x: number; y: number } | null> => {
+      if (getWindowPosition) {
+        return getWindowPosition();
+      }
+      if (isTauriRuntime()) {
+        const pos = await getCurrentWindow().outerPosition();
+        return { x: pos.x, y: pos.y };
+      }
+      if (onSavePosition !== saveOverlayPosition) {
+        return { x: Math.round(window.screenX), y: Math.round(window.screenY) };
+      }
+      return null;
+    };
+
+    void resolvePosition()
+      .then((pos) => {
+        if (!pos) {
+          return;
+        }
+        return onSavePosition(Math.round(pos.x), Math.round(pos.y));
+      })
+      .catch(() => {
+        // Swallow drag-save errors cleanly outside Tauri or when window handle is unavailable.
+      });
+  };
+
+  const pace = formatPaceDelta(snapshot?.pace_delta_secs);
+  const isDegraded = Boolean(snapshot?.status.trim().toUpperCase().includes("DEGRADED"));
+  const activeSlotLabel = snapshot ? `P${snapshot.active_slot}` : "P1";
+  const rollingDps = snapshot ? `${formatNumber(snapshot.rolling_dps, 0)} DPS` : "0 DPS";
+  const bossHpPct = snapshot?.boss_hp_pct ?? null;
+  const bossHpLabel =
+    bossHpPct !== null && Number.isFinite(bossHpPct) ? `${clampPct(bossHpPct).toFixed(1)}%` : "--";
+  const rotationLabel = formatRotationSeconds(snapshot?.current_rotation_secs);
+  const outroRemaining = snapshot?.outro_buff_remaining_secs ?? 0;
+  const outroActive = Number.isFinite(outroRemaining) && outroRemaining > 0;
+  const outroLabel = outroActive ? `${outroRemaining.toFixed(1)}s` : "--";
+
   return (
-    <main className="overlay-hud" aria-label="WuWa Helper Overlay HUD">
-      <section className="overlay-panel">
+    <main
+      className={`overlay-hud ${locked ? "" : "overlay-hud--unlocked"}`}
+      aria-label="WuWa Helper Overlay HUD"
+    >
+      <section
+        className="overlay-panel"
+        data-testid="overlay-panel"
+        data-tauri-drag-region={locked ? undefined : ""}
+        onMouseUp={handleMouseUp}
+      >
+        {!locked && (
+          <div className="overlay-drag-banner" data-testid="overlay-drag-banner">
+            Déplaçable — glisser puis F9 pour verrouiller
+          </div>
+        )}
+
         <header className="overlay-header">
           <span className="overlay-title">WuWa Helper HUD</span>
-          <span className="badge-zero-touch">0-Touch</span>
+          <div className="overlay-status-group">
+            <span className="overlay-slot-badge" data-testid="overlay-active-slot">
+              {activeSlotLabel}
+            </span>
+            <span
+              className={isDegraded ? "badge-warn" : "badge-zero-touch"}
+              data-testid="overlay-status-pill"
+            >
+              {isDegraded ? "DEGRADED" : "0-Touch"}
+            </span>
+          </div>
         </header>
 
         <div className="overlay-metrics">
-          <div>
+          <div className="overlay-metric-cell">
             <div className="overlay-metric-label">3★ Pace</div>
-            <div className="overlay-metric-value" data-testid="overlay-pace">
-              --
+            <div
+              className={`overlay-metric-value overlay-pace-${pace.tone}`}
+              data-testid="overlay-pace"
+            >
+              {pace.label}
             </div>
           </div>
-          <div>
+
+          <div className="overlay-metric-cell">
             <div className="overlay-metric-label">Rolling DPS</div>
             <div className="overlay-metric-value" data-testid="overlay-dps">
-              0 DPS
+              {rollingDps}
             </div>
           </div>
-          <div>
+
+          <div className="overlay-metric-cell">
+            <div className="overlay-metric-label">Boss HP</div>
+            <div className="overlay-metric-value" data-testid="overlay-boss-hp">
+              {bossHpLabel}
+            </div>
+            <div className="overlay-hp-track" aria-hidden="true">
+              <div
+                className="overlay-hp-fill"
+                style={{ width: `${bossHpPct !== null ? clampPct(bossHpPct) : 0}%` }}
+              />
+            </div>
+          </div>
+
+          <div className="overlay-metric-cell">
             <div className="overlay-metric-label">Rotation</div>
             <div className="overlay-metric-value" data-testid="overlay-rotation">
-              00:00.0
+              {rotationLabel}
+            </div>
+          </div>
+
+          <div className="overlay-metric-cell">
+            <div className="overlay-metric-label">Outro Buff</div>
+            <div
+              className={`overlay-metric-value ${outroActive ? "overlay-outro-active" : ""}`}
+              data-testid="overlay-outro"
+            >
+              {outroLabel}
             </div>
           </div>
         </div>

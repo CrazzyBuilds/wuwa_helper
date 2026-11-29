@@ -1,3 +1,4 @@
+import { listen } from "@tauri-apps/api/event";
 import { type ChangeEvent, type FormEvent, useCallback, useEffect, useState } from "react";
 import {
   type Echo,
@@ -5,14 +6,20 @@ import {
   type ImportEchoesSummary,
   type IpcError,
   type ParsedDiscordCard,
+  SCANNER_ECHO_DETECTED_EVENT,
   type StaticCatalogResponse,
   type SubstatRoll,
   deleteEcho,
   exportInventoryJson,
   importEchoesJson,
+  isTauriRuntime,
   listEchoes,
   parseDiscordCardOcr,
   parseIpcError,
+  scanImageBase64DiscordCard,
+  scanScreenEchoOnce,
+  startWatchAndScanEchoes,
+  stopWatchAndScanEchoes,
   upsertEcho,
 } from "../../shared/ipc";
 import {
@@ -31,6 +38,10 @@ export interface EchoInventoryPageProps {
   onImportEchoesJson?: (rawJson: string) => Promise<ImportEchoesSummary>;
   onExportInventoryJson?: () => Promise<string>;
   onParseDiscordCardOcr?: (rawText: string) => Promise<ParsedDiscordCard>;
+  onScanImageBase64DiscordCard?: (imageBase64: string) => Promise<ParsedDiscordCard>;
+  onScanScreenEchoOnce?: () => Promise<ParsedDiscordCard>;
+  onStartWatchAndScanEchoes?: () => Promise<boolean>;
+  onStopWatchAndScanEchoes?: () => Promise<boolean>;
   onEchoesChanged?: (echoes: Echo[]) => void;
 }
 
@@ -99,6 +110,43 @@ function triggerJsonDownload(filename: string, content: string): void {
   URL.revokeObjectURL(url);
 }
 
+function readFileAsBase64(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const result = typeof reader.result === "string" ? reader.result : "";
+      const commaIdx = result.indexOf(",");
+      resolve(commaIdx >= 0 ? result.slice(commaIdx + 1) : result);
+    };
+    reader.onerror = () => {
+      reject(new Error("Impossible de lire le fichier image sélectionné."));
+    };
+    reader.readAsDataURL(file);
+  });
+}
+
+function mergeParsedCards(
+  existing: ParsedDiscordCard | null,
+  incoming: ParsedDiscordCard,
+): ParsedDiscordCard {
+  if (!existing) {
+    return incoming;
+  }
+  const seenIds = new Set(existing.echoes.map((echo) => echo.id));
+  const mergedEchoes = [
+    ...existing.echoes,
+    ...incoming.echoes.filter((echo) => !seenIds.has(echo.id)),
+  ];
+  return {
+    resonator_name: incoming.resonator_name ?? existing.resonator_name,
+    resonator_level: incoming.resonator_level ?? existing.resonator_level,
+    weapon_name: incoming.weapon_name ?? existing.weapon_name,
+    weapon_rank: incoming.weapon_rank ?? existing.weapon_rank,
+    echoes: mergedEchoes,
+    warnings: [...existing.warnings, ...incoming.warnings],
+  };
+}
+
 export function EchoInventoryPage({
   catalog = null,
   onListEchoes = listEchoes,
@@ -107,6 +155,10 @@ export function EchoInventoryPage({
   onImportEchoesJson = importEchoesJson,
   onExportInventoryJson = exportInventoryJson,
   onParseDiscordCardOcr = parseDiscordCardOcr,
+  onScanImageBase64DiscordCard = scanImageBase64DiscordCard,
+  onScanScreenEchoOnce = scanScreenEchoOnce,
+  onStartWatchAndScanEchoes = startWatchAndScanEchoes,
+  onStopWatchAndScanEchoes = stopWatchAndScanEchoes,
   onEchoesChanged,
 }: EchoInventoryPageProps) {
   const [echoes, setEchoes] = useState<Echo[]>([]);
@@ -126,6 +178,10 @@ export function EchoInventoryPage({
 
   const [discordText, setDiscordText] = useState("");
   const [isParsingOcr, setIsParsingOcr] = useState(false);
+  const [isScanningImage, setIsScanningImage] = useState(false);
+  const [isScanningScreen, setIsScanningScreen] = useState(false);
+  const [isWatchScanning, setIsWatchScanning] = useState(false);
+  const [isTogglingWatchScan, setIsTogglingWatchScan] = useState(false);
   const [isImportingOcr, setIsImportingOcr] = useState(false);
   const [parsedCard, setParsedCard] = useState<ParsedDiscordCard | null>(null);
   const [ocrError, setOcrError] = useState<IpcError | null>(null);
@@ -150,6 +206,43 @@ export function EchoInventoryPage({
   useEffect(() => {
     void refreshEchoes();
   }, [refreshEchoes]);
+
+  useEffect(() => {
+    if (!isTauriRuntime()) {
+      return;
+    }
+
+    let cancelled = false;
+    let unlistenDetected: (() => void) | null = null;
+
+    void listen<ParsedDiscordCard>(SCANNER_ECHO_DETECTED_EVENT, (event) => {
+      if (cancelled) {
+        return;
+      }
+      const incoming = event.payload;
+      setParsedCard((prev) => mergeParsedCards(prev, incoming));
+      if (incoming.echoes.length > 0) {
+        setStatusMessage(
+          `Scanner passif : ${incoming.echoes.length} nouvel(s) écho(s) détecté(s) — cliquez sur « Importer ces échos ».`,
+        );
+      }
+    })
+      .then((unlisten) => {
+        if (cancelled) {
+          unlisten();
+        } else {
+          unlistenDetected = unlisten;
+        }
+      })
+      .catch(() => {
+        // Ignore event subscription errors outside Tauri runtime.
+      });
+
+    return () => {
+      cancelled = true;
+      unlistenDetected?.();
+    };
+  }, []);
 
   const handleManualCostChange = (cost: EchoCost) => {
     const defaults = defaultMainStatForCost(cost);
@@ -337,6 +430,74 @@ export function EchoInventoryPage({
       setOcrError(parseIpcError(err));
     } finally {
       setIsParsingOcr(false);
+    }
+  };
+
+  const handleDiscordImageFileChange = async (event: ChangeEvent<HTMLInputElement>) => {
+    const input = event.target;
+    const file = input.files?.[0];
+    if (!file) {
+      return;
+    }
+
+    setOcrError(null);
+    setStatusMessage(null);
+    setIsScanningImage(true);
+    try {
+      const base64 = await readFileAsBase64(file);
+      const parsed = await onScanImageBase64DiscordCard(base64);
+      setParsedCard(parsed);
+      setStatusMessage(
+        `Image « ${file.name} » analysée par OCR (${parsed.echoes.length} écho(s) détecté(s)).`,
+      );
+    } catch (err) {
+      setOcrError(parseIpcError(err));
+    } finally {
+      setIsScanningImage(false);
+      input.value = "";
+    }
+  };
+
+  const handleScanScreenOnce = async () => {
+    setOcrError(null);
+    setStatusMessage(null);
+    setIsScanningScreen(true);
+    try {
+      const parsed = await onScanScreenEchoOnce();
+      setParsedCard(parsed);
+      setStatusMessage(
+        `Scan écran F10 terminé (${parsed.echoes.length} écho(s) détecté(s)) — vérifiez l'aperçu ci-dessous.`,
+      );
+    } catch (err) {
+      setOcrError(parseIpcError(err));
+    } finally {
+      setIsScanningScreen(false);
+    }
+  };
+
+  const handleToggleWatchAndScan = async () => {
+    setOcrError(null);
+    setStatusMessage(null);
+    setIsTogglingWatchScan(true);
+    try {
+      if (!isWatchScanning) {
+        const started = await onStartWatchAndScanEchoes();
+        setIsWatchScanning(started);
+        if (started) {
+          setStatusMessage(
+            "Watch & Scan Passif activé : parcourez vos Échos en jeu, les nouveaux seront ajoutés à l'aperçu automatiquement.",
+          );
+        }
+      } else {
+        await onStopWatchAndScanEchoes();
+        setIsWatchScanning(false);
+        setStatusMessage("Watch & Scan Passif arrêté.");
+      }
+    } catch (err) {
+      setOcrError(parseIpcError(err));
+      setIsWatchScanning(false);
+    } finally {
+      setIsTogglingWatchScan(false);
     }
   };
 
@@ -764,14 +925,61 @@ export function EchoInventoryPage({
 
           <section className="card" aria-labelledby="discord-ocr-heading">
             <h2 id="discord-ocr-heading" className="card-title">
-              Import Carte Discord Bot (/create OCR)
+              Import Carte Discord Bot (/create OCR) &amp; Scanner Passif
             </h2>
             <p className="card-description">
-              Collez le texte OCR d'une carte officielle WuWa Discord Bot pour prévisualiser et
-              importer les Échos détectés en un clic.
+              Déposez une image PNG/JPEG/WebP de carte Discord /create, collez le texte OCR, ou
+              utilisez le scanner passif 0-Touch en jeu pour prévisualiser et importer en un clic.
             </p>
 
-            <form onSubmit={handleParseDiscordCard}>
+            <div className="passive-scanner-bar" data-testid="passive-scanner-bar">
+              <div className="passive-scanner-header">
+                <strong>Scanner Passif In-Game (0-Touch)</strong>
+                {isWatchScanning && (
+                  <span className="badge-zero-touch" data-testid="watch-scan-active-badge">
+                    Écoute active
+                  </span>
+                )}
+              </div>
+              <div className="action-group">
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={() => void handleScanScreenOnce()}
+                  disabled={isScanningScreen}
+                >
+                  {isScanningScreen ? "Scan écran..." : "Scanner l'écran maintenant (F10)"}
+                </button>
+                <button
+                  type="button"
+                  className={`btn btn-sm ${isWatchScanning ? "btn-danger" : "btn-primary"}`}
+                  onClick={() => void handleToggleWatchAndScan()}
+                  disabled={isTogglingWatchScan}
+                >
+                  {isTogglingWatchScan
+                    ? "Basculement..."
+                    : isWatchScanning
+                      ? "Arrêter Watch & Scan Passif"
+                      : "Watch & Scan Passif"}
+                </button>
+              </div>
+            </div>
+
+            <div className="field field-spaced">
+              <label htmlFor="discord-ocr-image-file">
+                Importer une image de carte Discord (PNG / JPEG / WebP)
+              </label>
+              <input
+                id="discord-ocr-image-file"
+                type="file"
+                accept="image/png,image/jpeg,image/webp"
+                disabled={isScanningImage}
+                onChange={(e) => void handleDiscordImageFileChange(e)}
+              />
+              {isScanningImage && <span className="text-muted">OCR image en cours...</span>}
+            </div>
+
+            <form onSubmit={handleParseDiscordCard} className="field-spaced">
               <div className="field">
                 <label htmlFor="discord-ocr-textarea">Texte OCR de la carte Discord</label>
                 <textarea
