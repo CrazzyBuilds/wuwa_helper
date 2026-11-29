@@ -69,6 +69,12 @@
       "discernment_intro_hp_scaling": 0.2966,
       "end_loop_liberation_heal_hp": 0.044,
       "illation_heavy": 1.72
+    },
+    "outro_buff_note": "+12.5% CR / +25% CD / +15% All-DMG Amp",
+    "outro_buffs": {
+      "crit_rate": 0.125,
+      "crit_dmg": 0.25,
+      "amplification_bonus": 0.15
     }
   },
   {
@@ -93,6 +99,10 @@
       "eternal_frost_skill": 3.6004,
       "glacial_gaze_liberation": 8.0273,
       "ice_burst_shatter": 1.85
+    },
+    "outro_buff_note": "+38% Basic Amp",
+    "outro_buffs": {
+      "basic_dmg_bonus": 0.38
     }
   },
   {
@@ -141,6 +151,11 @@
       "radiance_of_fealty_liberation": 12.126,
       "true_sight_conquest": 4.215,
       "tripartite_flames_skill": 3.748
+    },
+    "outro_buff_note": "+20% Fusion / +25% Liberation Amp",
+    "outro_buffs": {
+      "elemental_dmg_bonus": 0.2,
+      "liberation_dmg_bonus": 0.25
     }
   },
   {
@@ -213,6 +228,11 @@
       "judgment_strike_coordinated": 0.7856,
       "magnetic_roar_skill": 2.984,
       "thundering_wrath_liberation": 11.425
+    },
+    "outro_buff_note": "+20% Electro / +25% Liberation Amp",
+    "outro_buffs": {
+      "elemental_dmg_bonus": 0.2,
+      "liberation_dmg_bonus": 0.25
     }
   },
   {
@@ -237,6 +257,11 @@
       "manifestation_skill": 3.318,
       "stroke_of_genius_enhanced": 4.782,
       "living_canvas_liberation": 2.15
+    },
+    "outro_buff_note": "+20% Glacio / +25% Skill Amp",
+    "outro_buffs": {
+      "elemental_dmg_bonus": 0.2,
+      "skill_dmg_bonus": 0.25
     }
   },
   {
@@ -261,6 +286,11 @@
       "botany_experiment_skill": 1.789,
       "starflower_bloom_coordinated": 0.445,
       "heavy_starflower_bloom": 1.652
+    },
+    "outro_buff_note": "+20% ATK / +15% All-DMG Amp",
+    "outro_buffs": {
+      "atk_pct": 0.2,
+      "amplification_bonus": 0.15
     }
   },
   {
@@ -285,6 +315,10 @@
       "marcato_coordinated": 0.636,
       "passionate_variation_skill": 2.186,
       "violent_finale_liberation": 6.362
+    },
+    "outro_buff_note": "+38% Heavy Amp",
+    "outro_buffs": {
+      "heavy_dmg_bonus": 0.38
     }
   },
   {
@@ -309,6 +343,11 @@
       "dawn_of_enlightenment_liberation": 10.684,
       "starflash_heavy": 4.125,
       "to_where_light_shines_skill": 2.864
+    },
+    "outro_buff_note": "-10% Spectro RES Shred / +20% Frazzle Amp",
+    "outro_buffs": {
+      "amplification_bonus": 0.2,
+      "res_shred": 0.1
     }
   },
   {
@@ -405,6 +444,10 @@
       "resonant_spin_skill": 3.214,
       "resonating_slanted_blade": 2.845,
       "resonating_whirl_enhanced": 4.812
+    },
+    "outro_buff_note": "-10% Spectro RES Shred",
+    "outro_buffs": {
+      "res_shred": 0.1
     }
   },
   {
@@ -429,6 +472,11 @@
       "returned_from_ashes_forte": 10.946,
       "rhapsodic_riff_midair": 4.628,
       "to_the_horizon_liberation": 8.415
+    },
+    "outro_buff_note": "+20% Fusion / +25% Skill Amp",
+    "outro_buffs": {
+      "elemental_dmg_bonus": 0.2,
+      "skill_dmg_bonus": 0.25
     }
   },
   {
@@ -453,6 +501,11 @@
       "graceful_step_skill": 3.418,
       "perception_drain_forte": 11.245,
       "phantom_sting_basic_chain": 4.386
+    },
+    "outro_buff_note": "+20% Havoc / +25% Skill Amp",
+    "outro_buffs": {
+      "elemental_dmg_bonus": 0.2,
+      "skill_dmg_bonus": 0.25
     }
   },
   {
@@ -477,6 +530,11 @@
       "commedia_improvviso_liberation": 8.912,
       "real_fantasy_heavy": 4.865,
       "tornado_plunge_forte": 5.42
+    },
+    "outro_buff_note": "+20% Havoc / +25% Basic Amp",
+    "outro_buffs": {
+      "elemental_dmg_bonus": 0.2,
+      "basic_dmg_bonus": 0.25
     }
   },
   {
@@ -525,6 +583,11 @@
       "quadruple_downbeat_heavy": 5.184,
       "singers_triple_cadenza_liberation": 9.246,
       "solo_concert_tick": 1.365
+    },
+    "outro_buff_note": "+24% Aero DMG / +15% Aero Erosion Amp",
+    "outro_buffs": {
+      "elemental_dmg_bonus": 0.24,
+      "amplification_bonus": 0.15
     }
   },
   {

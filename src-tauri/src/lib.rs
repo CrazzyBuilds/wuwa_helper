@@ -179,6 +179,8 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             commands::get_keyboard_layout,
             commands::set_keyboard_layout,
             commands::list_combat_runs,
+            commands::get_combat_run_report,
+            commands::delete_combat_run,
             commands::analyze_combat_run_cmd,
             commands::run_demo_telemetry_simulation,
             commands::start_live_telemetry,

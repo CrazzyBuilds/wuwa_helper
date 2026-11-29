@@ -219,6 +219,46 @@ export function createEmptyBuffs(overrides?: Partial<ActiveBuffs>): ActiveBuffs 
   };
 }
 
+const ACTIVE_BUFF_KEYS: ReadonlyArray<keyof ActiveBuffs> = [
+  "atk_pct",
+  "flat_atk",
+  "hp_pct",
+  "flat_hp",
+  "def_pct",
+  "flat_def",
+  "crit_rate",
+  "crit_dmg",
+  "energy_regen",
+  "elemental_dmg_bonus",
+  "basic_dmg_bonus",
+  "heavy_dmg_bonus",
+  "skill_dmg_bonus",
+  "liberation_dmg_bonus",
+  "amplification_bonus",
+  "def_ignore",
+  "res_shred",
+];
+
+export function mergeActiveBuffs(
+  base: Partial<ActiveBuffs>,
+  ...additions: ReadonlyArray<Partial<ActiveBuffs> | null | undefined>
+): ActiveBuffs {
+  const merged = createEmptyBuffs(base);
+  for (const addition of additions) {
+    if (!addition) {
+      continue;
+    }
+    for (const key of ACTIVE_BUFF_KEYS) {
+      const value = addition[key];
+      if (typeof value === "number" && Number.isFinite(value)) {
+        merged[key] += value;
+      }
+    }
+  }
+  merged.def_ignore = Math.max(0, merged.def_ignore);
+  return merged;
+}
+
 function inferDamageKind(skillKey: string): DamageKind {
   const lower = skillKey.toLowerCase();
   if (lower.includes("liberation") || lower.includes("burst")) {

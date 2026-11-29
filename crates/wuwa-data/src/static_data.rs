@@ -48,6 +48,12 @@ pub struct ResonatorDefinition {
     pub base_stats_lvl90: ResonatorStats,
     /// Named skill motion values / multipliers as non-negative decimals.
     pub skill_multipliers: BTreeMap<String, f64>,
+    /// Optional summary note describing this Resonator's Outro buff applied to the next Resonator.
+    #[serde(default)]
+    pub outro_buff_note: Option<String>,
+    /// Numeric Outro buffs applied to the incoming Main DPS (defaults to zeroed buffs).
+    #[serde(default)]
+    pub outro_buffs: ActiveBuffs,
 }
 
 /// Weapon statistics for a specific Syntonization rank (`1..=5`).
@@ -369,6 +375,11 @@ fn validate_resonators(resonators: &[ResonatorDefinition]) -> Result<(), DataErr
             validate_non_empty(&resonator.id, "skill_multipliers.key", skill_name)?;
             validate_non_negative_finite(&resonator.id, skill_name, *multiplier)?;
         }
+
+        if let Some(ref note) = resonator.outro_buff_note {
+            validate_non_empty(&resonator.id, "outro_buff_note", note)?;
+        }
+        resonator.outro_buffs.validate()?;
     }
     Ok(())
 }
@@ -539,6 +550,18 @@ mod tests {
         assert_eq!(cartethyia.element, Element::Aero);
         assert!(dataset.weapon("lethean_elegy").is_some());
         assert!(dataset.sonata_set("tidebreaking_courage").is_some());
+
+        let sanhua = dataset.resonator("sanhua").expect("sanhua exists");
+        assert_eq!(sanhua.outro_buff_note.as_deref(), Some("+38% Basic Amp"));
+        assert!((sanhua.outro_buffs.basic_dmg_bonus - 0.38).abs() < 1e-9);
+
+        let shorekeeper = dataset
+            .resonator("shorekeeper")
+            .expect("shorekeeper exists");
+        assert!(shorekeeper.outro_buff_note.is_some());
+        assert!((shorekeeper.outro_buffs.crit_rate - 0.125).abs() < 1e-9);
+        assert!((shorekeeper.outro_buffs.crit_dmg - 0.25).abs() < 1e-9);
+        assert!((shorekeeper.outro_buffs.amplification_bonus - 0.15).abs() < 1e-9);
 
         let ages = dataset
             .weapon("ages_of_harvest")
@@ -713,6 +736,45 @@ mod tests {
         .expect("write bad stage buffs");
         assert!(matches!(
             StaticDataset::load_from_dir(temp_buffs.path()),
+            Err(DataError::Domain(DomainError::InvalidStat {
+                field: "def_ignore",
+                ..
+            }))
+        ));
+
+        // Blank outro_buff_note rejected
+        let temp_outro_note = copy_v1_to_temp("blank_outro_note");
+        let mut resonators: Vec<ResonatorDefinition> = serde_json::from_str(
+            &fs::read_to_string(temp_outro_note.path().join(RESONATORS_FILE))
+                .expect("read resonators"),
+        )
+        .expect("parse resonators");
+        resonators[0].outro_buff_note = Some("   ".to_string());
+        fs::write(
+            temp_outro_note.path().join(RESONATORS_FILE),
+            serde_json::to_string_pretty(&resonators).expect("serialize resonators"),
+        )
+        .expect("write blank outro note");
+        assert!(matches!(
+            StaticDataset::load_from_dir(temp_outro_note.path()),
+            Err(DataError::Validation(msg)) if msg.contains("outro_buff_note")
+        ));
+
+        // Negative outro_buffs.def_ignore rejected via ActiveBuffs::validate()
+        let temp_outro_buff = copy_v1_to_temp("bad_outro_buffs");
+        let mut resonators: Vec<ResonatorDefinition> = serde_json::from_str(
+            &fs::read_to_string(temp_outro_buff.path().join(RESONATORS_FILE))
+                .expect("read resonators"),
+        )
+        .expect("parse resonators");
+        resonators[0].outro_buffs.def_ignore = -0.2;
+        fs::write(
+            temp_outro_buff.path().join(RESONATORS_FILE),
+            serde_json::to_string_pretty(&resonators).expect("serialize resonators"),
+        )
+        .expect("write bad outro buffs");
+        assert!(matches!(
+            StaticDataset::load_from_dir(temp_outro_buff.path()),
             Err(DataError::Domain(DomainError::InvalidStat {
                 field: "def_ignore",
                 ..

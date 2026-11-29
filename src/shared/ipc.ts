@@ -164,6 +164,8 @@ export interface ResonatorDefinition {
   rarity: number;
   base_stats_lvl90: ResonatorStats;
   skill_multipliers: Record<string, number>;
+  outro_buff_note?: string | null;
+  outro_buffs?: ActiveBuffs;
 }
 
 export interface WeaponRankStats {
@@ -797,6 +799,17 @@ export function listCombatRuns(
   invoker?: CommandInvoker,
 ): Promise<CombatRunRecord[]> {
   return invokeCommand<CombatRunRecord[]>("list_combat_runs", { limit }, invoker);
+}
+
+export function getCombatRunReport(
+  id: string,
+  invoker?: CommandInvoker,
+): Promise<RunDiagnosticReport> {
+  return invokeCommand<RunDiagnosticReport>("get_combat_run_report", { id }, invoker);
+}
+
+export function deleteCombatRun(id: string, invoker?: CommandInvoker): Promise<boolean> {
+  return invokeCommand<boolean>("delete_combat_run", { id }, invoker);
 }
 
 export function analyzeCombatRun(

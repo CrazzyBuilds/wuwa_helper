@@ -500,20 +500,6 @@ impl SqliteRepository {
 
     /// Lists up to `limit` combat runs ordered newest-first (`created_at DESC, rowid DESC`).
     pub fn list_combat_runs(&self, limit: usize) -> Result<Vec<CombatRunRecord>, DataError> {
-        type RawCombatRunRow = (
-            String,
-            String,
-            Option<String>,
-            Option<String>,
-            f64,
-            f64,
-            f64,
-            Option<f64>,
-            Option<f64>,
-            String,
-            String,
-        );
-
         let limit_i64 = i64::try_from(limit).unwrap_or(i64::MAX);
         let mut stmt = self.conn.prepare(
             "SELECT id, mode, floor_id, team_id, duration_secs, boss_hp_remaining_pct,
@@ -522,59 +508,38 @@ impl SqliteRepository {
              ORDER BY created_at DESC, rowid DESC
              LIMIT ?1",
         )?;
-        let raw_rows = stmt.query_map([limit_i64], |row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                row.get::<_, String>(1)?,
-                row.get::<_, Option<String>>(2)?,
-                row.get::<_, Option<String>>(3)?,
-                row.get::<_, f64>(4)?,
-                row.get::<_, f64>(5)?,
-                row.get::<_, f64>(6)?,
-                row.get::<_, Option<f64>>(7)?,
-                row.get::<_, Option<f64>>(8)?,
-                row.get::<_, String>(9)?,
-                row.get::<_, String>(10)?,
-            ))
-        })?;
+        let raw_rows = stmt.query_map([limit_i64], extract_raw_combat_run_row)?;
 
         let mut runs = Vec::new();
         for raw_row in raw_rows {
-            let (
-                id,
-                mode,
-                floor_id,
-                team_id,
-                duration_secs,
-                boss_hp_remaining_pct,
-                observed_dps,
-                theoretical_dps,
-                required_dps,
-                events_json,
-                created_at,
-            ): RawCombatRunRow = raw_row?;
-
-            let events: Vec<serde_json::Value> =
-                serde_json::from_str(&events_json).map_err(|source| DataError::Json {
-                    path: PathBuf::from(COMBAT_EVENTS_PATH),
-                    source,
-                })?;
-
-            runs.push(CombatRunRecord {
-                id,
-                mode,
-                floor_id,
-                team_id,
-                duration_secs,
-                boss_hp_remaining_pct,
-                observed_dps,
-                theoretical_dps,
-                required_dps,
-                events,
-                created_at,
-            });
+            runs.push(parse_combat_run_row(raw_row?)?);
         }
         Ok(runs)
+    }
+
+    /// Fetches a single [`CombatRunRecord`] by ID, returning `Ok(None)` if not found.
+    pub fn get_combat_run(&self, id: &str) -> Result<Option<CombatRunRecord>, DataError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, mode, floor_id, team_id, duration_secs, boss_hp_remaining_pct,
+                    observed_dps, theoretical_dps, required_dps, events_json, created_at
+             FROM combat_runs
+             WHERE id = ?1",
+        )?;
+        let mut rows = stmt.query([id])?;
+        if let Some(row) = rows.next()? {
+            let raw = extract_raw_combat_run_row(row)?;
+            Ok(Some(parse_combat_run_row(raw)?))
+        } else {
+            Ok(None)
+        }
+    }
+
+    /// Deletes a combat run by ID. Returns `true` if a row was deleted, `false` otherwise.
+    pub fn delete_combat_run(&self, id: &str) -> Result<bool, DataError> {
+        let affected = self
+            .conn
+            .execute("DELETE FROM combat_runs WHERE id = ?1", [id])?;
+        Ok(affected > 0)
     }
 
     /// Reads a persisted application setting by key, returning `Ok(None)` if not present.
@@ -605,6 +570,72 @@ impl SqliteRepository {
         )?;
         Ok(())
     }
+}
+
+type RawCombatRunRow = (
+    String,
+    String,
+    Option<String>,
+    Option<String>,
+    f64,
+    f64,
+    f64,
+    Option<f64>,
+    Option<f64>,
+    String,
+    String,
+);
+
+fn extract_raw_combat_run_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<RawCombatRunRow> {
+    Ok((
+        row.get::<_, String>(0)?,
+        row.get::<_, String>(1)?,
+        row.get::<_, Option<String>>(2)?,
+        row.get::<_, Option<String>>(3)?,
+        row.get::<_, f64>(4)?,
+        row.get::<_, f64>(5)?,
+        row.get::<_, f64>(6)?,
+        row.get::<_, Option<f64>>(7)?,
+        row.get::<_, Option<f64>>(8)?,
+        row.get::<_, String>(9)?,
+        row.get::<_, String>(10)?,
+    ))
+}
+
+fn parse_combat_run_row(raw: RawCombatRunRow) -> Result<CombatRunRecord, DataError> {
+    let (
+        id,
+        mode,
+        floor_id,
+        team_id,
+        duration_secs,
+        boss_hp_remaining_pct,
+        observed_dps,
+        theoretical_dps,
+        required_dps,
+        events_json,
+        created_at,
+    ) = raw;
+
+    let events: Vec<serde_json::Value> =
+        serde_json::from_str(&events_json).map_err(|source| DataError::Json {
+            path: PathBuf::from(COMBAT_EVENTS_PATH),
+            source,
+        })?;
+
+    Ok(CombatRunRecord {
+        id,
+        mode,
+        floor_id,
+        team_id,
+        duration_secs,
+        boss_hp_remaining_pct,
+        observed_dps,
+        theoretical_dps,
+        required_dps,
+        events,
+        created_at,
+    })
 }
 
 fn prepare_echo_for_upsert(echo: &Echo) -> Result<(String, String), DataError> {
@@ -1118,7 +1149,31 @@ mod tests {
         );
 
         let top_two = repo.list_combat_runs(2).expect("list top 2 runs");
-        assert_eq!(top_two, vec![run_newest.clone(), run_middle]);
+        assert_eq!(top_two, vec![run_newest.clone(), run_middle.clone()]);
+
+        // Fetch individual run by ID and handle missing ID cleanly.
+        assert_eq!(
+            repo.get_combat_run("run-2").expect("get existing run"),
+            Some(run_middle)
+        );
+        assert_eq!(
+            repo.get_combat_run("nonexistent-run")
+                .expect("get missing run"),
+            None
+        );
+
+        // Delete existing run and verify idempotent false on second delete.
+        assert!(repo
+            .delete_combat_run("run-2")
+            .expect("delete existing run"));
+        assert!(!repo
+            .delete_combat_run("run-2")
+            .expect("delete already deleted run"));
+        assert_eq!(
+            repo.get_combat_run("run-2").expect("get deleted run"),
+            None
+        );
+        assert_eq!(repo.list_combat_runs(10).expect("list after delete").len(), 2);
 
         // Empty created_at is auto-populated with a UTC ISO-8601 timestamp.
         let auto_ts_run = CombatRunRecord {

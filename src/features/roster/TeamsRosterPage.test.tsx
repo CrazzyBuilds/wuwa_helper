@@ -510,4 +510,132 @@ describe("TeamsRosterPage", () => {
       memberNames: ["Phrolova", "Cantarella", "Shorekeeper"],
     });
   });
+
+  it("auto-merges Slot 2 & 3 Resonator Outro buffs onto Slot 1 Main DPS when enabled and skips them when unchecked", async () => {
+    const user = userEvent.setup();
+    const catalogWithOutros: StaticCatalogResponse = {
+      ...SAMPLE_CATALOG,
+      resonators: [
+        SAMPLE_CATALOG.resonators[0],
+        {
+          ...SAMPLE_CATALOG.resonators[1],
+          outro_buff_note: "+20% Havoc / +25% Skill Amp",
+          outro_buffs: {
+            atk_pct: 0,
+            flat_atk: 0,
+            hp_pct: 0,
+            flat_hp: 0,
+            def_pct: 0,
+            flat_def: 0,
+            crit_rate: 0,
+            crit_dmg: 0,
+            energy_regen: 0,
+            elemental_dmg_bonus: 0.2,
+            basic_dmg_bonus: 0,
+            heavy_dmg_bonus: 0,
+            skill_dmg_bonus: 0.25,
+            liberation_dmg_bonus: 0,
+            amplification_bonus: 0,
+            def_ignore: 0,
+            res_shred: 0,
+          },
+        },
+        {
+          ...SAMPLE_CATALOG.resonators[2],
+          outro_buff_note: "+12.5% CR / +25% CD / +15% All-DMG Amp",
+          outro_buffs: {
+            atk_pct: 0,
+            flat_atk: 0,
+            hp_pct: 0,
+            flat_hp: 0,
+            def_pct: 0,
+            flat_def: 0,
+            crit_rate: 0.125,
+            crit_dmg: 0.25,
+            energy_regen: 0,
+            elemental_dmg_bonus: 0,
+            basic_dmg_bonus: 0,
+            heavy_dmg_bonus: 0,
+            skill_dmg_bonus: 0,
+            liberation_dmg_bonus: 0,
+            amplification_bonus: 0.15,
+            def_ignore: 0,
+            res_shred: 0,
+          },
+        },
+      ],
+    };
+
+    const mockSummary: RotationSummary = {
+      rotation_name: "Équipe Principale",
+      duration_secs: 25,
+      total_damage: 1200000,
+      team_dps: 48000,
+      member_contributions: [],
+      step_breakdown: [],
+      er_alerts: [],
+      clearability: null,
+    };
+    const mockEvaluate = vi
+      .fn<(input: TeamRotationInput) => Promise<RotationSummary>>()
+      .mockResolvedValue(mockSummary);
+
+    render(
+      <TeamsRosterPage
+        catalog={catalogWithOutros}
+        echoes={SAMPLE_ECHOES}
+        onListResonatorBuilds={vi.fn().mockResolvedValue([])}
+        onListTeams={vi.fn().mockResolvedValue([])}
+        onEvaluateTeamRotation={mockEvaluate}
+      />,
+    );
+
+    const outroCheckbox = screen.getByLabelText(
+      "Appliquer les Outros des supports (Slots 2 & 3) sur le Main DPS (Slot 1)",
+    );
+    expect(outroCheckbox).toBeChecked();
+
+    const outroPills = screen.getByTestId("teammate-outro-pills");
+    expect(outroPills).toHaveTextContent("Cantarella: +20% Havoc / +25% Skill Amp");
+    expect(outroPills).toHaveTextContent("Shorekeeper: +12.5% CR / +25% CD / +15% All-DMG Amp");
+
+    // Run simulation with Outro auto-merge enabled
+    await user.click(screen.getByRole("button", { name: "Simuler DPS de l'Équipe" }));
+    await waitFor(() => {
+      expect(mockEvaluate).toHaveBeenCalledTimes(1);
+    });
+
+    const firstEval = mockEvaluate.mock.calls[0][0];
+    const slot1Steps = firstEval.steps.filter((s) => s.resonator_id === "phrolova");
+    const slot2Steps = firstEval.steps.filter((s) => s.resonator_id === "cantarella");
+    expect(slot1Steps.length).toBeGreaterThan(0);
+    expect(slot2Steps.length).toBeGreaterThan(0);
+
+    // Slot 1 gets Hazard F4 stage buffs (0.20 elem, 0.25 skill, 0.10 amp) + Cantarella (+0.20 elem, +0.25 skill) + Shorekeeper (+0.125 CR, +0.25 CD, +0.15 amp)
+    expect(slot1Steps[0].step_buffs.elemental_dmg_bonus).toBeCloseTo(0.4);
+    expect(slot1Steps[0].step_buffs.skill_dmg_bonus).toBeCloseTo(0.5);
+    expect(slot1Steps[0].step_buffs.crit_rate).toBeCloseTo(0.125);
+    expect(slot1Steps[0].step_buffs.crit_dmg).toBeCloseTo(0.25);
+    expect(slot1Steps[0].step_buffs.amplification_bonus).toBeCloseTo(0.25);
+
+    // Slot 2 only gets ToA stage buffs (not teammate Outros)
+    expect(slot2Steps[0].step_buffs.elemental_dmg_bonus).toBeCloseTo(0.2);
+    expect(slot2Steps[0].step_buffs.crit_rate).toBeCloseTo(0);
+
+    // Uncheck Outro toggle and re-simulate -> Slot 1 only gets stage buffs
+    await user.click(outroCheckbox);
+    expect(outroCheckbox).not.toBeChecked();
+
+    await user.click(screen.getByRole("button", { name: "Simuler DPS de l'Équipe" }));
+    await waitFor(() => {
+      expect(mockEvaluate).toHaveBeenCalledTimes(2);
+    });
+
+    const secondEval = mockEvaluate.mock.calls[1][0];
+    const slot1NoOutro = secondEval.steps.filter((s) => s.resonator_id === "phrolova");
+    expect(slot1NoOutro[0].step_buffs.elemental_dmg_bonus).toBeCloseTo(0.2);
+    expect(slot1NoOutro[0].step_buffs.skill_dmg_bonus).toBeCloseTo(0.25);
+    expect(slot1NoOutro[0].step_buffs.crit_rate).toBeCloseTo(0);
+    expect(slot1NoOutro[0].step_buffs.amplification_bonus).toBeCloseTo(0.1);
+  });
 });

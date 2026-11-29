@@ -1,5 +1,5 @@
 import { listen } from "@tauri-apps/api/event";
-import { useCallback, useEffect, useId, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
 import {
   type CombatRunRecord,
   type DiagnosticVerdict,
@@ -19,7 +19,9 @@ import {
   TELEMETRY_STATUS_CHANGED_EVENT,
   type TelemetryStatusChangedPayload,
   type ToaFloorDefinition,
+  deleteCombatRun,
   getCaptureCapabilities,
+  getCombatRunReport,
   getKeyboardLayout,
   isTauriRuntime,
   listCombatRuns,
@@ -30,7 +32,11 @@ import {
   startLiveTelemetry,
   stopLiveTelemetry,
 } from "../../shared/ipc";
-import { type TelemetryTeamPreset, formatNumber } from "../../shared/wuwaHelpers";
+import {
+  type TelemetryTeamPreset,
+  formatNumber,
+  formatSignedPercent,
+} from "../../shared/wuwaHelpers";
 
 export interface TelemetryPageProps {
   catalog?: StaticCatalogResponse | null;
@@ -41,6 +47,8 @@ export interface TelemetryPageProps {
   onGetKeyboardLayout?: () => Promise<KeyboardLayout>;
   onSetKeyboardLayout?: (layout: KeyboardLayout) => Promise<KeyboardLayout>;
   onListCombatRuns?: (limit: number) => Promise<CombatRunRecord[]>;
+  onGetCombatRunReport?: (id: string) => Promise<RunDiagnosticReport>;
+  onDeleteCombatRun?: (id: string) => Promise<boolean>;
   onListTeams?: () => Promise<SavedTeam[]>;
   onRunDemoTelemetrySimulation?: (
     floorId?: string | null,
@@ -48,6 +56,13 @@ export interface TelemetryPageProps {
   ) => Promise<RunDiagnosticReport>;
   onStartLiveTelemetry?: (request: StartLiveTelemetryRequest) => Promise<boolean>;
   onStopLiveTelemetry?: () => Promise<RunDiagnosticReport | null>;
+}
+
+interface RunComparisonState {
+  runAId: string;
+  runBId: string;
+  reportA: RunDiagnosticReport;
+  reportB: RunDiagnosticReport;
 }
 
 const VERDICT_META: Record<
@@ -123,6 +138,25 @@ function formatStageTimer(secs: number | null | undefined): string {
   const wholeSecs = Math.floor(remainingTenths / 10);
   const tenths = remainingTenths % 10;
   return `${String(minutes).padStart(2, "0")}:${String(wholeSecs).padStart(2, "0")}.${tenths}`;
+}
+
+function formatRunOptionLabel(run: CombatRunRecord): string {
+  const floorLabel = run.floor_id ?? run.mode;
+  return `${formatRunTimestamp(run.created_at)} · ${floorLabel} · ${formatNumber(run.observed_dps, 0)} DPS`;
+}
+
+function formatSignedNumber(value: number, decimals: number): string {
+  const rounded = Number(value.toFixed(decimals));
+  const prefix = rounded > 0 ? "+" : "";
+  return `${prefix}${formatNumber(rounded, decimals)}`;
+}
+
+function getDeltaToneClass(delta: number, higherIsBetter: boolean): string {
+  if (Math.abs(delta) < 1e-6) {
+    return "compare-delta--neutral";
+  }
+  const isImproved = higherIsBetter ? delta > 0 : delta < 0;
+  return isImproved ? "compare-delta--positive" : "compare-delta--negative";
 }
 
 function getLivePhaseMeta(status: string | undefined): { label: string; className: string } {
@@ -370,6 +404,8 @@ export function TelemetryPage({
   onGetKeyboardLayout = getKeyboardLayout,
   onSetKeyboardLayout = setKeyboardLayout,
   onListCombatRuns = listCombatRuns,
+  onGetCombatRunReport = getCombatRunReport,
+  onDeleteCombatRun = deleteCombatRun,
   onListTeams = listTeams,
   onRunDemoTelemetrySimulation = runDemoTelemetrySimulation,
   onStartLiveTelemetry = startLiveTelemetry,
@@ -407,9 +443,20 @@ export function TelemetryPage({
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
 
   const [report, setReport] = useState<RunDiagnosticReport | null>(initialReport);
+  const [activeRunId, setActiveRunId] = useState<string | null>(null);
+  const [openingRunId, setOpeningRunId] = useState<string | null>(null);
+  const [deletingRunId, setDeletingRunId] = useState<string | null>(null);
   const [combatRuns, setCombatRuns] = useState<CombatRunRecord[]>([]);
   const [isLoadingRuns, setIsLoadingRuns] = useState<boolean>(false);
   const [runsError, setRunsError] = useState<IpcError | null>(null);
+
+  // Side-by-side 2-run comparator
+  const [compareRunAId, setCompareRunAId] = useState<string>("");
+  const [compareRunBId, setCompareRunBId] = useState<string>("");
+  const [isComparingRuns, setIsComparingRuns] = useState<boolean>(false);
+  const [compareError, setCompareError] = useState<IpcError | null>(null);
+  const [comparison, setComparison] = useState<RunComparisonState | null>(null);
+  const reportCacheRef = useRef<Map<string, RunDiagnosticReport>>(new Map());
 
   useEffect(() => {
     if (!selectedFloorId && toaFloors.length > 0) {
@@ -455,6 +502,102 @@ export function TelemetryPage({
       setIsLoadingRuns(false);
     }
   }, [onListCombatRuns]);
+
+  useEffect(() => {
+    if (combatRuns.length < 2) {
+      setCompareRunAId("");
+      setCompareRunBId("");
+      setComparison(null);
+      return;
+    }
+    const availableIds = new Set(combatRuns.map((run) => run.id));
+    setCompareRunAId((prev) => (prev && availableIds.has(prev) ? prev : combatRuns[1].id));
+    setCompareRunBId((prev) => (prev && availableIds.has(prev) ? prev : combatRuns[0].id));
+  }, [combatRuns]);
+
+  const loadRunReportCached = useCallback(
+    async (id: string): Promise<RunDiagnosticReport> => {
+      const cached = reportCacheRef.current.get(id);
+      if (cached) {
+        return cached;
+      }
+      const fetched = await onGetCombatRunReport(id);
+      reportCacheRef.current.set(id, fetched);
+      return fetched;
+    },
+    [onGetCombatRunReport],
+  );
+
+  const handleOpenRun = async (run: CombatRunRecord) => {
+    setRunsError(null);
+    setOpeningRunId(run.id);
+    try {
+      const loaded = await loadRunReportCached(run.id);
+      setReport(loaded);
+      setActiveRunId(run.id);
+      setStatusMessage(`Run historique ouvert (${loaded.floor_name}).`);
+    } catch (err) {
+      setRunsError(parseIpcError(err));
+    } finally {
+      setOpeningRunId(null);
+    }
+  };
+
+  const handleDeleteRun = async (run: CombatRunRecord) => {
+    setRunsError(null);
+    setDeletingRunId(run.id);
+    try {
+      await onDeleteCombatRun(run.id);
+      reportCacheRef.current.delete(run.id);
+      if (activeRunId === run.id) {
+        setActiveRunId(null);
+      }
+      if (comparison && (comparison.runAId === run.id || comparison.runBId === run.id)) {
+        setComparison(null);
+      }
+      await refreshRuns();
+    } catch (err) {
+      setRunsError(parseIpcError(err));
+    } finally {
+      setDeletingRunId(null);
+    }
+  };
+
+  const handleCompareRuns = async () => {
+    setCompareError(null);
+    if (!compareRunAId || !compareRunBId) {
+      setCompareError({
+        code: "INVALID_INPUT",
+        message: "Sélectionnez deux runs à comparer.",
+      });
+      return;
+    }
+    if (compareRunAId === compareRunBId) {
+      setCompareError({
+        code: "INVALID_INPUT",
+        message: "Sélectionnez deux runs distincts pour comparer Essai A et Essai B.",
+      });
+      return;
+    }
+
+    setIsComparingRuns(true);
+    try {
+      const [reportA, reportB] = await Promise.all([
+        loadRunReportCached(compareRunAId),
+        loadRunReportCached(compareRunBId),
+      ]);
+      setComparison({
+        runAId: compareRunAId,
+        runBId: compareRunBId,
+        reportA,
+        reportB,
+      });
+    } catch (err) {
+      setCompareError(parseIpcError(err));
+    } finally {
+      setIsComparingRuns(false);
+    }
+  };
 
   useEffect(() => {
     let active = true;
@@ -552,6 +695,7 @@ export function TelemetryPage({
     void listen<RunDiagnosticReport>(TELEMETRY_RUN_COMPLETED_EVENT, (event) => {
       if (!cancelled) {
         setReport(event.payload);
+        setActiveRunId(null);
         setStatusMessage(
           `Run terminé (${event.payload.floor_name}) : rapport post-run mis à jour.`,
         );
@@ -633,6 +777,7 @@ export function TelemetryPage({
         effectiveTheoretical,
       );
       setReport(result);
+      setActiveRunId(null);
       setStatusMessage(
         `Simulation Démo ToA terminée (${result.floor_name}) : rapport Build vs Skill généré et enregistré dans SQLite.`,
       );
@@ -713,6 +858,7 @@ export function TelemetryPage({
       setLiveSnapshot(null);
       if (diagnostic) {
         setReport(diagnostic);
+        setActiveRunId(null);
         setStatusMessage("Capture arrêtée : rapport post-run Build vs Skill généré.");
       } else {
         setStatusMessage("Capture arrêtée (aucun échantillon de combat suffisant enregistré).");
@@ -1293,32 +1439,252 @@ export function TelemetryPage({
                   <th>Durée</th>
                   <th>DPS Observé / Requis</th>
                   <th>PV Boss Restants</th>
+                  <th>Actions</th>
                 </tr>
               </thead>
               <tbody>
-                {combatRuns.map((run) => (
-                  <tr key={run.id}>
-                    <td>{formatRunTimestamp(run.created_at)}</td>
-                    <td>
-                      <span className="badge-sonata">{run.mode}</span>
-                    </td>
-                    <td>{run.floor_id ?? "--"}</td>
-                    <td>{run.duration_secs.toFixed(1)}s</td>
-                    <td>
-                      <strong>{formatNumber(run.observed_dps, 0)}</strong>
-                      <span className="text-muted">
-                        {" "}
-                        / {run.required_dps !== null ? formatNumber(run.required_dps, 0) : "--"}
-                      </span>
-                    </td>
-                    <td>{run.boss_hp_remaining_pct.toFixed(1)}%</td>
-                  </tr>
-                ))}
+                {combatRuns.map((run) => {
+                  const isActiveRow = activeRunId === run.id;
+                  const isBusyRow = openingRunId === run.id || deletingRunId === run.id;
+                  return (
+                    <tr
+                      key={run.id}
+                      className={isActiveRow ? "runs-row--active" : undefined}
+                      data-active={isActiveRow ? "true" : "false"}
+                      data-testid={`combat-run-row-${run.id}`}
+                    >
+                      <td>{formatRunTimestamp(run.created_at)}</td>
+                      <td>
+                        <span className="badge-sonata">{run.mode}</span>
+                      </td>
+                      <td>{run.floor_id ?? "--"}</td>
+                      <td>{run.duration_secs.toFixed(1)}s</td>
+                      <td>
+                        <strong>{formatNumber(run.observed_dps, 0)}</strong>
+                        <span className="text-muted">
+                          {" "}
+                          / {run.required_dps !== null ? formatNumber(run.required_dps, 0) : "--"}
+                        </span>
+                      </td>
+                      <td>{run.boss_hp_remaining_pct.toFixed(1)}%</td>
+                      <td className="runs-actions-cell">
+                        <button
+                          type="button"
+                          className={`btn btn-sm ${isActiveRow ? "btn-primary" : ""}`}
+                          onClick={() => void handleOpenRun(run)}
+                          disabled={isBusyRow}
+                        >
+                          {openingRunId === run.id ? "Chargement..." : "Ouvrir"}
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-sm btn-danger"
+                          aria-label={`Supprimer le run ${run.id}`}
+                          onClick={() => void handleDeleteRun(run)}
+                          disabled={isBusyRow}
+                        >
+                          {deletingRunId === run.id ? "..." : "Supprimer"}
+                        </button>
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>
         )}
       </section>
+
+      {combatRuns.length >= 2 && (
+        <section
+          className="card card-wide"
+          aria-labelledby="run-comparator-heading"
+          data-testid="run-comparator-panel"
+        >
+          <div className="section-header-row">
+            <div>
+              <h2 id="run-comparator-heading" className="card-title">
+                Comparer 2 Runs (Essai A vs Essai B)
+              </h2>
+              <p className="card-description">
+                Mesurez instantanément vos gains de DPS, de vitesse de rotation, de downtime et de
+                verdict entre deux essais sauvegardés.
+              </p>
+            </div>
+          </div>
+
+          <div className="compare-controls-grid field-spaced">
+            <div className="field">
+              <label htmlFor="compare-run-a">Run A (Référence)</label>
+              <select
+                id="compare-run-a"
+                value={compareRunAId}
+                onChange={(e) => setCompareRunAId(e.target.value)}
+              >
+                {combatRuns.map((run) => (
+                  <option key={`a-${run.id}`} value={run.id}>
+                    {formatRunOptionLabel(run)}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="field">
+              <label htmlFor="compare-run-b">Run B (Comparé)</label>
+              <select
+                id="compare-run-b"
+                value={compareRunBId}
+                onChange={(e) => setCompareRunBId(e.target.value)}
+              >
+                {combatRuns.map((run) => (
+                  <option key={`b-${run.id}`} value={run.id}>
+                    {formatRunOptionLabel(run)}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="compare-submit-wrap">
+              <button
+                type="button"
+                className="btn btn-primary"
+                onClick={() => void handleCompareRuns()}
+                disabled={
+                  isComparingRuns ||
+                  !compareRunAId ||
+                  !compareRunBId ||
+                  compareRunAId === compareRunBId
+                }
+              >
+                {isComparingRuns ? "Comparaison..." : "Comparer A vs B"}
+              </button>
+            </div>
+          </div>
+
+          {compareError && (
+            <div className="error-banner" role="alert">
+              <span className="error-code">{compareError.code}</span>
+              <span>{compareError.message}</span>
+            </div>
+          )}
+
+          {comparison &&
+            (() => {
+              const { reportA, reportB } = comparison;
+              const dpsDelta = reportB.observed_dps - reportA.observed_dps;
+              const dpsDeltaPct =
+                reportA.observed_dps > 0 ? (dpsDelta / reportA.observed_dps) * 100 : null;
+              const rotA = reportA.measured_avg_rotation_secs;
+              const rotB = reportB.measured_avg_rotation_secs;
+              const rotDelta = rotA !== null && rotB !== null ? rotB - rotA : null;
+              const downtimeDelta = reportB.downtime_secs - reportA.downtime_secs;
+              const dodgeDelta = reportB.dodge_count - reportA.dodge_count;
+              const bossHpDelta = reportB.boss_hp_remaining_pct - reportA.boss_hp_remaining_pct;
+              const verdictA = VERDICT_META[reportA.verdict];
+              const verdictB = VERDICT_META[reportB.verdict];
+
+              return (
+                <div className="compare-kpi-grid" data-testid="run-comparison-results">
+                  <div className="compare-kpi-card" data-testid="compare-kpi-dps">
+                    <span className="result-label">DPS observé</span>
+                    <div className="compare-kpi-pair">
+                      <span>{formatNumber(reportA.observed_dps, 0)}</span>
+                      <span className="text-muted">→</span>
+                      <strong>{formatNumber(reportB.observed_dps, 0)}</strong>
+                    </div>
+                    <span
+                      className={`compare-delta-badge ${getDeltaToneClass(dpsDelta, true)}`}
+                      data-testid="compare-delta-dps"
+                    >
+                      {formatSignedNumber(dpsDelta, 0)} DPS
+                      {dpsDeltaPct !== null ? ` (${formatSignedPercent(dpsDeltaPct, 1)})` : ""}
+                    </span>
+                  </div>
+
+                  <div className="compare-kpi-card" data-testid="compare-kpi-rotation">
+                    <span className="result-label">Durée moyenne de rotation</span>
+                    <div className="compare-kpi-pair">
+                      <span>{rotA !== null ? `${rotA.toFixed(1)}s` : "--"}</span>
+                      <span className="text-muted">→</span>
+                      <strong>{rotB !== null ? `${rotB.toFixed(1)}s` : "--"}</strong>
+                    </div>
+                    {rotDelta !== null ? (
+                      <span
+                        className={`compare-delta-badge ${getDeltaToneClass(rotDelta, false)}`}
+                        data-testid="compare-delta-rotation"
+                      >
+                        {formatSignedNumber(rotDelta, 1)}s
+                      </span>
+                    ) : (
+                      <span className="compare-delta-badge compare-delta--neutral">--</span>
+                    )}
+                  </div>
+
+                  <div className="compare-kpi-card" data-testid="compare-kpi-downtime">
+                    <span className="result-label">Downtime</span>
+                    <div className="compare-kpi-pair">
+                      <span>{reportA.downtime_secs.toFixed(1)}s</span>
+                      <span className="text-muted">→</span>
+                      <strong>{reportB.downtime_secs.toFixed(1)}s</strong>
+                    </div>
+                    <span
+                      className={`compare-delta-badge ${getDeltaToneClass(downtimeDelta, false)}`}
+                      data-testid="compare-delta-downtime"
+                    >
+                      {formatSignedNumber(downtimeDelta, 1)}s
+                    </span>
+                  </div>
+
+                  <div className="compare-kpi-card" data-testid="compare-kpi-dodges">
+                    <span className="result-label">Esquives</span>
+                    <div className="compare-kpi-pair">
+                      <span>{reportA.dodge_count}</span>
+                      <span className="text-muted">→</span>
+                      <strong>{reportB.dodge_count}</strong>
+                    </div>
+                    <span
+                      className={`compare-delta-badge ${getDeltaToneClass(dodgeDelta, false)}`}
+                      data-testid="compare-delta-dodges"
+                    >
+                      {formatSignedNumber(dodgeDelta, 0)}
+                    </span>
+                  </div>
+
+                  <div className="compare-kpi-card" data-testid="compare-kpi-boss-hp">
+                    <span className="result-label">HP Boss restant</span>
+                    <div className="compare-kpi-pair">
+                      <span>{reportA.boss_hp_remaining_pct.toFixed(1)}%</span>
+                      <span className="text-muted">→</span>
+                      <strong>{reportB.boss_hp_remaining_pct.toFixed(1)}%</strong>
+                    </div>
+                    <span
+                      className={`compare-delta-badge ${getDeltaToneClass(bossHpDelta, false)}`}
+                      data-testid="compare-delta-boss-hp"
+                    >
+                      {formatSignedNumber(bossHpDelta, 1)}%
+                    </span>
+                  </div>
+
+                  <div
+                    className="compare-kpi-card compare-kpi-card--verdict"
+                    data-testid="compare-kpi-verdict"
+                  >
+                    <span className="result-label">Verdict A → Verdict B</span>
+                    <div className="compare-verdict-flow">
+                      <span className={`telemetry-verdict-pill ${verdictA.pillClass}`}>
+                        {verdictA.badge}
+                      </span>
+                      <span className="text-muted">→</span>
+                      <span className={`telemetry-verdict-pill ${verdictB.pillClass}`}>
+                        {verdictB.badge}
+                      </span>
+                    </div>
+                  </div>
+                </div>
+              );
+            })()}
+        </section>
+      )}
     </div>
   );
 }

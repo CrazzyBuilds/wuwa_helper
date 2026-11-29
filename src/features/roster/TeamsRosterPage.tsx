@@ -32,6 +32,7 @@ import {
   formatSignedPercent,
   getLockedEchoesForResonator,
   getWeaponStatsForRank,
+  mergeActiveBuffs,
 } from "../../shared/wuwaHelpers";
 
 export interface TeamsRosterPageProps {
@@ -134,6 +135,7 @@ export function TeamsRosterPage({
   const [minErSlot1, setMinErSlot1] = useState<string>("120");
   const [minErSlot2, setMinErSlot2] = useState<string>("135");
   const [minErSlot3, setMinErSlot3] = useState<string>("150");
+  const [applyTeammateOutros, setApplyTeammateOutros] = useState<boolean>(true);
   const [isSavingTeam, setIsSavingTeam] = useState(false);
   const [teamStatus, setTeamStatus] = useState<string | null>(null);
   const [teamError, setTeamError] = useState<IpcError | null>(null);
@@ -172,6 +174,26 @@ export function TeamsRosterPage({
     () => toaFloors.find((floor) => floor.id === selectedFloorId) ?? null,
     [selectedFloorId, toaFloors],
   );
+  const teammateOutros = useMemo(() => {
+    const seen = new Set<string>();
+    const detected: Array<{ id: string; name: string; note: string; buffs: ActiveBuffs }> = [];
+    for (const id of [slot2Id, slot3Id]) {
+      if (!id || id === slot1Id || seen.has(id)) {
+        continue;
+      }
+      seen.add(id);
+      const res = resonatorById.get(id);
+      if (res?.outro_buff_note && res.outro_buffs) {
+        detected.push({
+          id: res.id,
+          name: res.name,
+          note: res.outro_buff_note,
+          buffs: res.outro_buffs,
+        });
+      }
+    }
+    return detected;
+  }, [resonatorById, slot1Id, slot2Id, slot3Id]);
 
   const applyFloorBuffs = useCallback((floor: ToaFloorDefinition | null | undefined) => {
     const defaults = extractFloorBuffDefaults(floor);
@@ -543,8 +565,13 @@ export function TeamsRosterPage({
       };
     });
 
-    const steps = chosenMembers.flatMap(({ res }) =>
-      buildRotationStepsForResonator(res, editableStepBuffs),
+    const teammateOutroBuffs = applyTeammateOutros
+      ? chosenMembers.slice(1).map(({ res }) => res.outro_buffs)
+      : [];
+    const slot1StepBuffs = mergeActiveBuffs(editableStepBuffs, ...teammateOutroBuffs);
+
+    const steps = chosenMembers.flatMap(({ res }, index) =>
+      buildRotationStepsForResonator(res, index === 0 ? slot1StepBuffs : editableStepBuffs),
     );
 
     const leadElement = chosenMembers[0].res.element;
@@ -963,6 +990,38 @@ export function TeamsRosterPage({
                 onChange={(e) => setMinErSlot3(e.target.value)}
               />
             </div>
+          </div>
+
+          <div className="roster-outro-panel" data-testid="teammate-outro-panel">
+            <label className="telemetry-checkbox-label" htmlFor="roster-apply-teammate-outros">
+              <input
+                id="roster-apply-teammate-outros"
+                type="checkbox"
+                checked={applyTeammateOutros}
+                onChange={(e) => setApplyTeammateOutros(e.target.checked)}
+              />
+              <span>
+                Appliquer les Outros des supports (Slots 2 &amp; 3) sur le Main DPS (Slot 1)
+              </span>
+            </label>
+
+            {teammateOutros.length > 0 ? (
+              <div className="roster-outro-pills" data-testid="teammate-outro-pills">
+                {teammateOutros.map((item) => (
+                  <span
+                    key={item.id}
+                    className={`outro-pill ${applyTeammateOutros ? "outro-pill--active" : "outro-pill--inactive"}`}
+                    data-testid={`outro-pill-${item.id}`}
+                  >
+                    <strong>{item.name}:</strong> {item.note}
+                  </span>
+                ))}
+              </div>
+            ) : (
+              <p className="text-muted roster-outro-empty">
+                Aucun preset Outro détecté sur les Slots 2 &amp; 3 sélectionnés.
+              </p>
+            )}
           </div>
 
           {teamStatus && (

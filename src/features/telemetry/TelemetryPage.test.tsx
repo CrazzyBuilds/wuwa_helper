@@ -531,4 +531,148 @@ describe("TelemetryPage", () => {
     expect(screen.getByLabelText("Perso Slot 1 (Main DPS)")).toHaveValue("Carlotta");
     expect(screen.getByLabelText("Perso Slot 3 (Support)")).toHaveValue("Verina");
   });
+
+  it("opens a saved run full report from history, deletes a run, and compares Run A vs Run B side-by-side", async () => {
+    const user = userEvent.setup();
+
+    const runA: CombatRunRecord = {
+      id: "run-a",
+      mode: "tower_of_adversity",
+      floor_id: "hazard-4",
+      team_id: "team-jinhsi",
+      duration_secs: 92,
+      boss_hp_remaining_pct: 12.5,
+      observed_dps: 32500,
+      theoretical_dps: 45000,
+      required_dps: 38000,
+      events: [],
+      created_at: "2026-11-29T01:00:00Z",
+    };
+    const runB: CombatRunRecord = {
+      id: "run-b",
+      mode: "tower_of_adversity",
+      floor_id: "hazard-4",
+      team_id: "team-jinhsi",
+      duration_secs: 84,
+      boss_hp_remaining_pct: 0.0,
+      observed_dps: 39000,
+      theoretical_dps: 45000,
+      required_dps: 38000,
+      events: [],
+      created_at: "2026-11-29T02:00:00Z",
+    };
+
+    const reportA: RunDiagnosticReport = {
+      ...SAMPLE_REPORT,
+      floor_name: "Hazard Tower F4 — Essai A",
+      observed_dps: 32500,
+      measured_avg_rotation_secs: 29.8,
+      downtime_secs: 6.2,
+      dodge_count: 9,
+      boss_hp_remaining_pct: 12.5,
+      verdict: "SkillIssueClearable",
+    };
+    const reportB: RunDiagnosticReport = {
+      ...SAMPLE_REPORT,
+      floor_name: "Hazard Tower F4 — Essai B",
+      observed_dps: 39000,
+      measured_avg_rotation_secs: 26.6,
+      downtime_secs: 4.7,
+      dodge_count: 5,
+      boss_hp_remaining_pct: 0.0,
+      verdict: "Cleared",
+      summary_message: "Clear 3★ réussi avec une rotation fluide.",
+    };
+
+    let storedRuns: CombatRunRecord[] = [runB, runA];
+    const mockListRuns = vi
+      .fn<(limit: number) => Promise<CombatRunRecord[]>>()
+      .mockImplementation(async () => [...storedRuns]);
+    const mockGetReport = vi
+      .fn<(id: string) => Promise<RunDiagnosticReport>>()
+      .mockImplementation(async (id) => {
+        if (id === "run-a") {
+          return reportA;
+        }
+        if (id === "run-b") {
+          return reportB;
+        }
+        throw { code: "NOT_FOUND", message: `run ${id} not found` };
+      });
+    const mockDeleteRun = vi
+      .fn<(id: string) => Promise<boolean>>()
+      .mockImplementation(async (id) => {
+        storedRuns = storedRuns.filter((item) => item.id !== id);
+        return true;
+      });
+
+    render(
+      <TelemetryPage
+        catalog={SAMPLE_CATALOG}
+        onGetCaptureCapabilities={vi.fn().mockResolvedValue(LINUX_CAPABILITIES)}
+        onListCombatRuns={mockListRuns}
+        onGetCombatRunReport={mockGetReport}
+        onDeleteCombatRun={mockDeleteRun}
+        onListTeams={vi.fn().mockResolvedValue([])}
+      />,
+    );
+
+    const rowA = await screen.findByTestId("combat-run-row-run-a");
+    expect(rowA).toHaveAttribute("data-active", "false");
+
+    // 1. Click "Ouvrir" on Run A -> loads full report & SVG chart and highlights row A
+    await user.click(within(rowA).getByRole("button", { name: "Ouvrir" }));
+
+    await waitFor(() => {
+      expect(mockGetReport).toHaveBeenCalledWith("run-a");
+    });
+    expect(await screen.findByTestId("telemetry-diagnostic-report")).toHaveTextContent(
+      "Hazard Tower F4 — Essai A",
+    );
+    expect(screen.getByTestId("telemetry-timeline-chart")).toBeInTheDocument();
+    expect(screen.getByTestId("combat-run-row-run-a")).toHaveAttribute("data-active", "true");
+
+    // 2. Compare Run A (Reference) vs Run B (Compared) -> shows DPS & rotation duration deltas
+    const comparator = screen.getByTestId("run-comparator-panel");
+    const selectA = within(comparator).getByLabelText("Run A (Référence)");
+    const selectB = within(comparator).getByLabelText("Run B (Comparé)");
+    await user.selectOptions(selectA, "run-a");
+    await user.selectOptions(selectB, "run-b");
+
+    await user.click(within(comparator).getByRole("button", { name: "Comparer A vs B" }));
+
+    const compareResults = await screen.findByTestId("run-comparison-results");
+    expect(within(compareResults).getByTestId("compare-delta-dps")).toHaveTextContent(
+      "+6,500 DPS (+20.0%)",
+    );
+    expect(within(compareResults).getByTestId("compare-delta-dps")).toHaveClass(
+      "compare-delta--positive",
+    );
+    expect(within(compareResults).getByTestId("compare-delta-rotation")).toHaveTextContent("-3.2s");
+    expect(within(compareResults).getByTestId("compare-delta-rotation")).toHaveClass(
+      "compare-delta--positive",
+    );
+    expect(within(compareResults).getByTestId("compare-delta-downtime")).toHaveTextContent("-1.5s");
+    expect(within(compareResults).getByTestId("compare-delta-downtime")).toHaveClass(
+      "compare-delta--positive",
+    );
+    expect(within(compareResults).getByTestId("compare-delta-dodges")).toHaveTextContent("-4");
+    expect(within(compareResults).getByTestId("compare-delta-boss-hp")).toHaveTextContent("-12.5%");
+    expect(within(compareResults).getByTestId("compare-kpi-verdict")).toHaveTextContent(
+      /Clearable sans changer de build 🎯.*→.*Clear 3★ validé ✅/,
+    );
+
+    // 3. Delete Run A -> calls onDeleteCombatRun and refreshes history
+    await user.click(screen.getByRole("button", { name: "Supprimer le run run-a" }));
+
+    await waitFor(() => {
+      expect(mockDeleteRun).toHaveBeenCalledWith("run-a");
+    });
+    await waitFor(() => {
+      expect(screen.queryByTestId("combat-run-row-run-a")).not.toBeInTheDocument();
+    });
+    expect(screen.getByTestId("combat-run-row-run-b")).toBeInTheDocument();
+    // Comparator hides when fewer than 2 runs remain
+    expect(screen.queryByTestId("run-comparator-panel")).not.toBeInTheDocument();
+  });
 });

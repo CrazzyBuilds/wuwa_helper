@@ -9,7 +9,7 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const VALID_ELEMENTS = new Set(["Glacio", "Fusion", "Electro", "Aero", "Spectro", "Havoc"]);
-const VALID_STAGE_BUFF_FIELDS = new Set([
+const VALID_ACTIVE_BUFF_FIELDS = new Set([
   "atk_pct",
   "flat_atk",
   "hp_pct",
@@ -77,6 +77,29 @@ function readJsonArray(filename) {
     return null;
   }
   return parsed;
+}
+
+function validateOptionalActiveBuffs(file, id, fieldName, buffs) {
+  if (buffs === undefined) {
+    return;
+  }
+  if (!isPlainObject(buffs)) {
+    addError(file, `${id}: '${fieldName}' must be an object when present`);
+    return;
+  }
+  for (const [field, value] of Object.entries(buffs)) {
+    if (!VALID_ACTIVE_BUFF_FIELDS.has(field)) {
+      addError(file, `${id}: unknown ${fieldName} field '${field}'`);
+      continue;
+    }
+    if (!isFiniteNumber(value)) {
+      addError(file, `${id}: ${fieldName}.${field} must be a finite number (got ${value})`);
+      continue;
+    }
+    if (field === "def_ignore" && value < 0) {
+      addError(file, `${id}: ${fieldName}.def_ignore must be >= 0 (got ${value})`);
+    }
+  }
 }
 
 function validateUniqueId(file, seenIds, index, id) {
@@ -188,6 +211,15 @@ function validateResonators(resonators) {
         }
       }
     }
+
+    if (
+      resonator.outro_buff_note !== undefined &&
+      resonator.outro_buff_note !== null &&
+      !isNonEmptyString(resonator.outro_buff_note)
+    ) {
+      addError(file, `${id}: 'outro_buff_note' must be a non-empty string when present`);
+    }
+    validateOptionalActiveBuffs(file, id, "outro_buffs", resonator.outro_buffs);
   }
 }
 
@@ -323,25 +355,7 @@ function validateToaFloors(floors) {
       addError(file, `${id}: 'stage_buff_note' must be a non-empty string when present`);
     }
 
-    if (floor.stage_buffs !== undefined) {
-      if (!isPlainObject(floor.stage_buffs)) {
-        addError(file, `${id}: 'stage_buffs' must be an object when present`);
-      } else {
-        for (const [field, value] of Object.entries(floor.stage_buffs)) {
-          if (!VALID_STAGE_BUFF_FIELDS.has(field)) {
-            addError(file, `${id}: unknown stage_buffs field '${field}'`);
-            continue;
-          }
-          if (!isFiniteNumber(value)) {
-            addError(file, `${id}: stage_buffs.${field} must be a finite number (got ${value})`);
-            continue;
-          }
-          if (field === "def_ignore" && value < 0) {
-            addError(file, `${id}: stage_buffs.def_ignore must be >= 0 (got ${value})`);
-          }
-        }
-      }
-    }
+    validateOptionalActiveBuffs(file, id, "stage_buffs", floor.stage_buffs);
   }
 }
 

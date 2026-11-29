@@ -14,12 +14,14 @@ import {
   type TeamRotationInput,
   analyzeCombatRun,
   compareWeaponsAb,
+  deleteCombatRun,
   deleteResonatorBuild,
   deleteTeam,
   estimateRefarmGains,
   evaluateTeamRotation,
   exportInventoryJson,
   getCaptureCapabilities,
+  getCombatRunReport,
   getKeyboardLayout,
   getOverlayState,
   getStaticCatalog,
@@ -277,6 +279,8 @@ describe("Phase 2 typed Tauri IPC client helpers", () => {
     await getKeyboardLayout(invoker);
     await setKeyboardLayout("Qwerty", invoker);
     await listCombatRuns(20, invoker);
+    await getCombatRunReport("run-42", invoker);
+    await deleteCombatRun("run-42", invoker);
     await analyzeCombatRun(analysisInput, invoker);
     await runDemoTelemetrySimulation("toa_v1_hazard_f1", 22_000, invoker);
     await runDemoTelemetrySimulation(undefined, undefined, invoker);
@@ -295,6 +299,8 @@ describe("Phase 2 typed Tauri IPC client helpers", () => {
       { cmd: "get_keyboard_layout", args: undefined },
       { cmd: "set_keyboard_layout", args: { layout: "Qwerty" } },
       { cmd: "list_combat_runs", args: { limit: 20 } },
+      { cmd: "get_combat_run_report", args: { id: "run-42" } },
+      { cmd: "delete_combat_run", args: { id: "run-42" } },
       { cmd: "analyze_combat_run_cmd", args: { input: analysisInput } },
       {
         cmd: "run_demo_telemetry_simulation",

@@ -40,8 +40,9 @@ use wuwa_domain::rotation::{
 };
 use wuwa_domain::telemetry::{
     analyze_combat_run, AutoRunController, AutoRunPhase, AutoRunTransition, CombatAction,
-    EndgameMode, FrameTelemetrySample, InputEvent, KeyboardLayout, LiveOverlayConfig,
-    LiveOverlaySnapshot, LiveOverlayTracker, RunAnalysisInput, RunDiagnosticReport,
+    DiagnosticVerdict, EndgameMode, ExecutionFinding, FrameTelemetrySample, InputEvent,
+    KeyboardLayout, LiveOverlayConfig, LiveOverlaySnapshot, LiveOverlayTracker, RunAnalysisInput,
+    RunDiagnosticReport,
 };
 
 use crate::error::IpcError;
@@ -733,6 +734,141 @@ pub fn list_combat_runs(
     list_combat_runs_impl(state.inner(), limit)
 }
 
+fn parse_stored_diagnostic_report(record: &CombatRunRecord) -> Result<RunDiagnosticReport, IpcError> {
+    if let Some(first) = record.events.first() {
+        if let Ok(full_report) = serde_json::from_value::<RunDiagnosticReport>(first.clone()) {
+            return Ok(full_report);
+        }
+
+        if let Some(obj) = first.as_object() {
+            if obj.get("kind").and_then(serde_json::Value::as_str) == Some("diagnostic_report_v1") {
+                if let Some(report_val) = obj.get("report") {
+                    if let Ok(full_report) =
+                        serde_json::from_value::<RunDiagnosticReport>(report_val.clone())
+                    {
+                        return Ok(full_report);
+                    }
+                }
+            }
+
+            // Backward-compatible fallback for runs saved before full RunDiagnosticReport persistence.
+            if obj.get("kind").and_then(serde_json::Value::as_str) == Some("summary") {
+                let mode = if record.mode == "whimpering_wastes" {
+                    EndgameMode::WhiWa
+                } else {
+                    EndgameMode::Toa
+                };
+                let floor_name = obj
+                    .get("floor_name")
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::to_owned)
+                    .or_else(|| record.floor_id.clone())
+                    .unwrap_or_else(|| record.mode.clone());
+                let verdict = obj
+                    .get("verdict")
+                    .cloned()
+                    .and_then(|v| serde_json::from_value::<DiagnosticVerdict>(v).ok())
+                    .unwrap_or(DiagnosticVerdict::InsufficientData);
+                let summary_message = obj
+                    .get("summary_message")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("Rapport historique (résumé uniquement).")
+                    .to_string();
+                let execution_efficiency_pct = obj
+                    .get("execution_efficiency_pct")
+                    .and_then(serde_json::Value::as_f64);
+                let pace_delta_secs = obj
+                    .get("pace_delta_secs")
+                    .and_then(serde_json::Value::as_f64);
+                let measured_avg_rotation_secs = obj
+                    .get("measured_avg_rotation_secs")
+                    .and_then(serde_json::Value::as_f64);
+                let downtime_secs = obj
+                    .get("downtime_secs")
+                    .and_then(serde_json::Value::as_f64)
+                    .unwrap_or(0.0);
+                let dodge_count = obj
+                    .get("dodge_count")
+                    .and_then(serde_json::Value::as_u64)
+                    .and_then(|v| u32::try_from(v).ok())
+                    .unwrap_or(0);
+                let findings = record
+                    .events
+                    .iter()
+                    .skip(1)
+                    .filter_map(|val| serde_json::from_value::<ExecutionFinding>(val.clone()).ok())
+                    .collect();
+
+                return Ok(RunDiagnosticReport {
+                    mode,
+                    floor_name,
+                    duration_secs: record.duration_secs,
+                    boss_hp_remaining_pct: record.boss_hp_remaining_pct,
+                    observed_dps: record.observed_dps,
+                    theoretical_team_dps: record.theoretical_dps,
+                    required_dps: record.required_dps,
+                    execution_efficiency_pct,
+                    pace_delta_secs,
+                    measured_avg_rotation_secs,
+                    target_rotation_secs: DEFAULT_TARGET_ROTATION_SECS,
+                    downtime_secs,
+                    dodge_count,
+                    total_inputs: 0,
+                    field_segments: Vec::new(),
+                    field_shares: Vec::new(),
+                    timeline: Vec::new(),
+                    findings,
+                    verdict,
+                    summary_message,
+                });
+            }
+        }
+    }
+
+    Err(IpcError::new(
+        "INVALID_REPORT_DATA",
+        format!(
+            "combat run '{}' does not contain a stored RunDiagnosticReport payload",
+            record.id
+        ),
+    ))
+}
+
+/// Pure implementation for retrieving the full [`RunDiagnosticReport`] of a persisted combat run.
+pub fn get_combat_run_report_impl(
+    state: &AppState,
+    id: &str,
+) -> Result<RunDiagnosticReport, IpcError> {
+    let record = {
+        let repo = state.lock_repo()?;
+        repo.get_combat_run(id)?
+    }
+    .ok_or_else(|| IpcError::new("NOT_FOUND", format!("combat run '{id}' not found")))?;
+
+    parse_stored_diagnostic_report(&record)
+}
+
+/// Tauri command wrapper for retrieving a persisted combat run's full diagnostic report.
+#[tauri::command]
+pub fn get_combat_run_report(
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<RunDiagnosticReport, IpcError> {
+    get_combat_run_report_impl(state.inner(), &id)
+}
+
+/// Pure implementation for deleting a persisted combat run by ID from SQLite.
+pub fn delete_combat_run_impl(state: &AppState, id: &str) -> Result<bool, IpcError> {
+    let repo = state.lock_repo()?;
+    repo.delete_combat_run(id).map_err(IpcError::from)
+}
+
+/// Tauri command wrapper for deleting a persisted combat run by ID.
+#[tauri::command]
+pub fn delete_combat_run(state: State<'_, AppState>, id: String) -> Result<bool, IpcError> {
+    delete_combat_run_impl(state.inner(), &id)
+}
+
 /// Pure implementation for running offline "Build vs Skill" combat telemetry diagnostics.
 pub fn analyze_combat_run_impl(input: &RunAnalysisInput) -> Result<RunDiagnosticReport, IpcError> {
     analyze_combat_run(input).map_err(IpcError::from)
@@ -770,23 +906,13 @@ fn persist_diagnostic_report(
         return Ok(());
     }
 
-    let mut events = Vec::with_capacity(report.findings.len() + 1);
-    events.push(serde_json::json!({
-        "kind": "summary",
-        "floor_name": report.floor_name,
-        "verdict": report.verdict,
-        "summary_message": report.summary_message,
-        "execution_efficiency_pct": report.execution_efficiency_pct,
-        "pace_delta_secs": report.pace_delta_secs,
-        "measured_avg_rotation_secs": report.measured_avg_rotation_secs,
-        "downtime_secs": report.downtime_secs,
-        "dodge_count": report.dodge_count,
-    }));
-    for finding in &report.findings {
-        if let Ok(val) = serde_json::to_value(finding) {
-            events.push(val);
-        }
-    }
+    let report_value = serde_json::to_value(report).map_err(|err| {
+        IpcError::new(
+            "SERIALIZATION_ERROR",
+            format!("failed to serialize RunDiagnosticReport: {err}"),
+        )
+    })?;
+    let events = vec![report_value];
 
     let record = CombatRunRecord {
         id: next_run_id(prefix),
@@ -2641,6 +2767,77 @@ ATK% +9.4%
         let top_one = list_combat_runs_impl(&state, 1).expect("list top 1 run");
         assert_eq!(top_one.len(), 1);
         assert_eq!(top_one[0].id, all[0].id);
+    }
+
+    #[test]
+    fn get_and_delete_combat_run_report_roundtrip_and_handle_not_found_and_legacy_summary() {
+        let state = test_state();
+
+        let original_report =
+            run_demo_telemetry_simulation_impl(&state, Some("toa_v1_hazard_f1"), Some(22_000.0))
+                .expect("demo run");
+        let runs = list_combat_runs_impl(&state, 10).expect("list runs");
+        assert_eq!(runs.len(), 1);
+        let run_id = runs[0].id.clone();
+
+        // Reloading the stored report returns the complete RunDiagnosticReport (timeline, shares, findings, message).
+        let reloaded = get_combat_run_report_impl(&state, &run_id).expect("reload full report");
+        assert_eq!(reloaded.floor_name, original_report.floor_name);
+        assert_eq!(reloaded.verdict, original_report.verdict);
+        assert_eq!(reloaded.summary_message, original_report.summary_message);
+        assert_eq!(reloaded.timeline.len(), original_report.timeline.len());
+        assert_eq!(reloaded.field_shares, original_report.field_shares);
+        assert_eq!(reloaded.findings, original_report.findings);
+        assert!((reloaded.observed_dps - original_report.observed_dps).abs() < 1e-6);
+
+        // Missing ID returns NOT_FOUND.
+        let missing_err =
+            get_combat_run_report_impl(&state, "missing-run-id").expect_err("missing run error");
+        assert_eq!(missing_err.code, "NOT_FOUND");
+
+        // Deleting removes the run cleanly and subsequent delete returns false.
+        assert!(delete_combat_run_impl(&state, &run_id).expect("delete run"));
+        assert!(!delete_combat_run_impl(&state, &run_id).expect("delete run again"));
+        let deleted_err =
+            get_combat_run_report_impl(&state, &run_id).expect_err("deleted run should be gone");
+        assert_eq!(deleted_err.code, "NOT_FOUND");
+
+        // Legacy summary-only events payload still opens gracefully.
+        let legacy_record = CombatRunRecord {
+            id: "legacy-run-1".to_string(),
+            mode: "tower_of_adversity".to_string(),
+            floor_id: Some("toa_v1_hazard_f1".to_string()),
+            team_id: None,
+            duration_secs: 45.0,
+            boss_hp_remaining_pct: 12.0,
+            observed_dps: 21_500.0,
+            theoretical_dps: Some(25_000.0),
+            required_dps: Some(18_000.0),
+            events: vec![serde_json::json!({
+                "kind": "summary",
+                "floor_name": "Hazard Tower Floor 1 (Legacy)",
+                "verdict": "SkillIssueClearable",
+                "summary_message": "Legacy run summary.",
+                "execution_efficiency_pct": 86.0,
+                "pace_delta_secs": -2.5,
+                "measured_avg_rotation_secs": 27.5,
+                "downtime_secs": 4.2,
+                "dodge_count": 5,
+            })],
+            created_at: "2026-11-28T10:00:00Z".to_string(),
+        };
+        {
+            let repo = state.lock_repo().expect("lock repo");
+            repo.insert_combat_run(&legacy_record)
+                .expect("insert legacy record");
+        }
+        let legacy_report =
+            get_combat_run_report_impl(&state, "legacy-run-1").expect("parse legacy summary");
+        assert_eq!(legacy_report.floor_name, "Hazard Tower Floor 1 (Legacy)");
+        assert_eq!(legacy_report.verdict, DiagnosticVerdict::SkillIssueClearable);
+        assert_eq!(legacy_report.summary_message, "Legacy run summary.");
+        assert_eq!(legacy_report.dodge_count, 5);
+        assert!((legacy_report.downtime_secs - 4.2).abs() < 1e-6);
     }
 
     #[test]
