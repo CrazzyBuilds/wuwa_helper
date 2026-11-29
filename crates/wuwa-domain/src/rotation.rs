@@ -13,10 +13,16 @@ use crate::echo::{
 };
 use crate::error::DomainError;
 use crate::model::{DamageKind, EnemyProfile, ResonatorStats, ScalingStat, WeaponStats};
-use crate::stats::{ActiveBuffs, UnbuffedStatTotals};
+use crate::stats::{
+    evaluate_echo_loadout_passives, ActiveBuffs, EchoLoadoutPassiveBreakdown, UnbuffedStatTotals,
+};
 
 /// Floating-point tolerance for ER threshold and ToA clearability checks.
 const THRESHOLD_EPSILON: f64 = 1e-9;
+
+/// Maximum possible ER bonus contributed by Echo loadout passives
+/// (up to two 2p ER Sonata sets = +20% + Fallacy of No Return = +10%).
+const MAX_LOADOUT_PASSIVE_ER_BONUS: f64 = 0.30;
 
 /// Floating-point tolerance below which two weapons are considered tied in DPS.
 const WEAPON_TIE_EPSILON: f64 = 1e-6;
@@ -101,6 +107,10 @@ pub struct TeamRotationInput {
     pub enemy: EnemyProfile,
     /// Optional Tower of Adversity clearability target.
     pub toa_target: Option<ToaClearTarget>,
+    /// When `true`, automatically evaluates and applies Sonata set bonuses (2p/3p/5p) and
+    /// Main-Slot (Slot 1) Echo passives onto each member's rotation steps and ER check.
+    #[serde(default)]
+    pub apply_loadout_passives: bool,
 }
 
 /// Damage and Energy Regen summary for a single Resonator in a team rotation.
@@ -114,10 +124,13 @@ pub struct MemberContribution {
     pub dps: f64,
     /// Percentage share of total team damage (`0.0..=100.0`).
     pub share_pct: f64,
-    /// Member's unbuffed total Energy Regen (base + weapon + echoes).
+    /// Member's effective Energy Regen (base + weapon + echoes + loadout passive ER when enabled).
     pub energy_regen: f64,
     /// Member's configured minimum Energy Regen threshold.
     pub min_energy_regen: f64,
+    /// Automatically evaluated Sonata set bonuses & Main-Slot Echo passive when enabled.
+    #[serde(default)]
+    pub active_passives: Option<EchoLoadoutPassiveBreakdown>,
 }
 
 /// Per-step damage output breakdown across average, crit, and non-crit outcomes.
@@ -206,6 +219,9 @@ pub struct WeaponEvaluation {
     pub total_damage: f64,
     /// Remaining ER deficit relative to `min_energy_regen` (`0.0` when met).
     pub er_deficit: f64,
+    /// Automatically evaluated Sonata set bonuses & Main-Slot Echo passive when enabled.
+    #[serde(default)]
+    pub active_passives: Option<EchoLoadoutPassiveBreakdown>,
 }
 
 /// Winner classification for a fair A/B weapon comparison.
@@ -284,6 +300,9 @@ pub fn evaluate_team_rotation(input: &TeamRotationInput) -> Result<RotationSumma
 
     let mut member_index_by_id: HashMap<&str, usize> = HashMap::with_capacity(input.members.len());
     let mut member_totals: Vec<UnbuffedStatTotals> = Vec::with_capacity(input.members.len());
+    let mut member_effective_er: Vec<f64> = Vec::with_capacity(input.members.len());
+    let mut member_passives: Vec<Option<EchoLoadoutPassiveBreakdown>> =
+        Vec::with_capacity(input.members.len());
     let mut er_alerts: Vec<ErDeficitAlert> = Vec::new();
 
     for (idx, member) in input.members.iter().enumerate() {
@@ -307,16 +326,34 @@ pub fn evaluate_team_rotation(input: &TeamRotationInput) -> Result<RotationSumma
         let totals =
             UnbuffedStatTotals::from_loadout(&member.resonator, &member.weapon, &echo_refs)?;
 
-        if totals.energy_regen + THRESHOLD_EPSILON < member.min_energy_regen {
+        let passive_breakdown = if input.apply_loadout_passives {
+            Some(evaluate_echo_loadout_passives(
+                &echo_refs,
+                member.resonator.element,
+                totals.energy_regen,
+                Some(&member.resonator.id),
+            ))
+        } else {
+            None
+        };
+
+        let effective_er = totals.energy_regen
+            + passive_breakdown
+                .as_ref()
+                .map_or(0.0, |b| b.combined_buffs.energy_regen);
+
+        if effective_er + THRESHOLD_EPSILON < member.min_energy_regen {
             er_alerts.push(ErDeficitAlert {
                 resonator_id: member.resonator.id.clone(),
-                current_er: totals.energy_regen,
+                current_er: effective_er,
                 required_er: member.min_energy_regen,
-                deficit: (member.min_energy_regen - totals.energy_regen).max(0.0),
+                deficit: (member.min_energy_regen - effective_er).max(0.0),
             });
         }
 
         member_totals.push(totals);
+        member_effective_er.push(effective_er);
+        member_passives.push(passive_breakdown);
     }
 
     let mut member_damages = vec![0.0_f64; input.members.len()];
@@ -332,10 +369,14 @@ pub fn evaluate_team_rotation(input: &TeamRotationInput) -> Result<RotationSumma
         };
 
         let member = &input.members[member_idx];
+        let extra_buffs = member_passives[member_idx]
+            .as_ref()
+            .map(|breakdown| &breakdown.combined_buffs);
         let step_result = evaluate_step_damage_from_totals(
             member.resonator.level,
             &member_totals[member_idx],
             step,
+            extra_buffs,
             &input.enemy,
         )?;
 
@@ -355,8 +396,9 @@ pub fn evaluate_team_rotation(input: &TeamRotationInput) -> Result<RotationSumma
     let member_contributions = input
         .members
         .iter()
+        .zip(member_passives)
         .enumerate()
-        .map(|(idx, member)| {
+        .map(|(idx, (member, active_passives))| {
             let dmg = member_damages[idx];
             let share_pct = if total_damage > 0.0 {
                 (dmg / total_damage) * 100.0
@@ -368,8 +410,9 @@ pub fn evaluate_team_rotation(input: &TeamRotationInput) -> Result<RotationSumma
                 total_damage: dmg,
                 dps: dmg / input.target_duration_secs,
                 share_pct,
-                energy_regen: member_totals[idx].energy_regen,
+                energy_regen: member_effective_er[idx],
                 min_energy_regen: member.min_energy_regen,
+                active_passives,
             }
         })
         .collect();
@@ -398,7 +441,7 @@ pub fn evaluate_team_rotation(input: &TeamRotationInput) -> Result<RotationSumma
 }
 
 /// Fair A/B Weapon Comparator that independently re-optimizes Echoes for each weapon using
-/// actual rotation DPS as the scoring function.
+/// actual rotation DPS as the scoring function (without automatic loadout passives).
 #[allow(clippy::too_many_arguments)]
 pub fn compare_weapon_options(
     resonator: &ResonatorStats,
@@ -410,6 +453,35 @@ pub fn compare_weapon_options(
     duration_secs: f64,
     enemy: &EnemyProfile,
     min_energy_regen: f64,
+) -> Result<WeaponComparisonResult, DomainError> {
+    compare_weapon_options_with_passives(
+        resonator,
+        inventory,
+        constraints,
+        option_a,
+        option_b,
+        steps,
+        duration_secs,
+        enemy,
+        min_energy_regen,
+        false,
+    )
+}
+
+/// Fair A/B Weapon Comparator with optional automatic Sonata set bonuses (2p/3p/5p) and
+/// Main-Slot (Slot 1) Echo passive scoring.
+#[allow(clippy::too_many_arguments)]
+pub fn compare_weapon_options_with_passives(
+    resonator: &ResonatorStats,
+    inventory: &[Echo],
+    constraints: &OptimizerConstraints,
+    option_a: &WeaponOption,
+    option_b: &WeaponOption,
+    steps: &[RotationStep],
+    duration_secs: f64,
+    enemy: &EnemyProfile,
+    min_energy_regen: f64,
+    apply_loadout_passives: bool,
 ) -> Result<WeaponComparisonResult, DomainError> {
     validate_positive_duration("duration_secs", duration_secs)?;
     if !min_energy_regen.is_finite() || min_energy_regen < 0.0 {
@@ -435,6 +507,7 @@ pub fn compare_weapon_options(
         duration_secs,
         enemy,
         min_energy_regen,
+        apply_loadout_passives,
     )?;
     let eval_b = evaluate_weapon_option(
         resonator,
@@ -445,6 +518,7 @@ pub fn compare_weapon_options(
         duration_secs,
         enemy,
         min_energy_regen,
+        apply_loadout_passives,
     )?;
 
     let dps_delta = eval_b.team_dps - eval_a.team_dps;
@@ -488,7 +562,7 @@ pub fn estimate_refarm_gains(
 
     let equipped_refs: Vec<&Echo> = equipped.iter().collect();
     let current_damage =
-        evaluate_solo_rotation_damage(resonator, weapon, &equipped_refs, steps, enemy)?;
+        evaluate_solo_rotation_damage(resonator, weapon, &equipped_refs, None, steps, enemy)?;
     let current_dps = current_damage / duration_secs;
 
     if equipped.is_empty() {
@@ -546,10 +620,10 @@ pub fn estimate_refarm_gains(
             .collect();
 
         let median_replacement_dps =
-            evaluate_solo_rotation_damage(resonator, weapon, &median_loadout, steps, enemy)?
+            evaluate_solo_rotation_damage(resonator, weapon, &median_loadout, None, steps, enemy)?
                 / duration_secs;
         let strong_replacement_dps =
-            evaluate_solo_rotation_damage(resonator, weapon, &strong_loadout, steps, enemy)?
+            evaluate_solo_rotation_damage(resonator, weapon, &strong_loadout, None, steps, enemy)?
                 / duration_secs;
 
         let expected_median_gain_pct = if current_dps > 0.0 {
@@ -598,36 +672,96 @@ fn evaluate_weapon_option(
     duration_secs: f64,
     enemy: &EnemyProfile,
     min_energy_regen: f64,
+    apply_loadout_passives: bool,
 ) -> Result<WeaponEvaluation, DomainError> {
     // Upfront validation of resonator, weapon, and all rotation steps before optimizer search.
-    evaluate_solo_rotation_damage(resonator, &option.weapon, &[], steps, enemy)?;
+    evaluate_solo_rotation_damage(resonator, &option.weapon, &[], None, steps, enemy)?;
 
-    // All inventory echoes are validated once by `optimize_echoes` before DFS starts,
-    // and resonator/weapon/steps/enemy are validated above, so the hot-path closure performs
-    // zero heap allocations and zero redundant re-validation per candidate loadout.
-    let score_fn = |echoes: &[&Echo]| -> f64 {
+    let score_base = |echoes: &[&Echo]| -> f64 {
         let totals = UnbuffedStatTotals::from_loadout_unchecked(resonator, &option.weapon, echoes);
-        evaluate_solo_rotation_damage_unchecked(resonator.level, &totals, steps, enemy)
-            .map(|damage| damage / duration_secs)
-            .unwrap_or(0.0)
+        let extra = if apply_loadout_passives {
+            Some(
+                evaluate_echo_loadout_passives(
+                    echoes,
+                    resonator.element,
+                    totals.energy_regen,
+                    Some(&resonator.id),
+                )
+                .combined_buffs,
+            )
+        } else {
+            None
+        };
+        evaluate_solo_rotation_damage_unchecked(
+            resonator.level,
+            &totals,
+            extra.as_ref(),
+            steps,
+            enemy,
+        )
+        .map(|damage| damage / duration_secs)
+        .unwrap_or(0.0)
     };
 
     let required_echo_er =
         (min_energy_regen - resonator.base_energy_regen - option.weapon.energy_regen).max(0.0);
-    let mut er_aware_constraints = constraints.clone();
-    er_aware_constraints.min_energy_regen_bonus = constraints
-        .min_energy_regen_bonus
-        .max(required_echo_er);
 
-    let loadouts = match optimize_echoes(inventory, &er_aware_constraints, score_fn) {
-        Ok(results) => results,
-        Err(DomainError::NoValidLoadout)
-            if er_aware_constraints.min_energy_regen_bonus
-                > constraints.min_energy_regen_bonus + THRESHOLD_EPSILON =>
-        {
-            optimize_echoes(inventory, constraints, score_fn)?
+    let loadouts = if apply_loadout_passives && required_echo_er > THRESHOLD_EPSILON {
+        // Allow passive ER from Sonata sets / Main-Slot Echoes to help meet `min_energy_regen`,
+        // while rejecting loadouts whose post-passive total ER still falls short.
+        let mut er_aware_constraints = constraints.clone();
+        let relaxed_echo_er = (required_echo_er - MAX_LOADOUT_PASSIVE_ER_BONUS).max(0.0);
+        er_aware_constraints.min_energy_regen_bonus = constraints
+            .min_energy_regen_bonus
+            .max(relaxed_echo_er);
+
+        let strict_er_score_fn = |echoes: &[&Echo]| -> f64 {
+            let totals =
+                UnbuffedStatTotals::from_loadout_unchecked(resonator, &option.weapon, echoes);
+            let breakdown = evaluate_echo_loadout_passives(
+                echoes,
+                resonator.element,
+                totals.energy_regen,
+                Some(&resonator.id),
+            );
+            let effective_er = totals.energy_regen + breakdown.combined_buffs.energy_regen;
+            if effective_er + THRESHOLD_EPSILON < min_energy_regen {
+                return f64::NEG_INFINITY;
+            }
+            evaluate_solo_rotation_damage_unchecked(
+                resonator.level,
+                &totals,
+                Some(&breakdown.combined_buffs),
+                steps,
+                enemy,
+            )
+            .map(|damage| damage / duration_secs)
+            .unwrap_or(0.0)
+        };
+
+        match optimize_echoes(inventory, &er_aware_constraints, strict_er_score_fn) {
+            Ok(results) => results,
+            Err(DomainError::NoValidLoadout) => {
+                optimize_echoes(inventory, constraints, score_base)?
+            }
+            Err(err) => return Err(err),
         }
-        Err(err) => return Err(err),
+    } else {
+        let mut er_aware_constraints = constraints.clone();
+        er_aware_constraints.min_energy_regen_bonus = constraints
+            .min_energy_regen_bonus
+            .max(required_echo_er);
+
+        match optimize_echoes(inventory, &er_aware_constraints, score_base) {
+            Ok(results) => results,
+            Err(DomainError::NoValidLoadout)
+                if er_aware_constraints.min_energy_regen_bonus
+                    > constraints.min_energy_regen_bonus + THRESHOLD_EPSILON =>
+            {
+                optimize_echoes(inventory, constraints, score_base)?
+            }
+            Err(err) => return Err(err),
+        }
     };
 
     let best_loadout = loadouts
@@ -642,13 +776,37 @@ fn evaluate_weapon_option(
         .filter_map(|id| echo_by_id.get(id.as_str()).copied())
         .collect();
 
-    let total_damage =
-        evaluate_solo_rotation_damage(resonator, &option.weapon, &selected_echoes, steps, enemy)?;
-    let team_dps = total_damage / duration_secs;
-
-    let total_er = resonator.base_energy_regen
+    let unbuffed_er = resonator.base_energy_regen
         + option.weapon.energy_regen
         + best_loadout.total_energy_regen_bonus;
+    let active_passives = if apply_loadout_passives {
+        Some(evaluate_echo_loadout_passives(
+            &selected_echoes,
+            resonator.element,
+            unbuffed_er,
+            Some(&resonator.id),
+        ))
+    } else {
+        None
+    };
+
+    let extra_buffs = active_passives
+        .as_ref()
+        .map(|breakdown| &breakdown.combined_buffs);
+    let total_damage = evaluate_solo_rotation_damage(
+        resonator,
+        &option.weapon,
+        &selected_echoes,
+        extra_buffs,
+        steps,
+        enemy,
+    )?;
+    let team_dps = total_damage / duration_secs;
+
+    let total_er = unbuffed_er
+        + active_passives
+            .as_ref()
+            .map_or(0.0, |b| b.combined_buffs.energy_regen);
     let er_deficit = if total_er + THRESHOLD_EPSILON < min_energy_regen {
         (min_energy_regen - total_er).max(0.0)
     } else {
@@ -662,6 +820,7 @@ fn evaluate_weapon_option(
         team_dps,
         total_damage,
         er_deficit,
+        active_passives,
     })
 }
 
@@ -669,6 +828,7 @@ fn evaluate_solo_rotation_damage(
     resonator: &ResonatorStats,
     weapon: &WeaponStats,
     echoes: &[&Echo],
+    extra_buffs: Option<&ActiveBuffs>,
     steps: &[RotationStep],
     enemy: &EnemyProfile,
 ) -> Result<f64, DomainError> {
@@ -683,7 +843,8 @@ fn evaluate_solo_rotation_damage(
                 value: step_idx as f64,
             });
         }
-        let result = evaluate_step_damage_from_totals(resonator.level, &totals, step, enemy)?;
+        let result =
+            evaluate_step_damage_from_totals(resonator.level, &totals, step, extra_buffs, enemy)?;
         total_damage += result.average;
     }
     Ok(total_damage)
@@ -692,12 +853,19 @@ fn evaluate_solo_rotation_damage(
 fn evaluate_solo_rotation_damage_unchecked(
     resonator_level: u8,
     totals: &UnbuffedStatTotals,
+    extra_buffs: Option<&ActiveBuffs>,
     steps: &[RotationStep],
     enemy: &EnemyProfile,
 ) -> Result<f64, DomainError> {
     let mut total_damage = 0.0_f64;
     for step in steps {
-        let stats = totals.with_buffs(&step.step_buffs);
+        let stats = if let Some(extra) = extra_buffs {
+            let mut merged = step.step_buffs.clone();
+            merged.merge_add(extra);
+            totals.with_buffs(&merged)
+        } else {
+            totals.with_buffs(&step.step_buffs)
+        };
         let result = evaluate_step_damage_with_stats(resonator_level, &stats, step, enemy)?;
         total_damage += result.average;
     }
@@ -708,6 +876,7 @@ fn evaluate_step_damage_from_totals(
     resonator_level: u8,
     totals: &UnbuffedStatTotals,
     step: &RotationStep,
+    extra_buffs: Option<&ActiveBuffs>,
     enemy: &EnemyProfile,
 ) -> Result<DamageResult, DomainError> {
     if step.hits == 0 {
@@ -717,7 +886,14 @@ fn evaluate_step_damage_from_totals(
         });
     }
 
-    let stats = totals.try_with_buffs(&step.step_buffs)?;
+    let stats = if let Some(extra) = extra_buffs {
+        step.step_buffs.validate()?;
+        let mut merged = step.step_buffs.clone();
+        merged.merge_add(extra);
+        totals.try_with_buffs(&merged)?
+    } else {
+        totals.try_with_buffs(&step.step_buffs)?
+    };
     evaluate_step_damage_with_stats(resonator_level, &stats, step, enemy)
 }
 
@@ -1049,6 +1225,7 @@ mod tests {
                 total_hp: 150_000.0,
                 time_limit_secs: 120,
             }),
+            apply_loadout_passives: false,
         };
 
         let summary = evaluate_team_rotation(&clearable_input).expect("valid team rotation");
@@ -1121,6 +1298,7 @@ mod tests {
             steps: vec![base_step.clone()],
             enemy: EnemyProfile::standard(90, 0.10),
             toa_target: None,
+            apply_loadout_passives: false,
         };
         assert!(matches!(
             evaluate_team_rotation(&bad_dur),
@@ -1138,6 +1316,7 @@ mod tests {
             steps: vec![base_step.clone()],
             enemy: EnemyProfile::standard(90, 0.10),
             toa_target: None,
+            apply_loadout_passives: false,
         };
         assert!(matches!(
             evaluate_team_rotation(&dup_members),
@@ -1157,6 +1336,7 @@ mod tests {
             steps: vec![unknown_step],
             enemy: EnemyProfile::standard(90, 0.10),
             toa_target: None,
+            apply_loadout_passives: false,
         };
         assert!(matches!(
             evaluate_team_rotation(&bad_step_ref),
@@ -1176,6 +1356,7 @@ mod tests {
             steps: vec![zero_hits],
             enemy: EnemyProfile::standard(90, 0.10),
             toa_target: None,
+            apply_loadout_passives: false,
         };
         assert!(matches!(
             evaluate_team_rotation(&bad_hits),
@@ -1558,6 +1739,7 @@ mod tests {
             steps: vec![plain_step, shredded_step],
             enemy,
             toa_target: None,
+            apply_loadout_passives: false,
         })
         .expect("valid");
 
@@ -1576,6 +1758,7 @@ mod tests {
                 total_hp: 100_000.0,
                 time_limit_secs: 60,
             }),
+            apply_loadout_passives: false,
         })
         .expect("valid empty steps");
         assert_eq!(empty.total_damage, 0.0);
@@ -1807,6 +1990,318 @@ mod tests {
                 field: "min_energy_regen_bonus",
                 ..
             })
+        ));
+    }
+
+    #[test]
+    fn weapon_comparator_with_passives_rewards_er_weapon_reaching_tidebreaking_250_er() {
+        let brant = ResonatorStats {
+            id: "brant".to_string(),
+            name: "Brant".to_string(),
+            element: Element::Fusion,
+            level: 90,
+            base_atk: 382.5,
+            base_hp: 11675.0,
+            base_def: 1307.0,
+            base_crit_rate: 0.05,
+            base_crit_dmg: 1.50,
+            base_energy_regen: 1.00,
+        };
+
+        // 5 distinct Tidebreaking Courage echoes providing +63% ER total:
+        // - With ER weapon (+77% ER): 100% + 77% + 63% = 240% base + 10% (2p Tidebreaking) = 250% ER!
+        //   => activates +30% Elemental DMG AND meets min_energy_regen = 2.50 (er_deficit = 0.0)
+        // - With non-ER weapon (0% ER): 100% + 0% + 63% + 10% = 173% ER < 250%
+        //   => +30% Elemental DMG NOT active!
+        let inventory = vec![
+            make_echo(
+                "tc_4",
+                "Dragon of Dirge",
+                EchoCost::Cost4,
+                "Tidebreaking Courage",
+                MainStatKind::CritRate,
+                0.22,
+                vec![(SubstatKind::CritDmg, 0.168)],
+            ),
+            make_echo(
+                "tc_3a",
+                "Hurriclaw",
+                EchoCost::Cost3,
+                "Tidebreaking Courage",
+                MainStatKind::EnergyRegen,
+                0.32,
+                vec![(SubstatKind::CritRate, 0.084)],
+            ),
+            make_echo(
+                "tc_3b",
+                "Questless Knight",
+                EchoCost::Cost3,
+                "Tidebreaking Courage",
+                MainStatKind::ElementalDmg(Element::Fusion),
+                0.30,
+                vec![(SubstatKind::EnergyRegen, 0.11)],
+            ),
+            make_echo(
+                "tc_1a",
+                "Fae Ignis",
+                EchoCost::Cost1,
+                "Tidebreaking Courage",
+                MainStatKind::AtkPct,
+                0.18,
+                vec![(SubstatKind::EnergyRegen, 0.10)],
+            ),
+            make_echo(
+                "tc_1b",
+                "Nimbus Wraith",
+                EchoCost::Cost1,
+                "Tidebreaking Courage",
+                MainStatKind::AtkPct,
+                0.18,
+                vec![(SubstatKind::EnergyRegen, 0.10)],
+            ),
+        ];
+
+        // Identical offensive base stats; Weapon A has +77% ER, Weapon B has 0% ER
+        let opt_er = WeaponOption {
+            label: "Unflickering Valor".to_string(),
+            weapon: WeaponStats {
+                id: "unflickering_valor".to_string(),
+                name: "Unflickering Valor".to_string(),
+                base_atk: 412.5,
+                atk_pct: 0.0,
+                crit_rate: 0.08,
+                crit_dmg: 0.0,
+                energy_regen: 0.77,
+                dmg_bonus: 0.0,
+            },
+        };
+        let opt_no_er = WeaponOption {
+            label: "Plain Sword".to_string(),
+            weapon: WeaponStats {
+                id: "plain_sword".to_string(),
+                name: "Plain Sword".to_string(),
+                base_atk: 412.5,
+                atk_pct: 0.0,
+                crit_rate: 0.08,
+                crit_dmg: 0.0,
+                energy_regen: 0.0,
+                dmg_bonus: 0.0,
+            },
+        };
+
+        let steps = vec![RotationStep {
+            resonator_id: "brant".to_string(),
+            label: "Returned from Ashes".to_string(),
+            damage_kind: DamageKind::Basic,
+            scaling_stat: ScalingStat::Atk,
+            skill_multiplier: 12.0,
+            hits: 1,
+            flat_damage_bonus: 0.0,
+            step_buffs: ActiveBuffs::default(),
+            negative_status: None,
+        }];
+
+        let constraints = OptimizerConstraints {
+            max_cost: 12,
+            max_slots: 5,
+            required_sonata: Some(("Tidebreaking Courage".to_string(), 5)),
+            min_energy_regen_bonus: 0.0,
+            resonator_id: Some("brant".to_string()),
+            top_n: 3,
+            ..OptimizerConstraints::default()
+        };
+
+        let enemy = EnemyProfile::standard(100, 0.10);
+
+        // Without passives, both weapons deal identical damage (same offensive stats)
+        let without_passives = compare_weapon_options_with_passives(
+            &brant,
+            &inventory,
+            &constraints,
+            &opt_er,
+            &opt_no_er,
+            &steps,
+            20.0,
+            &enemy,
+            2.50,
+            false,
+        )
+        .expect("compare without passives");
+        assert_eq!(without_passives.winner, ComparisonWinner::Tie);
+        assert!(without_passives.option_a.active_passives.is_none());
+
+        // With passives enabled, ER weapon activates Tidebreaking 250% ER (+30% DMG) and wins!
+        let with_passives = compare_weapon_options_with_passives(
+            &brant,
+            &inventory,
+            &constraints,
+            &opt_er,
+            &opt_no_er,
+            &steps,
+            20.0,
+            &enemy,
+            2.50,
+            true,
+        )
+        .expect("compare with passives");
+        assert_eq!(with_passives.winner, ComparisonWinner::OptionA);
+        assert!(with_passives.option_a.team_dps > with_passives.option_b.team_dps);
+        assert_eq!(with_passives.option_a.er_deficit, 0.0);
+        assert!(with_passives.option_b.er_deficit > 0.70);
+
+        let passives_a = with_passives
+            .option_a
+            .active_passives
+            .as_ref()
+            .expect("option A passives");
+        assert!(approx_eq(
+            passives_a.combined_buffs.elemental_dmg_bonus,
+            0.30 + 0.12, // 30% Tidebreaking + 12% Dragon of Dirge (Fusion)
+            1e-9
+        ));
+        assert!(approx_eq(passives_a.combined_buffs.basic_dmg_bonus, 0.12, 1e-9));
+        assert!(passives_a.sonata_bonuses[0]
+            .description
+            .contains("≥250% ER actif"));
+
+        let passives_b = with_passives
+            .option_b
+            .active_passives
+            .as_ref()
+            .expect("option B passives");
+        assert!(approx_eq(
+            passives_b.combined_buffs.elemental_dmg_bonus,
+            0.12, // Only Dragon of Dirge Fusion DMG; Tidebreaking +30% DMG is inactive
+            1e-9
+        ));
+        assert!(passives_b.sonata_bonuses[0]
+            .description
+            .contains("non atteint"));
+    }
+
+    #[test]
+    fn evaluate_team_rotation_applies_dream_of_the_lost_sun_sinking_and_lorelei_passives() {
+        let phrolova = ResonatorStats {
+            id: "phrolova".to_string(),
+            name: "Phrolova".to_string(),
+            element: Element::Havoc,
+            level: 90,
+            base_atk: 438.0,
+            base_hp: 10500.0,
+            base_def: 1180.0,
+            base_crit_rate: 0.05,
+            base_crit_dmg: 1.50,
+            base_energy_regen: 1.00,
+        };
+
+        let echoes = vec![
+            make_echo(
+                "e1",
+                "Lorelei",
+                EchoCost::Cost4,
+                "Dream of the Lost",
+                MainStatKind::CritDmg,
+                0.44,
+                vec![(SubstatKind::CritRate, 0.084)],
+            ),
+            make_echo(
+                "e2",
+                "Tambourinist",
+                EchoCost::Cost3,
+                "Dream of the Lost",
+                MainStatKind::ElementalDmg(Element::Havoc),
+                0.30,
+                vec![],
+            ),
+            make_echo(
+                "e3",
+                "Havoc Warrior",
+                EchoCost::Cost1,
+                "Dream of the Lost",
+                MainStatKind::AtkPct,
+                0.18,
+                vec![],
+            ),
+            make_echo(
+                "e4",
+                "Havoc Dreadmane",
+                EchoCost::Cost3,
+                "Sun-sinking Eclipse",
+                MainStatKind::ElementalDmg(Element::Havoc),
+                0.30,
+                vec![],
+            ),
+            make_echo(
+                "e5",
+                "Roseshroom",
+                EchoCost::Cost1,
+                "Sun-sinking Eclipse",
+                MainStatKind::AtkPct,
+                0.18,
+                vec![],
+            ),
+        ];
+
+        let base_input = TeamRotationInput {
+            name: "Phrolova Hybrid 3+2".to_string(),
+            target_duration_secs: 20.0,
+            members: vec![TeamMemberBuild {
+                resonator: phrolova,
+                weapon: weapon_crit_rate(),
+                echoes,
+                min_energy_regen: 1.0,
+            }],
+            steps: vec![RotationStep {
+                resonator_id: "phrolova".to_string(),
+                label: "Basic Combo".to_string(),
+                damage_kind: DamageKind::Basic,
+                scaling_stat: ScalingStat::Atk,
+                skill_multiplier: 10.0,
+                hits: 1,
+                flat_damage_bonus: 0.0,
+                step_buffs: ActiveBuffs::default(),
+                negative_status: None,
+            }],
+            enemy: EnemyProfile::standard(100, 0.10),
+            toa_target: None,
+            apply_loadout_passives: false,
+        };
+
+        let without = evaluate_team_rotation(&base_input).expect("without passives");
+        assert!(without.member_contributions[0].active_passives.is_none());
+
+        let with_input = TeamRotationInput {
+            apply_loadout_passives: true,
+            ..base_input
+        };
+        let with = evaluate_team_rotation(&with_input).expect("with passives");
+        assert!(with.total_damage > without.total_damage);
+
+        let breakdown = with.member_contributions[0]
+            .active_passives
+            .as_ref()
+            .expect("active passives reported");
+        assert_eq!(breakdown.sonata_bonuses.len(), 2);
+        assert_eq!(breakdown.sonata_bonuses[0].set_name, "Dream of the Lost");
+        assert_eq!(breakdown.sonata_bonuses[0].tier_activated, 3);
+        assert_eq!(breakdown.sonata_bonuses[1].set_name, "Sun-sinking Eclipse");
+        assert_eq!(breakdown.sonata_bonuses[1].tier_activated, 2);
+
+        let main_slot = breakdown
+            .main_slot_passive
+            .as_ref()
+            .expect("Lorelei main-slot passive");
+        assert_eq!(main_slot.echo_name, "Lorelei");
+        assert!(approx_eq(breakdown.combined_buffs.crit_rate, 0.20, 1e-9));
+        assert!(approx_eq(
+            breakdown.combined_buffs.elemental_dmg_bonus,
+            0.22, // +10% Sun-sinking Eclipse + 12% Lorelei Havoc DMG
+            1e-9
+        ));
+        assert!(approx_eq(
+            breakdown.combined_buffs.basic_dmg_bonus,
+            0.12, // +12% Lorelei Basic DMG
+            1e-9
         ));
     }
 }

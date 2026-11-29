@@ -664,4 +664,138 @@ describe("WeaponComparatorPage", () => {
       expect(mockDeletePreset).toHaveBeenCalledTimes(1);
     });
   });
+
+  it("passes apply_loadout_passives toggle and renders active Sonata & Main-Slot Echo passive badges on weapon cards", async () => {
+    const user = userEvent.setup();
+    const zeroBuffs = {
+      atk_pct: 0,
+      flat_atk: 0,
+      hp_pct: 0,
+      flat_hp: 0,
+      def_pct: 0,
+      flat_def: 0,
+      crit_rate: 0,
+      crit_dmg: 0,
+      energy_regen: 0,
+      elemental_dmg_bonus: 0,
+      basic_dmg_bonus: 0,
+      heavy_dmg_bonus: 0,
+      skill_dmg_bonus: 0,
+      liberation_dmg_bonus: 0,
+      amplification_bonus: 0,
+      def_ignore: 0,
+      res_shred: 0,
+    };
+
+    const comparisonWithPassives: WeaponComparisonResult = {
+      option_a: {
+        label: "Ages of Harvest R1",
+        weapon_id: "ages_of_harvest",
+        best_loadout: {
+          echo_ids: ["echo-cd-4"],
+          total_cost: 12,
+          total_energy_regen_bonus: 0.63,
+          score: 21500,
+        },
+        team_dps: 21500,
+        total_damage: 537500,
+        er_deficit: 0,
+        active_passives: {
+          sonata_bonuses: [
+            {
+              set_name: "Tidebreaking Courage",
+              pieces_equipped: 5,
+              tier_activated: 5,
+              description: "5p: +10% ER, +15% ATK, +30% Elemental DMG (≥250% ER actif)",
+              buffs: { ...zeroBuffs, energy_regen: 0.1, atk_pct: 0.15, elemental_dmg_bonus: 0.3 },
+            },
+          ],
+          main_slot_passive: {
+            echo_name: "Jué",
+            description: "+16% Skill DMG",
+            buffs: { ...zeroBuffs, skill_dmg_bonus: 0.16 },
+          },
+          combined_buffs: {
+            ...zeroBuffs,
+            energy_regen: 0.1,
+            atk_pct: 0.15,
+            elemental_dmg_bonus: 0.3,
+            skill_dmg_bonus: 0.16,
+          },
+        },
+      },
+      option_b: {
+        label: "Verdant Summit R1",
+        weapon_id: "verdant_summit",
+        best_loadout: {
+          echo_ids: ["echo-cr-4"],
+          total_cost: 12,
+          total_energy_regen_bonus: 0.3,
+          score: 17200,
+        },
+        team_dps: 17200,
+        total_damage: 430000,
+        er_deficit: 0.4,
+        active_passives: {
+          sonata_bonuses: [
+            {
+              set_name: "Tidebreaking Courage",
+              pieces_equipped: 5,
+              tier_activated: 5,
+              description:
+                "5p: +10% ER, +15% ATK (seuil ≥250% ER non atteint : 140.0% — +30% DMG inactif)",
+              buffs: { ...zeroBuffs, energy_regen: 0.1, atk_pct: 0.15 },
+            },
+          ],
+          main_slot_passive: null,
+          combined_buffs: { ...zeroBuffs, energy_regen: 0.1, atk_pct: 0.15 },
+        },
+      },
+      dps_delta: -4300,
+      dps_delta_pct: -20.0,
+      winner: "OptionA",
+    };
+
+    const mockCompare = vi
+      .fn<(req: CompareWeaponsRequest) => Promise<WeaponComparisonResult>>()
+      .mockResolvedValue(comparisonWithPassives);
+
+    render(
+      <WeaponComparatorPage
+        catalog={SAMPLE_CATALOG}
+        echoes={SAMPLE_ECHOES}
+        onCompareWeaponsAb={mockCompare}
+      />,
+    );
+
+    const toggle = screen.getByLabelText("Appliquer auto. bonus Sonata & Écho principal (Slot 1)");
+    expect(toggle).toBeChecked();
+
+    await user.click(screen.getByRole("button", { name: "Comparer A/B & Vérifier ToA" }));
+    await waitFor(() => {
+      expect(mockCompare).toHaveBeenCalledTimes(1);
+    });
+    expect(mockCompare.mock.calls[0][0].apply_loadout_passives).toBe(true);
+
+    const passivesA = await screen.findByTestId("active-passives-a");
+    expect(passivesA).toHaveTextContent("Bonus Sonata & Écho Principal actifs");
+    expect(passivesA).toHaveTextContent("5p Tidebreaking Courage");
+    expect(passivesA).toHaveTextContent("≥250% ER actif");
+    expect(passivesA).toHaveTextContent("Slot 1 : Jué");
+    expect(passivesA).toHaveTextContent("+16% Skill DMG");
+
+    const passivesB = screen.getByTestId("active-passives-b");
+    expect(passivesB).toHaveTextContent("5p Tidebreaking Courage");
+    expect(passivesB).toHaveTextContent("non atteint");
+
+    // Uncheck toggle and re-run -> passes apply_loadout_passives: false
+    await user.click(toggle);
+    expect(toggle).not.toBeChecked();
+
+    await user.click(screen.getByRole("button", { name: "Comparer A/B & Vérifier ToA" }));
+    await waitFor(() => {
+      expect(mockCompare).toHaveBeenCalledTimes(2);
+    });
+    expect(mockCompare.mock.calls[1][0].apply_loadout_passives).toBe(false);
+  });
 });

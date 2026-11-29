@@ -2,6 +2,7 @@ import { type FormEvent, useCallback, useEffect, useMemo, useState } from "react
 import {
   type CompareWeaponsRequest,
   type Echo,
+  type EchoLoadoutPassiveBreakdown,
   type EnemyProfile,
   type IpcError,
   type ResonatorDefinition,
@@ -58,6 +59,53 @@ interface ComparisonSnapshot {
   steps: RotationStep[];
   enemy: EnemyProfile;
   selectedFloor: ToaFloorDefinition | null;
+  applyLoadoutPassives: boolean;
+}
+
+function renderActivePassivesBadges(
+  passives: EchoLoadoutPassiveBreakdown | null | undefined,
+  testId: string,
+) {
+  if (!passives) {
+    return null;
+  }
+  const hasSonata = passives.sonata_bonuses.length > 0;
+  const hasMainSlot = passives.main_slot_passive !== null;
+  if (!hasSonata && !hasMainSlot) {
+    return null;
+  }
+
+  return (
+    <div className="passive-badges-box" data-testid={testId}>
+      <div className="passive-badges-title">Bonus Sonata &amp; Écho Principal actifs</div>
+      <div className="passive-badges-list">
+        {passives.sonata_bonuses.map((bonus) => {
+          const isUnmetThreshold = bonus.description.toLowerCase().includes("non atteint");
+          return (
+            <span
+              key={`${bonus.set_name}-${bonus.tier_activated}`}
+              className={`passive-pill ${isUnmetThreshold ? "passive-pill--warn" : "passive-pill--sonata"}`}
+              title={bonus.description}
+            >
+              <strong>
+                {bonus.tier_activated}p {bonus.set_name}
+              </strong>
+              <span>{bonus.description}</span>
+            </span>
+          );
+        })}
+        {passives.main_slot_passive && (
+          <span
+            className="passive-pill passive-pill--main-slot"
+            title={passives.main_slot_passive.description}
+          >
+            <strong>Slot 1 : {passives.main_slot_passive.echo_name}</strong>
+            <span>{passives.main_slot_passive.description}</span>
+          </span>
+        )}
+      </div>
+    </div>
+  );
 }
 
 function computeClearability(dps: number, floor: ToaFloorDefinition) {
@@ -119,6 +167,7 @@ export function WeaponComparatorPage({
   const [stageDmgBonusPct, setStageDmgBonusPct] = useState<number>(() =>
     decimalToPct(toaFloors[0]?.stage_buffs?.elemental_dmg_bonus),
   );
+  const [applyLoadoutPassives, setApplyLoadoutPassives] = useState<boolean>(true);
 
   // Custom Patch Stage / WhiWa Token Buff Presets
   const [stagePresets, setStagePresets] = useState<SavedStageBuffPreset[]>([]);
@@ -373,6 +422,7 @@ export function WeaponComparatorPage({
       steps,
       enemy,
       selectedFloor,
+      applyLoadoutPassives,
     };
 
     const request: CompareWeaponsRequest = {
@@ -397,6 +447,7 @@ export function WeaponComparatorPage({
       duration_secs: parsedDuration,
       enemy,
       min_energy_regen: minEnergyRegen,
+      apply_loadout_passives: applyLoadoutPassives,
     };
 
     setIsComparing(true);
@@ -463,6 +514,7 @@ export function WeaponComparatorPage({
             time_limit_secs: lastCompareSnapshot.selectedFloor.three_star_time_limit_secs,
           }
         : null,
+      apply_loadout_passives: lastCompareSnapshot.applyLoadoutPassives,
     };
 
     setIsEvaluatingBreakdown(true);
@@ -534,6 +586,11 @@ export function WeaponComparatorPage({
               rapport au seuil cible.
             </span>
           </div>
+        )}
+
+        {renderActivePassivesBadges(
+          evaluation.active_passives,
+          `active-passives-${optionKey === "OptionA" ? "a" : "b"}`,
         )}
 
         <div className="loadout-box">
@@ -921,6 +978,18 @@ export function WeaponComparatorPage({
                 onChange={(e) => setResShredPct(Number(e.target.value))}
               />
             </div>
+          </div>
+
+          <div className="loadout-passives-toggle">
+            <label className="telemetry-checkbox-label" htmlFor="cmp-apply-loadout-passives">
+              <input
+                id="cmp-apply-loadout-passives"
+                type="checkbox"
+                checked={applyLoadoutPassives}
+                onChange={(e) => setApplyLoadoutPassives(e.target.checked)}
+              />
+              <span>Appliquer auto. bonus Sonata &amp; Écho principal (Slot 1)</span>
+            </label>
           </div>
 
           {error && (

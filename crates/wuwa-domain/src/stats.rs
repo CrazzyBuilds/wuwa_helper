@@ -1,10 +1,12 @@
 //! Character stat aggregation across Resonator base stats, Weapons, Echoes, and active buffs.
 
+use std::collections::{HashMap, HashSet};
+
 use serde::{Deserialize, Serialize};
 
-use crate::echo::{Echo, MainStatKind, SubstatKind};
+use crate::echo::{Echo, EchoCost, MainStatKind, SubstatKind};
 use crate::error::DomainError;
-use crate::model::{DamageKind, ResonatorStats, ScalingStat, WeaponStats};
+use crate::model::{DamageKind, Element, ResonatorStats, ScalingStat, WeaponStats};
 
 /// Temporary or team-wide combat buffs active during a rotation step.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -68,6 +70,71 @@ impl ActiveBuffs {
         validate_finite("res_shred", self.res_shred)?;
         Ok(())
     }
+
+    /// Adds every field from `other` into `self` additively.
+    pub fn merge_add(&mut self, other: &ActiveBuffs) {
+        self.atk_pct += other.atk_pct;
+        self.flat_atk += other.flat_atk;
+        self.hp_pct += other.hp_pct;
+        self.flat_hp += other.flat_hp;
+        self.def_pct += other.def_pct;
+        self.flat_def += other.flat_def;
+        self.crit_rate += other.crit_rate;
+        self.crit_dmg += other.crit_dmg;
+        self.energy_regen += other.energy_regen;
+        self.elemental_dmg_bonus += other.elemental_dmg_bonus;
+        self.basic_dmg_bonus += other.basic_dmg_bonus;
+        self.heavy_dmg_bonus += other.heavy_dmg_bonus;
+        self.skill_dmg_bonus += other.skill_dmg_bonus;
+        self.liberation_dmg_bonus += other.liberation_dmg_bonus;
+        self.amplification_bonus += other.amplification_bonus;
+        self.def_ignore += other.def_ignore;
+        self.res_shred += other.res_shred;
+    }
+
+    /// Returns `true` when every numeric buff field is `0.0`.
+    #[must_use]
+    pub fn is_zero(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+/// Summary of an activated Sonata set bonus (2-piece, 3-piece, or 5-piece) on an Echo loadout.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ActiveSetBonusSummary {
+    /// Canonical display name of the Sonata set (e.g., `"Tidebreaking Courage"`).
+    pub set_name: String,
+    /// Number of distinct Echo species equipped belonging to this Sonata set.
+    pub pieces_equipped: u8,
+    /// Activated Sonata bonus tier (`2`, `3`, or `5`).
+    pub tier_activated: u8,
+    /// Human-readable description of the activated bonus (including conditional thresholds).
+    pub description: String,
+    /// Additive combat buffs granted by this Sonata set bonus.
+    pub buffs: ActiveBuffs,
+}
+
+/// Passive combat bonus granted by the Echo slotted in Main Slot (Slot 1).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MainSlotEchoPassive {
+    /// Echo species name (as equipped).
+    pub echo_name: String,
+    /// Human-readable description of the Main-Slot passive.
+    pub description: String,
+    /// Additive combat buffs granted by this Main-Slot Echo passive.
+    pub buffs: ActiveBuffs,
+}
+
+/// Complete breakdown of automatic Echo loadout passives (Sonata set bonuses + Main-Slot passive).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct EchoLoadoutPassiveBreakdown {
+    /// Activated Sonata set bonuses sorted deterministically by `(-tier_activated, set_name)`.
+    pub sonata_bonuses: Vec<ActiveSetBonusSummary>,
+    /// Activated Main-Slot (Slot 1) Echo passive, if any.
+    pub main_slot_passive: Option<MainSlotEchoPassive>,
+    /// Combined additive buffs from all activated Sonata bonuses and the Main-Slot Echo passive.
+    pub combined_buffs: ActiveBuffs,
 }
 
 /// Final aggregated combat statistics for a Resonator with equipped Weapon, Echoes, and Buffs.
@@ -325,6 +392,655 @@ pub fn aggregate_character_stats(
     totals.try_with_buffs(buffs)
 }
 
+/// Floating-point tolerance for ER threshold activation checks (e.g., Tidebreaking Courage 250% ER).
+const SONATA_ER_THRESHOLD_EPSILON: f64 = 1e-9;
+
+/// Normalizes a Sonata set name or ID into a canonical snake_case key so both
+/// `"Dream of the Lost"` and `"dream_of_the_lost"` (or `"Sun-sinking Eclipse"` and
+/// `"sun_sinking_eclipse"`) map identically.
+fn normalize_sonata_key(raw: &str) -> String {
+    let mut key = String::with_capacity(raw.len());
+    let mut prev_sep = true;
+    for ch in raw.trim().chars() {
+        if ch.is_ascii_alphanumeric() {
+            key.push(ch.to_ascii_lowercase());
+            prev_sep = false;
+        } else if !prev_sep {
+            key.push('_');
+            prev_sep = true;
+        }
+    }
+    if key.ends_with('_') {
+        key.pop();
+    }
+    key
+}
+
+/// Normalizes an Echo name for Main-Slot passive matching (lowercase, trims whitespace,
+/// normalizes `'é'` -> `'e'`, replaces `:`/`-`/`_` with spaces, collapses repeated spaces).
+fn normalize_echo_passive_name(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut prev_space = true;
+    for ch in raw.trim().chars() {
+        let mapped = match ch {
+            'é' | 'É' | 'è' | 'È' | 'ê' | 'Ê' => 'e',
+            ':' | '-' | '_' => ' ',
+            other => other.to_ascii_lowercase(),
+        };
+        if mapped.is_whitespace() {
+            if !prev_space {
+                out.push(' ');
+                prev_space = true;
+            }
+        } else {
+            out.push(mapped);
+            prev_space = false;
+        }
+    }
+    if out.ends_with(' ') {
+        out.pop();
+    }
+    out
+}
+
+/// Evaluates all activated Sonata set bonuses (2p, 3p, 5p) for an Echo loadout.
+///
+/// Follows Wuthering Waves rules: only **distinct Echo species** (`echo.name`, case-insensitive)
+/// count toward a Sonata set's piece threshold, and elemental DMG% bonuses only apply when
+/// `element` matches the Sonata set's element.
+///
+/// `base_total_er` is the Resonator's total Energy Regen before Sonata bonuses (e.g., `2.40` for
+/// 240% ER), used to check conditional thresholds such as Tidebreaking Courage's `>= 250% ER`.
+///
+/// Returned summaries are sorted deterministically by `(-tier_activated, set_name)`.
+#[must_use]
+pub fn evaluate_sonata_set_bonuses(
+    echoes: &[&Echo],
+    element: Element,
+    base_total_er: f64,
+) -> (ActiveBuffs, Vec<ActiveSetBonusSummary>) {
+    let mut species_by_set: HashMap<String, HashSet<String>> = HashMap::new();
+    for echo in echoes {
+        let set_key = normalize_sonata_key(&echo.sonata_set);
+        if set_key.is_empty() {
+            continue;
+        }
+        let species = echo.name.trim().to_ascii_lowercase();
+        if species.is_empty() {
+            continue;
+        }
+        species_by_set.entry(set_key).or_default().insert(species);
+    }
+
+    let mut total_buffs = ActiveBuffs::default();
+    let mut summaries: Vec<ActiveSetBonusSummary> = Vec::new();
+
+    for (set_key, species_set) in species_by_set {
+        let pieces = u8::try_from(species_set.len()).unwrap_or(u8::MAX);
+        if let Some(summary) =
+            evaluate_single_sonata_set(&set_key, pieces, element, base_total_er)
+        {
+            total_buffs.merge_add(&summary.buffs);
+            summaries.push(summary);
+        }
+    }
+
+    summaries.sort_by(|a, b| {
+        b.tier_activated
+            .cmp(&a.tier_activated)
+            .then_with(|| a.set_name.cmp(&b.set_name))
+    });
+
+    (total_buffs, summaries)
+}
+
+fn evaluate_single_sonata_set(
+    set_key: &str,
+    pieces: u8,
+    element: Element,
+    base_total_er: f64,
+) -> Option<ActiveSetBonusSummary> {
+    let mut buffs = ActiveBuffs::default();
+
+    let (set_name, tier_activated, description) = match set_key {
+        "celestial_light" => {
+            if pieces >= 5 {
+                if element == Element::Spectro {
+                    buffs.elemental_dmg_bonus = 0.40;
+                }
+                (
+                    "Celestial Light",
+                    5,
+                    "5p: +40% Spectro DMG (+10% 2p + 30% Intro)".to_string(),
+                )
+            } else if pieces >= 2 {
+                if element == Element::Spectro {
+                    buffs.elemental_dmg_bonus = 0.10;
+                }
+                ("Celestial Light", 2, "2p: +10% Spectro DMG".to_string())
+            } else {
+                return None;
+            }
+        }
+        "freezing_frost" => {
+            if pieces >= 5 {
+                if element == Element::Glacio {
+                    buffs.elemental_dmg_bonus = 0.40;
+                }
+                (
+                    "Freezing Frost",
+                    5,
+                    "5p: +40% Glacio DMG (+10% 2p + 30% à 3 stacks)".to_string(),
+                )
+            } else if pieces >= 2 {
+                if element == Element::Glacio {
+                    buffs.elemental_dmg_bonus = 0.10;
+                }
+                ("Freezing Frost", 2, "2p: +10% Glacio DMG".to_string())
+            } else {
+                return None;
+            }
+        }
+        "molten_rift" => {
+            if pieces >= 5 {
+                if element == Element::Fusion {
+                    buffs.elemental_dmg_bonus = 0.40;
+                }
+                (
+                    "Molten Rift",
+                    5,
+                    "5p: +40% Fusion DMG (+10% 2p + 30% Skill)".to_string(),
+                )
+            } else if pieces >= 2 {
+                if element == Element::Fusion {
+                    buffs.elemental_dmg_bonus = 0.10;
+                }
+                ("Molten Rift", 2, "2p: +10% Fusion DMG".to_string())
+            } else {
+                return None;
+            }
+        }
+        "void_thunder" => {
+            if pieces >= 5 {
+                if element == Element::Electro {
+                    buffs.elemental_dmg_bonus = 0.40;
+                }
+                (
+                    "Void Thunder",
+                    5,
+                    "5p: +40% Electro DMG (+10% 2p + 30% à 2 stacks)".to_string(),
+                )
+            } else if pieces >= 2 {
+                if element == Element::Electro {
+                    buffs.elemental_dmg_bonus = 0.10;
+                }
+                ("Void Thunder", 2, "2p: +10% Electro DMG".to_string())
+            } else {
+                return None;
+            }
+        }
+        "sierra_gale" => {
+            if pieces >= 5 {
+                if element == Element::Aero {
+                    buffs.elemental_dmg_bonus = 0.40;
+                }
+                (
+                    "Sierra Gale",
+                    5,
+                    "5p: +40% Aero DMG (+10% 2p + 30% Intro)".to_string(),
+                )
+            } else if pieces >= 2 {
+                if element == Element::Aero {
+                    buffs.elemental_dmg_bonus = 0.10;
+                }
+                ("Sierra Gale", 2, "2p: +10% Aero DMG".to_string())
+            } else {
+                return None;
+            }
+        }
+        "sun_sinking_eclipse" => {
+            if pieces >= 5 {
+                if element == Element::Havoc {
+                    buffs.elemental_dmg_bonus = 0.40;
+                }
+                (
+                    "Sun-sinking Eclipse",
+                    5,
+                    "5p: +40% Havoc DMG (+10% 2p + 30% à 4 stacks)".to_string(),
+                )
+            } else if pieces >= 2 {
+                if element == Element::Havoc {
+                    buffs.elemental_dmg_bonus = 0.10;
+                }
+                ("Sun-sinking Eclipse", 2, "2p: +10% Havoc DMG".to_string())
+            } else {
+                return None;
+            }
+        }
+        "eternal_radiance" => {
+            if pieces >= 5 {
+                buffs.crit_rate = 0.20;
+                if element == Element::Spectro {
+                    buffs.elemental_dmg_bonus = 0.25;
+                }
+                (
+                    "Eternal Radiance",
+                    5,
+                    "5p: +25% Spectro DMG, +20% Crit Rate (Spectro Frazzle)".to_string(),
+                )
+            } else if pieces >= 2 {
+                if element == Element::Spectro {
+                    buffs.elemental_dmg_bonus = 0.10;
+                }
+                ("Eternal Radiance", 2, "2p: +10% Spectro DMG".to_string())
+            } else {
+                return None;
+            }
+        }
+        "windward_pilgrimage" => {
+            if pieces >= 5 {
+                buffs.crit_rate = 0.10;
+                if element == Element::Aero {
+                    buffs.elemental_dmg_bonus = 0.40;
+                }
+                (
+                    "Windward Pilgrimage",
+                    5,
+                    "5p: +40% Aero DMG, +10% Crit Rate (Aero Erosion)".to_string(),
+                )
+            } else if pieces >= 2 {
+                if element == Element::Aero {
+                    buffs.elemental_dmg_bonus = 0.10;
+                }
+                ("Windward Pilgrimage", 2, "2p: +10% Aero DMG".to_string())
+            } else {
+                return None;
+            }
+        }
+        "midnight_veil" => {
+            if pieces >= 5 {
+                if element == Element::Havoc {
+                    buffs.elemental_dmg_bonus = 0.10;
+                }
+                (
+                    "Midnight Veil",
+                    5,
+                    "5p: +10% Havoc DMG + Outro (+15% Havoc DMG au Résonateur entrant)"
+                        .to_string(),
+                )
+            } else if pieces >= 2 {
+                if element == Element::Havoc {
+                    buffs.elemental_dmg_bonus = 0.10;
+                }
+                ("Midnight Veil", 2, "2p: +10% Havoc DMG".to_string())
+            } else {
+                return None;
+            }
+        }
+        "gusts_of_welkin" => {
+            if pieces >= 5 {
+                if element == Element::Aero {
+                    buffs.elemental_dmg_bonus = 0.40;
+                }
+                (
+                    "Gusts of Welkin",
+                    5,
+                    "5p: +40% Aero DMG (+10% 2p + 15% équipe + 15% perso)".to_string(),
+                )
+            } else if pieces >= 2 {
+                if element == Element::Aero {
+                    buffs.elemental_dmg_bonus = 0.10;
+                }
+                ("Gusts of Welkin", 2, "2p: +10% Aero DMG".to_string())
+            } else {
+                return None;
+            }
+        }
+        "frosty_resolve" => {
+            if pieces >= 5 {
+                buffs.skill_dmg_bonus = 0.48;
+                if element == Element::Glacio {
+                    buffs.elemental_dmg_bonus = 0.225;
+                }
+                (
+                    "Frosty Resolve",
+                    5,
+                    "5p: +48% Skill DMG (2 stacks), +22.5% Glacio DMG".to_string(),
+                )
+            } else if pieces >= 2 {
+                buffs.skill_dmg_bonus = 0.12;
+                ("Frosty Resolve", 2, "2p: +12% Skill DMG".to_string())
+            } else {
+                return None;
+            }
+        }
+        "dream_of_the_lost" => {
+            if pieces >= 3 {
+                buffs.crit_rate = 0.20;
+                (
+                    "Dream of the Lost",
+                    3,
+                    "3p: +20% Crit Rate, +35% Echo Skill DMG (0 Énergie)".to_string(),
+                )
+            } else {
+                return None;
+            }
+        }
+        "crown_of_valor" => {
+            if pieces >= 3 {
+                buffs.atk_pct = 0.30;
+                buffs.crit_dmg = 0.20;
+                (
+                    "Crown of Valor",
+                    3,
+                    "3p: +30% ATK, +20% Crit DMG (5 stacks Bouclier)".to_string(),
+                )
+            } else {
+                return None;
+            }
+        }
+        "tidebreaking_courage" => {
+            if pieces >= 5 {
+                buffs.energy_regen = 0.10;
+                buffs.atk_pct = 0.15;
+                let er_after_2p = base_total_er + 0.10;
+                let desc = if er_after_2p >= 2.50 - SONATA_ER_THRESHOLD_EPSILON {
+                    buffs.elemental_dmg_bonus = 0.30;
+                    "5p: +10% ER, +15% ATK, +30% Elemental DMG (≥250% ER actif)".to_string()
+                } else {
+                    format!(
+                        "5p: +10% ER, +15% ATK (seuil ≥250% ER non atteint : {:.1}% — +30% DMG inactif)",
+                        er_after_2p * 100.0
+                    )
+                };
+                ("Tidebreaking Courage", 5, desc)
+            } else if pieces >= 2 {
+                buffs.energy_regen = 0.10;
+                ("Tidebreaking Courage", 2, "2p: +10% ER".to_string())
+            } else {
+                return None;
+            }
+        }
+        "moonlit_clouds" => {
+            if pieces >= 5 {
+                buffs.energy_regen = 0.10;
+                (
+                    "Moonlit Clouds",
+                    5,
+                    "5p: +10% ER + Outro (+22.5% ATK au Résonateur suivant)".to_string(),
+                )
+            } else if pieces >= 2 {
+                buffs.energy_regen = 0.10;
+                ("Moonlit Clouds", 2, "2p: +10% ER".to_string())
+            } else {
+                return None;
+            }
+        }
+        "empyrean_anthem" => {
+            if pieces >= 5 {
+                buffs.energy_regen = 0.10;
+                (
+                    "Empyrean Anthem",
+                    5,
+                    "5p: +10% ER + 80% Coordinated DMG & +20% ATK au perso actif".to_string(),
+                )
+            } else if pieces >= 2 {
+                buffs.energy_regen = 0.10;
+                ("Empyrean Anthem", 2, "2p: +10% ER".to_string())
+            } else {
+                return None;
+            }
+        }
+        "rejuvenating_glow" => {
+            if pieces >= 5 {
+                buffs.atk_pct = 0.15;
+                (
+                    "Rejuvenating Glow",
+                    5,
+                    "5p: +10% Healing Bonus, +15% ATK (équipe)".to_string(),
+                )
+            } else if pieces >= 2 {
+                (
+                    "Rejuvenating Glow",
+                    2,
+                    "2p: +10% Healing Bonus".to_string(),
+                )
+            } else {
+                return None;
+            }
+        }
+        _ => return None,
+    };
+
+    Some(ActiveSetBonusSummary {
+        set_name: set_name.to_string(),
+        pieces_equipped: pieces,
+        tier_activated,
+        description,
+        buffs,
+    })
+}
+
+/// Evaluates the Main-Slot (Slot 1) passive combat bonus for a single Echo.
+///
+/// Returns `None` if `main_echo` is `None` or if the Echo does not have a known Main-Slot
+/// stat passive. Elemental DMG% bonuses only apply when `element` matches the Echo's passive.
+#[must_use]
+pub fn evaluate_main_slot_echo_passive(
+    main_echo: Option<&Echo>,
+    element: Element,
+    resonator_id: Option<&str>,
+) -> Option<MainSlotEchoPassive> {
+    let echo = main_echo?;
+    let key = normalize_echo_passive_name(&echo.name);
+    let mut buffs = ActiveBuffs::default();
+
+    let description = match key.as_str() {
+        "sentry construct" => {
+            if element == Element::Glacio {
+                buffs.elemental_dmg_bonus = 0.12;
+            }
+            buffs.skill_dmg_bonus = 0.12;
+            "+12% Glacio DMG, +12% Skill DMG".to_string()
+        }
+        "lorelei" => {
+            if element == Element::Havoc {
+                buffs.elemental_dmg_bonus = 0.12;
+            }
+            buffs.basic_dmg_bonus = 0.12;
+            "+12% Havoc DMG, +12% Basic DMG".to_string()
+        }
+        "dragon of dirge" => {
+            if element == Element::Fusion {
+                buffs.elemental_dmg_bonus = 0.12;
+            }
+            buffs.basic_dmg_bonus = 0.12;
+            "+12% Fusion DMG, +12% Basic DMG".to_string()
+        }
+        "reminiscence fenrico" | "fenrico" => {
+            if element == Element::Aero {
+                buffs.elemental_dmg_bonus = 0.12;
+            }
+            buffs.heavy_dmg_bonus = 0.12;
+            "+12% Aero DMG, +12% Heavy DMG".to_string()
+        }
+        "reminiscence fleurdelys" | "fleurdelys" => {
+            let is_signature_user = resonator_id.is_some_and(|id| {
+                let normalized = normalize_sonata_key(id);
+                matches!(normalized.as_str(), "cartethyia" | "rover_aero")
+            });
+            if element == Element::Aero {
+                if is_signature_user {
+                    buffs.elemental_dmg_bonus = 0.20;
+                    "+20% Aero DMG (bonus Cartethyia / Aero Rover)".to_string()
+                } else {
+                    buffs.elemental_dmg_bonus = 0.10;
+                    "+10% Aero DMG".to_string()
+                }
+            } else {
+                "+10% Aero DMG (+20% sur Cartethyia / Aero Rover, hors élément)".to_string()
+            }
+        }
+        "fallacy of no return" => {
+            buffs.energy_regen = 0.10;
+            buffs.atk_pct = 0.10;
+            "+10% ER, +10% ATK".to_string()
+        }
+        "nightmare crownless" => {
+            if element == Element::Havoc {
+                buffs.elemental_dmg_bonus = 0.12;
+            }
+            buffs.basic_dmg_bonus = 0.12;
+            "+12% Havoc DMG, +12% Basic DMG".to_string()
+        }
+        "nightmare inferno rider" => {
+            if element == Element::Fusion {
+                buffs.elemental_dmg_bonus = 0.12;
+            }
+            buffs.skill_dmg_bonus = 0.12;
+            "+12% Fusion DMG, +12% Skill DMG".to_string()
+        }
+        "nightmare thundering mephis" => {
+            if element == Element::Electro {
+                buffs.elemental_dmg_bonus = 0.12;
+            }
+            buffs.liberation_dmg_bonus = 0.12;
+            "+12% Electro DMG, +12% Liberation DMG".to_string()
+        }
+        "nightmare tempest mephis" => {
+            if element == Element::Electro {
+                buffs.elemental_dmg_bonus = 0.12;
+            }
+            buffs.skill_dmg_bonus = 0.12;
+            "+12% Electro DMG, +12% Skill DMG".to_string()
+        }
+        "nightmare mourning aix" => {
+            if element == Element::Spectro {
+                buffs.elemental_dmg_bonus = 0.12;
+            }
+            "+12% Spectro DMG".to_string()
+        }
+        "nightmare feilian beringal" => {
+            if element == Element::Aero {
+                buffs.elemental_dmg_bonus = 0.12;
+            }
+            buffs.heavy_dmg_bonus = 0.12;
+            "+12% Aero DMG, +12% Heavy DMG".to_string()
+        }
+        "nightmare impermanence heron" => {
+            if element == Element::Havoc {
+                buffs.elemental_dmg_bonus = 0.12;
+            }
+            buffs.heavy_dmg_bonus = 0.12;
+            "+12% Havoc DMG, +12% Heavy DMG".to_string()
+        }
+        "nightmare lampylumen myriad" => {
+            if element == Element::Glacio {
+                buffs.elemental_dmg_bonus = 0.12;
+            }
+            buffs.skill_dmg_bonus = 0.12;
+            "+12% Glacio DMG, +12% Skill DMG".to_string()
+        }
+        "nightmare hecate" => {
+            if element == Element::Havoc {
+                buffs.elemental_dmg_bonus = 0.12;
+            }
+            buffs.skill_dmg_bonus = 0.12;
+            "+12% Havoc DMG, +12% Skill DMG (synergie Echo/Skill)".to_string()
+        }
+        "nightmare kelpie" => {
+            if matches!(element, Element::Glacio | Element::Aero) {
+                buffs.elemental_dmg_bonus = 0.12;
+            }
+            "+12% Glacio / Aero DMG".to_string()
+        }
+        "jue" => {
+            buffs.skill_dmg_bonus = 0.16;
+            "+16% Skill DMG".to_string()
+        }
+        "capitaneus" => {
+            if element == Element::Spectro {
+                buffs.elemental_dmg_bonus = 0.12;
+            }
+            buffs.heavy_dmg_bonus = 0.12;
+            "+12% Spectro DMG, +12% Heavy DMG".to_string()
+        }
+        _ => return None,
+    };
+
+    Some(MainSlotEchoPassive {
+        echo_name: echo.name.clone(),
+        description,
+        buffs,
+    })
+}
+
+/// Selects the best Main-Slot (Slot 1) Echo from a loadout.
+///
+/// Priority:
+/// 1. First Cost-4 Echo with a matching (non-zero) Main-Slot passive for `element`/`resonator_id`.
+/// 2. First Cost-4 Echo with any known Main-Slot passive.
+/// 3. First Cost-4 Echo.
+/// 4. First Echo of any cost with a known Main-Slot passive (e.g., Cost-3 `Capitaneus`).
+#[must_use]
+pub fn select_best_main_slot_echo<'a>(
+    echoes: &[&'a Echo],
+    element: Element,
+    resonator_id: Option<&str>,
+) -> Option<&'a Echo> {
+    if let Some(best_c4) = echoes.iter().copied().find(|echo| {
+        echo.cost == EchoCost::Cost4
+            && evaluate_main_slot_echo_passive(Some(echo), element, resonator_id)
+                .is_some_and(|passive| !passive.buffs.is_zero())
+    }) {
+        return Some(best_c4);
+    }
+
+    if let Some(known_c4) = echoes.iter().copied().find(|echo| {
+        echo.cost == EchoCost::Cost4
+            && evaluate_main_slot_echo_passive(Some(echo), element, resonator_id).is_some()
+    }) {
+        return Some(known_c4);
+    }
+
+    if let Some(first_c4) = echoes
+        .iter()
+        .copied()
+        .find(|echo| echo.cost == EchoCost::Cost4)
+    {
+        return Some(first_c4);
+    }
+
+    echoes
+        .iter()
+        .copied()
+        .find(|echo| evaluate_main_slot_echo_passive(Some(echo), element, resonator_id).is_some())
+}
+
+/// Evaluates both activated Sonata set bonuses and the best Main-Slot Echo passive for a loadout,
+/// combining their buffs cleanly into an [`EchoLoadoutPassiveBreakdown`].
+#[must_use]
+pub fn evaluate_echo_loadout_passives(
+    echoes: &[&Echo],
+    element: Element,
+    base_total_er: f64,
+    resonator_id: Option<&str>,
+) -> EchoLoadoutPassiveBreakdown {
+    let (mut combined_buffs, sonata_bonuses) =
+        evaluate_sonata_set_bonuses(echoes, element, base_total_er);
+    let main_echo = select_best_main_slot_echo(echoes, element, resonator_id);
+    let main_slot_passive = evaluate_main_slot_echo_passive(main_echo, element, resonator_id);
+    if let Some(ref passive) = main_slot_passive {
+        combined_buffs.merge_add(&passive.buffs);
+    }
+
+    EchoLoadoutPassiveBreakdown {
+        sonata_bonuses,
+        main_slot_passive,
+        combined_buffs,
+    }
+}
+
 pub(crate) fn validate_resonator(resonator: &ResonatorStats) -> Result<(), DomainError> {
     if !(1..=120).contains(&resonator.level) {
         return Err(DomainError::InvalidLevel(resonator.level));
@@ -372,8 +1088,7 @@ fn validate_non_negative(field: &'static str, value: f64) -> Result<(), DomainEr
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::echo::{EchoCost, SubstatRoll};
-    use crate::model::Element;
+    use crate::echo::SubstatRoll;
 
     fn approx_eq(a: f64, b: f64, eps: f64) -> bool {
         (a - b).abs() <= eps
@@ -762,5 +1477,287 @@ mod tests {
         let stats_44111 = layout_44111.with_buffs(&ActiveBuffs::default());
         assert!(approx_eq(stats_44111.atk, 1000.0 + 300.0, 1e-9));
         assert!(approx_eq(stats_44111.hp, 10825.0 + 6840.0, 1e-9));
+    }
+
+    fn test_echo(id: &str, name: &str, cost: EchoCost, sonata_set: &str) -> Echo {
+        Echo {
+            id: id.to_string(),
+            name: name.to_string(),
+            cost,
+            sonata_set: sonata_set.to_string(),
+            main_stat_kind: MainStatKind::CritRate,
+            main_stat_value: 0.22,
+            substats: vec![],
+            locked_by_resonator: None,
+        }
+    }
+
+    #[test]
+    fn active_buffs_merge_add_sums_all_17_fields() {
+        let mut a = ActiveBuffs {
+            atk_pct: 0.10,
+            flat_atk: 50.0,
+            hp_pct: 0.05,
+            flat_hp: 200.0,
+            def_pct: 0.08,
+            flat_def: 30.0,
+            crit_rate: 0.10,
+            crit_dmg: 0.20,
+            energy_regen: 0.10,
+            elemental_dmg_bonus: 0.15,
+            basic_dmg_bonus: 0.05,
+            heavy_dmg_bonus: 0.06,
+            skill_dmg_bonus: 0.07,
+            liberation_dmg_bonus: 0.08,
+            amplification_bonus: 0.15,
+            def_ignore: 0.10,
+            res_shred: 0.05,
+        };
+        let b = ActiveBuffs {
+            atk_pct: 0.20,
+            flat_atk: 100.0,
+            hp_pct: 0.15,
+            flat_hp: 300.0,
+            def_pct: 0.12,
+            flat_def: 45.0,
+            crit_rate: 0.125,
+            crit_dmg: 0.25,
+            energy_regen: 0.10,
+            elemental_dmg_bonus: 0.30,
+            basic_dmg_bonus: 0.12,
+            heavy_dmg_bonus: 0.12,
+            skill_dmg_bonus: 0.16,
+            liberation_dmg_bonus: 0.12,
+            amplification_bonus: 0.20,
+            def_ignore: 0.08,
+            res_shred: 0.10,
+        };
+        a.merge_add(&b);
+        assert!(approx_eq(a.atk_pct, 0.30, 1e-9));
+        assert!(approx_eq(a.flat_atk, 150.0, 1e-9));
+        assert!(approx_eq(a.hp_pct, 0.20, 1e-9));
+        assert!(approx_eq(a.flat_hp, 500.0, 1e-9));
+        assert!(approx_eq(a.def_pct, 0.20, 1e-9));
+        assert!(approx_eq(a.flat_def, 75.0, 1e-9));
+        assert!(approx_eq(a.crit_rate, 0.225, 1e-9));
+        assert!(approx_eq(a.crit_dmg, 0.45, 1e-9));
+        assert!(approx_eq(a.energy_regen, 0.20, 1e-9));
+        assert!(approx_eq(a.elemental_dmg_bonus, 0.45, 1e-9));
+        assert!(approx_eq(a.basic_dmg_bonus, 0.17, 1e-9));
+        assert!(approx_eq(a.heavy_dmg_bonus, 0.18, 1e-9));
+        assert!(approx_eq(a.skill_dmg_bonus, 0.23, 1e-9));
+        assert!(approx_eq(a.liberation_dmg_bonus, 0.20, 1e-9));
+        assert!(approx_eq(a.amplification_bonus, 0.35, 1e-9));
+        assert!(approx_eq(a.def_ignore, 0.18, 1e-9));
+        assert!(approx_eq(a.res_shred, 0.15, 1e-9));
+    }
+
+    #[test]
+    fn sonata_3p_dream_of_the_lost_plus_2p_sun_sinking_eclipse() {
+        let e1 = test_echo("e1", "Nightmare: Hecate", EchoCost::Cost4, "Dream of the Lost");
+        let e2 = test_echo("e2", "Tambourinist", EchoCost::Cost3, "dream_of_the_lost");
+        let e3 = test_echo("e3", "Havoc Warrior", EchoCost::Cost1, "Dream of the Lost");
+        let e4 = test_echo("e4", "Havoc Dreadmane", EchoCost::Cost3, "Sun-sinking Eclipse");
+        let e5 = test_echo("e5", "Roseshroom", EchoCost::Cost1, "sun_sinking_eclipse");
+
+        let (buffs, summaries) =
+            evaluate_sonata_set_bonuses(&[&e1, &e2, &e3, &e4, &e5], Element::Havoc, 1.20);
+
+        assert!(approx_eq(buffs.crit_rate, 0.20, 1e-9));
+        assert!(approx_eq(buffs.elemental_dmg_bonus, 0.10, 1e-9));
+        assert_eq!(summaries.len(), 2);
+        // Sorted by (-tier_activated, set_name) => 3p Dream of the Lost first, then 2p Sun-sinking Eclipse
+        assert_eq!(summaries[0].set_name, "Dream of the Lost");
+        assert_eq!(summaries[0].pieces_equipped, 3);
+        assert_eq!(summaries[0].tier_activated, 3);
+        assert_eq!(summaries[1].set_name, "Sun-sinking Eclipse");
+        assert_eq!(summaries[1].pieces_equipped, 2);
+        assert_eq!(summaries[1].tier_activated, 2);
+    }
+
+    #[test]
+    fn sonata_distinct_species_rule_ignores_duplicate_echo_names() {
+        let dup1 = test_echo("e1", "Tambourinist", EchoCost::Cost3, "Dream of the Lost");
+        let dup2 = test_echo("e2", "tambourinist", EchoCost::Cost3, "Dream of the Lost");
+        let dup3 = test_echo("e3", "  TAMBOURINIST ", EchoCost::Cost3, "Dream of the Lost");
+
+        let (buffs, summaries) =
+            evaluate_sonata_set_bonuses(&[&dup1, &dup2, &dup3], Element::Havoc, 1.00);
+
+        // 3 identical-name echoes count as only 1 distinct species => no 3p bonus activated!
+        assert!(buffs.is_zero());
+        assert!(summaries.is_empty());
+    }
+
+    #[test]
+    fn sonata_tidebreaking_courage_5p_er_250_threshold_activation() {
+        let e1 = test_echo("e1", "Dragon of Dirge", EchoCost::Cost4, "Tidebreaking Courage");
+        let e2 = test_echo("e2", "Hurriclaw", EchoCost::Cost3, "Tidebreaking Courage");
+        let e3 = test_echo("e3", "Questless Knight", EchoCost::Cost3, "Tidebreaking Courage");
+        let e4 = test_echo("e4", "Fae Ignis", EchoCost::Cost1, "Tidebreaking Courage");
+        let e5 = test_echo("e5", "Nimbus Wraith", EchoCost::Cost1, "Tidebreaking Courage");
+        let loadout = [&e1, &e2, &e3, &e4, &e5];
+
+        // Below 250% ER after +10% 2p bonus (239% + 10% = 249% < 250%)
+        let (buffs_low, sum_low) = evaluate_sonata_set_bonuses(&loadout, Element::Fusion, 2.39);
+        assert!(approx_eq(buffs_low.energy_regen, 0.10, 1e-9));
+        assert!(approx_eq(buffs_low.atk_pct, 0.15, 1e-9));
+        assert!(approx_eq(buffs_low.elemental_dmg_bonus, 0.0, 1e-9));
+        assert_eq!(sum_low.len(), 1);
+        assert_eq!(sum_low[0].tier_activated, 5);
+        assert!(sum_low[0].description.contains("non atteint"));
+
+        // Exactly 240% base ER + 10% from 2p = 250% ER => activates +30% Elemental DMG!
+        let (buffs_high, sum_high) = evaluate_sonata_set_bonuses(&loadout, Element::Fusion, 2.40);
+        assert!(approx_eq(buffs_high.energy_regen, 0.10, 1e-9));
+        assert!(approx_eq(buffs_high.atk_pct, 0.15, 1e-9));
+        assert!(approx_eq(buffs_high.elemental_dmg_bonus, 0.30, 1e-9));
+        assert_eq!(sum_high.len(), 1);
+        assert!(sum_high[0].description.contains("≥250% ER actif"));
+    }
+
+    #[test]
+    fn sonata_crown_of_valor_3p_grants_atk_and_crit_dmg() {
+        let e1 = test_echo("e1", "Echo A", EchoCost::Cost4, "Crown of Valor");
+        let e2 = test_echo("e2", "Echo B", EchoCost::Cost3, "Crown of Valor");
+        let e3 = test_echo("e3", "Echo C", EchoCost::Cost1, "crown_of_valor");
+
+        // 2 pieces should NOT activate Crown of Valor (3-piece set)
+        let (buffs_2, sum_2) = evaluate_sonata_set_bonuses(&[&e1, &e2], Element::Electro, 1.00);
+        assert!(buffs_2.is_zero());
+        assert!(sum_2.is_empty());
+
+        // 3 distinct pieces activate +30% ATK & +20% Crit DMG
+        let (buffs_3, sum_3) =
+            evaluate_sonata_set_bonuses(&[&e1, &e2, &e3], Element::Electro, 1.00);
+        assert!(approx_eq(buffs_3.atk_pct, 0.30, 1e-9));
+        assert!(approx_eq(buffs_3.crit_dmg, 0.20, 1e-9));
+        assert_eq!(sum_3.len(), 1);
+        assert_eq!(sum_3[0].tier_activated, 3);
+    }
+
+    #[test]
+    fn sonata_all_elemental_and_specialized_sets_respect_element_matching() {
+        let mk5 = |set: &str| {
+            [
+                test_echo("1", "A", EchoCost::Cost4, set),
+                test_echo("2", "B", EchoCost::Cost3, set),
+                test_echo("3", "C", EchoCost::Cost3, set),
+                test_echo("4", "D", EchoCost::Cost1, set),
+                test_echo("5", "E", EchoCost::Cost1, set),
+            ]
+        };
+
+        // Frosty Resolve 5p on Glacio vs off-element
+        let frosty = mk5("Frosty Resolve");
+        let refs: Vec<&Echo> = frosty.iter().collect();
+        let (glacio_b, _) = evaluate_sonata_set_bonuses(&refs, Element::Glacio, 1.0);
+        assert!(approx_eq(glacio_b.skill_dmg_bonus, 0.48, 1e-9));
+        assert!(approx_eq(glacio_b.elemental_dmg_bonus, 0.225, 1e-9));
+        let (spectro_b, _) = evaluate_sonata_set_bonuses(&refs, Element::Spectro, 1.0);
+        assert!(approx_eq(spectro_b.skill_dmg_bonus, 0.48, 1e-9));
+        assert!(approx_eq(spectro_b.elemental_dmg_bonus, 0.0, 1e-9));
+
+        // Eternal Radiance 5p: +25% Spectro DMG + 20% CR
+        let eternal = mk5("Eternal Radiance");
+        let refs: Vec<&Echo> = eternal.iter().collect();
+        let (et_b, _) = evaluate_sonata_set_bonuses(&refs, Element::Spectro, 1.0);
+        assert!(approx_eq(et_b.elemental_dmg_bonus, 0.25, 1e-9));
+        assert!(approx_eq(et_b.crit_rate, 0.20, 1e-9));
+
+        // Windward Pilgrimage 5p: +40% Aero DMG + 10% CR
+        let windward = mk5("Windward Pilgrimage");
+        let refs: Vec<&Echo> = windward.iter().collect();
+        let (wp_b, _) = evaluate_sonata_set_bonuses(&refs, Element::Aero, 1.0);
+        assert!(approx_eq(wp_b.elemental_dmg_bonus, 0.40, 1e-9));
+        assert!(approx_eq(wp_b.crit_rate, 0.10, 1e-9));
+
+        // Gusts of Welkin 5p: +40% Aero DMG
+        let welkin = mk5("Gusts of Welkin");
+        let refs: Vec<&Echo> = welkin.iter().collect();
+        let (gw_b, _) = evaluate_sonata_set_bonuses(&refs, Element::Aero, 1.0);
+        assert!(approx_eq(gw_b.elemental_dmg_bonus, 0.40, 1e-9));
+
+        // Rejuvenating Glow 5p: +15% ATK
+        let rejuv = mk5("Rejuvenating Glow");
+        let refs: Vec<&Echo> = rejuv.iter().collect();
+        let (rg_b, rg_s) = evaluate_sonata_set_bonuses(&refs, Element::Spectro, 1.0);
+        assert!(approx_eq(rg_b.atk_pct, 0.15, 1e-9));
+        assert_eq!(rg_s[0].tier_activated, 5);
+
+        // Midnight Veil 5p: +10% Havoc DMG self + 5p summary emitted
+        let veil = mk5("Midnight Veil");
+        let refs: Vec<&Echo> = veil.iter().collect();
+        let (mv_b, mv_s) = evaluate_sonata_set_bonuses(&refs, Element::Havoc, 1.0);
+        assert!(approx_eq(mv_b.elemental_dmg_bonus, 0.10, 1e-9));
+        assert_eq!(mv_s[0].tier_activated, 5);
+    }
+
+    #[test]
+    fn main_slot_fleurdelys_grants_20pct_on_cartethyia_and_rover_aero_vs_10pct_on_jiyan() {
+        let fleur = test_echo(
+            "e_fleur",
+            "Reminiscence: Fleurdelys",
+            EchoCost::Cost4,
+            "Windward Pilgrimage",
+        );
+
+        let cart = evaluate_main_slot_echo_passive(Some(&fleur), Element::Aero, Some("cartethyia"))
+            .expect("fleurdelys passive");
+        assert!(approx_eq(cart.buffs.elemental_dmg_bonus, 0.20, 1e-9));
+
+        let rover = evaluate_main_slot_echo_passive(Some(&fleur), Element::Aero, Some("rover_aero"))
+            .expect("fleurdelys passive on rover_aero");
+        assert!(approx_eq(rover.buffs.elemental_dmg_bonus, 0.20, 1e-9));
+
+        let jiyan = evaluate_main_slot_echo_passive(Some(&fleur), Element::Aero, Some("jiyan"))
+            .expect("fleurdelys passive on jiyan");
+        assert!(approx_eq(jiyan.buffs.elemental_dmg_bonus, 0.10, 1e-9));
+
+        // Off-element gets 0% elemental bonus
+        let off_el =
+            evaluate_main_slot_echo_passive(Some(&fleur), Element::Havoc, Some("cartethyia"))
+                .expect("fleurdelys passive off-element");
+        assert!(approx_eq(off_el.buffs.elemental_dmg_bonus, 0.0, 1e-9));
+    }
+
+    #[test]
+    fn main_slot_fenrico_sentry_construct_and_selector_priorities() {
+        let fenrico = test_echo("e_fen", "Reminiscence: Fenrico", EchoCost::Cost4, "Sierra Gale");
+        let fen_p = evaluate_main_slot_echo_passive(Some(&fenrico), Element::Aero, Some("jiyan"))
+            .expect("fenrico passive");
+        assert!(approx_eq(fen_p.buffs.elemental_dmg_bonus, 0.12, 1e-9));
+        assert!(approx_eq(fen_p.buffs.heavy_dmg_bonus, 0.12, 1e-9));
+
+        let sentry = test_echo("e_sen", "Sentry Construct", EchoCost::Cost4, "Frosty Resolve");
+        let sen_p = evaluate_main_slot_echo_passive(Some(&sentry), Element::Glacio, Some("carlotta"))
+            .expect("sentry passive");
+        assert!(approx_eq(sen_p.buffs.elemental_dmg_bonus, 0.12, 1e-9));
+        assert!(approx_eq(sen_p.buffs.skill_dmg_bonus, 0.12, 1e-9));
+
+        // Jué with diacritic and Nightmare: Kelpie dual-element
+        let jue = test_echo("e_jue", "Jué", EchoCost::Cost4, "Celestial Light");
+        let jue_p = evaluate_main_slot_echo_passive(Some(&jue), Element::Spectro, Some("jinhsi"))
+            .expect("jue passive");
+        assert!(approx_eq(jue_p.buffs.skill_dmg_bonus, 0.16, 1e-9));
+
+        let kelpie = test_echo("e_kelp", "Nightmare: Kelpie", EchoCost::Cost4, "Gusts of Welkin");
+        let kelp_glacio = evaluate_main_slot_echo_passive(Some(&kelpie), Element::Glacio, None)
+            .expect("kelpie glacio");
+        assert!(approx_eq(kelp_glacio.buffs.elemental_dmg_bonus, 0.12, 1e-9));
+        let kelp_aero = evaluate_main_slot_echo_passive(Some(&kelpie), Element::Aero, None)
+            .expect("kelpie aero");
+        assert!(approx_eq(kelp_aero.buffs.elemental_dmg_bonus, 0.12, 1e-9));
+
+        // Selector falls back to Cost-3 Capitaneus when no Cost-4 is equipped
+        let cap = test_echo("e_cap", "Capitaneus", EchoCost::Cost3, "Eternal Radiance");
+        let filler = test_echo("e_c1", "Clang Bang", EchoCost::Cost1, "Eternal Radiance");
+        let selected = select_best_main_slot_echo(&[&filler, &cap], Element::Spectro, Some("zani"));
+        assert_eq!(selected.map(|e| e.id.as_str()), Some("e_cap"));
+
+        let breakdown =
+            evaluate_echo_loadout_passives(&[&filler, &cap], Element::Spectro, 1.0, Some("zani"));
+        assert!(approx_eq(breakdown.combined_buffs.elemental_dmg_bonus, 0.22, 1e-9)); // 10% 2p + 12% Capitaneus
+        assert!(approx_eq(breakdown.combined_buffs.heavy_dmg_bonus, 0.12, 1e-9));
     }
 }

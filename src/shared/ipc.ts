@@ -286,6 +286,26 @@ export interface ToaClearTarget {
   time_limit_secs: number;
 }
 
+export interface ActiveSetBonusSummary {
+  set_name: string;
+  pieces_equipped: number;
+  tier_activated: number;
+  description: string;
+  buffs: ActiveBuffs;
+}
+
+export interface MainSlotEchoPassive {
+  echo_name: string;
+  description: string;
+  buffs: ActiveBuffs;
+}
+
+export interface EchoLoadoutPassiveBreakdown {
+  sonata_bonuses: ActiveSetBonusSummary[];
+  main_slot_passive: MainSlotEchoPassive | null;
+  combined_buffs: ActiveBuffs;
+}
+
 export interface TeamRotationInput {
   name: string;
   target_duration_secs: number;
@@ -293,6 +313,7 @@ export interface TeamRotationInput {
   steps: RotationStep[];
   enemy: EnemyProfile;
   toa_target: ToaClearTarget | null;
+  apply_loadout_passives?: boolean;
 }
 
 export interface MemberContribution {
@@ -302,6 +323,7 @@ export interface MemberContribution {
   share_pct: number;
   energy_regen: number;
   min_energy_regen: number;
+  active_passives?: EchoLoadoutPassiveBreakdown | null;
 }
 
 export interface StepDamageBreakdown {
@@ -349,6 +371,7 @@ export interface WeaponEvaluation {
   team_dps: number;
   total_damage: number;
   er_deficit: number;
+  active_passives?: EchoLoadoutPassiveBreakdown | null;
 }
 
 export type ComparisonWinner = "OptionA" | "OptionB" | "Tie";
@@ -370,6 +393,7 @@ export interface CompareWeaponsRequest {
   duration_secs: number;
   enemy: EnemyProfile;
   min_energy_regen: number;
+  apply_loadout_passives?: boolean;
 }
 
 export interface RefarmSlotEstimate {

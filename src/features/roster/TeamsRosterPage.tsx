@@ -2,6 +2,7 @@ import { type FormEvent, useCallback, useEffect, useMemo, useRef, useState } fro
 import {
   type ActiveBuffs,
   type Echo,
+  type EchoLoadoutPassiveBreakdown,
   type EnemyProfile,
   type IpcError,
   type ResonatorDefinition,
@@ -87,6 +88,52 @@ function slugifyTeamName(name: string): string {
   return normalized || "custom";
 }
 
+function renderMemberActivePassives(
+  passives: EchoLoadoutPassiveBreakdown | null | undefined,
+  resonatorId: string,
+) {
+  if (!passives) {
+    return null;
+  }
+  const hasSonata = passives.sonata_bonuses.length > 0;
+  const hasMainSlot = passives.main_slot_passive !== null;
+  if (!hasSonata && !hasMainSlot) {
+    return null;
+  }
+
+  return (
+    <div className="passive-badges-box" data-testid={`member-active-passives-${resonatorId}`}>
+      <div className="passive-badges-title">Bonus Sonata &amp; Écho Principal actifs</div>
+      <div className="passive-badges-list">
+        {passives.sonata_bonuses.map((bonus) => {
+          const isUnmetThreshold = bonus.description.toLowerCase().includes("non atteint");
+          return (
+            <span
+              key={`${bonus.set_name}-${bonus.tier_activated}`}
+              className={`passive-pill ${isUnmetThreshold ? "passive-pill--warn" : "passive-pill--sonata"}`}
+              title={bonus.description}
+            >
+              <strong>
+                {bonus.tier_activated}p {bonus.set_name}
+              </strong>
+              <span>{bonus.description}</span>
+            </span>
+          );
+        })}
+        {passives.main_slot_passive && (
+          <span
+            className="passive-pill passive-pill--main-slot"
+            title={passives.main_slot_passive.description}
+          >
+            <strong>Slot 1 : {passives.main_slot_passive.echo_name}</strong>
+            <span>{passives.main_slot_passive.description}</span>
+          </span>
+        )}
+      </div>
+    </div>
+  );
+}
+
 function extractFloorBuffDefaults(floor: ToaFloorDefinition | null | undefined) {
   const buffs = floor?.stage_buffs;
   const skillOrLib = Math.max(buffs?.skill_dmg_bonus ?? 0, buffs?.liberation_dmg_bonus ?? 0);
@@ -147,6 +194,7 @@ export function TeamsRosterPage({
   const [minErSlot2, setMinErSlot2] = useState<string>("135");
   const [minErSlot3, setMinErSlot3] = useState<string>("150");
   const [applyTeammateOutros, setApplyTeammateOutros] = useState<boolean>(true);
+  const [applyLoadoutPassives, setApplyLoadoutPassives] = useState<boolean>(true);
   const [isSavingTeam, setIsSavingTeam] = useState(false);
   const [teamStatus, setTeamStatus] = useState<string | null>(null);
   const [teamError, setTeamError] = useState<IpcError | null>(null);
@@ -731,6 +779,7 @@ export function TeamsRosterPage({
             time_limit_secs: selectedFloor.three_star_time_limit_secs,
           }
         : null,
+      apply_loadout_passives: applyLoadoutPassives,
     };
 
     const memberNames: [string, string, string] = [
@@ -1135,6 +1184,16 @@ export function TeamsRosterPage({
               <span>
                 Appliquer les Outros des supports (Slots 2 &amp; 3) sur le Main DPS (Slot 1)
               </span>
+            </label>
+
+            <label className="telemetry-checkbox-label" htmlFor="roster-apply-loadout-passives">
+              <input
+                id="roster-apply-loadout-passives"
+                type="checkbox"
+                checked={applyLoadoutPassives}
+                onChange={(e) => setApplyLoadoutPassives(e.target.checked)}
+              />
+              <span>Appliquer auto. bonus Sonata &amp; Écho principal (Slot 1)</span>
             </label>
 
             {teammateOutros.length > 0 ? (
@@ -1586,6 +1645,7 @@ export function TeamsRosterPage({
                       max={100}
                       aria-label={`Part de dégâts ${resName}`}
                     />
+                    {renderMemberActivePassives(contrib.active_passives, contrib.resonator_id)}
                   </div>
                 );
               })}

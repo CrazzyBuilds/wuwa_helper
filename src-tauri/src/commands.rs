@@ -39,8 +39,9 @@ use wuwa_domain::echo::{
 };
 use wuwa_domain::model::{EnemyProfile, ResonatorStats, WeaponStats};
 use wuwa_domain::rotation::{
-    compare_weapon_options, estimate_refarm_gains, evaluate_team_rotation, RefarmSlotEstimate,
-    RotationStep, RotationSummary, TeamRotationInput, WeaponComparisonResult, WeaponOption,
+    compare_weapon_options_with_passives, estimate_refarm_gains, evaluate_team_rotation,
+    RefarmSlotEstimate, RotationStep, RotationSummary, TeamMemberBuild, TeamRotationInput,
+    ToaClearTarget, WeaponComparisonResult, WeaponOption,
 };
 use wuwa_domain::telemetry::{
     analyze_combat_run, AutoRunController, AutoRunPhase, AutoRunTransition, CombatAction,
@@ -157,6 +158,45 @@ pub struct OptimizeEchoesResponse {
     pub weak_links: Vec<WeakLinkReport>,
 }
 
+fn default_true() -> bool {
+    true
+}
+
+/// IPC request payload for evaluating a multi-character team rotation.
+/// Defaults `apply_loadout_passives` to `true` when omitted by frontend callers.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct EvaluateTeamRotationRequest {
+    /// Display name of the rotation.
+    pub name: String,
+    /// Total cycle duration of the rotation in seconds (must be `> 0.0`).
+    pub target_duration_secs: f64,
+    /// Participating team members with their equipped gear.
+    pub members: Vec<TeamMemberBuild>,
+    /// Ordered sequence of rotation actions.
+    pub steps: Vec<RotationStep>,
+    /// Target enemy defensive and resistance profile.
+    pub enemy: EnemyProfile,
+    /// Optional Tower of Adversity clearability target.
+    pub toa_target: Option<ToaClearTarget>,
+    /// Automatically evaluate & apply Sonata set bonuses and Main-Slot Echo passives (defaults to `true`).
+    #[serde(default = "default_true")]
+    pub apply_loadout_passives: bool,
+}
+
+impl From<EvaluateTeamRotationRequest> for TeamRotationInput {
+    fn from(req: EvaluateTeamRotationRequest) -> Self {
+        Self {
+            name: req.name,
+            target_duration_secs: req.target_duration_secs,
+            members: req.members,
+            steps: req.steps,
+            enemy: req.enemy,
+            toa_target: req.toa_target,
+            apply_loadout_passives: req.apply_loadout_passives,
+        }
+    }
+}
+
 /// Request payload for fair A/B weapon comparison with independent Echo re-optimization.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CompareWeaponsRequest {
@@ -176,6 +216,9 @@ pub struct CompareWeaponsRequest {
     pub enemy: EnemyProfile,
     /// Minimum total Energy Regen required for smooth rotation cycling.
     pub min_energy_regen: f64,
+    /// Automatically evaluate & apply Sonata set bonuses and Main-Slot Echo passives (defaults to `true`).
+    #[serde(default = "default_true")]
+    pub apply_loadout_passives: bool,
 }
 
 /// Request payload for estimating expected solo rotation DPS gain from re-farming equipped Echoes.
@@ -556,8 +599,11 @@ pub fn evaluate_team_rotation_impl(input: &TeamRotationInput) -> Result<Rotation
 
 /// Tauri command wrapper for evaluating a multi-character team rotation.
 #[tauri::command]
-pub fn evaluate_team_rotation_cmd(input: TeamRotationInput) -> Result<RotationSummary, IpcError> {
-    evaluate_team_rotation_impl(&input)
+pub fn evaluate_team_rotation_cmd(
+    input: EvaluateTeamRotationRequest,
+) -> Result<RotationSummary, IpcError> {
+    let domain_input: TeamRotationInput = input.into();
+    evaluate_team_rotation_impl(&domain_input)
 }
 
 /// Pure implementation for fair A/B weapon comparison with independent Echo re-optimization.
@@ -570,7 +616,7 @@ pub fn compare_weapons_ab_impl(
         repo.list_echoes()?
     };
 
-    compare_weapon_options(
+    compare_weapon_options_with_passives(
         &request.resonator,
         &inventory,
         &request.constraints,
@@ -580,6 +626,7 @@ pub fn compare_weapons_ab_impl(
         request.duration_secs,
         &request.enemy,
         request.min_energy_regen,
+        request.apply_loadout_passives,
     )
     .map_err(IpcError::from)
 }
@@ -3000,6 +3047,7 @@ mod tests {
                 total_hp: 500_000.0,
                 time_limit_secs: 120,
             }),
+            apply_loadout_passives: false,
         };
 
         let summary = evaluate_team_rotation_impl(&input).expect("valid team rotation");
@@ -3164,6 +3212,7 @@ mod tests {
             duration_secs: 20.0,
             enemy: EnemyProfile::standard(90, 0.10),
             min_energy_regen: 1.0,
+            apply_loadout_passives: true,
         };
 
         let result = compare_weapons_ab_impl(&state, &request).expect("compare weapons");
@@ -4519,6 +4568,161 @@ ATK% +9.4%
         assert_eq!(
             list_custom_stage_buffs_impl(&dest).expect("existing buffs preserved"),
             vec![preset]
+        );
+    }
+
+    #[test]
+    fn evaluate_team_rotation_and_compare_weapons_return_active_passives_and_default_enabled_over_ipc(
+    ) {
+        use wuwa_domain::stats::ActiveBuffs;
+
+        let state = test_state();
+        let catalog = get_static_catalog_impl(&state);
+        let jinhsi = catalog
+            .resonators
+            .iter()
+            .find(|r| r.id == "jinhsi")
+            .expect("jinhsi in catalog")
+            .base_stats_lvl90
+            .clone();
+        let ages = catalog
+            .weapons
+            .iter()
+            .find(|w| w.id == "ages_of_harvest")
+            .expect("ages_of_harvest")
+            .stats_for_rank(1)
+            .expect("rank 1")
+            .clone();
+
+        let echoes = vec![
+            sample_echo("j1", "Jue", EchoCost::Cost4, "Celestial Light", 0.09, 0.18),
+            sample_echo(
+                "j2",
+                "Lightcrusher",
+                EchoCost::Cost3,
+                "Celestial Light",
+                0.08,
+                0.16,
+            ),
+            sample_echo(
+                "j3",
+                "Rocksteady Guardian",
+                EchoCost::Cost3,
+                "Celestial Light",
+                0.08,
+                0.16,
+            ),
+            sample_echo(
+                "j4",
+                "Clang Bang",
+                EchoCost::Cost1,
+                "Celestial Light",
+                0.08,
+                0.16,
+            ),
+            sample_echo(
+                "j5",
+                "Cruisewing",
+                EchoCost::Cost1,
+                "Celestial Light",
+                0.08,
+                0.16,
+            ),
+        ];
+        for echo in &echoes {
+            upsert_echo_impl(&state, echo).expect("seed echo");
+        }
+
+        // Verify EvaluateTeamRotationRequest defaults `apply_loadout_passives` to `true` when omitted in JSON
+        let rotation_json = serde_json::json!({
+            "name": "Jinhsi Passive Test",
+            "target_duration_secs": 20.0,
+            "members": [{
+                "resonator": jinhsi,
+                "weapon": ages,
+                "echoes": echoes,
+                "min_energy_regen": 1.0
+            }],
+            "steps": [{
+                "resonator_id": "jinhsi",
+                "label": "Illuminous Epiphany",
+                "damage_kind": "Skill",
+                "scaling_stat": "Atk",
+                "skill_multiplier": 15.0,
+                "hits": 1,
+                "flat_damage_bonus": 0.0,
+                "step_buffs": ActiveBuffs::default(),
+                "negative_status": null
+            }],
+            "enemy": EnemyProfile::standard(100, 0.10),
+            "toa_target": null
+        });
+        let ipc_rot_req: EvaluateTeamRotationRequest =
+            serde_json::from_value(rotation_json).expect("deserialize EvaluateTeamRotationRequest");
+        assert!(ipc_rot_req.apply_loadout_passives);
+        let rot_input: TeamRotationInput = ipc_rot_req.into();
+        let rot_summary = evaluate_team_rotation_impl(&rot_input).expect("evaluate rotation");
+        let member_passives = rot_summary.member_contributions[0]
+            .active_passives
+            .as_ref()
+            .expect("member active_passives returned");
+        assert_eq!(member_passives.sonata_bonuses.len(), 1);
+        assert_eq!(member_passives.sonata_bonuses[0].set_name, "Celestial Light");
+        assert_eq!(member_passives.sonata_bonuses[0].tier_activated, 5);
+        assert_eq!(
+            member_passives
+                .main_slot_passive
+                .as_ref()
+                .map(|p| p.echo_name.as_str()),
+            Some("Jue")
+        );
+
+        // Verify CompareWeaponsRequest defaults `apply_loadout_passives` to `true` when omitted in JSON
+        let compare_json = serde_json::json!({
+            "resonator": jinhsi,
+            "constraints": OptimizerConstraints {
+                max_cost: 12,
+                max_slots: 5,
+                required_sonata: Some(("Celestial Light".to_string(), 5)),
+                min_energy_regen_bonus: 0.0,
+                resonator_id: None,
+                top_n: 3,
+                ..OptimizerConstraints::default()
+            },
+            "option_a": { "label": "Ages R1", "weapon": ages },
+            "option_b": { "label": "Ages R1 B", "weapon": ages },
+            "steps": [{
+                "resonator_id": "jinhsi",
+                "label": "Skill",
+                "damage_kind": "Skill",
+                "scaling_stat": "Atk",
+                "skill_multiplier": 12.0,
+                "hits": 1,
+                "flat_damage_bonus": 0.0,
+                "step_buffs": ActiveBuffs::default(),
+                "negative_status": null
+            }],
+            "duration_secs": 20.0,
+            "enemy": EnemyProfile::standard(100, 0.10),
+            "min_energy_regen": 1.0
+        });
+        let cmp_req: CompareWeaponsRequest =
+            serde_json::from_value(compare_json).expect("deserialize CompareWeaponsRequest");
+        assert!(cmp_req.apply_loadout_passives);
+        let cmp_res = compare_weapons_ab_impl(&state, &cmp_req).expect("compare weapons");
+        let opt_a_passives = cmp_res
+            .option_a
+            .active_passives
+            .as_ref()
+            .expect("option_a active_passives returned");
+        assert_eq!(opt_a_passives.sonata_bonuses[0].set_name, "Celestial Light");
+        assert_eq!(opt_a_passives.sonata_bonuses[0].tier_activated, 5);
+        assert_eq!(
+            opt_a_passives
+                .main_slot_passive
+                .as_ref()
+                .map(|p| p.echo_name.as_str()),
+            Some("Jue")
         );
     }
 }

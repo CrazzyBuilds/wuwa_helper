@@ -864,4 +864,144 @@ describe("TeamsRosterPage", () => {
       expect(mockDeletePreset).toHaveBeenCalledTimes(1);
     });
   });
+
+  it("passes apply_loadout_passives toggle and renders active Sonata & Main-Slot Echo badges on team member rows", async () => {
+    const user = userEvent.setup();
+    const zeroBuffs = {
+      atk_pct: 0,
+      flat_atk: 0,
+      hp_pct: 0,
+      flat_hp: 0,
+      def_pct: 0,
+      flat_def: 0,
+      crit_rate: 0,
+      crit_dmg: 0,
+      energy_regen: 0,
+      elemental_dmg_bonus: 0,
+      basic_dmg_bonus: 0,
+      heavy_dmg_bonus: 0,
+      skill_dmg_bonus: 0,
+      liberation_dmg_bonus: 0,
+      amplification_bonus: 0,
+      def_ignore: 0,
+      res_shred: 0,
+    };
+
+    const summaryWithPassives: RotationSummary = {
+      rotation_name: "Équipe Principale",
+      duration_secs: 25,
+      total_damage: 1350000,
+      team_dps: 54000,
+      member_contributions: [
+        {
+          resonator_id: "phrolova",
+          total_damage: 1080000,
+          dps: 43200,
+          share_pct: 80.0,
+          energy_regen: 1.2,
+          min_energy_regen: 1.2,
+          active_passives: {
+            sonata_bonuses: [
+              {
+                set_name: "Dream of the Lost",
+                pieces_equipped: 3,
+                tier_activated: 3,
+                description: "3p: +20% Crit Rate, +35% Echo Skill DMG (0 Énergie)",
+                buffs: { ...zeroBuffs, crit_rate: 0.2 },
+              },
+              {
+                set_name: "Sun-sinking Eclipse",
+                pieces_equipped: 2,
+                tier_activated: 2,
+                description: "2p: +10% Havoc DMG",
+                buffs: { ...zeroBuffs, elemental_dmg_bonus: 0.1 },
+              },
+            ],
+            main_slot_passive: {
+              echo_name: "Nightmare: Hecate",
+              description: "+12% Havoc DMG, +12% Skill DMG (synergie Echo/Skill)",
+              buffs: { ...zeroBuffs, elemental_dmg_bonus: 0.12, skill_dmg_bonus: 0.12 },
+            },
+            combined_buffs: {
+              ...zeroBuffs,
+              crit_rate: 0.2,
+              elemental_dmg_bonus: 0.22,
+              skill_dmg_bonus: 0.12,
+            },
+          },
+        },
+        {
+          resonator_id: "shorekeeper",
+          total_damage: 270000,
+          dps: 10800,
+          share_pct: 20.0,
+          energy_regen: 2.5,
+          min_energy_regen: 1.5,
+          active_passives: {
+            sonata_bonuses: [
+              {
+                set_name: "Rejuvenating Glow",
+                pieces_equipped: 5,
+                tier_activated: 5,
+                description: "5p: +10% Healing Bonus, +15% ATK (équipe)",
+                buffs: { ...zeroBuffs, atk_pct: 0.15 },
+              },
+            ],
+            main_slot_passive: {
+              echo_name: "Fallacy of No Return",
+              description: "+10% ER, +10% ATK",
+              buffs: { ...zeroBuffs, energy_regen: 0.1, atk_pct: 0.1 },
+            },
+            combined_buffs: { ...zeroBuffs, energy_regen: 0.1, atk_pct: 0.25 },
+          },
+        },
+      ],
+      step_breakdown: [],
+      er_alerts: [],
+      clearability: null,
+    };
+
+    const mockEvaluate = vi
+      .fn<(input: TeamRotationInput) => Promise<RotationSummary>>()
+      .mockResolvedValue(summaryWithPassives);
+
+    render(
+      <TeamsRosterPage
+        catalog={SAMPLE_CATALOG}
+        echoes={SAMPLE_ECHOES}
+        onListResonatorBuilds={vi.fn().mockResolvedValue([])}
+        onListTeams={vi.fn().mockResolvedValue([])}
+        onEvaluateTeamRotation={mockEvaluate}
+      />,
+    );
+
+    const toggle = screen.getByLabelText("Appliquer auto. bonus Sonata & Écho principal (Slot 1)");
+    expect(toggle).toBeChecked();
+
+    await user.click(screen.getByRole("button", { name: "Simuler DPS de l'Équipe" }));
+    await waitFor(() => {
+      expect(mockEvaluate).toHaveBeenCalledTimes(1);
+    });
+    expect(mockEvaluate.mock.calls[0][0].apply_loadout_passives).toBe(true);
+
+    const phroPassives = await screen.findByTestId("member-active-passives-phrolova");
+    expect(phroPassives).toHaveTextContent("Bonus Sonata & Écho Principal actifs");
+    expect(phroPassives).toHaveTextContent("3p Dream of the Lost");
+    expect(phroPassives).toHaveTextContent("2p Sun-sinking Eclipse");
+    expect(phroPassives).toHaveTextContent("Slot 1 : Nightmare: Hecate");
+
+    const skPassives = screen.getByTestId("member-active-passives-shorekeeper");
+    expect(skPassives).toHaveTextContent("5p Rejuvenating Glow");
+    expect(skPassives).toHaveTextContent("Slot 1 : Fallacy of No Return");
+
+    // Uncheck toggle and re-simulate -> passes apply_loadout_passives: false
+    await user.click(toggle);
+    expect(toggle).not.toBeChecked();
+
+    await user.click(screen.getByRole("button", { name: "Simuler DPS de l'Équipe" }));
+    await waitFor(() => {
+      expect(mockEvaluate).toHaveBeenCalledTimes(2);
+    });
+    expect(mockEvaluate.mock.calls[1][0].apply_loadout_passives).toBe(false);
+  });
 });
