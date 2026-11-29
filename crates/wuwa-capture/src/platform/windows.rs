@@ -6,11 +6,14 @@
 //! - Passive read-only edge-detected key polling via `GetAsyncKeyState` (zero global hooks,
 //!   zero `SendInput`, zero memory reads).
 
+use std::marker::PhantomData;
 use std::time::Instant;
 
 use windows::Graphics::Imaging::{BitmapPixelFormat, SoftwareBitmap};
 use windows::Media::Ocr::OcrEngine as WinRtOcrEngine;
 use windows::Storage::Streams::DataWriter;
+use windows::Win32::Foundation::{RPC_E_CHANGED_MODE, S_FALSE, S_OK};
+use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, VK_LBUTTON, VK_LSHIFT, VK_RBUTTON, VK_SPACE,
 };
@@ -73,6 +76,47 @@ impl FrameSource for WindowsScreenCapturer {
     }
 }
 
+/// RAII guard ensuring COM MTA is initialized on the calling thread before WinRT activation.
+///
+/// Calls `CoUninitialize` on drop **only** when `CoInitializeEx` returned `S_OK` or
+/// `S_FALSE` (matching Win32 apartment ref-counting rules). When the thread was already
+/// initialized in STA (`RPC_E_CHANGED_MODE`), the existing apartment is left untouched.
+struct ComGuard {
+    should_uninitialize: bool,
+    /// Prevent moving across threads so `CoUninitialize` always runs on the initializing thread.
+    _not_send: PhantomData<*const ()>,
+}
+
+impl ComGuard {
+    fn init_mta() -> windows::core::Result<Self> {
+        // SAFETY: `CoInitializeEx(None, COINIT_MULTITHREADED)` initializes COM MTA for the
+        // calling thread and is paired with `CoUninitialize` in `Drop` when `S_OK` or `S_FALSE`.
+        let hr = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+        if hr == S_OK || hr == S_FALSE {
+            Ok(Self {
+                should_uninitialize: true,
+                _not_send: PhantomData,
+            })
+        } else if hr == RPC_E_CHANGED_MODE {
+            Ok(Self {
+                should_uninitialize: false,
+                _not_send: PhantomData,
+            })
+        } else {
+            Err(windows::core::Error::from_hresult(hr))
+        }
+    }
+}
+
+impl Drop for ComGuard {
+    fn drop(&mut self) {
+        if self.should_uninitialize {
+            // SAFETY: Paired 1-to-1 with a successful `CoInitializeEx` on this same thread.
+            unsafe { CoUninitialize() };
+        }
+    }
+}
+
 /// Native Windows 10/11 OCR engine powered by `Windows.Media.Ocr.OcrEngine`.
 #[derive(Debug, Clone)]
 pub struct WindowsOcrEngine {
@@ -82,6 +126,9 @@ pub struct WindowsOcrEngine {
 impl WindowsOcrEngine {
     /// Initializes the WinRT OCR engine using the user's installed profile languages.
     pub fn new() -> Result<Self, CaptureError> {
+        let _com = ComGuard::init_mta().map_err(|err| {
+            CaptureError::Unavailable(format!("COM MTA initialization failed: {err}"))
+        })?;
         let engine = WinRtOcrEngine::TryCreateFromUserProfileLanguages().map_err(|err| {
             CaptureError::Unavailable(format!(
                 "Windows.Media.Ocr unavailable (ensure a Windows OCR language pack is installed): {err}"
@@ -93,6 +140,10 @@ impl WindowsOcrEngine {
 
 impl OcrEngine for WindowsOcrEngine {
     fn read_text(&self, frame: &Frame) -> Result<String, CaptureError> {
+        let _com = ComGuard::init_mta().map_err(|err| {
+            CaptureError::OcrFailed(format!("COM MTA initialization failed: {err}"))
+        })?;
+
         let width_i32 = i32::try_from(frame.width()).map_err(|_| CaptureError::InvalidFrame {
             width: frame.width(),
             height: frame.height(),

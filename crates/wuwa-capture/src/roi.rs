@@ -631,9 +631,9 @@ pub fn extract_telemetry_sample(
         (Some(_), Some(_)) => 0.7 * hp_conf + 0.3 * slot_conf,
         (Some(_), None) => hp_conf,
         (None, Some(_)) if timer_remaining_secs.is_some() || whiwa_score.is_some() => {
-            (0.6 * slot_conf + 0.35).min(0.95)
+            slot_conf.max((0.6 * slot_conf + 0.35).min(0.95))
         }
-        (None, Some(_)) => slot_conf * 0.8,
+        (None, Some(_)) => slot_conf,
         (None, None) => hp_conf.max(slot_conf),
     }
     .clamp(0.0, 1.0);
@@ -938,5 +938,36 @@ mod tests {
         assert_eq!(sample.timer_remaining_secs, Some(165.0));
         assert_eq!(sample.whiwa_score, Some(4250));
         assert!(sample.confidence >= 0.85);
+    }
+
+    #[test]
+    fn extract_telemetry_sample_preserves_confident_active_slot_without_boss_bar_or_ocr() {
+        let profile = HudCalibrationProfile::default_16_9();
+        // Neutral mid-gray background (no boss HP bar detected), with a modest highlight
+        // margin on slot 1 (slot_conf in ~0.55..0.60, previously pushed < 0.50 by * 0.8).
+        let frame = SyntheticHudBuilder::new(640, 360, profile.clone())
+            .timestamp_ms(4_200)
+            .background([110, 110, 110, 255])
+            .fill_rect(profile.slot_1_indicator, [150, 150, 150, 255])
+            .fill_rect(profile.slot_2_indicator, [120, 120, 120, 255])
+            .fill_rect(profile.slot_3_indicator, [120, 120, 120, 255])
+            .build()
+            .expect("slot-only frame");
+
+        let (raw_slot, raw_slot_conf) = detect_active_slot(&frame, &profile);
+        assert_eq!(raw_slot, Some(1));
+        assert!(
+            (0.50..0.65).contains(&raw_slot_conf),
+            "expected borderline-confident slot_conf in 0.50..0.65, got {raw_slot_conf}"
+        );
+
+        let sample = extract_telemetry_sample(&frame, &profile, None);
+        assert_eq!(sample.boss_hp_pct, None);
+        assert_eq!(sample.active_slot, Some(1));
+        assert!(
+            sample.confidence >= 0.50,
+            "slot-only confident sample must stay >= 0.50, got {}",
+            sample.confidence
+        );
     }
 }

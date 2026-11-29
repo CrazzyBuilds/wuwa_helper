@@ -252,7 +252,12 @@ impl SyntheticHudBuilder {
             });
         }
 
-        let mut rgba = Vec::with_capacity(pixel_count * 4);
+        let byte_len = pixel_count.checked_mul(4).ok_or(CaptureError::InvalidFrame {
+            width: self.width,
+            height: self.height,
+        })?;
+
+        let mut rgba = Vec::with_capacity(byte_len);
         for _ in 0..pixel_count {
             rgba.extend_from_slice(&self.background);
         }
