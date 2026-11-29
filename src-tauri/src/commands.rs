@@ -11,13 +11,14 @@ use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, State};
 use wuwa_capture::platform::{
-    default_frame_source, default_input_source, default_ocr_engine, platform_capture_capabilities,
-    PlatformCapabilities,
+    default_frame_source, default_input_source_for_layout, default_ocr_engine,
+    platform_capture_capabilities, PlatformCapabilities,
 };
 use wuwa_capture::ports::{CaptureError, Frame, FrameSource, OcrEngine};
 use wuwa_capture::replay::{StubOcrEngine, SyntheticHudBuilder};
 use wuwa_capture::roi::{
-    crop_roi_rgba, detect_frame_change, extract_telemetry_sample, HudCalibrationProfile,
+    crop_roi_rgba, detect_frame_change, detect_pause_modal, extract_telemetry_sample,
+    HudCalibrationProfile,
 };
 use wuwa_data::import::{
     export_inventory_snapshot, import_echoes_from_json, parse_discord_card_ocr, ImportItemIssue,
@@ -38,7 +39,8 @@ use wuwa_domain::rotation::{
     RotationStep, RotationSummary, TeamRotationInput, WeaponComparisonResult, WeaponOption,
 };
 use wuwa_domain::telemetry::{
-    analyze_combat_run, CombatAction, EndgameMode, InputEvent, LiveOverlayConfig,
+    analyze_combat_run, AutoRunController, AutoRunPhase, AutoRunTransition, CombatAction,
+    EndgameMode, FrameTelemetrySample, InputEvent, KeyboardLayout, LiveOverlayConfig,
     LiveOverlaySnapshot, LiveOverlayTracker, RunAnalysisInput, RunDiagnosticReport,
 };
 
@@ -73,6 +75,15 @@ pub struct OverlayStateResponse {
     pub y: Option<i32>,
 }
 
+/// Event payload emitted on `"telemetry://status-changed"` when live telemetry starts or stops.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TelemetryStatusChangedPayload {
+    /// Whether the live telemetry background worker is currently active.
+    pub running: bool,
+    /// Whether the live telemetry session is configured with Auto-Run mode enabled.
+    pub auto_mode: bool,
+}
+
 /// Request payload for starting the live 0-Touch telemetry capture and overlay worker.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct StartLiveTelemetryRequest {
@@ -94,6 +105,12 @@ pub struct StartLiveTelemetryRequest {
     pub target_rotation_secs: Option<f64>,
     /// Optional display names for team slots 1..=3.
     pub member_names: Option<[String; 3]>,
+    /// When `true`, drives the Auto-Start / Auto-Pause / Auto-Reset / Auto-Stop state machine.
+    #[serde(default)]
+    pub auto_mode: bool,
+    /// Optional keyboard layout override (`Azerty` or `Qwerty`); defaults to persisted app setting.
+    #[serde(default)]
+    pub keyboard_layout: Option<KeyboardLayout>,
 }
 
 /// Complete static game catalog returned to the frontend from loaded versioned JSON data.
@@ -642,6 +659,35 @@ pub fn get_capture_capabilities() -> PlatformCapabilities {
     get_capture_capabilities_impl()
 }
 
+/// Pure implementation returning the persisted keyboard layout (`Azerty` by default).
+pub fn get_keyboard_layout_impl(state: &AppState) -> Result<KeyboardLayout, IpcError> {
+    state.load_keyboard_layout()
+}
+
+/// Tauri command wrapper returning the persisted physical keyboard layout.
+#[tauri::command]
+pub fn get_keyboard_layout(state: State<'_, AppState>) -> Result<KeyboardLayout, IpcError> {
+    get_keyboard_layout_impl(state.inner())
+}
+
+/// Pure implementation persisting the user's physical keyboard layout (`Azerty` or `Qwerty`).
+pub fn set_keyboard_layout_impl(
+    state: &AppState,
+    layout: KeyboardLayout,
+) -> Result<KeyboardLayout, IpcError> {
+    state.save_keyboard_layout(layout)?;
+    Ok(layout)
+}
+
+/// Tauri command wrapper persisting the user's physical keyboard layout (`Azerty` or `Qwerty`).
+#[tauri::command]
+pub fn set_keyboard_layout(
+    state: State<'_, AppState>,
+    layout: KeyboardLayout,
+) -> Result<KeyboardLayout, IpcError> {
+    set_keyboard_layout_impl(state.inner(), layout)
+}
+
 /// Pure implementation for listing persisted combat run records newest-first.
 pub fn list_combat_runs_impl(
     state: &AppState,
@@ -924,12 +970,285 @@ pub fn run_demo_telemetry_simulation(
     Ok(report)
 }
 
+fn waiting_overlay_snapshot(confidence: f64) -> LiveOverlaySnapshot {
+    LiveOverlaySnapshot {
+        status: "WAITING".to_string(),
+        elapsed_secs: 0.0,
+        boss_hp_pct: None,
+        active_slot: 1,
+        rolling_dps: 0.0,
+        cumulative_dps: 0.0,
+        pace_delta_secs: None,
+        current_rotation_secs: 0.0,
+        outro_buff_remaining_secs: 0.0,
+        confidence,
+    }
+}
+
+fn paused_overlay_snapshot(
+    last_snapshot: Option<&LiveOverlaySnapshot>,
+    confidence: f64,
+) -> LiveOverlaySnapshot {
+    if let Some(last) = last_snapshot {
+        let mut paused = last.clone();
+        paused.status = "PAUSED".to_string();
+        paused.confidence = confidence;
+        paused
+    } else {
+        LiveOverlaySnapshot {
+            status: "PAUSED".to_string(),
+            elapsed_secs: 0.0,
+            boss_hp_pct: None,
+            active_slot: 1,
+            rolling_dps: 0.0,
+            cumulative_dps: 0.0,
+            pace_delta_secs: None,
+            current_rotation_secs: 0.0,
+            outro_buff_remaining_secs: 0.0,
+            confidence,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+struct LiveTelemetryRunMeta {
+    mode: EndgameMode,
+    auto_mode: bool,
+    floor_id: Option<String>,
+    floor_name: String,
+    team_id: Option<String>,
+    total_boss_hp: Option<f64>,
+    three_star_time_limit_secs: Option<u32>,
+    theoretical_team_dps: Option<f64>,
+    target_rotation_secs: f64,
+    member_names: [String; 3],
+}
+
+impl LiveTelemetryRunMeta {
+    fn into_collected(
+        self,
+        samples: Vec<FrameTelemetrySample>,
+        inputs: Vec<InputEvent>,
+    ) -> CollectedLiveTelemetry {
+        CollectedLiveTelemetry {
+            mode: self.mode,
+            auto_mode: self.auto_mode,
+            floor_id: self.floor_id,
+            floor_name: self.floor_name,
+            team_id: self.team_id,
+            total_boss_hp: self.total_boss_hp,
+            three_star_time_limit_secs: self.three_star_time_limit_secs,
+            theoretical_team_dps: self.theoretical_team_dps,
+            target_rotation_secs: self.target_rotation_secs,
+            member_names: self.member_names,
+            samples,
+            inputs,
+        }
+    }
+
+    fn build_analysis_input(
+        &self,
+        samples: Vec<FrameTelemetrySample>,
+        inputs: Vec<InputEvent>,
+    ) -> RunAnalysisInput {
+        RunAnalysisInput {
+            mode: self.mode,
+            floor_name: self.floor_name.clone(),
+            total_boss_hp: self.total_boss_hp,
+            three_star_time_limit_secs: self.three_star_time_limit_secs,
+            theoretical_team_dps: self.theoretical_team_dps,
+            target_rotation_secs: self.target_rotation_secs,
+            member_names: self.member_names.clone(),
+            samples,
+            inputs,
+        }
+    }
+}
+
+struct LiveFrameStepOutput {
+    snapshot: LiveOverlaySnapshot,
+    completed_attempt: Option<(Vec<FrameTelemetrySample>, Vec<InputEvent>)>,
+}
+
+/// Deterministic processor shared by the live telemetry background loop and unit tests,
+/// coordinating [`AutoRunController`], pause-modal detection, and [`LiveOverlayTracker`].
+struct LiveTelemetryProcessor {
+    meta: LiveTelemetryRunMeta,
+    overlay_config: LiveOverlayConfig,
+    tracker: LiveOverlayTracker,
+    auto_controller: AutoRunController,
+    manual_paused: bool,
+    manual_pause_started_ms: Option<u64>,
+    manual_accumulated_pause_ms: u64,
+    last_snapshot: Option<LiveOverlaySnapshot>,
+    samples: Vec<FrameTelemetrySample>,
+    inputs: Vec<InputEvent>,
+}
+
+impl LiveTelemetryProcessor {
+    fn new(meta: LiveTelemetryRunMeta) -> Self {
+        let overlay_config = LiveOverlayConfig {
+            total_boss_hp: meta.total_boss_hp,
+            three_star_time_limit_secs: meta.three_star_time_limit_secs,
+            target_rotation_secs: meta.target_rotation_secs,
+            outro_buff_duration_secs: 14.0,
+        };
+        let tracker = LiveOverlayTracker::new(overlay_config.clone());
+        Self {
+            meta,
+            overlay_config,
+            tracker,
+            auto_controller: AutoRunController::new(),
+            manual_paused: false,
+            manual_pause_started_ms: None,
+            manual_accumulated_pause_ms: 0,
+            last_snapshot: None,
+            samples: Vec::new(),
+            inputs: Vec::new(),
+        }
+    }
+
+    fn ingest_inputs(&mut self, events: Vec<InputEvent>) {
+        if self.meta.auto_mode {
+            if self.auto_controller.phase() == AutoRunPhase::Running {
+                for mut ev in events {
+                    ev.timestamp_ms = self.auto_controller.active_timestamp_ms(ev.timestamp_ms);
+                    self.tracker.ingest_input(ev);
+                    self.inputs.push(ev);
+                }
+            }
+        } else if !self.manual_paused {
+            for mut ev in events {
+                ev.timestamp_ms = ev
+                    .timestamp_ms
+                    .saturating_sub(self.manual_accumulated_pause_ms);
+                self.tracker.ingest_input(ev);
+                self.inputs.push(ev);
+            }
+        }
+    }
+
+    fn ingest_frame(
+        &mut self,
+        frame: &Frame,
+        profile: &HudCalibrationProfile,
+        ocr: Option<&dyn OcrEngine>,
+    ) -> LiveFrameStepOutput {
+        let pause_modal_visible = detect_pause_modal(frame, profile.pause_modal);
+        let mut sample = extract_telemetry_sample(frame, profile, ocr);
+        let safe_conf = if sample.confidence.is_finite() {
+            sample.confidence.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+
+        if self.meta.auto_mode {
+            let transition = self.auto_controller.update(
+                frame.timestamp_ms,
+                sample.timer_remaining_secs,
+                sample.boss_hp_pct,
+                pause_modal_visible,
+            );
+
+            match transition {
+                AutoRunTransition::ResetPreviousAndWaiting | AutoRunTransition::Completed => {
+                    let completed_attempt = if self.samples.len() >= 2 {
+                        Some((
+                            std::mem::take(&mut self.samples),
+                            std::mem::take(&mut self.inputs),
+                        ))
+                    } else {
+                        self.samples.clear();
+                        self.inputs.clear();
+                        None
+                    };
+                    self.tracker = LiveOverlayTracker::new(self.overlay_config.clone());
+                    self.last_snapshot = None;
+                    LiveFrameStepOutput {
+                        snapshot: waiting_overlay_snapshot(safe_conf),
+                        completed_attempt,
+                    }
+                }
+                AutoRunTransition::Paused => LiveFrameStepOutput {
+                    snapshot: paused_overlay_snapshot(self.last_snapshot.as_ref(), safe_conf),
+                    completed_attempt: None,
+                },
+                AutoRunTransition::Started
+                | AutoRunTransition::Resumed
+                | AutoRunTransition::None => match self.auto_controller.phase() {
+                    AutoRunPhase::Waiting => LiveFrameStepOutput {
+                        snapshot: waiting_overlay_snapshot(safe_conf),
+                        completed_attempt: None,
+                    },
+                    AutoRunPhase::Paused => LiveFrameStepOutput {
+                        snapshot: paused_overlay_snapshot(self.last_snapshot.as_ref(), safe_conf),
+                        completed_attempt: None,
+                    },
+                    AutoRunPhase::Running => {
+                        sample.timestamp_ms =
+                            self.auto_controller.active_timestamp_ms(sample.timestamp_ms);
+                        let snapshot = self.tracker.ingest_sample(sample.clone());
+                        self.samples.push(sample);
+                        self.last_snapshot = Some(snapshot.clone());
+                        LiveFrameStepOutput {
+                            snapshot,
+                            completed_attempt: None,
+                        }
+                    }
+                },
+            }
+        } else if pause_modal_visible {
+            if !self.manual_paused {
+                self.manual_paused = true;
+                self.manual_pause_started_ms = Some(frame.timestamp_ms);
+            }
+            LiveFrameStepOutput {
+                snapshot: paused_overlay_snapshot(self.last_snapshot.as_ref(), safe_conf),
+                completed_attempt: None,
+            }
+        } else {
+            if self.manual_paused {
+                self.manual_paused = false;
+                if let Some(start_ms) = self.manual_pause_started_ms.take() {
+                    self.manual_accumulated_pause_ms = self
+                        .manual_accumulated_pause_ms
+                        .saturating_add(frame.timestamp_ms.saturating_sub(start_ms));
+                }
+            }
+            sample.timestamp_ms = sample
+                .timestamp_ms
+                .saturating_sub(self.manual_accumulated_pause_ms);
+            let snapshot = self.tracker.ingest_sample(sample.clone());
+            self.samples.push(sample);
+            self.last_snapshot = Some(snapshot.clone());
+            LiveFrameStepOutput {
+                snapshot,
+                completed_attempt: None,
+            }
+        }
+    }
+
+    fn into_collected(self) -> CollectedLiveTelemetry {
+        self.meta.into_collected(self.samples, self.inputs)
+    }
+}
+
+fn emit_telemetry_status(app: &AppHandle, running: bool, auto_mode: bool) {
+    let payload = TelemetryStatusChangedPayload { running, auto_mode };
+    let _ = app.emit_to("dashboard", "telemetry://status-changed", payload);
+    let _ = app.emit_to("overlay", "telemetry://status-changed", payload);
+}
+
+fn emit_run_completed(app: &AppHandle, report: &RunDiagnosticReport) {
+    let _ = app.emit_to("dashboard", "telemetry://run-completed", report);
+    let _ = app.emit_to("overlay", "telemetry://run-completed", report);
+}
+
 /// Starts the live 0-Touch screen capture (~10 Hz) and read-only input polling (~50 Hz)
 /// background thread, streaming `"telemetry://overlay-tick"` updates to both windows.
-#[tauri::command]
-pub fn start_live_telemetry(
-    state: State<'_, AppState>,
-    app: AppHandle,
+pub fn start_live_telemetry_with_handle(
+    state: &AppState,
+    app: &AppHandle,
     request: StartLiveTelemetryRequest,
 ) -> Result<bool, IpcError> {
     let target_rotation_secs = request
@@ -946,6 +1265,13 @@ pub fn start_live_telemetry(
         Some(id) if !id.trim().is_empty() => Some(state.dataset().require_toa_floor(id)?),
         _ => None,
     };
+
+    let keyboard_layout = match request.keyboard_layout {
+        Some(layout) => layout,
+        None => state.load_keyboard_layout()?,
+    };
+
+    state.set_last_telemetry_request(request.clone())?;
 
     let floor_name = request
         .floor_name
@@ -982,7 +1308,7 @@ pub fn start_live_telemetry(
             return Err(IpcError::from(err));
         }
     };
-    let mut input_source = match default_input_source() {
+    let mut input_source = match default_input_source_for_layout(keyboard_layout) {
         Ok(source) => source,
         Err(err) => {
             state.release_telemetry_stop(&stop_flag);
@@ -993,46 +1319,65 @@ pub fn start_live_telemetry(
 
     let worker_stop = Arc::clone(&stop_flag);
     let worker_app = app.clone();
-    let mode = request.mode;
-    let floor_id = request.floor_id;
-    let team_id = request.team_id;
-    let theoretical_team_dps = request.theoretical_team_dps;
+    let auto_mode = request.auto_mode;
+    let meta = LiveTelemetryRunMeta {
+        mode: request.mode,
+        auto_mode,
+        floor_id: request.floor_id,
+        floor_name,
+        team_id: request.team_id,
+        total_boss_hp,
+        three_star_time_limit_secs,
+        theoretical_team_dps: request.theoretical_team_dps,
+        target_rotation_secs,
+        member_names,
+    };
 
     let join_handle = match thread::Builder::new()
         .name("wuwa-live-telemetry".to_string())
         .spawn(move || {
             let profile = HudCalibrationProfile::default_16_9();
-            let mut tracker = LiveOverlayTracker::new(LiveOverlayConfig {
-                total_boss_hp,
-                three_star_time_limit_secs,
-                target_rotation_secs,
-                outro_buff_duration_secs: 14.0,
-            });
-            let mut samples = Vec::new();
-            let mut inputs = Vec::new();
+            let mut processor = LiveTelemetryProcessor::new(meta);
             let mut tick: u32 = 0;
 
             while !worker_stop.load(Ordering::Relaxed) {
                 if let Ok(events) = input_source.poll_events() {
-                    for ev in events {
-                        tracker.ingest_input(ev);
-                        inputs.push(ev);
-                    }
+                    processor.ingest_inputs(events);
                 }
 
                 if tick.is_multiple_of(LIVE_FRAME_POLL_EVERY_TICKS) {
                     if let Ok(Some(frame)) = frame_source.next_frame() {
-                        let sample =
-                            extract_telemetry_sample(&frame, &profile, ocr_engine.as_deref());
-                        let snapshot = tracker.ingest_sample(sample.clone());
-                        samples.push(sample);
+                        let step = processor.ingest_frame(&frame, &profile, ocr_engine.as_deref());
+
+                        if let Some((attempt_samples, attempt_inputs)) = step.completed_attempt {
+                            let analysis_input = processor
+                                .meta
+                                .build_analysis_input(attempt_samples, attempt_inputs);
+                            if let Ok(report) = analyze_combat_run(&analysis_input) {
+                                if let Some(app_state) = worker_app.try_state::<AppState>() {
+                                    let _ = persist_diagnostic_report(
+                                        app_state.inner(),
+                                        "live",
+                                        processor.meta.floor_id.clone(),
+                                        processor.meta.team_id.clone(),
+                                        &report,
+                                    );
+                                }
+                                emit_run_completed(&worker_app, &report);
+                            }
+                        }
 
                         if let Some(app_state) = worker_app.try_state::<AppState>() {
-                            let _ = app_state.set_latest_overlay_snapshot(Some(snapshot.clone()));
+                            let _ =
+                                app_state.set_latest_overlay_snapshot(Some(step.snapshot.clone()));
                         }
-                        let _ = worker_app.emit_to("overlay", "telemetry://overlay-tick", &snapshot);
                         let _ =
-                            worker_app.emit_to("dashboard", "telemetry://overlay-tick", &snapshot);
+                            worker_app.emit_to("overlay", "telemetry://overlay-tick", &step.snapshot);
+                        let _ = worker_app.emit_to(
+                            "dashboard",
+                            "telemetry://overlay-tick",
+                            &step.snapshot,
+                        );
                     }
                 }
 
@@ -1040,19 +1385,7 @@ pub fn start_live_telemetry(
                 thread::sleep(LIVE_INPUT_POLL_INTERVAL);
             }
 
-            CollectedLiveTelemetry {
-                mode,
-                floor_id,
-                floor_name,
-                team_id,
-                total_boss_hp,
-                three_star_time_limit_secs,
-                theoretical_team_dps,
-                target_rotation_secs,
-                member_names,
-                samples,
-                inputs,
-            }
+            processor.into_collected()
         }) {
         Ok(handle) => handle,
         Err(err) => {
@@ -1065,20 +1398,32 @@ pub fn start_live_telemetry(
     };
 
     state.attach_telemetry_worker(&stop_flag, join_handle)?;
+    emit_telemetry_status(app, true, auto_mode);
     Ok(true)
 }
 
-/// Stops the active live telemetry worker, analyzes the recorded run, persists it to SQLite,
-/// and returns the resulting [`RunDiagnosticReport`] (or `None` if no session was active).
+/// Tauri command wrapper starting live 0-Touch telemetry capture and overlay streaming.
 #[tauri::command]
-pub fn stop_live_telemetry(
+pub fn start_live_telemetry(
     state: State<'_, AppState>,
-    _app: AppHandle,
+    app: AppHandle,
+    request: StartLiveTelemetryRequest,
+) -> Result<bool, IpcError> {
+    start_live_telemetry_with_handle(state.inner(), &app, request)
+}
+
+/// Stops the active live telemetry worker, analyzes the recorded run, persists it to SQLite,
+/// emits status/completion events, and returns the resulting [`RunDiagnosticReport`].
+pub fn stop_live_telemetry_with_handle(
+    state: &AppState,
+    app: &AppHandle,
 ) -> Result<Option<RunDiagnosticReport>, IpcError> {
     let Some(collected) = state.stop_telemetry_worker()? else {
         return Ok(None);
     };
 
+    let auto_mode = collected.auto_mode;
+    let has_samples = !collected.samples.is_empty();
     let input = RunAnalysisInput {
         mode: collected.mode,
         floor_name: collected.floor_name,
@@ -1091,16 +1436,74 @@ pub fn stop_live_telemetry(
         inputs: collected.inputs,
     };
 
-    let report = analyze_combat_run(&input)?;
-    persist_diagnostic_report(
-        state.inner(),
-        "live",
-        collected.floor_id,
-        collected.team_id,
-        &report,
-    )?;
+    let report = if auto_mode && !has_samples {
+        None
+    } else {
+        let analyzed = analyze_combat_run(&input)?;
+        persist_diagnostic_report(
+            state,
+            "live",
+            collected.floor_id,
+            collected.team_id,
+            &analyzed,
+        )?;
+        if analyzed.duration_secs.is_finite() && analyzed.duration_secs > 0.0 {
+            emit_run_completed(app, &analyzed);
+        }
+        Some(analyzed)
+    };
 
-    Ok(Some(report))
+    emit_telemetry_status(app, false, auto_mode);
+    Ok(report)
+}
+
+/// Tauri command wrapper stopping the active live telemetry worker.
+#[tauri::command]
+pub fn stop_live_telemetry(
+    state: State<'_, AppState>,
+    app: AppHandle,
+) -> Result<Option<RunDiagnosticReport>, IpcError> {
+    stop_live_telemetry_with_handle(state.inner(), &app)
+}
+
+/// Toggles live 0-Touch telemetry capture from the global `F7` hotkey.
+///
+/// Stops and finalizes the active session if running; otherwise starts a new session using
+/// the last configured [`StartLiveTelemetryRequest`] (or sensible ToA defaults in Auto-Run mode).
+pub fn toggle_live_telemetry_from_hotkey(app: &AppHandle) -> Result<bool, IpcError> {
+    let state = app.try_state::<AppState>().ok_or_else(|| {
+        IpcError::new(
+            "STATE_UNAVAILABLE",
+            "application state is not registered on AppHandle",
+        )
+    })?;
+
+    if state.is_telemetry_running()? {
+        let _ = stop_live_telemetry_with_handle(state.inner(), app)?;
+        return Ok(false);
+    }
+
+    let request = state.last_telemetry_request()?.unwrap_or_else(|| {
+        let default_floor = state
+            .dataset()
+            .toa_floor("toa_v1_hazard_f1")
+            .or_else(|| state.dataset().toa_floors.first());
+        StartLiveTelemetryRequest {
+            mode: EndgameMode::Toa,
+            floor_id: default_floor.map(|f| f.id.clone()),
+            floor_name: None,
+            team_id: None,
+            total_boss_hp: None,
+            three_star_time_limit_secs: None,
+            theoretical_team_dps: None,
+            target_rotation_secs: Some(DEFAULT_TARGET_ROTATION_SECS),
+            member_names: None,
+            auto_mode: true,
+            keyboard_layout: None,
+        }
+    });
+
+    start_live_telemetry_with_handle(state.inner(), app, request)
 }
 
 /// Pure testable helper decoding an encoded PNG/JPEG/WebP byte buffer into an RGBA8 [`Frame`],
@@ -2217,5 +2620,179 @@ ATK% +9.4%
         let decoded: PlatformCapabilities =
             serde_json::from_str(&json).expect("deserialize capabilities");
         assert_eq!(decoded, caps);
+    }
+
+    #[test]
+    fn keyboard_layout_commands_default_to_azerty_and_roundtrip() {
+        let state = test_state();
+        assert_eq!(
+            get_keyboard_layout_impl(&state).expect("default layout"),
+            KeyboardLayout::Azerty
+        );
+        assert_eq!(
+            set_keyboard_layout_impl(&state, KeyboardLayout::Qwerty).expect("set qwerty"),
+            KeyboardLayout::Qwerty
+        );
+        assert_eq!(
+            get_keyboard_layout_impl(&state).expect("read qwerty"),
+            KeyboardLayout::Qwerty
+        );
+    }
+
+    #[test]
+    fn live_telemetry_processor_auto_mode_drives_start_pause_resume_reset_and_complete() {
+        let profile = HudCalibrationProfile::default_16_9();
+        let meta = LiveTelemetryRunMeta {
+            mode: EndgameMode::Toa,
+            auto_mode: true,
+            floor_id: Some("toa_v1_hazard_f1".to_string()),
+            floor_name: "Hazard Tower Floor 1".to_string(),
+            team_id: None,
+            total_boss_hp: Some(2_000_000.0),
+            three_star_time_limit_secs: Some(150),
+            theoretical_team_dps: Some(25_000.0),
+            target_rotation_secs: 25.0,
+            member_names: [
+                "Jinhsi".to_string(),
+                "Zhezhi".to_string(),
+                "Shorekeeper".to_string(),
+            ],
+        };
+        let mut proc = LiveTelemetryProcessor::new(meta);
+
+        // Waiting frame (static timer 05:00:00) emits WAITING and ignores inputs.
+        proc.ingest_inputs(vec![InputEvent {
+            timestamp_ms: 500,
+            action: CombatAction::Skill,
+        }]);
+        let f0 = SyntheticHudBuilder::new(640, 360, profile.clone())
+            .timestamp_ms(1_000)
+            .boss_hp_pct(100.0)
+            .active_slot(1)
+            .build()
+            .expect("f0");
+        let s0 = proc.ingest_frame(&f0, &profile, Some(&StubOcrEngine::fixed("05:00:00")));
+        assert_eq!(s0.snapshot.status, "WAITING");
+        assert!(s0.completed_attempt.is_none());
+        assert!(proc.samples.is_empty());
+        assert!(proc.inputs.is_empty());
+
+        // Timer decrements -> Started & ACTIVE!
+        let f1 = SyntheticHudBuilder::new(640, 360, profile.clone())
+            .timestamp_ms(2_000)
+            .boss_hp_pct(100.0)
+            .active_slot(1)
+            .build()
+            .expect("f1");
+        let s1 = proc.ingest_frame(&f1, &profile, Some(&StubOcrEngine::fixed("04:59:50")));
+        assert_eq!(s1.snapshot.status, "ACTIVE");
+        assert_eq!(proc.samples.len(), 1);
+
+        // Combat progresses for 5s -> HP drops to 80%.
+        let f2 = SyntheticHudBuilder::new(640, 360, profile.clone())
+            .timestamp_ms(7_000)
+            .boss_hp_pct(80.0)
+            .active_slot(1)
+            .build()
+            .expect("f2");
+        let s2 = proc.ingest_frame(&f2, &profile, Some(&StubOcrEngine::fixed("04:54:50")));
+        assert_eq!(s2.snapshot.status, "ACTIVE");
+        assert!((s2.snapshot.elapsed_secs - 5.0).abs() < 1e-6);
+
+        // White Leave/Exit modal appears -> PAUSED, inputs ignored!
+        let f_pause = SyntheticHudBuilder::new(640, 360, profile.clone())
+            .timestamp_ms(8_000)
+            .boss_hp_pct(80.0)
+            .active_slot(1)
+            .fill_rect(profile.pause_modal, [245, 245, 245, 255])
+            .build()
+            .expect("f_pause");
+        let s_pause = proc.ingest_frame(&f_pause, &profile, Some(&StubOcrEngine::fixed("04:54:50")));
+        assert_eq!(s_pause.snapshot.status, "PAUSED");
+        proc.ingest_inputs(vec![InputEvent {
+            timestamp_ms: 12_000,
+            action: CombatAction::Echo,
+        }]);
+        assert!(proc.inputs.is_empty());
+
+        // Resumes at 18_000 (10s pause excised!) -> active timestamp is 8_000 (elapsed 6s, not 16s!).
+        let f_resume = SyntheticHudBuilder::new(640, 360, profile.clone())
+            .timestamp_ms(18_000)
+            .boss_hp_pct(75.0)
+            .active_slot(1)
+            .build()
+            .expect("f_resume");
+        let s_resume =
+            proc.ingest_frame(&f_resume, &profile, Some(&StubOcrEngine::fixed("04:53:50")));
+        assert_eq!(s_resume.snapshot.status, "ACTIVE");
+        assert!((s_resume.snapshot.elapsed_secs - 6.0).abs() < 1e-6);
+
+        // Reset detected when timer jumps back up 04:53:50 -> 05:00:00 -> emits previous attempt & WAITING!
+        let f_reset = SyntheticHudBuilder::new(640, 360, profile.clone())
+            .timestamp_ms(20_000)
+            .boss_hp_pct(100.0)
+            .active_slot(1)
+            .build()
+            .expect("f_reset");
+        let s_reset =
+            proc.ingest_frame(&f_reset, &profile, Some(&StubOcrEngine::fixed("05:00:00")));
+        assert_eq!(s_reset.snapshot.status, "WAITING");
+        let (prev_samples, _) = s_reset
+            .completed_attempt
+            .expect("previous attempt must be emitted on reset");
+        assert_eq!(prev_samples.len(), 3);
+        assert!(proc.samples.is_empty());
+    }
+
+    #[test]
+    fn live_telemetry_processor_manual_mode_honors_pause_modal_and_excises_pause_duration() {
+        let profile = HudCalibrationProfile::default_16_9();
+        let meta = LiveTelemetryRunMeta {
+            mode: EndgameMode::Toa,
+            auto_mode: false,
+            floor_id: None,
+            floor_name: "Manual Run".to_string(),
+            team_id: None,
+            total_boss_hp: Some(1_000_000.0),
+            three_star_time_limit_secs: Some(120),
+            theoretical_team_dps: None,
+            target_rotation_secs: 25.0,
+            member_names: ["A".to_string(), "B".to_string(), "C".to_string()],
+        };
+        let mut proc = LiveTelemetryProcessor::new(meta);
+
+        let f0 = SyntheticHudBuilder::new(640, 360, profile.clone())
+            .timestamp_ms(1_000)
+            .boss_hp_pct(100.0)
+            .active_slot(1)
+            .build()
+            .expect("f0");
+        assert_eq!(proc.ingest_frame(&f0, &profile, None).snapshot.status, "ACTIVE");
+
+        let f_modal = SyntheticHudBuilder::new(640, 360, profile.clone())
+            .timestamp_ms(3_000)
+            .fill_rect(profile.pause_modal, [242, 244, 246, 255])
+            .build()
+            .expect("f_modal");
+        assert_eq!(
+            proc.ingest_frame(&f_modal, &profile, None).snapshot.status,
+            "PAUSED"
+        );
+        proc.ingest_inputs(vec![InputEvent {
+            timestamp_ms: 5_000,
+            action: CombatAction::Skill,
+        }]);
+        assert!(proc.inputs.is_empty());
+
+        // Modal closes at 13_000 => 10_000ms paused excised => active ts 3_000 (elapsed 2.0s!).
+        let f_after = SyntheticHudBuilder::new(640, 360, profile.clone())
+            .timestamp_ms(13_000)
+            .boss_hp_pct(90.0)
+            .active_slot(1)
+            .build()
+            .expect("f_after");
+        let after = proc.ingest_frame(&f_after, &profile, None);
+        assert_eq!(after.snapshot.status, "ACTIVE");
+        assert!((after.snapshot.elapsed_secs - 2.0).abs() < 1e-6);
     }
 }

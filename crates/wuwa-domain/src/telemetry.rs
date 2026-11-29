@@ -62,6 +62,311 @@ const SWAP_VISUAL_SETTLE_MS: u64 = 300;
 /// Small floating-point tolerance for boundary comparisons.
 const FLOAT_EPSILON: f64 = 1e-9;
 
+/// Minimum upward jump in stage countdown timer (seconds) that signals a run reset / retry.
+const AUTO_RUN_TIMER_RESET_JUMP_SECS: f64 = 5.0;
+
+/// Minimum upward jump in boss HP percentage that signals a run reset / retry.
+const AUTO_RUN_HP_RESET_JUMP_PCT: f64 = 40.0;
+
+/// Minimum countdown timer drop (seconds) from `Waiting` to transition into `Running`.
+const AUTO_RUN_START_TIMER_DROP_SECS: f64 = 0.05;
+
+/// Minimum countdown timer drop (seconds) from `Paused` to transition back into `Running`.
+const AUTO_RUN_RESUME_TIMER_DROP_SECS: f64 = 0.02;
+
+/// Continuous duration (ms) an unchanged timer triggers Auto-Pause in `Running` phase.
+const AUTO_RUN_TIMER_FROZEN_PAUSE_MS: u64 = 1_500;
+
+/// Continuous duration (ms) a missing timer triggers Auto-Stop (`Completed`) in `Running` phase.
+const AUTO_RUN_TIMER_MISSING_COMPLETE_MS: u64 = 4_000;
+
+/// Consecutive frames at `<= 0.5%` boss HP required to trigger Auto-Stop (`Completed`).
+const AUTO_RUN_ZERO_HP_STREAK_COMPLETE: u8 = 2;
+
+/// Physical keyboard layout used to map Echo skill polling without colliding with movement keys.
+///
+/// On AZERTY keyboards, `A` activates the Echo skill while `Q` is strafe-left.
+/// On QWERTY keyboards, `Q` activates the Echo skill.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum KeyboardLayout {
+    /// French/Belgian AZERTY layout (`A` = Echo, `E` = Skill, `R` = Liberation).
+    #[default]
+    Azerty,
+    /// Standard QWERTY layout (`Q` = Echo, `E` = Skill, `R` = Liberation).
+    Qwerty,
+}
+
+/// Current lifecycle phase of the automatic endgame run state machine.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum AutoRunPhase {
+    /// Armed and watching for an actively decrementing stage countdown timer.
+    #[default]
+    Waiting,
+    /// Actively recording combat telemetry samples and inputs.
+    Running,
+    /// Combat clock frozen (pause/leave modal visible or stage timer halted).
+    Paused,
+}
+
+/// State transition emitted by [`AutoRunController::update`] on each sampled frame.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AutoRunTransition {
+    /// No phase change occurred on this frame.
+    None,
+    /// Transitioned from [`AutoRunPhase::Waiting`] to [`AutoRunPhase::Running`].
+    Started,
+    /// Transitioned from [`AutoRunPhase::Running`] to [`AutoRunPhase::Paused`].
+    Paused,
+    /// Transitioned from [`AutoRunPhase::Paused`] to [`AutoRunPhase::Running`].
+    Resumed,
+    /// Detected a stage retry/reset (timer or boss HP jumped back up); finalize previous attempt
+    /// and return to [`AutoRunPhase::Waiting`].
+    ResetPreviousAndWaiting,
+    /// Detected a run completion (boss HP reached `<= 0.5%` or stage timer disappeared); finalize
+    /// run and return to [`AutoRunPhase::Waiting`].
+    Completed,
+}
+
+/// Pure deterministic state machine driving Auto-Start, Auto-Pause, Auto-Resume, Auto-Reset,
+/// and Auto-Stop for Tower of Adversity and Whimpering Wastes live telemetry sessions.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct AutoRunController {
+    /// Current lifecycle phase.
+    pub phase: AutoRunPhase,
+    /// Last observed finite stage countdown timer value in seconds.
+    pub last_timer_secs: Option<f64>,
+    /// Timestamp (ms) when `last_timer_secs` was first observed unchanged.
+    pub timer_stuck_since_ms: Option<u64>,
+    /// Timestamp (ms) when the stage countdown timer first disappeared during a run.
+    pub timer_missing_since_ms: Option<u64>,
+    /// Last observed finite boss HP percentage (`0.0..=100.0`).
+    pub last_boss_hp_pct: Option<f64>,
+    /// Count of consecutive frames with `boss_hp_pct <= 0.5`.
+    pub zero_hp_streak: u8,
+    /// Timestamp (ms) when the current pause interval began.
+    pub paused_started_ms: Option<u64>,
+    /// Total accumulated pause duration (ms) excised from the active combat clock.
+    pub accumulated_pause_ms: u64,
+}
+
+impl AutoRunController {
+    /// Creates a new [`AutoRunController`] starting in [`AutoRunPhase::Waiting`].
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            phase: AutoRunPhase::Waiting,
+            last_timer_secs: None,
+            timer_stuck_since_ms: None,
+            timer_missing_since_ms: None,
+            last_boss_hp_pct: None,
+            zero_hp_streak: 0,
+            paused_started_ms: None,
+            accumulated_pause_ms: 0,
+        }
+    }
+
+    /// Returns the current [`AutoRunPhase`].
+    #[must_use]
+    pub const fn phase(&self) -> AutoRunPhase {
+        self.phase
+    }
+
+    /// Returns `raw_timestamp_ms` with accumulated pause durations subtracted so paused
+    /// wall-clock time is cleanly excluded from combat duration, DPS, and downtime metrics.
+    #[must_use]
+    pub const fn active_timestamp_ms(&self, raw_timestamp_ms: u64) -> u64 {
+        raw_timestamp_ms.saturating_sub(self.accumulated_pause_ms)
+    }
+
+    /// Advances the auto-run state machine with the latest frame observations.
+    pub fn update(
+        &mut self,
+        timestamp_ms: u64,
+        timer_secs: Option<f64>,
+        boss_hp_pct: Option<f64>,
+        pause_modal_visible: bool,
+    ) -> AutoRunTransition {
+        let timer_secs = timer_secs.filter(|t| t.is_finite() && *t >= 0.0);
+        let boss_hp_pct = boss_hp_pct
+            .filter(|hp| hp.is_finite())
+            .map(|hp| hp.clamp(0.0, 100.0));
+
+        // Reset detection takes priority whenever a run is active or paused.
+        if matches!(self.phase, AutoRunPhase::Running | AutoRunPhase::Paused) {
+            let timer_jumped_up = match (self.last_timer_secs, timer_secs) {
+                (Some(prev), Some(curr)) => {
+                    curr - prev + FLOAT_EPSILON >= AUTO_RUN_TIMER_RESET_JUMP_SECS
+                }
+                _ => false,
+            };
+            let hp_jumped_up = match (self.last_boss_hp_pct, boss_hp_pct) {
+                (Some(prev), Some(curr)) => {
+                    curr - prev + FLOAT_EPSILON >= AUTO_RUN_HP_RESET_JUMP_PCT
+                }
+                _ => false,
+            };
+
+            if timer_jumped_up || hp_jumped_up {
+                self.reset_internal();
+                self.last_timer_secs = timer_secs;
+                self.last_boss_hp_pct = boss_hp_pct;
+                return AutoRunTransition::ResetPreviousAndWaiting;
+            }
+        }
+
+        match self.phase {
+            AutoRunPhase::Waiting => {
+                if let Some(hp) = boss_hp_pct {
+                    self.last_boss_hp_pct = Some(hp);
+                }
+                if pause_modal_visible {
+                    return AutoRunTransition::None;
+                }
+
+                if let Some(t) = timer_secs {
+                    self.timer_missing_since_ms = None;
+                    match self.last_timer_secs {
+                        Some(prev) if prev - t + FLOAT_EPSILON >= AUTO_RUN_START_TIMER_DROP_SECS => {
+                            self.phase = AutoRunPhase::Running;
+                            self.last_timer_secs = Some(t);
+                            self.timer_stuck_since_ms = Some(timestamp_ms);
+                            self.timer_missing_since_ms = None;
+                            self.zero_hp_streak = 0;
+                            self.paused_started_ms = None;
+                            self.accumulated_pause_ms = 0;
+                            return AutoRunTransition::Started;
+                        }
+                        Some(prev) if t > prev => {
+                            self.last_timer_secs = Some(t);
+                        }
+                        None => {
+                            self.last_timer_secs = Some(t);
+                        }
+                        Some(_) => {}
+                    }
+                } else if self.last_timer_secs.is_some() {
+                    let missing_since = *self.timer_missing_since_ms.get_or_insert(timestamp_ms);
+                    if timestamp_ms.saturating_sub(missing_since) >= 2_000 {
+                        self.last_timer_secs = None;
+                        self.timer_missing_since_ms = None;
+                    }
+                }
+
+                AutoRunTransition::None
+            }
+            AutoRunPhase::Running => {
+                if pause_modal_visible {
+                    if let Some(t) = timer_secs {
+                        if self.last_timer_secs.is_none_or(|prev| t < prev) {
+                            self.last_timer_secs = Some(t);
+                        }
+                    }
+                    self.phase = AutoRunPhase::Paused;
+                    self.paused_started_ms = Some(timestamp_ms);
+                    self.timer_stuck_since_ms = None;
+                    self.timer_missing_since_ms = None;
+                    return AutoRunTransition::Paused;
+                }
+
+                if let Some(hp) = boss_hp_pct {
+                    self.last_boss_hp_pct = Some(hp);
+                    if hp <= BOSS_CLEARED_HP_PCT + FLOAT_EPSILON {
+                        self.zero_hp_streak = self.zero_hp_streak.saturating_add(1);
+                        if self.zero_hp_streak >= AUTO_RUN_ZERO_HP_STREAK_COMPLETE {
+                            self.reset_internal();
+                            return AutoRunTransition::Completed;
+                        }
+                    } else {
+                        self.zero_hp_streak = 0;
+                    }
+                } else {
+                    self.zero_hp_streak = 0;
+                }
+
+                match timer_secs {
+                    Some(t) => {
+                        self.timer_missing_since_ms = None;
+                        match self.last_timer_secs {
+                            Some(prev) if t < prev - FLOAT_EPSILON => {
+                                self.last_timer_secs = Some(t);
+                                self.timer_stuck_since_ms = Some(timestamp_ms);
+                            }
+                            Some(_) => {
+                                let stuck_since =
+                                    *self.timer_stuck_since_ms.get_or_insert(timestamp_ms);
+                                if timestamp_ms.saturating_sub(stuck_since)
+                                    >= AUTO_RUN_TIMER_FROZEN_PAUSE_MS
+                                {
+                                    self.phase = AutoRunPhase::Paused;
+                                    self.paused_started_ms = Some(timestamp_ms);
+                                    self.timer_stuck_since_ms = None;
+                                    return AutoRunTransition::Paused;
+                                }
+                            }
+                            None => {
+                                self.last_timer_secs = Some(t);
+                                self.timer_stuck_since_ms = Some(timestamp_ms);
+                            }
+                        }
+                    }
+                    None => {
+                        self.timer_stuck_since_ms = None;
+                        if self.last_timer_secs.is_some() {
+                            let missing_since =
+                                *self.timer_missing_since_ms.get_or_insert(timestamp_ms);
+                            if timestamp_ms.saturating_sub(missing_since)
+                                >= AUTO_RUN_TIMER_MISSING_COMPLETE_MS
+                            {
+                                self.reset_internal();
+                                return AutoRunTransition::Completed;
+                            }
+                        }
+                    }
+                }
+
+                AutoRunTransition::None
+            }
+            AutoRunPhase::Paused => {
+                if pause_modal_visible {
+                    return AutoRunTransition::None;
+                }
+
+                if let (Some(prev), Some(t)) = (self.last_timer_secs, timer_secs) {
+                    if t < prev - AUTO_RUN_RESUME_TIMER_DROP_SECS {
+                        if let Some(paused_start) = self.paused_started_ms.take() {
+                            self.accumulated_pause_ms = self
+                                .accumulated_pause_ms
+                                .saturating_add(timestamp_ms.saturating_sub(paused_start));
+                        }
+                        self.phase = AutoRunPhase::Running;
+                        self.last_timer_secs = Some(t);
+                        self.timer_stuck_since_ms = Some(timestamp_ms);
+                        self.timer_missing_since_ms = None;
+                        if let Some(hp) = boss_hp_pct {
+                            self.last_boss_hp_pct = Some(hp);
+                        }
+                        self.zero_hp_streak = 0;
+                        return AutoRunTransition::Resumed;
+                    }
+                }
+
+                AutoRunTransition::None
+            }
+        }
+    }
+
+    fn reset_internal(&mut self) {
+        self.phase = AutoRunPhase::Waiting;
+        self.last_timer_secs = None;
+        self.timer_stuck_since_ms = None;
+        self.timer_missing_since_ms = None;
+        self.last_boss_hp_pct = None;
+        self.zero_hp_streak = 0;
+        self.paused_started_ms = None;
+        self.accumulated_pause_ms = 0;
+    }
+}
+
 /// High-level combat action observed from read-only OS input logging.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum CombatAction {
@@ -1854,5 +2159,205 @@ mod tests {
         assert_eq!(tracker.rolling_window.len(), 2);
         assert!((snap.rolling_dps - 30_000.0).abs() < 1e-3);
         assert!((snap.cumulative_dps - 30_000.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn auto_run_starts_on_decrementing_timer_and_ignores_static_timer() {
+        let mut ctrl = AutoRunController::new();
+        assert_eq!(ctrl.phase(), AutoRunPhase::Waiting);
+
+        // Initial static countdown (before pressing start challenge) does not start run.
+        assert_eq!(
+            ctrl.update(0, Some(300.0), Some(100.0), false),
+            AutoRunTransition::None
+        );
+        assert_eq!(
+            ctrl.update(500, Some(300.0), Some(100.0), false),
+            AutoRunTransition::None
+        );
+        // Tiny sub-0.05s flicker stays Waiting.
+        assert_eq!(
+            ctrl.update(600, Some(299.98), Some(100.0), false),
+            AutoRunTransition::None
+        );
+        assert_eq!(ctrl.phase(), AutoRunPhase::Waiting);
+
+        // Timer actively decrements >= 0.05s from baseline => Started!
+        assert_eq!(
+            ctrl.update(700, Some(299.90), Some(100.0), false),
+            AutoRunTransition::Started
+        );
+        assert_eq!(ctrl.phase(), AutoRunPhase::Running);
+        assert_eq!(ctrl.active_timestamp_ms(700), 700);
+    }
+
+    #[test]
+    fn auto_run_pauses_on_white_modal_and_frozen_timer_and_resumes_excising_pause_ms() {
+        let mut ctrl = AutoRunController::new();
+        assert_eq!(
+            ctrl.update(1_000, Some(300.0), Some(100.0), false),
+            AutoRunTransition::None
+        );
+        assert_eq!(
+            ctrl.update(1_100, Some(299.90), Some(100.0), false),
+            AutoRunTransition::Started
+        );
+
+        // White Leave/Exit modal triggers immediate Auto-Pause.
+        assert_eq!(
+            ctrl.update(5_000, Some(296.0), Some(85.0), true),
+            AutoRunTransition::Paused
+        );
+        assert_eq!(ctrl.phase(), AutoRunPhase::Paused);
+        // Stays paused while modal remains visible.
+        assert_eq!(
+            ctrl.update(9_000, Some(296.0), Some(85.0), true),
+            AutoRunTransition::None
+        );
+        // Modal closes at 11_000, timer hasn't decremented yet.
+        assert_eq!(
+            ctrl.update(11_000, Some(296.0), Some(85.0), false),
+            AutoRunTransition::None
+        );
+        // Timer resumes decrementing at 12_000 => 7_000 ms paused cleanly excised!
+        assert_eq!(
+            ctrl.update(12_000, Some(295.90), Some(85.0), false),
+            AutoRunTransition::Resumed
+        );
+        assert_eq!(ctrl.phase(), AutoRunPhase::Running);
+        assert_eq!(ctrl.accumulated_pause_ms, 7_000);
+        assert_eq!(ctrl.active_timestamp_ms(12_000), 5_000);
+        assert_eq!(ctrl.active_timestamp_ms(15_000), 8_000);
+
+        // Now test Auto-Pause when timer freezes for >= 1500 ms even without white modal.
+        assert_eq!(
+            ctrl.update(15_000, Some(292.90), Some(78.0), false),
+            AutoRunTransition::None
+        );
+        assert_eq!(
+            ctrl.update(16_000, Some(292.90), Some(78.0), false),
+            AutoRunTransition::None
+        );
+        assert_eq!(
+            ctrl.update(16_500, Some(292.90), Some(78.0), false),
+            AutoRunTransition::Paused
+        );
+        assert_eq!(ctrl.phase(), AutoRunPhase::Paused);
+
+        // Resumes after 2_500 ms more pause => total accumulated_pause_ms == 9_500 ms.
+        assert_eq!(
+            ctrl.update(19_000, Some(292.80), Some(78.0), false),
+            AutoRunTransition::Resumed
+        );
+        assert_eq!(ctrl.accumulated_pause_ms, 9_500);
+        assert_eq!(ctrl.active_timestamp_ms(19_000), 9_500);
+    }
+
+    #[test]
+    fn auto_run_resets_when_timer_or_boss_hp_jumps_back_up() {
+        let mut ctrl = AutoRunController::new();
+        let _ = ctrl.update(0, Some(300.0), Some(100.0), false);
+        assert_eq!(
+            ctrl.update(200, Some(299.8), Some(100.0), false),
+            AutoRunTransition::Started
+        );
+        assert_eq!(
+            ctrl.update(80_000, Some(220.0), Some(45.0), false),
+            AutoRunTransition::None
+        );
+
+        // Player retries floor: timer jumps 220s -> 300s!
+        assert_eq!(
+            ctrl.update(82_000, Some(300.0), Some(100.0), false),
+            AutoRunTransition::ResetPreviousAndWaiting
+        );
+        assert_eq!(ctrl.phase(), AutoRunPhase::Waiting);
+        assert_eq!(ctrl.accumulated_pause_ms, 0);
+
+        // Next decrement immediately starts the fresh attempt.
+        assert_eq!(
+            ctrl.update(82_200, Some(299.8), Some(100.0), false),
+            AutoRunTransition::Started
+        );
+        assert_eq!(ctrl.phase(), AutoRunPhase::Running);
+        assert_eq!(
+            ctrl.update(100_000, Some(282.0), Some(30.0), false),
+            AutoRunTransition::None
+        );
+
+        // Even while Paused, a boss HP jump >= 40% (30% -> 100%) triggers ResetPreviousAndWaiting.
+        assert_eq!(
+            ctrl.update(101_000, Some(282.0), Some(30.0), true),
+            AutoRunTransition::Paused
+        );
+        assert_eq!(
+            ctrl.update(103_000, None, Some(100.0), false),
+            AutoRunTransition::ResetPreviousAndWaiting
+        );
+        assert_eq!(ctrl.phase(), AutoRunPhase::Waiting);
+    }
+
+    #[test]
+    fn auto_run_completes_on_two_consecutive_zero_hp_frames_or_timer_missing_four_seconds() {
+        // Case 1: Boss HP <= 0.5% for 2 consecutive frames.
+        let mut ctrl = AutoRunController::new();
+        let _ = ctrl.update(0, Some(300.0), Some(100.0), false);
+        assert_eq!(
+            ctrl.update(200, Some(299.8), Some(99.0), false),
+            AutoRunTransition::Started
+        );
+        // Single 0% frame (could be transient glitch) does not complete yet.
+        assert_eq!(
+            ctrl.update(60_000, Some(240.0), Some(0.4), false),
+            AutoRunTransition::None
+        );
+        // Non-zero frame resets the streak.
+        assert_eq!(
+            ctrl.update(60_100, Some(239.9), Some(2.0), false),
+            AutoRunTransition::None
+        );
+        assert_eq!(
+            ctrl.update(61_000, Some(239.0), Some(0.0), false),
+            AutoRunTransition::None
+        );
+        // Second consecutive <= 0.5% frame completes the run!
+        assert_eq!(
+            ctrl.update(61_100, Some(239.0), Some(0.0), false),
+            AutoRunTransition::Completed
+        );
+        assert_eq!(ctrl.phase(), AutoRunPhase::Waiting);
+
+        // Case 2: Timer disappears continuously for >= 4000 ms (e.g. WhiWa clear / exit screen).
+        let mut whiwa = AutoRunController::new();
+        let _ = whiwa.update(0, Some(120.0), None, false);
+        assert_eq!(
+            whiwa.update(100, Some(119.9), None, false),
+            AutoRunTransition::Started
+        );
+        assert_eq!(
+            whiwa.update(50_000, None, None, false),
+            AutoRunTransition::None
+        );
+        assert_eq!(
+            whiwa.update(53_900, None, None, false),
+            AutoRunTransition::None
+        );
+        assert_eq!(
+            whiwa.update(54_000, None, None, false),
+            AutoRunTransition::Completed
+        );
+        assert_eq!(whiwa.phase(), AutoRunPhase::Waiting);
+    }
+
+    #[test]
+    fn keyboard_layout_and_auto_run_controller_defaults() {
+        assert_eq!(KeyboardLayout::default(), KeyboardLayout::Azerty);
+        assert_ne!(KeyboardLayout::Azerty, KeyboardLayout::Qwerty);
+
+        let ctrl = AutoRunController::new();
+        assert_eq!(ctrl, AutoRunController::default());
+        assert_eq!(ctrl.phase(), AutoRunPhase::Waiting);
+        assert_eq!(ctrl.accumulated_pause_ms, 0);
+        assert_eq!(ctrl.active_timestamp_ms(12_345), 12_345);
     }
 }

@@ -105,6 +105,9 @@ pub struct ToaFloorDefinition {
     pub three_star_time_limit_secs: u32,
     /// Base elemental resistances keyed by [`Element`] as decimals (e.g., `0.10` = 10%).
     pub resistances: HashMap<Element, f64>,
+    /// Optional patch/cycle stage buff note displayed in the Telemetry & ToA selector UI.
+    #[serde(default)]
+    pub stage_buff_note: Option<String>,
 }
 
 impl ToaFloorDefinition {
@@ -448,6 +451,9 @@ fn validate_toa_floors(floors: &[ToaFloorDefinition]) -> Result<(), DataError> {
                     floor.id
                 )));
             }
+        }
+        if let Some(ref note) = floor.stage_buff_note {
+            validate_non_empty(&floor.id, "stage_buff_note", note)?;
         }
     }
     Ok(())

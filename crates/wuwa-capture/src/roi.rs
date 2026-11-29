@@ -81,7 +81,7 @@ pub struct HudCalibrationProfile {
     pub name: String,
     /// Top-center boss health bar.
     pub boss_hp_bar: NormalizedRect,
-    /// Top-center stage countdown timer (`MM:SS`).
+    /// Top-center stage countdown timer (`MM:SS:CC` or `MM:SS`).
     pub stage_timer: NormalizedRect,
     /// Right-side team slot 1 highlight indicator.
     pub slot_1_indicator: NormalizedRect,
@@ -91,14 +91,17 @@ pub struct HudCalibrationProfile {
     pub slot_3_indicator: NormalizedRect,
     /// Bottom-left Concerto Energy circular gauge.
     pub concerto_gauge: NormalizedRect,
-    /// Top-left Whimpering Wastes score counter.
+    /// Top-left Whimpering Wastes score / wave counter.
     pub whiwa_score: NormalizedRect,
     /// Right-side Echo details panel (used by Watch & Scan passive detection).
     pub echo_details_panel: NormalizedRect,
+    /// Centered bright-white Leave / Exit Confirmation pause dialog box.
+    pub pause_modal: NormalizedRect,
 }
 
 impl HudCalibrationProfile {
-    /// Default calibration profile for standard 16:9 displays (e.g. 1920×1080, 2560×1440).
+    /// Default calibration profile for standard 16:9 displays (e.g. 1920×1080, 2560×1440),
+    /// calibrated against live ToA and Whimpering Wastes captures.
     #[must_use]
     pub fn default_16_9() -> Self {
         Self {
@@ -110,46 +113,52 @@ impl HudCalibrationProfile {
                 h: 0.022,
             },
             stage_timer: NormalizedRect {
-                x: 0.46,
-                y: 0.020,
-                w: 0.08,
-                h: 0.035,
+                x: 0.44,
+                y: 0.10,
+                w: 0.12,
+                h: 0.068,
             },
             slot_1_indicator: NormalizedRect {
-                x: 0.895,
-                y: 0.28,
-                w: 0.085,
-                h: 0.065,
+                x: 0.90,
+                y: 0.18,
+                w: 0.075,
+                h: 0.10,
             },
             slot_2_indicator: NormalizedRect {
-                x: 0.895,
-                y: 0.365,
-                w: 0.085,
-                h: 0.065,
+                x: 0.90,
+                y: 0.30,
+                w: 0.075,
+                h: 0.10,
             },
             slot_3_indicator: NormalizedRect {
-                x: 0.895,
-                y: 0.45,
-                w: 0.085,
-                h: 0.065,
+                x: 0.90,
+                y: 0.42,
+                w: 0.075,
+                h: 0.10,
             },
             concerto_gauge: NormalizedRect {
-                x: 0.355,
-                y: 0.875,
+                x: 0.365,
+                y: 0.895,
                 w: 0.045,
                 h: 0.075,
             },
             whiwa_score: NormalizedRect {
-                x: 0.025,
-                y: 0.12,
-                w: 0.12,
-                h: 0.055,
+                x: 0.01,
+                y: 0.24,
+                w: 0.16,
+                h: 0.12,
             },
             echo_details_panel: NormalizedRect {
                 x: 0.67,
                 y: 0.10,
                 w: 0.315,
                 h: 0.81,
+            },
+            pause_modal: NormalizedRect {
+                x: 0.24,
+                y: 0.30,
+                w: 0.52,
+                h: 0.12,
             },
         }
     }
@@ -206,6 +215,12 @@ impl HudCalibrationProfile {
                 y: 0.14,
                 w: 0.24,
                 h: 0.72,
+            },
+            pause_modal: NormalizedRect {
+                x: 0.31,
+                y: 0.30,
+                w: 0.38,
+                h: 0.12,
             },
         }
     }
@@ -505,9 +520,50 @@ pub fn detect_frame_change(
     Ok((abs_diff_sum as f64 / max_diff as f64).clamp(0.0, 1.0))
 }
 
-/// Extracts a `MM:SS` countdown timer from OCR text and returns remaining seconds.
+/// Detects whether Wuthering Waves' bright-white centered pause / Leave / Exit Confirmation
+/// modal dialog is currently visible inside `roi`.
 ///
-/// Rejects malformed or out-of-range seconds (`>= 60`).
+/// Returns `true` when at least `55%` of pixels in `roi` are bright near-white
+/// (`r > 210 && g > 210 && b > 210` with channel spread `max(r,g,b) - min(r,g,b) < 30`).
+#[must_use]
+pub fn detect_pause_modal(frame: &Frame, roi: NormalizedRect) -> bool {
+    let Ok((x0, y0, w, h)) = roi.to_pixel_bounds(frame.width(), frame.height()) else {
+        return false;
+    };
+
+    let frame_w = frame.width() as usize;
+    let rgba = frame.rgba();
+    let total_pixels = u64::from(w) * u64::from(h);
+    if total_pixels == 0 {
+        return false;
+    }
+
+    let mut white_pixels: u64 = 0;
+    for py in y0..(y0 + h) {
+        let row_base = py as usize * frame_w;
+        for px in x0..(x0 + w) {
+            let idx = (row_base + px as usize) * 4;
+            let r = rgba[idx];
+            let g = rgba[idx + 1];
+            let b = rgba[idx + 2];
+            if r > 210 && g > 210 && b > 210 {
+                let max_ch = r.max(g).max(b);
+                let min_ch = r.min(g).min(b);
+                if max_ch - min_ch < 30 {
+                    white_pixels += 1;
+                }
+            }
+        }
+    }
+
+    (white_pixels as f64 / total_pixels as f64) >= 0.55
+}
+
+/// Extracts a `MM:SS:CC` or `MM:SS` countdown timer from OCR text and returns remaining seconds.
+///
+/// Supports both ToA/WhiWa centisecond timers (e.g. `"04:52:03"` → `292.03`,
+/// `"Countdown 01:20:05"` → `80.05`) and minute-second timers (`"02:45"` → `165.0`),
+/// rejecting out-of-range seconds (`>= 60`) or invalid centiseconds (`>= 100`).
 #[must_use]
 pub fn parse_timer_text(ocr_text: &str) -> Option<f64> {
     let bytes = ocr_text.as_bytes();
@@ -521,6 +577,10 @@ pub fn parse_timer_text(ocr_text: &str) -> Option<f64> {
         let mut min_start = colon_idx;
         while min_start > 0 && bytes[min_start - 1].is_ascii_digit() {
             min_start -= 1;
+        }
+        // Skip the second colon of an already-evaluated `MM:SS:CC` token.
+        if min_start > 0 && bytes[min_start - 1] == b':' {
+            continue;
         }
         let min_len = colon_idx - min_start;
         if !(1..=2).contains(&min_len) {
@@ -541,6 +601,26 @@ pub fn parse_timer_text(ocr_text: &str) -> Option<f64> {
         let secs: u32 = ocr_text[sec_start..sec_end].parse().ok()?;
         if secs >= 60 {
             continue;
+        }
+
+        // Check for optional `:CC` centiseconds segment (`MM:SS:CC`).
+        if sec_end < bytes.len() && bytes[sec_end] == b':' {
+            let cs_start = sec_end + 1;
+            let mut cs_end = cs_start;
+            while cs_end < bytes.len() && bytes[cs_end].is_ascii_digit() {
+                cs_end += 1;
+            }
+            let cs_len = cs_end - cs_start;
+            if cs_len > 0 {
+                if cs_len != 2 {
+                    continue;
+                }
+                let centis: u32 = ocr_text[cs_start..cs_end].parse().ok()?;
+                if centis >= 100 {
+                    continue;
+                }
+                return Some(f64::from(mins * 60 + secs) + f64::from(centis) / 100.0);
+            }
         }
 
         return Some(f64::from(mins * 60 + secs));
@@ -725,6 +805,7 @@ mod tests {
                 profile.concerto_gauge,
                 profile.whiwa_score,
                 profile.echo_details_panel,
+                profile.pause_modal,
             ] {
                 assert!(roi.to_pixel_bounds(1920, 1080).is_ok());
             }
@@ -887,6 +968,48 @@ mod tests {
         assert_eq!(parse_timer_text("01:75"), None);
         assert_eq!(parse_timer_text("01:60"), None);
         assert_eq!(parse_timer_text("no timer here"), None);
+
+        // Real ToA & WhiWa `MM:SS:CC` countdown format.
+        assert!(
+            parse_timer_text("04:52:03").is_some_and(|v| (v - 292.03).abs() < 1e-9),
+            "expected 292.03 for 04:52:03"
+        );
+        assert!(
+            parse_timer_text("Countdown\n01:20:05").is_some_and(|v| (v - 80.05).abs() < 1e-9),
+            "expected 80.05 for Countdown\\n01:20:05"
+        );
+        assert!(
+            parse_timer_text("Countdown 01:20:05").is_some_and(|v| (v - 80.05).abs() < 1e-9),
+            "expected 80.05 for Countdown 01:20:05"
+        );
+        assert_eq!(parse_timer_text("04:52:100"), None);
+        assert_eq!(parse_timer_text("04:60:05"), None);
+    }
+
+    #[test]
+    fn detect_pause_modal_distinguishes_white_leave_dialog_from_combat_frame() {
+        let profile = HudCalibrationProfile::default_16_9();
+
+        let combat_frame = SyntheticHudBuilder::new(1280, 720, profile.clone())
+            .boss_hp_pct(74.0)
+            .active_slot(1)
+            .build()
+            .expect("combat frame");
+        assert!(!detect_pause_modal(&combat_frame, profile.pause_modal));
+
+        // Bright saturated gold/yellow combat VFX should NOT trigger white modal detection.
+        let vfx_frame = SyntheticHudBuilder::new(1280, 720, profile.clone())
+            .fill_rect(profile.pause_modal, [245, 225, 110, 255])
+            .build()
+            .expect("yellow vfx frame");
+        assert!(!detect_pause_modal(&vfx_frame, profile.pause_modal));
+
+        // Real WuWa Leave / Exit Confirmation modal is a bright near-white centered panel.
+        let modal_frame = SyntheticHudBuilder::new(1280, 720, profile.clone())
+            .fill_rect(profile.pause_modal, [244, 245, 248, 255])
+            .build()
+            .expect("pause modal frame");
+        assert!(detect_pause_modal(&modal_frame, profile.pause_modal));
     }
 
     #[test]

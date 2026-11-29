@@ -3,7 +3,7 @@
 
 use thiserror::Error;
 
-pub use wuwa_domain::telemetry::{CombatAction, InputEvent};
+pub use wuwa_domain::telemetry::{CombatAction, InputEvent, KeyboardLayout};
 
 /// Errors produced by 0-Touch capture and OCR ports.
 #[derive(Debug, Error, PartialEq, Eq)]

@@ -87,6 +87,7 @@ export interface ToaFloorDefinition {
   total_hp: number;
   three_star_time_limit_secs: number;
   resistances: Partial<Record<Element, number>>;
+  stage_buff_note?: string | null;
 }
 
 export interface OptimizerConstraints {
@@ -549,6 +550,13 @@ export interface OverlayLockChangedPayload {
   locked: boolean;
 }
 
+export type KeyboardLayout = "Azerty" | "Qwerty";
+
+export interface TelemetryStatusChangedPayload {
+  running: boolean;
+  auto_mode: boolean;
+}
+
 export interface StartLiveTelemetryRequest {
   mode: EndgameMode;
   floor_id?: string | null;
@@ -559,10 +567,14 @@ export interface StartLiveTelemetryRequest {
   theoretical_team_dps?: number | null;
   target_rotation_secs?: number | null;
   member_names?: [string, string, string] | null;
+  auto_mode?: boolean;
+  keyboard_layout?: KeyboardLayout | null;
 }
 
 export const OVERLAY_LOCK_CHANGED_EVENT = "overlay://lock-changed";
 export const TELEMETRY_OVERLAY_TICK_EVENT = "telemetry://overlay-tick";
+export const TELEMETRY_RUN_COMPLETED_EVENT = "telemetry://run-completed";
+export const TELEMETRY_STATUS_CHANGED_EVENT = "telemetry://status-changed";
 export const SCANNER_ECHO_DETECTED_EVENT = "scanner://echo-detected";
 
 export type CommandInvoker = <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
@@ -754,6 +766,17 @@ export function saveOverlayPosition(x: number, y: number, invoker?: CommandInvok
 
 export function getCaptureCapabilities(invoker?: CommandInvoker): Promise<PlatformCapabilities> {
   return invokeCommand<PlatformCapabilities>("get_capture_capabilities", undefined, invoker);
+}
+
+export function getKeyboardLayout(invoker?: CommandInvoker): Promise<KeyboardLayout> {
+  return invokeCommand<KeyboardLayout>("get_keyboard_layout", undefined, invoker);
+}
+
+export function setKeyboardLayout(
+  layout: KeyboardLayout,
+  invoker?: CommandInvoker,
+): Promise<KeyboardLayout> {
+  return invokeCommand<KeyboardLayout>("set_keyboard_layout", { layout }, invoker);
 }
 
 export function listCombatRuns(

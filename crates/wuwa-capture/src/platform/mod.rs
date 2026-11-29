@@ -7,13 +7,25 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::ports::{CaptureError, FrameSource, InputSource, OcrEngine};
+use crate::ports::{CaptureError, FrameSource, InputSource, KeyboardLayout, OcrEngine};
 
 #[cfg(target_os = "windows")]
 pub mod windows;
 
 #[cfg(not(target_os = "windows"))]
 pub mod unsupported;
+
+/// Returns the ASCII virtual-key code bound to Echo activation for the given [`KeyboardLayout`].
+///
+/// On AZERTY keyboards, `'A'` activates the Echo skill while `'Q'` is left-strafe and is never polled.
+/// On QWERTY keyboards, `'Q'` activates the Echo skill.
+#[must_use]
+pub const fn echo_vkey_for_layout(layout: KeyboardLayout) -> i32 {
+    match layout {
+        KeyboardLayout::Azerty => b'A' as i32,
+        KeyboardLayout::Qwerty => b'Q' as i32,
+    }
+}
 
 /// Runtime summary of 0-Touch OS capture capabilities on the current platform.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -42,16 +54,25 @@ pub fn default_frame_source() -> Result<Box<dyn FrameSource>, CaptureError> {
     }
 }
 
-/// Constructs the default read-only [`InputSource`] for the current operating system.
-pub fn default_input_source() -> Result<Box<dyn InputSource>, CaptureError> {
+/// Constructs a read-only [`InputSource`] for the current operating system using the
+/// requested physical [`KeyboardLayout`] (`Azerty` or `Qwerty`).
+pub fn default_input_source_for_layout(
+    layout: KeyboardLayout,
+) -> Result<Box<dyn InputSource>, CaptureError> {
     #[cfg(target_os = "windows")]
     {
-        windows::default_input_source()
+        windows::default_input_source_for_layout(layout)
     }
     #[cfg(not(target_os = "windows"))]
     {
-        unsupported::default_input_source()
+        unsupported::default_input_source_for_layout(layout)
     }
+}
+
+/// Constructs the default read-only [`InputSource`] for the current operating system
+/// (defaults to [`KeyboardLayout::Qwerty`] for backwards compatibility).
+pub fn default_input_source() -> Result<Box<dyn InputSource>, CaptureError> {
+    default_input_source_for_layout(KeyboardLayout::Qwerty)
 }
 
 /// Constructs the default native [`OcrEngine`] for the current operating system.
@@ -93,6 +114,13 @@ mod tests {
         assert_eq!(decoded, caps);
     }
 
+    #[test]
+    fn echo_vkey_maps_azerty_to_a_and_qwerty_to_q() {
+        assert_eq!(echo_vkey_for_layout(KeyboardLayout::Azerty), b'A' as i32);
+        assert_ne!(echo_vkey_for_layout(KeyboardLayout::Azerty), b'Q' as i32);
+        assert_eq!(echo_vkey_for_layout(KeyboardLayout::Qwerty), b'Q' as i32);
+    }
+
     #[cfg(not(target_os = "windows"))]
     #[test]
     fn non_windows_factories_return_unavailable_cleanly() {
@@ -108,6 +136,10 @@ mod tests {
         ));
         assert!(matches!(
             default_input_source(),
+            Err(CaptureError::Unavailable(_))
+        ));
+        assert!(matches!(
+            default_input_source_for_layout(KeyboardLayout::Azerty),
             Err(CaptureError::Unavailable(_))
         ));
         assert!(matches!(

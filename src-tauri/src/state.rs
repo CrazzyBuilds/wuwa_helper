@@ -7,21 +7,26 @@ use std::thread::JoinHandle;
 use wuwa_data::static_data::StaticDataset;
 use wuwa_data::storage::SqliteRepository;
 use wuwa_domain::telemetry::{
-    EndgameMode, FrameTelemetrySample, InputEvent, LiveOverlaySnapshot,
+    EndgameMode, FrameTelemetrySample, InputEvent, KeyboardLayout, LiveOverlaySnapshot,
 };
 
+use crate::commands::StartLiveTelemetryRequest;
 use crate::error::IpcError;
 
 /// SQLite `app_settings` key for the saved overlay window physical X coordinate.
 pub const OVERLAY_POS_X_KEY: &str = "overlay_pos_x";
 /// SQLite `app_settings` key for the saved overlay window physical Y coordinate.
 pub const OVERLAY_POS_Y_KEY: &str = "overlay_pos_y";
+/// SQLite `app_settings` key for the configured keyboard layout (`"azerty"` or `"qwerty"`).
+pub const KEYBOARD_LAYOUT_KEY: &str = "keyboard_layout";
 
 /// Collected telemetry payload produced when a live telemetry session stops.
 #[derive(Debug, Clone)]
 pub struct CollectedLiveTelemetry {
     /// Endgame mode configured for the run.
     pub mode: EndgameMode,
+    /// Whether the session ran with the Auto-Run state machine enabled.
+    pub auto_mode: bool,
     /// Optional static floor identifier.
     pub floor_id: Option<String>,
     /// Human-readable floor or stage name.
@@ -51,6 +56,7 @@ pub struct AppState {
     overlay_locked: Mutex<bool>,
     telemetry_stop: Mutex<Option<Arc<AtomicBool>>>,
     telemetry_worker: Mutex<Option<JoinHandle<CollectedLiveTelemetry>>>,
+    last_telemetry_request: Mutex<Option<StartLiveTelemetryRequest>>,
     scanner_stop: Mutex<Option<Arc<AtomicBool>>>,
     scanner_worker: Mutex<Option<JoinHandle<()>>>,
     latest_overlay_snapshot: Mutex<Option<LiveOverlaySnapshot>>,
@@ -66,6 +72,7 @@ impl AppState {
             overlay_locked: Mutex::new(true),
             telemetry_stop: Mutex::new(None),
             telemetry_worker: Mutex::new(None),
+            last_telemetry_request: Mutex::new(None),
             scanner_stop: Mutex::new(None),
             scanner_worker: Mutex::new(None),
             latest_overlay_snapshot: Mutex::new(None),
@@ -130,6 +137,61 @@ impl AppState {
         let repo = self.lock_repo()?;
         repo.set_setting(OVERLAY_POS_X_KEY, &x.to_string())?;
         repo.set_setting(OVERLAY_POS_Y_KEY, &y.to_string())?;
+        Ok(())
+    }
+
+    /// Reads the configured physical [`KeyboardLayout`] from SQLite `app_settings`,
+    /// defaulting to [`KeyboardLayout::Azerty`] when unset.
+    pub fn load_keyboard_layout(&self) -> Result<KeyboardLayout, IpcError> {
+        let repo = self.lock_repo()?;
+        let layout = match repo
+            .get_setting(KEYBOARD_LAYOUT_KEY)?
+            .as_deref()
+            .map(str::trim)
+        {
+            Some(raw) if raw.eq_ignore_ascii_case("qwerty") => KeyboardLayout::Qwerty,
+            _ => KeyboardLayout::Azerty,
+        };
+        Ok(layout)
+    }
+
+    /// Persists the physical [`KeyboardLayout`] in SQLite `app_settings`.
+    pub fn save_keyboard_layout(&self, layout: KeyboardLayout) -> Result<(), IpcError> {
+        let repo = self.lock_repo()?;
+        let value = match layout {
+            KeyboardLayout::Azerty => "azerty",
+            KeyboardLayout::Qwerty => "qwerty",
+        };
+        repo.set_setting(KEYBOARD_LAYOUT_KEY, value)?;
+        Ok(())
+    }
+
+    /// Returns the most recently used [`StartLiveTelemetryRequest`], if any.
+    pub fn last_telemetry_request(&self) -> Result<Option<StartLiveTelemetryRequest>, IpcError> {
+        self.last_telemetry_request
+            .lock()
+            .map(|guard| guard.clone())
+            .map_err(|err| {
+                IpcError::new(
+                    "STATE_LOCK_POISONED",
+                    format!("last_telemetry_request mutex poisoned: {err}"),
+                )
+            })
+    }
+
+    /// Stores the most recently used [`StartLiveTelemetryRequest`] so global hotkey `F7`
+    /// can restart live telemetry with the user's configured floor, team, and mode.
+    pub fn set_last_telemetry_request(
+        &self,
+        request: StartLiveTelemetryRequest,
+    ) -> Result<(), IpcError> {
+        let mut guard = self.last_telemetry_request.lock().map_err(|err| {
+            IpcError::new(
+                "STATE_LOCK_POISONED",
+                format!("last_telemetry_request mutex poisoned: {err}"),
+            )
+        })?;
+        *guard = Some(request);
         Ok(())
     }
 
@@ -504,6 +566,7 @@ mod tests {
                 t_exited_worker.store(true, Ordering::SeqCst);
                 CollectedLiveTelemetry {
                     mode: EndgameMode::Toa,
+                    auto_mode: false,
                     floor_id: None,
                     floor_name: "Test".to_string(),
                     team_id: None,
@@ -540,5 +603,30 @@ mod tests {
         // AppState::drop must have signalled and joined both threads before returning.
         assert!(telemetry_exited.load(Ordering::SeqCst));
         assert!(scanner_exited.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn keyboard_layout_defaults_to_azerty_and_persists_in_sqlite() {
+        let state = test_state();
+        assert_eq!(
+            state.load_keyboard_layout().expect("default layout"),
+            KeyboardLayout::Azerty
+        );
+
+        state
+            .save_keyboard_layout(KeyboardLayout::Qwerty)
+            .expect("save qwerty");
+        assert_eq!(
+            state.load_keyboard_layout().expect("reloaded qwerty"),
+            KeyboardLayout::Qwerty
+        );
+
+        state
+            .save_keyboard_layout(KeyboardLayout::Azerty)
+            .expect("save azerty");
+        assert_eq!(
+            state.load_keyboard_layout().expect("reloaded azerty"),
+            KeyboardLayout::Azerty
+        );
     }
 }

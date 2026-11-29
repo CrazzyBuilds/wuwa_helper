@@ -19,9 +19,10 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use xcap::Monitor;
 
-use crate::platform::PlatformCapabilities;
+use crate::platform::{echo_vkey_for_layout, PlatformCapabilities};
 use crate::ports::{
-    CaptureError, CombatAction, Frame, FrameSource, InputEvent, InputSource, OcrEngine,
+    CaptureError, CombatAction, Frame, FrameSource, InputEvent, InputSource, KeyboardLayout,
+    OcrEngine,
 };
 
 /// Passive primary-monitor screen capturer backed by [`xcap::Monitor`].
@@ -223,41 +224,56 @@ impl OcrEngine for WindowsOcrEngine {
     }
 }
 
-/// Default Wuthering Waves combat key bindings polled passively via `GetAsyncKeyState`.
-const TRACKED_KEYS: [(i32, CombatAction); 10] = [
-    (b'1' as i32, CombatAction::Swap(1)),
-    (b'2' as i32, CombatAction::Swap(2)),
-    (b'3' as i32, CombatAction::Swap(3)),
-    (b'E' as i32, CombatAction::Skill),
-    (b'R' as i32, CombatAction::Liberation),
-    (b'Q' as i32, CombatAction::Echo),
-    (VK_LSHIFT.0 as i32, CombatAction::Dodge),
-    (VK_RBUTTON.0 as i32, CombatAction::Dodge),
-    (VK_SPACE.0 as i32, CombatAction::Jump),
-    (VK_LBUTTON.0 as i32, CombatAction::BasicAttack),
-];
+/// Builds the 10-key combat polling table for `layout`.
+///
+/// On [`KeyboardLayout::Azerty`], `'A'` is bound to [`CombatAction::Echo`] and `'Q'` is never
+/// polled so strafing left cannot trigger false Echo activations.
+/// On [`KeyboardLayout::Qwerty`], `'Q'` is bound to [`CombatAction::Echo`].
+const fn tracked_keys_for_layout(layout: KeyboardLayout) -> [(i32, CombatAction); 10] {
+    [
+        (b'1' as i32, CombatAction::Swap(1)),
+        (b'2' as i32, CombatAction::Swap(2)),
+        (b'3' as i32, CombatAction::Swap(3)),
+        (b'E' as i32, CombatAction::Skill),
+        (b'R' as i32, CombatAction::Liberation),
+        (echo_vkey_for_layout(layout), CombatAction::Echo),
+        (VK_LSHIFT.0 as i32, CombatAction::Dodge),
+        (VK_RBUTTON.0 as i32, CombatAction::Dodge),
+        (VK_SPACE.0 as i32, CombatAction::Jump),
+        (VK_LBUTTON.0 as i32, CombatAction::BasicAttack),
+    ]
+}
 
 /// Passive read-only Windows keyboard & mouse poller using `GetAsyncKeyState` rising-edge
 /// detection (ADR-0001: zero global hooks, zero input injection).
 #[derive(Debug)]
 pub struct WindowsKeyboardPoller {
     started_at: Instant,
-    prev_down: [bool; TRACKED_KEYS.len()],
+    tracked_keys: [(i32, CombatAction); 10],
+    prev_down: [bool; 10],
 }
 
 impl WindowsKeyboardPoller {
-    /// Creates a new passive poller seeded with the current physical key states so keys
-    /// already held down at startup do not trigger spurious rising-edge events.
+    /// Creates a new passive poller for the given [`KeyboardLayout`], seeded with the current
+    /// physical key states so keys already held down at startup do not trigger spurious events.
     #[must_use]
-    pub fn new() -> Self {
-        let mut prev_down = [false; TRACKED_KEYS.len()];
-        for (idx, &(vkey, _)) in TRACKED_KEYS.iter().enumerate() {
+    pub fn with_layout(layout: KeyboardLayout) -> Self {
+        let tracked_keys = tracked_keys_for_layout(layout);
+        let mut prev_down = [false; 10];
+        for (idx, &(vkey, _)) in tracked_keys.iter().enumerate() {
             prev_down[idx] = is_vkey_pressed(vkey);
         }
         Self {
             started_at: Instant::now(),
+            tracked_keys,
             prev_down,
         }
+    }
+
+    /// Creates a new passive poller using the default QWERTY combat key bindings.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::with_layout(KeyboardLayout::Qwerty)
     }
 }
 
@@ -272,7 +288,7 @@ impl InputSource for WindowsKeyboardPoller {
         let timestamp_ms = u64::try_from(self.started_at.elapsed().as_millis()).unwrap_or(u64::MAX);
         let mut events = Vec::new();
 
-        for (idx, &(vkey, action)) in TRACKED_KEYS.iter().enumerate() {
+        for (idx, &(vkey, action)) in self.tracked_keys.iter().enumerate() {
             let is_down = is_vkey_pressed(vkey);
             if is_down && !self.prev_down[idx] {
                 events.push(InputEvent {
@@ -302,9 +318,16 @@ pub fn default_frame_source() -> Result<Box<dyn FrameSource>, CaptureError> {
     Ok(Box::new(WindowsScreenCapturer::new()?))
 }
 
-/// Constructs the default Windows read-only [`InputSource`].
+/// Constructs a Windows read-only [`InputSource`] configured for `layout`.
+pub fn default_input_source_for_layout(
+    layout: KeyboardLayout,
+) -> Result<Box<dyn InputSource>, CaptureError> {
+    Ok(Box::new(WindowsKeyboardPoller::with_layout(layout)))
+}
+
+/// Constructs the default Windows read-only [`InputSource`] (QWERTY layout).
 pub fn default_input_source() -> Result<Box<dyn InputSource>, CaptureError> {
-    Ok(Box::new(WindowsKeyboardPoller::new()))
+    default_input_source_for_layout(KeyboardLayout::Qwerty)
 }
 
 /// Constructs the default Windows native [`OcrEngine`].

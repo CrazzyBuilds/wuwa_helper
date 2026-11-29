@@ -15,7 +15,8 @@
       "Aero": 0.1,
       "Spectro": 0.4,
       "Havoc": 0.1
-    }
+    },
+    "stage_buff_note": "Enemy Spectro RES +10% (40% total). Resonance Skill DMG +20% and ATK +15% for 15s after triggering Outro Skill."
   },
   {
     "id": "toa_v1_hazard_f2",
@@ -33,7 +34,8 @@
       "Aero": 0.1,
       "Spectro": 0.1,
       "Havoc": 0.1
-    }
+    },
+    "stage_buff_note": "Enemy Glacio RES +10% (40% total). Coordinated Attack DMG +30%; Heavy Attack hits reduce enemy DEF by 10% for 8s."
   },
   {
     "id": "toa_v1_hazard_f3",
@@ -51,7 +53,8 @@
       "Aero": 0.1,
       "Spectro": 0.1,
       "Havoc": 0.1
-    }
+    },
+    "stage_buff_note": "Enemy Fusion RES +10% (40% total). Resonance Liberation DMG +25%; Electro and Havoc DMG Bonus +15%."
   },
   {
     "id": "toa_v1_hazard_f4",
@@ -69,7 +72,8 @@
       "Aero": 0.1,
       "Spectro": 0.1,
       "Havoc": 0.4
-    }
+    },
+    "stage_buff_note": "Enemy Havoc RES +10% (40% total). All-Attribute DMG Bonus +20% for 12s after casting Intro Skill."
   },
   {
     "id": "toa_v1_resonant_f4",
@@ -87,7 +91,8 @@
       "Aero": 0.1,
       "Spectro": 0.1,
       "Havoc": 0.1
-    }
+    },
+    "stage_buff_note": "Glacio & Spectro DMG Bonus +30%. Basic Attack DMG +20% against enemies affected by Negative Statuses."
   },
   {
     "id": "toa_v1_echoing_f4",
@@ -105,6 +110,7 @@
       "Aero": 0.1,
       "Spectro": 0.1,
       "Havoc": 0.4
-    }
+    },
+    "stage_buff_note": "Aero & Electro DMG Bonus +30%. Resonance Skill casts restore 10 Concerto Energy (once every 6s)."
   }
 ]

@@ -4,10 +4,13 @@ import {
   type CommandInvoker,
   type CompareWeaponsRequest,
   type EstimateRefarmRequest,
+  type KeyboardLayout,
   type RunAnalysisInput,
   type SavedResonatorBuild,
   type SavedTeam,
   type StartLiveTelemetryRequest,
+  TELEMETRY_RUN_COMPLETED_EVENT,
+  TELEMETRY_STATUS_CHANGED_EVENT,
   type TeamRotationInput,
   analyzeCombatRun,
   compareWeaponsAb,
@@ -15,6 +18,7 @@ import {
   evaluateTeamRotation,
   exportInventoryJson,
   getCaptureCapabilities,
+  getKeyboardLayout,
   getOverlayState,
   getStaticCatalog,
   importEchoesJson,
@@ -26,6 +30,7 @@ import {
   saveOverlayPosition,
   scanImageBase64DiscordCard,
   scanScreenEchoOnce,
+  setKeyboardLayout,
   setOverlayLocked,
   startLiveTelemetry,
   startWatchAndScanEchoes,
@@ -245,18 +250,26 @@ describe("Phase 2 typed Tauri IPC client helpers", () => {
       inputs: [{ timestamp_ms: 10_000, action: { Swap: 2 } }],
     };
 
+    const layout: KeyboardLayout = "Azerty";
     const startTelemetryReq: StartLiveTelemetryRequest = {
       mode: "Toa",
       floor_id: "toa_v1_hazard_f1",
       theoretical_team_dps: 24_000,
       target_rotation_secs: 25,
       member_names: ["Jinhsi", "Zhezhi", "Shorekeeper"],
+      auto_mode: true,
+      keyboard_layout: layout,
     };
+
+    expect(TELEMETRY_RUN_COMPLETED_EVENT).toBe("telemetry://run-completed");
+    expect(TELEMETRY_STATUS_CHANGED_EVENT).toBe("telemetry://status-changed");
 
     await getOverlayState(invoker);
     await setOverlayLocked(false, invoker);
     await saveOverlayPosition(1280, 48, invoker);
     await getCaptureCapabilities(invoker);
+    await getKeyboardLayout(invoker);
+    await setKeyboardLayout("Qwerty", invoker);
     await listCombatRuns(20, invoker);
     await analyzeCombatRun(analysisInput, invoker);
     await runDemoTelemetrySimulation("toa_v1_hazard_f1", 22_000, invoker);
@@ -273,6 +286,8 @@ describe("Phase 2 typed Tauri IPC client helpers", () => {
       { cmd: "set_overlay_locked", args: { locked: false } },
       { cmd: "save_overlay_position", args: { x: 1280, y: 48 } },
       { cmd: "get_capture_capabilities", args: undefined },
+      { cmd: "get_keyboard_layout", args: undefined },
+      { cmd: "set_keyboard_layout", args: { layout: "Qwerty" } },
       { cmd: "list_combat_runs", args: { limit: 20 } },
       { cmd: "analyze_combat_run_cmd", args: { input: analysisInput } },
       {

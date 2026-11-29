@@ -46,7 +46,8 @@ fn restore_overlay_position(app: &tauri::App, state: &AppState) {
     }
 }
 
-/// Registers global hotkeys (`F8` toggle overlay, `F9` toggle lock/drag mode, `F10` quick Echo scan).
+/// Registers global hotkeys (`F7` toggle live telemetry, `F8` toggle overlay,
+/// `F9` toggle lock/drag mode, `F10` quick Echo scan).
 ///
 /// Failures on headless Linux CI or restricted Wayland compositors are logged and ignored so
 /// application startup never crashes.
@@ -57,6 +58,7 @@ fn register_global_hotkeys(app: &tauri::App) {
         Builder as GlobalShortcutBuilder, Code, GlobalShortcutExt, Shortcut, ShortcutState,
     };
 
+    let f7 = Shortcut::new(None, Code::F7);
     let f8 = Shortcut::new(None, Code::F8);
     let f9 = Shortcut::new(None, Code::F9);
     let f10 = Shortcut::new(None, Code::F10);
@@ -66,7 +68,14 @@ fn register_global_hotkeys(app: &tauri::App) {
             if event.state != ShortcutState::Pressed {
                 return;
             }
-            if *shortcut == f8 {
+            if *shortcut == f7 {
+                let handle = app_handle.clone();
+                let _ = std::thread::Builder::new()
+                    .name("wuwa-hotkey-f7-telemetry".to_string())
+                    .spawn(move || {
+                        let _ = commands::toggle_live_telemetry_from_hotkey(&handle);
+                    });
+            } else if *shortcut == f8 {
                 if let Some(state) = app_handle.try_state::<AppState>() {
                     let _ = commands::toggle_overlay_window_with_handle(state.inner(), app_handle);
                 }
@@ -109,7 +118,7 @@ fn register_global_hotkeys(app: &tauri::App) {
     }
 
     let global_shortcut = app.global_shortcut();
-    for (label, shortcut) in [("F8", f8), ("F9", f9), ("F10", f10)] {
+    for (label, shortcut) in [("F7", f7), ("F8", f8), ("F9", f9), ("F10", f10)] {
         if let Err(err) = global_shortcut.register(shortcut) {
             eprintln!("[wuwa-helper] failed to register global hotkey {label}: {err}");
         }
@@ -160,6 +169,8 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             commands::export_inventory_json,
             commands::parse_discord_card_ocr_cmd,
             commands::get_capture_capabilities,
+            commands::get_keyboard_layout,
+            commands::set_keyboard_layout,
             commands::list_combat_runs,
             commands::analyze_combat_run_cmd,
             commands::run_demo_telemetry_simulation,
