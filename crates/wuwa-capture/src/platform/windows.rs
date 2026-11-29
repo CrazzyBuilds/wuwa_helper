@@ -1,0 +1,274 @@
+//! Windows 0-Touch capture, passive keyboard/mouse polling, and native WinRT OCR adapters.
+//!
+//! Strictly adheres to ADR-0001 (0-Touch anti-cheat invariant):
+//! - Passive monitor screenshot capture via [`xcap::Monitor`] (no game process handles).
+//! - Native `Windows.Media.Ocr` recognition via WinRT `SoftwareBitmap` (zero external DLLs).
+//! - Passive read-only edge-detected key polling via `GetAsyncKeyState` (zero global hooks,
+//!   zero `SendInput`, zero memory reads).
+
+use std::time::Instant;
+
+use windows::Graphics::Imaging::{BitmapPixelFormat, SoftwareBitmap};
+use windows::Media::Ocr::OcrEngine as WinRtOcrEngine;
+use windows::Storage::Streams::DataWriter;
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    GetAsyncKeyState, VK_LBUTTON, VK_LSHIFT, VK_RBUTTON, VK_SPACE,
+};
+use xcap::Monitor;
+
+use crate::platform::PlatformCapabilities;
+use crate::ports::{
+    CaptureError, CombatAction, Frame, FrameSource, InputEvent, InputSource, OcrEngine,
+};
+
+/// Passive primary-monitor screen capturer backed by [`xcap::Monitor`].
+///
+/// Resolves the primary monitor on each capture so the capturer remains `Send` without
+/// `unsafe` and survives display hotplug or resolution changes gracefully.
+#[derive(Debug)]
+pub struct WindowsScreenCapturer {
+    started_at: Instant,
+}
+
+impl WindowsScreenCapturer {
+    /// Creates a new passive Windows screen capturer after verifying that at least one
+    /// monitor is visible to the OS compositor.
+    pub fn new() -> Result<Self, CaptureError> {
+        let monitors = Monitor::all()
+            .map_err(|err| CaptureError::Unavailable(format!("failed to enumerate monitors: {err}")))?;
+        if monitors.is_empty() {
+            return Err(CaptureError::Unavailable(
+                "no active display monitors found".to_string(),
+            ));
+        }
+        Ok(Self {
+            started_at: Instant::now(),
+        })
+    }
+}
+
+impl FrameSource for WindowsScreenCapturer {
+    fn next_frame(&mut self) -> Result<Option<Frame>, CaptureError> {
+        let monitors = Monitor::all().map_err(|err| {
+            CaptureError::Unavailable(format!("failed to enumerate monitors: {err}"))
+        })?;
+
+        let primary = monitors
+            .iter()
+            .find(|monitor| monitor.is_primary().unwrap_or(false))
+            .or_else(|| monitors.first())
+            .ok_or_else(|| {
+                CaptureError::Unavailable("no active display monitors found".to_string())
+            })?;
+
+        let image = primary.capture_image().map_err(|err| {
+            CaptureError::Unavailable(format!("failed to capture primary monitor: {err}"))
+        })?;
+
+        let (width, height) = image.dimensions();
+        let rgba = image.into_raw();
+        let timestamp_ms = u64::try_from(self.started_at.elapsed().as_millis()).unwrap_or(u64::MAX);
+
+        Frame::try_new(timestamp_ms, width, height, rgba).map(Some)
+    }
+}
+
+/// Native Windows 10/11 OCR engine powered by `Windows.Media.Ocr.OcrEngine`.
+#[derive(Debug, Clone)]
+pub struct WindowsOcrEngine {
+    engine: WinRtOcrEngine,
+}
+
+impl WindowsOcrEngine {
+    /// Initializes the WinRT OCR engine using the user's installed profile languages.
+    pub fn new() -> Result<Self, CaptureError> {
+        let engine = WinRtOcrEngine::TryCreateFromUserProfileLanguages().map_err(|err| {
+            CaptureError::Unavailable(format!(
+                "Windows.Media.Ocr unavailable (ensure a Windows OCR language pack is installed): {err}"
+            ))
+        })?;
+        Ok(Self { engine })
+    }
+}
+
+impl OcrEngine for WindowsOcrEngine {
+    fn read_text(&self, frame: &Frame) -> Result<String, CaptureError> {
+        let width_i32 = i32::try_from(frame.width()).map_err(|_| CaptureError::InvalidFrame {
+            width: frame.width(),
+            height: frame.height(),
+        })?;
+        let height_i32 = i32::try_from(frame.height()).map_err(|_| CaptureError::InvalidFrame {
+            width: frame.width(),
+            height: frame.height(),
+        })?;
+
+        if let Ok(max_dim) = WinRtOcrEngine::MaxImageDimension() {
+            if frame.width() > max_dim || frame.height() > max_dim {
+                return Err(CaptureError::OcrFailed(format!(
+                    "frame {}x{} exceeds Windows OCR max dimension {max_dim}",
+                    frame.width(),
+                    frame.height()
+                )));
+            }
+        }
+
+        // Convert RGBA8 -> BGRA8 for Windows SoftwareBitmap::CreateCopyFromBuffer.
+        let mut bgra = Vec::with_capacity(frame.rgba().len());
+        for px in frame.rgba().chunks_exact(4) {
+            bgra.push(px[2]);
+            bgra.push(px[1]);
+            bgra.push(px[0]);
+            bgra.push(px[3]);
+        }
+
+        if u32::try_from(bgra.len()).is_err() {
+            return Err(CaptureError::InvalidFrame {
+                width: frame.width(),
+                height: frame.height(),
+            });
+        }
+
+        let writer = DataWriter::new()
+            .map_err(|err| CaptureError::OcrFailed(format!("DataWriter::new failed: {err}")))?;
+        writer.WriteBytes(&bgra).map_err(|err| {
+            CaptureError::OcrFailed(format!("DataWriter::WriteBytes failed: {err}"))
+        })?;
+        let buffer = writer.DetachBuffer().map_err(|err| {
+            CaptureError::OcrFailed(format!("DataWriter::DetachBuffer failed: {err}"))
+        })?;
+
+        let bitmap = SoftwareBitmap::CreateCopyFromBuffer(
+            &buffer,
+            BitmapPixelFormat::Bgra8,
+            width_i32,
+            height_i32,
+        )
+        .map_err(|err| {
+            CaptureError::OcrFailed(format!(
+                "SoftwareBitmap::CreateCopyFromBuffer failed: {err}"
+            ))
+        })?;
+
+        let operation = self.engine.RecognizeAsync(&bitmap).map_err(|err| {
+            CaptureError::OcrFailed(format!("OcrEngine::RecognizeAsync failed: {err}"))
+        })?;
+        let result = operation.join().map_err(|err| {
+            CaptureError::OcrFailed(format!("OCR recognition operation failed: {err}"))
+        })?;
+
+        let lines = result
+            .Lines()
+            .map_err(|err| CaptureError::OcrFailed(format!("OcrResult::Lines failed: {err}")))?;
+
+        let mut recognized_lines = Vec::new();
+        for line in lines {
+            let text = line
+                .Text()
+                .map_err(|err| CaptureError::OcrFailed(format!("OcrLine::Text failed: {err}")))?;
+            recognized_lines.push(text.to_string());
+        }
+
+        Ok(recognized_lines.join("\n"))
+    }
+}
+
+/// Default Wuthering Waves combat key bindings polled passively via `GetAsyncKeyState`.
+const TRACKED_KEYS: [(i32, CombatAction); 10] = [
+    (b'1' as i32, CombatAction::Swap(1)),
+    (b'2' as i32, CombatAction::Swap(2)),
+    (b'3' as i32, CombatAction::Swap(3)),
+    (b'E' as i32, CombatAction::Skill),
+    (b'R' as i32, CombatAction::Liberation),
+    (b'Q' as i32, CombatAction::Echo),
+    (VK_LSHIFT.0 as i32, CombatAction::Dodge),
+    (VK_RBUTTON.0 as i32, CombatAction::Dodge),
+    (VK_SPACE.0 as i32, CombatAction::Jump),
+    (VK_LBUTTON.0 as i32, CombatAction::BasicAttack),
+];
+
+/// Passive read-only Windows keyboard & mouse poller using `GetAsyncKeyState` rising-edge
+/// detection (ADR-0001: zero global hooks, zero input injection).
+#[derive(Debug)]
+pub struct WindowsKeyboardPoller {
+    started_at: Instant,
+    prev_down: [bool; TRACKED_KEYS.len()],
+}
+
+impl WindowsKeyboardPoller {
+    /// Creates a new passive poller seeded with the current physical key states so keys
+    /// already held down at startup do not trigger spurious rising-edge events.
+    #[must_use]
+    pub fn new() -> Self {
+        let mut prev_down = [false; TRACKED_KEYS.len()];
+        for (idx, &(vkey, _)) in TRACKED_KEYS.iter().enumerate() {
+            prev_down[idx] = is_vkey_pressed(vkey);
+        }
+        Self {
+            started_at: Instant::now(),
+            prev_down,
+        }
+    }
+}
+
+impl Default for WindowsKeyboardPoller {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl InputSource for WindowsKeyboardPoller {
+    fn poll_events(&mut self) -> Result<Vec<InputEvent>, CaptureError> {
+        let timestamp_ms = u64::try_from(self.started_at.elapsed().as_millis()).unwrap_or(u64::MAX);
+        let mut events = Vec::new();
+
+        for (idx, &(vkey, action)) in TRACKED_KEYS.iter().enumerate() {
+            let is_down = is_vkey_pressed(vkey);
+            if is_down && !self.prev_down[idx] {
+                events.push(InputEvent {
+                    timestamp_ms,
+                    action,
+                });
+            }
+            self.prev_down[idx] = is_down;
+        }
+
+        Ok(events)
+    }
+}
+
+/// Read-only Win32 key-state check testing the high-order bit (`0x8000`) of `GetAsyncKeyState`.
+#[inline]
+fn is_vkey_pressed(vkey: i32) -> bool {
+    // SAFETY: `GetAsyncKeyState` is a passive read-only Win32 query taking a virtual-key code
+    // and returning a bitmask without installing hooks or mutating OS input state.
+    let state = unsafe { GetAsyncKeyState(vkey) };
+    // High-order bit (0x8000, the sign bit of i16) indicates the key is currently down.
+    state < 0
+}
+
+/// Constructs the default Windows passive [`FrameSource`].
+pub fn default_frame_source() -> Result<Box<dyn FrameSource>, CaptureError> {
+    Ok(Box::new(WindowsScreenCapturer::new()?))
+}
+
+/// Constructs the default Windows read-only [`InputSource`].
+pub fn default_input_source() -> Result<Box<dyn InputSource>, CaptureError> {
+    Ok(Box::new(WindowsKeyboardPoller::new()))
+}
+
+/// Constructs the default Windows native [`OcrEngine`].
+pub fn default_ocr_engine() -> Result<Box<dyn OcrEngine>, CaptureError> {
+    Ok(Box::new(WindowsOcrEngine::new()?))
+}
+
+/// Reports live 0-Touch Windows capture capabilities.
+#[must_use]
+pub fn platform_capture_capabilities() -> PlatformCapabilities {
+    PlatformCapabilities {
+        os: std::env::consts::OS.to_string(),
+        screen_capture_available: true,
+        input_polling_available: true,
+        native_ocr_available: true,
+        notes: "Windows 0-Touch adapters active (xcap passive screen capture, GetAsyncKeyState read-only polling, Windows.Media.Ocr).".to_string(),
+    }
+}
