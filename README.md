@@ -11,17 +11,21 @@ A **0-Touch** desktop companion, Echo/build optimizer, and combat rotation telem
 - **Echo Inventory & Importers (`Inventaire & Import`)**
   - Local SQLite persistence (`wuwa_helper.sqlite3` stored in your OS AppData folder).
   - Manual Echo creation & deletion.
-  - Native JSON export/import (`wuwa_helper_v1`) and flexible community JSON import (`WuWa_Inventory_Kamera`, `FrequencyManager`, EN & FR stat labels, automatic `%` to decimal normalization, per-item error reporting).
-  - Official WuWa Discord Bot (`/create`) OCR text parser with preview and 1-click Echo import.
+  - Native JSON export/import (`wuwa_helper_v1`) and flexible community JSON import (`WuWa_Inventory_Kamera`, `FrequencyManager`, EN & FR stat labels, automatic `%` to decimal normalization, atomic batch upsert, per-item error reporting).
+  - Official WuWa Discord Bot (`/create`) **text & direct PNG/JPG/WebP image OCR** import (via native Windows `Windows.Media.Ocr`) + **0-Touch Passive Watch & Scan** (`F10` single capture or continuous change-detection while you browse Echoes in-game).
 - **Combinatorial Echo Optimizer & Farm Priority (`Optimiseur d'Échos`)**
   - Searches your real inventory under `Cost ≤ 12`, Sonata Set piece count (enforcing distinct Echo species names), minimum Energy Regen threshold, and locked Resonator constraints (`4-3-3-1-1` and `4-4-1-1-1`).
   - **Weak-Link Analyzer:** ranks equipped pieces by Roll Value upgrade headroom.
   - **Expected Re-Farm DPS Gain:** simulates replacing each slot with median (50%) and strong (75%) substat rolls.
 - **Fair A/B Weapon Comparator & ToA Clearability (`Comparateur A/B & ToA`)**
+  - Expanded v1 static catalog: **14 Resonators**, **12 Weapons (R1–R5)**, **11 Sonata Sets**, **6 Tower of Adversity Floors**.
   - Independently **re-optimizes your Echoes** for Weapon A and Weapon B (e.g. automatically flipping Cost-4 Crit Rate vs. Crit DMG and balancing ER).
   - Evaluates full team/solo rotations (including Amplification/Deepen, DEF Ignore, RES Shred, Negative Statuses) and checks **Tower of Adversity 3★ Clearability** against known floor HP pools.
-- **Direct Hit Damage Calculator (`Calculateur Direct`)** & **Transparent Click-Through Overlay** (`Show Overlay` button).
-- *Coming next (Phase 3–4):* 0-Touch live capture (Windows DXGI + Raw Input), real-time 3★ pace overlay, and post-run rotation timeline ("Build Issue vs. Skill Issue").
+- **0-Touch Combat Telemetry & Movable Live Overlay (`Télémétrie & Runs` + Overlay HUD)**
+  - **Global Hotkeys:** `F8` Toggle Overlay · `F9` Unlock/Lock Overlay Dragging (saves `(x, y)` position automatically) · `F10` Scan Current Screen Echo.
+  - **Live Overlay HUD:** real-time 3★ Pace delta, Rolling DPS, Boss HP %, Rotation timer, Outro Buff countdown, Active Slot (`P1–P3`), and degraded-frame protection.
+  - **Post-Run « Build vs Skill » Diagnostic:** inline SVG Boss HP & DPS timeline vs. 3★ Required & Theoretical Team DPS, active character field-time ribbon, execution findings (long rotations, downtime, excessive dodging, support field time, ER deficit), SQLite run history, plus a cross-platform **Demo Simulation** button.
+- **Direct Hit Damage Calculator (`Calculateur Direct`)**.
 
 ---
 
@@ -112,9 +116,13 @@ You have three ways to populate your Echo inventory:
 2. Set your **Target Rotation Duration** (e.g. `25s`), **Min Total ER %**, optional **Team Buffs** (Outro Amplification %, ATK% Buff, RES Shred %), and a **Tower of Adversity Floor**.
 3. Click **"Comparer A vs B"** — the solver re-optimizes your Echo inventory separately for each weapon and displays the winner, exact **DPS Delta %**, ER deficit alerts, auto-picked Echo sets, and whether the build clears the 3★ DPS threshold.
 
-### 4. Using the Overlay In-Game
+### 4. Using the Movable Overlay & Global Hotkeys
 - Set *Wuthering Waves* display mode to **Borderless Windowed** (*Fenêtré sans bordure*) — OS-level non-injected overlays cannot draw on top of Exclusive Fullscreen windows.
-- Click **"Show Overlay"** in the Dashboard header to display the transparent, always-on-top, click-through HUD window (or move it to a second monitor).
+- **Global Hotkeys (Windows & Desktop):**
+  - **`F8`** — Show / Hide the overlay HUD.
+  - **`F9`** — Unlock / Lock the overlay to drag it anywhere (including a second monitor); its `(x, y)` position is saved automatically in SQLite.
+  - **`F10`** — Capture & OCR-scan the Echo details panel currently displayed on screen.
+- Open the **`Télémétrie & Runs`** tab to start/stop live capture on Windows or click **"Lancer Simulation Démo ToA"** to test the full timeline & "Build vs Skill" diagnostic immediately.
 
 ---
 
