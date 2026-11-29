@@ -4,18 +4,33 @@ import {
   type CommandInvoker,
   type CompareWeaponsRequest,
   type EstimateRefarmRequest,
+  type RunAnalysisInput,
   type SavedResonatorBuild,
   type SavedTeam,
+  type StartLiveTelemetryRequest,
   type TeamRotationInput,
+  analyzeCombatRun,
   compareWeaponsAb,
   estimateRefarmGains,
   evaluateTeamRotation,
   exportInventoryJson,
+  getCaptureCapabilities,
+  getOverlayState,
   getStaticCatalog,
   importEchoesJson,
+  listCombatRuns,
   listResonatorBuilds,
   listTeams,
   parseDiscordCardOcr,
+  runDemoTelemetrySimulation,
+  saveOverlayPosition,
+  scanImageBase64DiscordCard,
+  scanScreenEchoOnce,
+  setOverlayLocked,
+  startLiveTelemetry,
+  startWatchAndScanEchoes,
+  stopLiveTelemetry,
+  stopWatchAndScanEchoes,
   upsertResonatorBuild,
   upsertTeam,
 } from "./ipc";
@@ -190,5 +205,90 @@ describe("Phase 2 typed Tauri IPC client helpers", () => {
       code: "NOT_FOUND",
       message: "echo 'missing' not found in inventory",
     });
+  });
+
+  it("dispatches Phase 3 overlay, telemetry, demo simulation, and scanner commands with exact names and argument keys", async () => {
+    const calls: Array<{ cmd: string; args?: Record<string, unknown> }> = [];
+    const invoker: CommandInvoker = async <T>(cmd: string, args?: Record<string, unknown>) => {
+      calls.push({ cmd, args });
+      return {} as T;
+    };
+
+    const analysisInput: RunAnalysisInput = {
+      mode: "Toa",
+      floor_name: "Hazard Tower Floor 1",
+      total_boss_hp: 2_150_000,
+      three_star_time_limit_secs: 150,
+      theoretical_team_dps: 22_000,
+      target_rotation_secs: 25,
+      member_names: ["Jinhsi", "Zhezhi", "Shorekeeper"],
+      samples: [
+        {
+          timestamp_ms: 0,
+          boss_hp_pct: 100,
+          timer_remaining_secs: 150,
+          active_slot: 1,
+          concerto_pct: 20,
+          whiwa_score: null,
+          confidence: 0.95,
+        },
+        {
+          timestamp_ms: 30_000,
+          boss_hp_pct: 80,
+          timer_remaining_secs: 120,
+          active_slot: 2,
+          concerto_pct: 95,
+          whiwa_score: null,
+          confidence: 0.95,
+        },
+      ],
+      inputs: [{ timestamp_ms: 10_000, action: { Swap: 2 } }],
+    };
+
+    const startTelemetryReq: StartLiveTelemetryRequest = {
+      mode: "Toa",
+      floor_id: "toa_v1_hazard_f1",
+      theoretical_team_dps: 24_000,
+      target_rotation_secs: 25,
+      member_names: ["Jinhsi", "Zhezhi", "Shorekeeper"],
+    };
+
+    await getOverlayState(invoker);
+    await setOverlayLocked(false, invoker);
+    await saveOverlayPosition(1280, 48, invoker);
+    await getCaptureCapabilities(invoker);
+    await listCombatRuns(20, invoker);
+    await analyzeCombatRun(analysisInput, invoker);
+    await runDemoTelemetrySimulation("toa_v1_hazard_f1", 22_000, invoker);
+    await runDemoTelemetrySimulation(undefined, undefined, invoker);
+    await startLiveTelemetry(startTelemetryReq, invoker);
+    await stopLiveTelemetry(invoker);
+    await scanImageBase64DiscordCard("iVBORw0KGgo=", invoker);
+    await scanScreenEchoOnce(invoker);
+    await startWatchAndScanEchoes(invoker);
+    await stopWatchAndScanEchoes(invoker);
+
+    expect(calls).toEqual([
+      { cmd: "get_overlay_state", args: undefined },
+      { cmd: "set_overlay_locked", args: { locked: false } },
+      { cmd: "save_overlay_position", args: { x: 1280, y: 48 } },
+      { cmd: "get_capture_capabilities", args: undefined },
+      { cmd: "list_combat_runs", args: { limit: 20 } },
+      { cmd: "analyze_combat_run_cmd", args: { input: analysisInput } },
+      {
+        cmd: "run_demo_telemetry_simulation",
+        args: { floor_id: "toa_v1_hazard_f1", theoretical_team_dps: 22_000 },
+      },
+      {
+        cmd: "run_demo_telemetry_simulation",
+        args: { floor_id: null, theoretical_team_dps: null },
+      },
+      { cmd: "start_live_telemetry", args: { request: startTelemetryReq } },
+      { cmd: "stop_live_telemetry", args: undefined },
+      { cmd: "scan_image_base64_discord_card", args: { image_base64: "iVBORw0KGgo=" } },
+      { cmd: "scan_screen_echo_once", args: undefined },
+      { cmd: "start_watch_and_scan_echoes", args: undefined },
+      { cmd: "stop_watch_and_scan_echoes", args: undefined },
+    ]);
   });
 });

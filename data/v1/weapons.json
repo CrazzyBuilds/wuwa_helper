@@ -363,5 +363,516 @@
         }
       }
     ]
+  },
+  {
+    "id": "the_last_dance",
+    "name": "The Last Dance",
+    "weapon_type": "Pistols",
+    "rarity": 5,
+    "ranks": [
+      {
+        "rank": 1,
+        "stats": {
+          "id": "the_last_dance",
+          "name": "The Last Dance",
+          "base_atk": 500.0,
+          "atk_pct": 0.12,
+          "crit_rate": 0.0,
+          "crit_dmg": 0.72,
+          "energy_regen": 0.0,
+          "dmg_bonus": 0.48
+        }
+      },
+      {
+        "rank": 2,
+        "stats": {
+          "id": "the_last_dance",
+          "name": "The Last Dance",
+          "base_atk": 500.0,
+          "atk_pct": 0.15,
+          "crit_rate": 0.0,
+          "crit_dmg": 0.72,
+          "energy_regen": 0.0,
+          "dmg_bonus": 0.6
+        }
+      },
+      {
+        "rank": 3,
+        "stats": {
+          "id": "the_last_dance",
+          "name": "The Last Dance",
+          "base_atk": 500.0,
+          "atk_pct": 0.18,
+          "crit_rate": 0.0,
+          "crit_dmg": 0.72,
+          "energy_regen": 0.0,
+          "dmg_bonus": 0.72
+        }
+      },
+      {
+        "rank": 4,
+        "stats": {
+          "id": "the_last_dance",
+          "name": "The Last Dance",
+          "base_atk": 500.0,
+          "atk_pct": 0.21,
+          "crit_rate": 0.0,
+          "crit_dmg": 0.72,
+          "energy_regen": 0.0,
+          "dmg_bonus": 0.84
+        }
+      },
+      {
+        "rank": 5,
+        "stats": {
+          "id": "the_last_dance",
+          "name": "The Last Dance",
+          "base_atk": 500.0,
+          "atk_pct": 0.24,
+          "crit_rate": 0.0,
+          "crit_dmg": 0.72,
+          "energy_regen": 0.0,
+          "dmg_bonus": 0.96
+        }
+      }
+    ]
+  },
+  {
+    "id": "blazing_brilliance",
+    "name": "Blazing Brilliance",
+    "weapon_type": "Sword",
+    "rarity": 5,
+    "ranks": [
+      {
+        "rank": 1,
+        "stats": {
+          "id": "blazing_brilliance",
+          "name": "Blazing Brilliance",
+          "base_atk": 587.5,
+          "atk_pct": 0.12,
+          "crit_rate": 0.0,
+          "crit_dmg": 0.486,
+          "energy_regen": 0.0,
+          "dmg_bonus": 0.28
+        }
+      },
+      {
+        "rank": 2,
+        "stats": {
+          "id": "blazing_brilliance",
+          "name": "Blazing Brilliance",
+          "base_atk": 587.5,
+          "atk_pct": 0.15,
+          "crit_rate": 0.0,
+          "crit_dmg": 0.486,
+          "energy_regen": 0.0,
+          "dmg_bonus": 0.35
+        }
+      },
+      {
+        "rank": 3,
+        "stats": {
+          "id": "blazing_brilliance",
+          "name": "Blazing Brilliance",
+          "base_atk": 587.5,
+          "atk_pct": 0.18,
+          "crit_rate": 0.0,
+          "crit_dmg": 0.486,
+          "energy_regen": 0.0,
+          "dmg_bonus": 0.42
+        }
+      },
+      {
+        "rank": 4,
+        "stats": {
+          "id": "blazing_brilliance",
+          "name": "Blazing Brilliance",
+          "base_atk": 587.5,
+          "atk_pct": 0.21,
+          "crit_rate": 0.0,
+          "crit_dmg": 0.486,
+          "energy_regen": 0.0,
+          "dmg_bonus": 0.49
+        }
+      },
+      {
+        "rank": 5,
+        "stats": {
+          "id": "blazing_brilliance",
+          "name": "Blazing Brilliance",
+          "base_atk": 587.5,
+          "atk_pct": 0.24,
+          "crit_rate": 0.0,
+          "crit_dmg": 0.486,
+          "energy_regen": 0.0,
+          "dmg_bonus": 0.56
+        }
+      }
+    ]
+  },
+  {
+    "id": "verdant_summit",
+    "name": "Verdant Summit",
+    "weapon_type": "Broadblade",
+    "rarity": 5,
+    "ranks": [
+      {
+        "rank": 1,
+        "stats": {
+          "id": "verdant_summit",
+          "name": "Verdant Summit",
+          "base_atk": 587.5,
+          "atk_pct": 0.0,
+          "crit_rate": 0.0,
+          "crit_dmg": 0.486,
+          "energy_regen": 0.0,
+          "dmg_bonus": 0.36
+        }
+      },
+      {
+        "rank": 2,
+        "stats": {
+          "id": "verdant_summit",
+          "name": "Verdant Summit",
+          "base_atk": 587.5,
+          "atk_pct": 0.0,
+          "crit_rate": 0.0,
+          "crit_dmg": 0.486,
+          "energy_regen": 0.0,
+          "dmg_bonus": 0.45
+        }
+      },
+      {
+        "rank": 3,
+        "stats": {
+          "id": "verdant_summit",
+          "name": "Verdant Summit",
+          "base_atk": 587.5,
+          "atk_pct": 0.0,
+          "crit_rate": 0.0,
+          "crit_dmg": 0.486,
+          "energy_regen": 0.0,
+          "dmg_bonus": 0.54
+        }
+      },
+      {
+        "rank": 4,
+        "stats": {
+          "id": "verdant_summit",
+          "name": "Verdant Summit",
+          "base_atk": 587.5,
+          "atk_pct": 0.0,
+          "crit_rate": 0.0,
+          "crit_dmg": 0.486,
+          "energy_regen": 0.0,
+          "dmg_bonus": 0.63
+        }
+      },
+      {
+        "rank": 5,
+        "stats": {
+          "id": "verdant_summit",
+          "name": "Verdant Summit",
+          "base_atk": 587.5,
+          "atk_pct": 0.0,
+          "crit_rate": 0.0,
+          "crit_dmg": 0.486,
+          "energy_regen": 0.0,
+          "dmg_bonus": 0.72
+        }
+      }
+    ]
+  },
+  {
+    "id": "stringmaster",
+    "name": "Stringmaster",
+    "weapon_type": "Rectifier",
+    "rarity": 5,
+    "ranks": [
+      {
+        "rank": 1,
+        "stats": {
+          "id": "stringmaster",
+          "name": "Stringmaster",
+          "base_atk": 500.0,
+          "atk_pct": 0.24,
+          "crit_rate": 0.36,
+          "crit_dmg": 0.0,
+          "energy_regen": 0.0,
+          "dmg_bonus": 0.12
+        }
+      },
+      {
+        "rank": 2,
+        "stats": {
+          "id": "stringmaster",
+          "name": "Stringmaster",
+          "base_atk": 500.0,
+          "atk_pct": 0.3,
+          "crit_rate": 0.36,
+          "crit_dmg": 0.0,
+          "energy_regen": 0.0,
+          "dmg_bonus": 0.15
+        }
+      },
+      {
+        "rank": 3,
+        "stats": {
+          "id": "stringmaster",
+          "name": "Stringmaster",
+          "base_atk": 500.0,
+          "atk_pct": 0.36,
+          "crit_rate": 0.36,
+          "crit_dmg": 0.0,
+          "energy_regen": 0.0,
+          "dmg_bonus": 0.18
+        }
+      },
+      {
+        "rank": 4,
+        "stats": {
+          "id": "stringmaster",
+          "name": "Stringmaster",
+          "base_atk": 500.0,
+          "atk_pct": 0.42,
+          "crit_rate": 0.36,
+          "crit_dmg": 0.0,
+          "energy_regen": 0.0,
+          "dmg_bonus": 0.21
+        }
+      },
+      {
+        "rank": 5,
+        "stats": {
+          "id": "stringmaster",
+          "name": "Stringmaster",
+          "base_atk": 500.0,
+          "atk_pct": 0.48,
+          "crit_rate": 0.36,
+          "crit_dmg": 0.0,
+          "energy_regen": 0.0,
+          "dmg_bonus": 0.24
+        }
+      }
+    ]
+  },
+  {
+    "id": "static_mist",
+    "name": "Static Mist",
+    "weapon_type": "Pistols",
+    "rarity": 5,
+    "ranks": [
+      {
+        "rank": 1,
+        "stats": {
+          "id": "static_mist",
+          "name": "Static Mist",
+          "base_atk": 587.5,
+          "atk_pct": 0.1,
+          "crit_rate": 0.243,
+          "crit_dmg": 0.0,
+          "energy_regen": 0.128,
+          "dmg_bonus": 0.0
+        }
+      },
+      {
+        "rank": 2,
+        "stats": {
+          "id": "static_mist",
+          "name": "Static Mist",
+          "base_atk": 587.5,
+          "atk_pct": 0.125,
+          "crit_rate": 0.243,
+          "crit_dmg": 0.0,
+          "energy_regen": 0.16,
+          "dmg_bonus": 0.0
+        }
+      },
+      {
+        "rank": 3,
+        "stats": {
+          "id": "static_mist",
+          "name": "Static Mist",
+          "base_atk": 587.5,
+          "atk_pct": 0.15,
+          "crit_rate": 0.243,
+          "crit_dmg": 0.0,
+          "energy_regen": 0.192,
+          "dmg_bonus": 0.0
+        }
+      },
+      {
+        "rank": 4,
+        "stats": {
+          "id": "static_mist",
+          "name": "Static Mist",
+          "base_atk": 587.5,
+          "atk_pct": 0.175,
+          "crit_rate": 0.243,
+          "crit_dmg": 0.0,
+          "energy_regen": 0.224,
+          "dmg_bonus": 0.0
+        }
+      },
+      {
+        "rank": 5,
+        "stats": {
+          "id": "static_mist",
+          "name": "Static Mist",
+          "base_atk": 587.5,
+          "atk_pct": 0.2,
+          "crit_rate": 0.243,
+          "crit_dmg": 0.0,
+          "energy_regen": 0.256,
+          "dmg_bonus": 0.0
+        }
+      }
+    ]
+  },
+  {
+    "id": "overture",
+    "name": "Overture",
+    "weapon_type": "Sword",
+    "rarity": 4,
+    "ranks": [
+      {
+        "rank": 1,
+        "stats": {
+          "id": "overture",
+          "name": "Overture",
+          "base_atk": 337.5,
+          "atk_pct": 0.0,
+          "crit_rate": 0.0,
+          "crit_dmg": 0.0,
+          "energy_regen": 0.518,
+          "dmg_bonus": 0.0
+        }
+      },
+      {
+        "rank": 2,
+        "stats": {
+          "id": "overture",
+          "name": "Overture",
+          "base_atk": 337.5,
+          "atk_pct": 0.0,
+          "crit_rate": 0.0,
+          "crit_dmg": 0.0,
+          "energy_regen": 0.518,
+          "dmg_bonus": 0.0
+        }
+      },
+      {
+        "rank": 3,
+        "stats": {
+          "id": "overture",
+          "name": "Overture",
+          "base_atk": 337.5,
+          "atk_pct": 0.0,
+          "crit_rate": 0.0,
+          "crit_dmg": 0.0,
+          "energy_regen": 0.518,
+          "dmg_bonus": 0.0
+        }
+      },
+      {
+        "rank": 4,
+        "stats": {
+          "id": "overture",
+          "name": "Overture",
+          "base_atk": 337.5,
+          "atk_pct": 0.0,
+          "crit_rate": 0.0,
+          "crit_dmg": 0.0,
+          "energy_regen": 0.518,
+          "dmg_bonus": 0.0
+        }
+      },
+      {
+        "rank": 5,
+        "stats": {
+          "id": "overture",
+          "name": "Overture",
+          "base_atk": 337.5,
+          "atk_pct": 0.0,
+          "crit_rate": 0.0,
+          "crit_dmg": 0.0,
+          "energy_regen": 0.518,
+          "dmg_bonus": 0.0
+        }
+      }
+    ]
+  },
+  {
+    "id": "commando_of_conviction",
+    "name": "Commando of Conviction",
+    "weapon_type": "Sword",
+    "rarity": 4,
+    "ranks": [
+      {
+        "rank": 1,
+        "stats": {
+          "id": "commando_of_conviction",
+          "name": "Commando of Conviction",
+          "base_atk": 412.5,
+          "atk_pct": 0.4537,
+          "crit_rate": 0.0,
+          "crit_dmg": 0.0,
+          "energy_regen": 0.0,
+          "dmg_bonus": 0.0
+        }
+      },
+      {
+        "rank": 2,
+        "stats": {
+          "id": "commando_of_conviction",
+          "name": "Commando of Conviction",
+          "base_atk": 412.5,
+          "atk_pct": 0.4912,
+          "crit_rate": 0.0,
+          "crit_dmg": 0.0,
+          "energy_regen": 0.0,
+          "dmg_bonus": 0.0
+        }
+      },
+      {
+        "rank": 3,
+        "stats": {
+          "id": "commando_of_conviction",
+          "name": "Commando of Conviction",
+          "base_atk": 412.5,
+          "atk_pct": 0.5287,
+          "crit_rate": 0.0,
+          "crit_dmg": 0.0,
+          "energy_regen": 0.0,
+          "dmg_bonus": 0.0
+        }
+      },
+      {
+        "rank": 4,
+        "stats": {
+          "id": "commando_of_conviction",
+          "name": "Commando of Conviction",
+          "base_atk": 412.5,
+          "atk_pct": 0.5662,
+          "crit_rate": 0.0,
+          "crit_dmg": 0.0,
+          "energy_regen": 0.0,
+          "dmg_bonus": 0.0
+        }
+      },
+      {
+        "rank": 5,
+        "stats": {
+          "id": "commando_of_conviction",
+          "name": "Commando of Conviction",
+          "base_atk": 412.5,
+          "atk_pct": 0.6037,
+          "crit_rate": 0.0,
+          "crit_dmg": 0.0,
+          "energy_regen": 0.0,
+          "dmg_bonus": 0.0
+        }
+      }
+    ]
   }
 ]

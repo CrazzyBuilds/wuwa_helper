@@ -3,5 +3,14 @@
   "identifier": "default",
   "description": "Default capabilities for the dashboard and overlay windows",
   "windows": ["dashboard", "overlay"],
-  "permissions": ["core:default"]
+  "permissions": [
+    "core:default",
+    "core:event:default",
+    "core:window:allow-start-dragging",
+    "core:window:allow-set-position",
+    "core:window:allow-outer-position",
+    "global-shortcut:allow-register",
+    "global-shortcut:allow-unregister",
+    "global-shortcut:allow-is-registered"
+  ]
 }

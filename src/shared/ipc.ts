@@ -399,6 +399,171 @@ export interface ParsedDiscordCard {
   warnings: string[];
 }
 
+export type CombatAction =
+  | { Swap: number }
+  | "BasicAttack"
+  | "HeavyAttack"
+  | "Skill"
+  | "Liberation"
+  | "Echo"
+  | "Dodge"
+  | "Jump";
+
+export interface InputEvent {
+  timestamp_ms: number;
+  action: CombatAction;
+}
+
+export type EndgameMode = "Toa" | "WhiWa";
+
+export interface FrameTelemetrySample {
+  timestamp_ms: number;
+  boss_hp_pct: number | null;
+  timer_remaining_secs: number | null;
+  active_slot: number | null;
+  concerto_pct: number | null;
+  whiwa_score: number | null;
+  confidence: number;
+}
+
+export interface RunAnalysisInput {
+  mode: EndgameMode;
+  floor_name: string;
+  total_boss_hp: number | null;
+  three_star_time_limit_secs: number | null;
+  theoretical_team_dps: number | null;
+  target_rotation_secs: number;
+  member_names: [string, string, string];
+  samples: FrameTelemetrySample[];
+  inputs: InputEvent[];
+}
+
+export interface DpsTimelinePoint {
+  elapsed_secs: number;
+  boss_hp_pct: number;
+  cumulative_dps: number;
+  rolling_dps: number;
+  required_dps: number | null;
+  pace_delta_secs: number | null;
+}
+
+export interface FieldTimeSegment {
+  slot: number;
+  member_name: string;
+  start_secs: number;
+  end_secs: number;
+  duration_secs: number;
+}
+
+export interface SlotFieldShare {
+  slot: number;
+  member_name: string;
+  total_secs: number;
+  share_pct: number;
+}
+
+export type ExecutionFindingKind =
+  | "RotationTooLong"
+  | "ExcessiveDowntime"
+  | "ExcessiveDodging"
+  | "SupportFieldTimeHigh"
+  | "PotentialErDeficit";
+
+export interface ExecutionFinding {
+  kind: ExecutionFindingKind;
+  severity: string;
+  message: string;
+  metric_value: number;
+  target_value: number;
+}
+
+export type DiagnosticVerdict = "Cleared" | "SkillIssueClearable" | "BuildGap" | "InsufficientData";
+
+export interface RunDiagnosticReport {
+  mode: EndgameMode;
+  floor_name: string;
+  duration_secs: number;
+  boss_hp_remaining_pct: number;
+  observed_dps: number;
+  theoretical_team_dps: number | null;
+  required_dps: number | null;
+  execution_efficiency_pct: number | null;
+  pace_delta_secs: number | null;
+  measured_avg_rotation_secs: number | null;
+  target_rotation_secs: number;
+  downtime_secs: number;
+  dodge_count: number;
+  total_inputs: number;
+  field_segments: FieldTimeSegment[];
+  field_shares: SlotFieldShare[];
+  timeline: DpsTimelinePoint[];
+  findings: ExecutionFinding[];
+  verdict: DiagnosticVerdict;
+  summary_message: string;
+}
+
+export interface LiveOverlaySnapshot {
+  status: string;
+  elapsed_secs: number;
+  boss_hp_pct: number | null;
+  active_slot: number;
+  rolling_dps: number;
+  cumulative_dps: number;
+  pace_delta_secs: number | null;
+  current_rotation_secs: number;
+  outro_buff_remaining_secs: number;
+  confidence: number;
+}
+
+export interface PlatformCapabilities {
+  os: string;
+  screen_capture_available: boolean;
+  input_polling_available: boolean;
+  native_ocr_available: boolean;
+  notes: string;
+}
+
+export interface CombatRunRecord {
+  id: string;
+  mode: string;
+  floor_id: string | null;
+  team_id: string | null;
+  duration_secs: number;
+  boss_hp_remaining_pct: number;
+  observed_dps: number;
+  theoretical_dps: number | null;
+  required_dps: number | null;
+  events: unknown[];
+  created_at: string;
+}
+
+export interface OverlayStateResponse {
+  visible: boolean;
+  locked: boolean;
+  x: number | null;
+  y: number | null;
+}
+
+export interface OverlayLockChangedPayload {
+  locked: boolean;
+}
+
+export interface StartLiveTelemetryRequest {
+  mode: EndgameMode;
+  floor_id?: string | null;
+  floor_name?: string | null;
+  team_id?: string | null;
+  total_boss_hp?: number | null;
+  three_star_time_limit_secs?: number | null;
+  theoretical_team_dps?: number | null;
+  target_rotation_secs?: number | null;
+  member_names?: [string, string, string] | null;
+}
+
+export const OVERLAY_LOCK_CHANGED_EVENT = "overlay://lock-changed";
+export const TELEMETRY_OVERLAY_TICK_EVENT = "telemetry://overlay-tick";
+export const SCANNER_ECHO_DETECTED_EVENT = "scanner://echo-detected";
+
 export type CommandInvoker = <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
 
 export function isIpcError(value: unknown): value is IpcError {
@@ -569,4 +734,86 @@ export function parseDiscordCardOcr(
     { raw_text: rawText },
     invoker,
   );
+}
+
+export function getOverlayState(invoker?: CommandInvoker): Promise<OverlayStateResponse> {
+  return invokeCommand<OverlayStateResponse>("get_overlay_state", undefined, invoker);
+}
+
+export function setOverlayLocked(
+  locked: boolean,
+  invoker?: CommandInvoker,
+): Promise<OverlayStateResponse> {
+  return invokeCommand<OverlayStateResponse>("set_overlay_locked", { locked }, invoker);
+}
+
+export function saveOverlayPosition(x: number, y: number, invoker?: CommandInvoker): Promise<void> {
+  return invokeCommand<void>("save_overlay_position", { x, y }, invoker);
+}
+
+export function getCaptureCapabilities(invoker?: CommandInvoker): Promise<PlatformCapabilities> {
+  return invokeCommand<PlatformCapabilities>("get_capture_capabilities", undefined, invoker);
+}
+
+export function listCombatRuns(
+  limit: number,
+  invoker?: CommandInvoker,
+): Promise<CombatRunRecord[]> {
+  return invokeCommand<CombatRunRecord[]>("list_combat_runs", { limit }, invoker);
+}
+
+export function analyzeCombatRun(
+  input: RunAnalysisInput,
+  invoker?: CommandInvoker,
+): Promise<RunDiagnosticReport> {
+  return invokeCommand<RunDiagnosticReport>("analyze_combat_run_cmd", { input }, invoker);
+}
+
+export function runDemoTelemetrySimulation(
+  floorId?: string | null,
+  theoreticalTeamDps?: number | null,
+  invoker?: CommandInvoker,
+): Promise<RunDiagnosticReport> {
+  return invokeCommand<RunDiagnosticReport>(
+    "run_demo_telemetry_simulation",
+    {
+      floor_id: floorId ?? null,
+      theoretical_team_dps: theoreticalTeamDps ?? null,
+    },
+    invoker,
+  );
+}
+
+export function startLiveTelemetry(
+  request: StartLiveTelemetryRequest,
+  invoker?: CommandInvoker,
+): Promise<boolean> {
+  return invokeCommand<boolean>("start_live_telemetry", { request }, invoker);
+}
+
+export function stopLiveTelemetry(invoker?: CommandInvoker): Promise<RunDiagnosticReport | null> {
+  return invokeCommand<RunDiagnosticReport | null>("stop_live_telemetry", undefined, invoker);
+}
+
+export function scanImageBase64DiscordCard(
+  imageBase64: string,
+  invoker?: CommandInvoker,
+): Promise<ParsedDiscordCard> {
+  return invokeCommand<ParsedDiscordCard>(
+    "scan_image_base64_discord_card",
+    { image_base64: imageBase64 },
+    invoker,
+  );
+}
+
+export function scanScreenEchoOnce(invoker?: CommandInvoker): Promise<ParsedDiscordCard> {
+  return invokeCommand<ParsedDiscordCard>("scan_screen_echo_once", undefined, invoker);
+}
+
+export function startWatchAndScanEchoes(invoker?: CommandInvoker): Promise<boolean> {
+  return invokeCommand<boolean>("start_watch_and_scan_echoes", undefined, invoker);
+}
+
+export function stopWatchAndScanEchoes(invoker?: CommandInvoker): Promise<boolean> {
+  return invokeCommand<boolean>("stop_watch_and_scan_echoes", undefined, invoker);
 }

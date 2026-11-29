@@ -61,5 +61,19 @@
     "two_piece_effect": "Spectro DMG +10%.",
     "five_piece_effect": "Inflicting Spectro Frazzle increases Crit Rate by 20% for 15s; hitting enemies with 10 stacks grants 15% Spectro DMG Bonus for 15s.",
     "element_bonus": "Spectro"
+  },
+  {
+    "id": "frosty_resolve",
+    "name": "Frosty Resolve",
+    "two_piece_effect": "Resonance Skill DMG +12%.",
+    "five_piece_effect": "Casting Resonance Skill grants 22.5% Glacio DMG Bonus for 15s; casting Resonance Liberation increases Resonance Skill DMG by 18% for 5s, stacking up to 2 times.",
+    "element_bonus": "Glacio"
+  },
+  {
+    "id": "empyrean_anthem",
+    "name": "Empyrean Anthem",
+    "two_piece_effect": "Energy Regen +10%.",
+    "five_piece_effect": "Increases the Resonator's Coordinated Attack DMG by 80%. Upon a critical hit of Coordinated Attack, increases the active Resonator's ATK by 20% for 4s.",
+    "element_bonus": null
   }
 ]

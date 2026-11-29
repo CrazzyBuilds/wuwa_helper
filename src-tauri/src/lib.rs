@@ -7,7 +7,7 @@ pub mod state;
 use std::fs;
 use std::path::PathBuf;
 
-use tauri::Manager;
+use tauri::{Manager, PhysicalPosition};
 use wuwa_data::static_data::StaticDataset;
 use wuwa_data::storage::SqliteRepository;
 
@@ -37,6 +37,72 @@ fn resolve_static_dataset_dir(app: &tauri::App) -> Result<PathBuf, Box<dyn std::
     Err(format!("unable to locate static dataset directory (checked: {checked})").into())
 }
 
+/// Restores saved physical overlay coordinates from SQLite `app_settings` if present.
+fn restore_overlay_position(app: &tauri::App, state: &AppState) {
+    if let Ok((Some(x), Some(y))) = state.load_overlay_position() {
+        if let Some(overlay) = app.get_webview_window("overlay") {
+            let _ = overlay.set_position(PhysicalPosition::new(x, y));
+        }
+    }
+}
+
+/// Registers global hotkeys (`F8` toggle overlay, `F9` toggle lock/drag mode, `F10` quick Echo scan).
+///
+/// Failures on headless Linux CI or restricted Wayland compositors are logged and ignored so
+/// application startup never crashes.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn register_global_hotkeys(app: &tauri::App) {
+    use tauri::Emitter;
+    use tauri_plugin_global_shortcut::{
+        Builder as GlobalShortcutBuilder, Code, GlobalShortcutExt, Shortcut, ShortcutState,
+    };
+
+    let f8 = Shortcut::new(None, Code::F8);
+    let f9 = Shortcut::new(None, Code::F9);
+    let f10 = Shortcut::new(None, Code::F10);
+
+    let plugin = GlobalShortcutBuilder::new()
+        .with_handler(move |app_handle, shortcut, event| {
+            if event.state != ShortcutState::Pressed {
+                return;
+            }
+            if *shortcut == f8 {
+                if let Some(state) = app_handle.try_state::<AppState>() {
+                    let _ = commands::toggle_overlay_window_with_handle(state.inner(), app_handle);
+                }
+            } else if *shortcut == f9 {
+                if let Some(state) = app_handle.try_state::<AppState>() {
+                    if let Ok(locked) = state.overlay_locked() {
+                        let _ = commands::set_overlay_locked_with_handle(
+                            state.inner(),
+                            app_handle,
+                            !locked,
+                        );
+                    }
+                }
+            } else if *shortcut == f10 {
+                if let Ok(card) = commands::scan_screen_echo_once_impl() {
+                    if !card.echoes.is_empty() {
+                        let _ = app_handle.emit_to("dashboard", "scanner://echo-detected", &card);
+                    }
+                }
+            }
+        })
+        .build();
+
+    if let Err(err) = app.handle().plugin(plugin) {
+        eprintln!("[wuwa-helper] global shortcuts unavailable on this display server: {err}");
+        return;
+    }
+
+    let global_shortcut = app.global_shortcut();
+    for (label, shortcut) in [("F8", f8), ("F9", f9), ("F10", f10)] {
+        if let Err(err) = global_shortcut.register(shortcut) {
+            eprintln!("[wuwa-helper] failed to register global hotkey {label}: {err}");
+        }
+    }
+}
+
 /// Builds and runs the Tauri v2 desktop application with Dashboard and Overlay windows.
 pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     tauri::Builder::default()
@@ -49,7 +115,13 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             let dataset_dir = resolve_static_dataset_dir(app)?;
             let dataset = StaticDataset::load_from_dir(&dataset_dir)?;
 
-            app.manage(AppState::new(repo, dataset));
+            let state = AppState::new(repo, dataset);
+            restore_overlay_position(app, &state);
+            app.manage(state);
+
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            register_global_hotkeys(app);
+
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -60,6 +132,9 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             commands::list_toa_floors,
             commands::optimize_echo_loadout,
             commands::toggle_overlay_window,
+            commands::get_overlay_state,
+            commands::set_overlay_locked,
+            commands::save_overlay_position,
             commands::get_static_catalog,
             commands::list_resonator_builds,
             commands::upsert_resonator_build,
@@ -71,6 +146,16 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             commands::import_echoes_json,
             commands::export_inventory_json,
             commands::parse_discord_card_ocr_cmd,
+            commands::get_capture_capabilities,
+            commands::list_combat_runs,
+            commands::analyze_combat_run_cmd,
+            commands::run_demo_telemetry_simulation,
+            commands::start_live_telemetry,
+            commands::stop_live_telemetry,
+            commands::scan_image_base64_discord_card,
+            commands::scan_screen_echo_once,
+            commands::start_watch_and_scan_echoes,
+            commands::stop_watch_and_scan_echoes,
         ])
         .run(tauri::generate_context!())?;
 

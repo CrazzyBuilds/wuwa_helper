@@ -1,9 +1,24 @@
 //! Typed Tauri IPC command handlers and pure testable implementations.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::Arc;
+use std::thread;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
+use base64::Engine as _;
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, Manager, State};
+use tauri::{AppHandle, Emitter, Manager, State};
+use wuwa_capture::platform::{
+    default_frame_source, default_input_source, default_ocr_engine, platform_capture_capabilities,
+    PlatformCapabilities,
+};
+use wuwa_capture::ports::{CaptureError, Frame, FrameSource, OcrEngine};
+use wuwa_capture::replay::{StubOcrEngine, SyntheticHudBuilder};
+use wuwa_capture::roi::{
+    crop_roi_rgba, detect_frame_change, extract_telemetry_sample, HudCalibrationProfile,
+};
 use wuwa_data::import::{
     export_inventory_snapshot, import_echoes_from_json, parse_discord_card_ocr, ImportItemIssue,
     ParsedDiscordCard,
@@ -11,7 +26,7 @@ use wuwa_data::import::{
 use wuwa_data::static_data::{
     ResonatorDefinition, SonataSetDefinition, ToaFloorDefinition, WeaponDefinition,
 };
-use wuwa_data::storage::{SavedResonatorBuild, SavedTeam};
+use wuwa_data::storage::{CombatRunRecord, SavedResonatorBuild, SavedTeam};
 use wuwa_domain::damage::{calculate_direct_hit, DamageResult, DirectHitInput};
 use wuwa_domain::echo::{
     analyze_weak_links, optimize_echoes, Echo, OptimizerConstraints, ScoredLoadout, SubstatKind,
@@ -22,9 +37,64 @@ use wuwa_domain::rotation::{
     compare_weapon_options, estimate_refarm_gains, evaluate_team_rotation, RefarmSlotEstimate,
     RotationStep, RotationSummary, TeamRotationInput, WeaponComparisonResult, WeaponOption,
 };
+use wuwa_domain::telemetry::{
+    analyze_combat_run, CombatAction, EndgameMode, InputEvent, LiveOverlayConfig,
+    LiveOverlaySnapshot, LiveOverlayTracker, RunAnalysisInput, RunDiagnosticReport,
+};
 
 use crate::error::IpcError;
-use crate::state::AppState;
+use crate::state::{AppState, CollectedLiveTelemetry};
+
+static RUN_ID_COUNTER: AtomicU64 = AtomicU64::new(1);
+
+const DEFAULT_TARGET_ROTATION_SECS: f64 = 25.0;
+const WATCH_SCAN_CHANGE_THRESHOLD: f64 = 0.04;
+const LIVE_INPUT_POLL_INTERVAL: Duration = Duration::from_millis(20);
+const LIVE_FRAME_POLL_EVERY_TICKS: u32 = 5;
+const WATCH_SCAN_POLL_INTERVAL: Duration = Duration::from_millis(250);
+
+/// Event payload emitted on `"overlay://lock-changed"` whenever the overlay lock mode changes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OverlayLockChangedPayload {
+    /// `true` when the overlay ignores cursor events (click-through); `false` when draggable.
+    pub locked: bool,
+}
+
+/// Snapshot of overlay visibility, click-through lock status, and physical screen coordinates.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OverlayStateResponse {
+    /// Whether the overlay HUD window is currently visible.
+    pub visible: bool,
+    /// Whether the overlay window is locked (click-through).
+    pub locked: bool,
+    /// Saved or current physical X coordinate of the overlay window.
+    pub x: Option<i32>,
+    /// Saved or current physical Y coordinate of the overlay window.
+    pub y: Option<i32>,
+}
+
+/// Request payload for starting the live 0-Touch telemetry capture and overlay worker.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct StartLiveTelemetryRequest {
+    /// Endgame mode being recorded (`Toa` or `WhiWa`).
+    pub mode: EndgameMode,
+    /// Optional static ToA floor ID used to populate boss HP, time limit, and floor name.
+    pub floor_id: Option<String>,
+    /// Optional explicit floor or stage display name override.
+    pub floor_name: Option<String>,
+    /// Optional saved team preset ID attached to persisted combat runs.
+    pub team_id: Option<String>,
+    /// Optional boss HP pool override.
+    pub total_boss_hp: Option<f64>,
+    /// Optional 3-star time limit override in seconds.
+    pub three_star_time_limit_secs: Option<u32>,
+    /// Optional theoretical team DPS benchmark from the optimizer/rotation engine.
+    pub theoretical_team_dps: Option<f64>,
+    /// Optional target rotation cycle duration in seconds (defaults to `25.0`).
+    pub target_rotation_secs: Option<f64>,
+    /// Optional display names for team slots 1..=3.
+    pub member_names: Option<[String; 3]>,
+}
 
 /// Complete static game catalog returned to the frontend from loaded versioned JSON data.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -219,9 +289,11 @@ pub fn optimize_echo_loadout(
     optimize_echo_loadout_impl(state.inner(), &request)
 }
 
-/// Toggles the transparent click-through overlay HUD window and returns its new visibility state.
-#[tauri::command]
-pub fn toggle_overlay_window(app: AppHandle) -> Result<bool, IpcError> {
+/// Toggles the transparent overlay HUD window visibility while respecting its current lock mode.
+pub fn toggle_overlay_window_with_handle(
+    state: &AppState,
+    app: &AppHandle,
+) -> Result<bool, IpcError> {
     let window = app.get_webview_window("overlay").ok_or_else(|| {
         IpcError::new("WINDOW_NOT_FOUND", "overlay webview window is not registered")
     })?;
@@ -231,10 +303,99 @@ pub fn toggle_overlay_window(app: AppHandle) -> Result<bool, IpcError> {
         window.hide()?;
         Ok(false)
     } else {
+        let locked = state.overlay_locked()?;
         window.show()?;
-        window.set_ignore_cursor_events(true)?;
+        window.set_ignore_cursor_events(locked)?;
         Ok(true)
     }
+}
+
+/// Toggles the transparent click-through overlay HUD window and returns its new visibility state.
+#[tauri::command]
+pub fn toggle_overlay_window(
+    state: State<'_, AppState>,
+    app: AppHandle,
+) -> Result<bool, IpcError> {
+    toggle_overlay_window_with_handle(state.inner(), &app)
+}
+
+/// Returns current overlay visibility, lock status, and screen coordinates.
+pub fn get_overlay_state_with_handle(
+    state: &AppState,
+    app: &AppHandle,
+) -> Result<OverlayStateResponse, IpcError> {
+    let window = app.get_webview_window("overlay").ok_or_else(|| {
+        IpcError::new("WINDOW_NOT_FOUND", "overlay webview window is not registered")
+    })?;
+
+    let visible = window.is_visible()?;
+    let locked = state.overlay_locked()?;
+    let (saved_x, saved_y) = state.load_overlay_position()?;
+    let live_pos = window.outer_position().ok();
+    let x = live_pos.map(|p| p.x).or(saved_x);
+    let y = live_pos.map(|p| p.y).or(saved_y);
+
+    Ok(OverlayStateResponse {
+        visible,
+        locked,
+        x,
+        y,
+    })
+}
+
+/// Tauri command wrapper returning the overlay window's visibility, lock mode, and position.
+#[tauri::command]
+pub fn get_overlay_state(
+    state: State<'_, AppState>,
+    app: AppHandle,
+) -> Result<OverlayStateResponse, IpcError> {
+    get_overlay_state_with_handle(state.inner(), &app)
+}
+
+/// Sets the overlay click-through lock mode, notifies both windows via `"overlay://lock-changed"`,
+/// and returns the updated overlay state.
+pub fn set_overlay_locked_with_handle(
+    state: &AppState,
+    app: &AppHandle,
+    locked: bool,
+) -> Result<OverlayStateResponse, IpcError> {
+    let window = app.get_webview_window("overlay").ok_or_else(|| {
+        IpcError::new("WINDOW_NOT_FOUND", "overlay webview window is not registered")
+    })?;
+
+    window.set_ignore_cursor_events(locked)?;
+    state.set_overlay_locked(locked)?;
+
+    let payload = OverlayLockChangedPayload { locked };
+    let _ = app.emit_to("overlay", "overlay://lock-changed", payload);
+    let _ = app.emit_to("dashboard", "overlay://lock-changed", payload);
+
+    get_overlay_state_with_handle(state, app)
+}
+
+/// Tauri command wrapper for toggling overlay click-through lock vs. drag mode.
+#[tauri::command]
+pub fn set_overlay_locked(
+    state: State<'_, AppState>,
+    app: AppHandle,
+    locked: bool,
+) -> Result<OverlayStateResponse, IpcError> {
+    set_overlay_locked_with_handle(state.inner(), &app, locked)
+}
+
+/// Pure implementation for persisting overlay window `(x, y)` coordinates in SQLite `app_settings`.
+pub fn save_overlay_position_impl(state: &AppState, x: i32, y: i32) -> Result<(), IpcError> {
+    state.save_overlay_position(x, y)
+}
+
+/// Tauri command wrapper for persisting overlay window `(x, y)` coordinates.
+#[tauri::command]
+pub fn save_overlay_position(
+    state: State<'_, AppState>,
+    x: i32,
+    y: i32,
+) -> Result<(), IpcError> {
+    save_overlay_position_impl(state.inner(), x, y)
 }
 
 /// Pure implementation returning the full loaded static catalog (Sonata sets, Resonators, Weapons, ToA floors).
@@ -467,6 +628,658 @@ pub fn parse_discord_card_ocr_impl(raw_text: &str) -> Result<ParsedDiscordCard, 
 #[tauri::command(rename_all = "snake_case")]
 pub fn parse_discord_card_ocr_cmd(raw_text: String) -> Result<ParsedDiscordCard, IpcError> {
     parse_discord_card_ocr_impl(&raw_text)
+}
+
+/// Pure implementation returning the current platform's 0-Touch capture capabilities.
+#[must_use]
+pub fn get_capture_capabilities_impl() -> PlatformCapabilities {
+    platform_capture_capabilities()
+}
+
+/// Tauri command wrapper returning the current platform's 0-Touch capture capabilities.
+#[tauri::command]
+pub fn get_capture_capabilities() -> PlatformCapabilities {
+    get_capture_capabilities_impl()
+}
+
+/// Pure implementation for listing persisted combat run records newest-first.
+pub fn list_combat_runs_impl(
+    state: &AppState,
+    limit: usize,
+) -> Result<Vec<CombatRunRecord>, IpcError> {
+    let repo = state.lock_repo()?;
+    repo.list_combat_runs(limit).map_err(IpcError::from)
+}
+
+/// Tauri command wrapper for listing persisted combat runs newest-first.
+#[tauri::command]
+pub fn list_combat_runs(
+    state: State<'_, AppState>,
+    limit: usize,
+) -> Result<Vec<CombatRunRecord>, IpcError> {
+    list_combat_runs_impl(state.inner(), limit)
+}
+
+/// Pure implementation for running offline "Build vs Skill" combat telemetry diagnostics.
+pub fn analyze_combat_run_impl(input: &RunAnalysisInput) -> Result<RunDiagnosticReport, IpcError> {
+    analyze_combat_run(input).map_err(IpcError::from)
+}
+
+/// Tauri command wrapper for offline combat run telemetry analysis.
+#[tauri::command]
+pub fn analyze_combat_run_cmd(input: RunAnalysisInput) -> Result<RunDiagnosticReport, IpcError> {
+    analyze_combat_run_impl(&input)
+}
+
+fn next_run_id(prefix: &str) -> String {
+    let millis = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis());
+    let seq = RUN_ID_COUNTER.fetch_add(1, Ordering::Relaxed);
+    format!("{prefix}-{millis}-{seq}")
+}
+
+const fn endgame_mode_label(mode: EndgameMode) -> &'static str {
+    match mode {
+        EndgameMode::Toa => "tower_of_adversity",
+        EndgameMode::WhiWa => "whimpering_wastes",
+    }
+}
+
+fn persist_diagnostic_report(
+    state: &AppState,
+    prefix: &str,
+    floor_id: Option<String>,
+    team_id: Option<String>,
+    report: &RunDiagnosticReport,
+) -> Result<(), IpcError> {
+    if !report.duration_secs.is_finite() || report.duration_secs <= 0.0 {
+        return Ok(());
+    }
+
+    let mut events = Vec::with_capacity(report.findings.len() + 1);
+    events.push(serde_json::json!({
+        "kind": "summary",
+        "floor_name": report.floor_name,
+        "verdict": report.verdict,
+        "summary_message": report.summary_message,
+        "execution_efficiency_pct": report.execution_efficiency_pct,
+        "pace_delta_secs": report.pace_delta_secs,
+        "measured_avg_rotation_secs": report.measured_avg_rotation_secs,
+        "downtime_secs": report.downtime_secs,
+        "dodge_count": report.dodge_count,
+    }));
+    for finding in &report.findings {
+        if let Ok(val) = serde_json::to_value(finding) {
+            events.push(val);
+        }
+    }
+
+    let record = CombatRunRecord {
+        id: next_run_id(prefix),
+        mode: endgame_mode_label(report.mode).to_string(),
+        floor_id,
+        team_id,
+        duration_secs: report.duration_secs,
+        boss_hp_remaining_pct: report.boss_hp_remaining_pct,
+        observed_dps: report.observed_dps,
+        theoretical_dps: report.theoretical_team_dps,
+        required_dps: report.required_dps,
+        events,
+        created_at: String::new(),
+    };
+
+    let repo = state.lock_repo()?;
+    repo.insert_combat_run(&record).map_err(IpcError::from)
+}
+
+/// Runs a 30-second synthetic ToA telemetry simulation through the full CV ROI extraction,
+/// `LiveOverlayTracker`, and `analyze_combat_run` pipeline, persists the run in SQLite,
+/// and returns both the diagnostic report and final live overlay snapshot.
+fn run_demo_telemetry_simulation_with_snapshot(
+    state: &AppState,
+    floor_id: Option<&str>,
+    theoretical_team_dps: Option<f64>,
+) -> Result<(RunDiagnosticReport, LiveOverlaySnapshot), IpcError> {
+    let floor = match floor_id {
+        Some(id) if !id.trim().is_empty() => state.dataset().require_toa_floor(id)?,
+        _ => state
+            .dataset()
+            .toa_floor("toa_v1_hazard_f1")
+            .or_else(|| state.dataset().toa_floors.first())
+            .ok_or_else(|| {
+                IpcError::new(
+                    "NOT_FOUND",
+                    "no Tower of Adversity floors available in static dataset",
+                )
+            })?,
+    };
+
+    let required_dps = floor.required_dps();
+    let effective_theoretical_dps = theoretical_team_dps.unwrap_or((required_dps * 1.25).round());
+
+    let profile = HudCalibrationProfile::default_16_9();
+    let mut samples = Vec::with_capacity(31);
+    let mut inputs = Vec::new();
+
+    for sec in 0..=30u64 {
+        let ts_ms = sec * 1_000;
+        let hp_pct = 100.0 - (sec as f64 / 30.0) * 18.0;
+        let active_slot: u8 = if sec < 11 {
+            1
+        } else if sec < 20 {
+            2
+        } else if sec < 29 {
+            3
+        } else {
+            1
+        };
+
+        let frame = SyntheticHudBuilder::new(640, 360, profile.clone())
+            .timestamp_ms(ts_ms)
+            .boss_hp_pct(hp_pct)
+            .active_slot(active_slot)
+            .build()?;
+
+        let rem_secs = floor.three_star_time_limit_secs.saturating_sub(sec as u32);
+        let timer_text = format!("{:02}:{:02}", rem_secs / 60, rem_secs % 60);
+        let ocr = StubOcrEngine::fixed(timer_text);
+
+        let mut sample = extract_telemetry_sample(&frame, &profile, Some(&ocr));
+        sample.concerto_pct = Some(if sec == 10 || sec == 19 || sec == 28 {
+            96.0
+        } else {
+            42.0
+        });
+        samples.push(sample);
+
+        match sec {
+            0 => {
+                inputs.push(InputEvent {
+                    timestamp_ms: ts_ms,
+                    action: CombatAction::Skill,
+                });
+                inputs.push(InputEvent {
+                    timestamp_ms: ts_ms + 400,
+                    action: CombatAction::Liberation,
+                });
+            }
+            11 => inputs.push(InputEvent {
+                timestamp_ms: ts_ms,
+                action: CombatAction::Swap(2),
+            }),
+            20 => inputs.push(InputEvent {
+                timestamp_ms: ts_ms,
+                action: CombatAction::Swap(3),
+            }),
+            29 => inputs.push(InputEvent {
+                timestamp_ms: ts_ms,
+                action: CombatAction::Swap(1),
+            }),
+            5 | 16 => inputs.push(InputEvent {
+                timestamp_ms: ts_ms,
+                action: CombatAction::Dodge,
+            }),
+            13 | 24 => {
+                // Intentional brief cadence pause to make downtime telemetry realistic.
+            }
+            _ => inputs.push(InputEvent {
+                timestamp_ms: ts_ms,
+                action: if sec.is_multiple_of(4) {
+                    CombatAction::Skill
+                } else if sec.is_multiple_of(7) {
+                    CombatAction::Echo
+                } else {
+                    CombatAction::BasicAttack
+                },
+            }),
+        }
+    }
+
+    let mut tracker = LiveOverlayTracker::new(LiveOverlayConfig {
+        total_boss_hp: Some(floor.total_hp),
+        three_star_time_limit_secs: Some(floor.three_star_time_limit_secs),
+        target_rotation_secs: DEFAULT_TARGET_ROTATION_SECS,
+        outro_buff_duration_secs: 14.0,
+    });
+
+    let mut input_cursor = 0usize;
+    let mut final_snapshot = LiveOverlaySnapshot {
+        status: "DEGRADED".to_string(),
+        elapsed_secs: 0.0,
+        boss_hp_pct: None,
+        active_slot: 1,
+        rolling_dps: 0.0,
+        cumulative_dps: 0.0,
+        pace_delta_secs: None,
+        current_rotation_secs: 0.0,
+        outro_buff_remaining_secs: 0.0,
+        confidence: 0.0,
+    };
+
+    for sample in &samples {
+        while let Some(ev) = inputs.get(input_cursor) {
+            if ev.timestamp_ms <= sample.timestamp_ms {
+                tracker.ingest_input(*ev);
+                input_cursor += 1;
+            } else {
+                break;
+            }
+        }
+        final_snapshot = tracker.ingest_sample(sample.clone());
+    }
+
+    state.set_latest_overlay_snapshot(Some(final_snapshot.clone()))?;
+
+    let floor_name = format!("{} Floor {} ({})", floor.tower, floor.floor, floor.boss_name);
+    let analysis_input = RunAnalysisInput {
+        mode: EndgameMode::Toa,
+        floor_name,
+        total_boss_hp: Some(floor.total_hp),
+        three_star_time_limit_secs: Some(floor.three_star_time_limit_secs),
+        theoretical_team_dps: Some(effective_theoretical_dps),
+        target_rotation_secs: DEFAULT_TARGET_ROTATION_SECS,
+        member_names: [
+            "Jinhsi".to_string(),
+            "Zhezhi".to_string(),
+            "Shorekeeper".to_string(),
+        ],
+        samples,
+        inputs,
+    };
+
+    let report = analyze_combat_run(&analysis_input)?;
+    persist_diagnostic_report(state, "demo", Some(floor.id.clone()), None, &report)?;
+
+    Ok((report, final_snapshot))
+}
+
+/// Pure testable implementation of the 30-second synthetic ToA demo telemetry simulation.
+pub fn run_demo_telemetry_simulation_impl(
+    state: &AppState,
+    floor_id: Option<&str>,
+    theoretical_team_dps: Option<f64>,
+) -> Result<RunDiagnosticReport, IpcError> {
+    let (report, _) =
+        run_demo_telemetry_simulation_with_snapshot(state, floor_id, theoretical_team_dps)?;
+    Ok(report)
+}
+
+/// Tauri command wrapper for running a 30-second synthetic ToA telemetry simulation,
+/// persisting it to SQLite, and broadcasting the final overlay tick snapshot.
+#[tauri::command(rename_all = "snake_case")]
+pub fn run_demo_telemetry_simulation(
+    state: State<'_, AppState>,
+    app: AppHandle,
+    floor_id: Option<String>,
+    theoretical_team_dps: Option<f64>,
+) -> Result<RunDiagnosticReport, IpcError> {
+    let (report, snapshot) = run_demo_telemetry_simulation_with_snapshot(
+        state.inner(),
+        floor_id.as_deref(),
+        theoretical_team_dps,
+    )?;
+    let _ = app.emit_to("overlay", "telemetry://overlay-tick", &snapshot);
+    let _ = app.emit_to("dashboard", "telemetry://overlay-tick", &snapshot);
+    Ok(report)
+}
+
+/// Starts the live 0-Touch screen capture (~10 Hz) and read-only input polling (~50 Hz)
+/// background thread, streaming `"telemetry://overlay-tick"` updates to both windows.
+#[tauri::command]
+pub fn start_live_telemetry(
+    state: State<'_, AppState>,
+    app: AppHandle,
+    request: StartLiveTelemetryRequest,
+) -> Result<bool, IpcError> {
+    if state.is_telemetry_running()? {
+        return Ok(false);
+    }
+
+    let target_rotation_secs = request
+        .target_rotation_secs
+        .unwrap_or(DEFAULT_TARGET_ROTATION_SECS);
+    if !target_rotation_secs.is_finite() || target_rotation_secs <= 0.0 {
+        return Err(IpcError::new(
+            "INVALID_STAT",
+            format!("target_rotation_secs must be finite and > 0.0 (got {target_rotation_secs})"),
+        ));
+    }
+
+    let floor_def = match request.floor_id.as_deref() {
+        Some(id) if !id.trim().is_empty() => Some(state.dataset().require_toa_floor(id)?),
+        _ => None,
+    };
+
+    let floor_name = request
+        .floor_name
+        .filter(|name| !name.trim().is_empty())
+        .or_else(|| {
+            floor_def.map(|f| format!("{} Floor {} ({})", f.tower, f.floor, f.boss_name))
+        })
+        .unwrap_or_else(|| match request.mode {
+            EndgameMode::Toa => "Tower of Adversity".to_string(),
+            EndgameMode::WhiWa => "Whimpering Wastes".to_string(),
+        });
+    let total_boss_hp = request
+        .total_boss_hp
+        .or_else(|| floor_def.map(|f| f.total_hp));
+    let three_star_time_limit_secs = request
+        .three_star_time_limit_secs
+        .or_else(|| floor_def.map(|f| f.three_star_time_limit_secs));
+    let member_names = request.member_names.unwrap_or_else(|| {
+        [
+            "Slot 1".to_string(),
+            "Slot 2".to_string(),
+            "Slot 3".to_string(),
+        ]
+    });
+
+    let mut frame_source = default_frame_source()?;
+    let mut input_source = default_input_source()?;
+    let ocr_engine = default_ocr_engine().ok();
+
+    let stop_flag = Arc::new(AtomicBool::new(false));
+    let worker_stop = Arc::clone(&stop_flag);
+    let worker_app = app.clone();
+    let mode = request.mode;
+    let floor_id = request.floor_id;
+    let team_id = request.team_id;
+    let theoretical_team_dps = request.theoretical_team_dps;
+
+    let join_handle = thread::Builder::new()
+        .name("wuwa-live-telemetry".to_string())
+        .spawn(move || {
+            let profile = HudCalibrationProfile::default_16_9();
+            let mut tracker = LiveOverlayTracker::new(LiveOverlayConfig {
+                total_boss_hp,
+                three_star_time_limit_secs,
+                target_rotation_secs,
+                outro_buff_duration_secs: 14.0,
+            });
+            let mut samples = Vec::new();
+            let mut inputs = Vec::new();
+            let mut tick: u32 = 0;
+
+            while !worker_stop.load(Ordering::Relaxed) {
+                if let Ok(events) = input_source.poll_events() {
+                    for ev in events {
+                        tracker.ingest_input(ev);
+                        inputs.push(ev);
+                    }
+                }
+
+                if tick.is_multiple_of(LIVE_FRAME_POLL_EVERY_TICKS) {
+                    if let Ok(Some(frame)) = frame_source.next_frame() {
+                        let sample =
+                            extract_telemetry_sample(&frame, &profile, ocr_engine.as_deref());
+                        let snapshot = tracker.ingest_sample(sample.clone());
+                        samples.push(sample);
+
+                        if let Some(app_state) = worker_app.try_state::<AppState>() {
+                            let _ = app_state.set_latest_overlay_snapshot(Some(snapshot.clone()));
+                        }
+                        let _ = worker_app.emit_to("overlay", "telemetry://overlay-tick", &snapshot);
+                        let _ =
+                            worker_app.emit_to("dashboard", "telemetry://overlay-tick", &snapshot);
+                    }
+                }
+
+                tick = tick.wrapping_add(1);
+                thread::sleep(LIVE_INPUT_POLL_INTERVAL);
+            }
+
+            CollectedLiveTelemetry {
+                mode,
+                floor_id,
+                floor_name,
+                team_id,
+                total_boss_hp,
+                three_star_time_limit_secs,
+                theoretical_team_dps,
+                target_rotation_secs,
+                member_names,
+                samples,
+                inputs,
+            }
+        })
+        .map_err(|err| {
+            IpcError::new(
+                "WORKER_SPAWN_FAILED",
+                format!("failed to spawn live telemetry worker thread: {err}"),
+            )
+        })?;
+
+    state.register_telemetry_worker(stop_flag, join_handle)?;
+    Ok(true)
+}
+
+/// Stops the active live telemetry worker, analyzes the recorded run, persists it to SQLite,
+/// and returns the resulting [`RunDiagnosticReport`] (or `None` if no session was active).
+#[tauri::command]
+pub fn stop_live_telemetry(
+    state: State<'_, AppState>,
+    _app: AppHandle,
+) -> Result<Option<RunDiagnosticReport>, IpcError> {
+    let Some(collected) = state.stop_telemetry_worker()? else {
+        return Ok(None);
+    };
+
+    let input = RunAnalysisInput {
+        mode: collected.mode,
+        floor_name: collected.floor_name,
+        total_boss_hp: collected.total_boss_hp,
+        three_star_time_limit_secs: collected.three_star_time_limit_secs,
+        theoretical_team_dps: collected.theoretical_team_dps,
+        target_rotation_secs: collected.target_rotation_secs,
+        member_names: collected.member_names,
+        samples: collected.samples,
+        inputs: collected.inputs,
+    };
+
+    let report = analyze_combat_run(&input)?;
+    persist_diagnostic_report(
+        state.inner(),
+        "live",
+        collected.floor_id,
+        collected.team_id,
+        &report,
+    )?;
+
+    Ok(Some(report))
+}
+
+/// Pure testable helper decoding an encoded PNG/JPEG/WebP byte buffer into an RGBA8 [`Frame`],
+/// running the supplied [`OcrEngine`], and parsing a WuWa Discord Bot build card.
+pub fn scan_image_bytes_with_ocr(
+    bytes: &[u8],
+    ocr: &dyn OcrEngine,
+) -> Result<ParsedDiscordCard, IpcError> {
+    let decoded = image::load_from_memory(bytes).map_err(|err| {
+        IpcError::new(
+            "INVALID_IMAGE",
+            format!("unable to decode PNG/JPEG/WebP image buffer: {err}"),
+        )
+    })?;
+    let rgba = decoded.to_rgba8();
+    let (width, height) = rgba.dimensions();
+    let frame = Frame::try_new(0, width, height, rgba.into_raw())?;
+    let raw_text = ocr.read_text(&frame)?;
+    parse_discord_card_ocr(&raw_text).map_err(IpcError::from)
+}
+
+/// Tauri command decoding a base64-encoded PNG/JPEG/WebP build card screenshot, running native
+/// OS OCR, and parsing the Resonator, Weapon, and Echoes.
+#[tauri::command(rename_all = "snake_case")]
+pub fn scan_image_base64_discord_card(
+    image_base64: String,
+) -> Result<ParsedDiscordCard, IpcError> {
+    let trimmed = image_base64.trim();
+    let raw_payload = if let Some(comma_idx) = trimmed.find(',') {
+        if trimmed[..comma_idx].starts_with("data:") {
+            &trimmed[comma_idx + 1..]
+        } else {
+            trimmed
+        }
+    } else {
+        trimmed
+    };
+
+    let cleaned: String = raw_payload
+        .chars()
+        .filter(|ch| !ch.is_whitespace())
+        .collect();
+    if cleaned.is_empty() {
+        return Err(IpcError::new(
+            "INVALID_BASE64",
+            "image_base64 payload must not be empty",
+        ));
+    }
+
+    let bytes = BASE64_STANDARD.decode(&cleaned).map_err(|err| {
+        IpcError::new(
+            "INVALID_BASE64",
+            format!("failed to decode base64 image payload: {err}"),
+        )
+    })?;
+
+    let ocr = default_ocr_engine()?;
+    scan_image_bytes_with_ocr(&bytes, ocr.as_ref())
+}
+
+/// Pure testable helper capturing one frame, cropping the Echo details panel ROI, running OCR,
+/// and parsing the Echo card.
+pub fn scan_screen_echo_with_sources(
+    frame_source: &mut dyn FrameSource,
+    ocr: &dyn OcrEngine,
+    profile: &HudCalibrationProfile,
+) -> Result<ParsedDiscordCard, IpcError> {
+    let frame = frame_source.next_frame()?.ok_or_else(|| {
+        IpcError::from(CaptureError::Unavailable(
+            "no screen frame available from capture source".to_string(),
+        ))
+    })?;
+
+    let (w, h, rgba) = crop_roi_rgba(&frame, profile.echo_details_panel)?;
+    let cropped = Frame::try_new(frame.timestamp_ms, w, h, rgba)?;
+    let raw_text = ocr.read_text(&cropped)?;
+    parse_discord_card_ocr(&raw_text).map_err(IpcError::from)
+}
+
+/// Captures a single screen frame using the platform's default 0-Touch capture and OCR engines
+/// and parses the Echo details panel.
+pub fn scan_screen_echo_once_impl() -> Result<ParsedDiscordCard, IpcError> {
+    let mut frame_source = default_frame_source()?;
+    let ocr = default_ocr_engine()?;
+    let profile = HudCalibrationProfile::default_16_9();
+    scan_screen_echo_with_sources(frame_source.as_mut(), ocr.as_ref(), &profile)
+}
+
+/// Tauri command wrapper capturing and parsing the currently visible Echo details panel once.
+#[tauri::command]
+pub fn scan_screen_echo_once(_state: State<'_, AppState>) -> Result<ParsedDiscordCard, IpcError> {
+    scan_screen_echo_once_impl()
+}
+
+fn echo_dedup_signature(echo: &Echo) -> String {
+    let main_scaled = (echo.main_stat_value * 10_000.0).round() as i64;
+    let substats_sig: Vec<(String, i64)> = echo
+        .substats
+        .iter()
+        .map(|s| (format!("{:?}", s.kind), (s.value * 10_000.0).round() as i64))
+        .collect();
+    format!(
+        "{}|{:?}|{}|{:?}|{}|{:?}",
+        echo.name.trim().to_ascii_lowercase(),
+        echo.cost,
+        echo.sonata_set.trim().to_ascii_lowercase(),
+        echo.main_stat_kind,
+        main_scaled,
+        substats_sig
+    )
+}
+
+/// Starts a passive 4 Hz watch-and-scan worker monitoring the Echo details panel ROI.
+///
+/// Whenever `detect_frame_change(prev, curr, roi) > 0.04` followed by 1 stabilization tick,
+/// runs OCR and emits `"scanner://echo-detected"` to `"dashboard"` for unseen Echoes.
+#[tauri::command]
+pub fn start_watch_and_scan_echoes(
+    state: State<'_, AppState>,
+    app: AppHandle,
+) -> Result<bool, IpcError> {
+    if state.is_scanner_running()? {
+        return Ok(false);
+    }
+
+    let mut frame_source = default_frame_source()?;
+    let ocr = default_ocr_engine()?;
+
+    let stop_flag = Arc::new(AtomicBool::new(false));
+    let worker_stop = Arc::clone(&stop_flag);
+    let worker_app = app.clone();
+
+    let join_handle = thread::Builder::new()
+        .name("wuwa-watch-scan-echoes".to_string())
+        .spawn(move || {
+            let roi = HudCalibrationProfile::default_16_9().echo_details_panel;
+            let mut prev_frame: Option<Frame> = None;
+            let mut pending_stable_scan = false;
+            let mut seen_signatures: HashSet<String> = HashSet::new();
+
+            while !worker_stop.load(Ordering::Relaxed) {
+                if let Ok(Some(curr_frame)) = frame_source.next_frame() {
+                    if let Some(ref prev) = prev_frame {
+                        if let Ok(change) = detect_frame_change(prev, &curr_frame, roi) {
+                            if change > WATCH_SCAN_CHANGE_THRESHOLD {
+                                pending_stable_scan = true;
+                            } else if pending_stable_scan {
+                                pending_stable_scan = false;
+                                if let Ok((w, h, rgba)) = crop_roi_rgba(&curr_frame, roi) {
+                                    if let Ok(crop) = Frame::try_new(curr_frame.timestamp_ms, w, h, rgba) {
+                                        if let Ok(text) = ocr.read_text(&crop) {
+                                            if let Ok(mut parsed) = parse_discord_card_ocr(&text) {
+                                                parsed.echoes.retain(|echo| {
+                                                    seen_signatures
+                                                        .insert(echo_dedup_signature(echo))
+                                                });
+                                                if !parsed.echoes.is_empty() {
+                                                    let _ = worker_app.emit_to(
+                                                        "dashboard",
+                                                        "scanner://echo-detected",
+                                                        &parsed,
+                                                    );
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        pending_stable_scan = true;
+                    }
+                    prev_frame = Some(curr_frame);
+                }
+
+                thread::sleep(WATCH_SCAN_POLL_INTERVAL);
+            }
+        })
+        .map_err(|err| {
+            IpcError::new(
+                "WORKER_SPAWN_FAILED",
+                format!("failed to spawn watch-and-scan echo worker thread: {err}"),
+            )
+        })?;
+
+    state.register_scanner_worker(stop_flag, join_handle)?;
+    Ok(true)
+}
+
+/// Stops the passive watch-and-scan Echo background thread if running.
+#[tauri::command]
+pub fn stop_watch_and_scan_echoes(state: State<'_, AppState>) -> Result<bool, IpcError> {
+    state.stop_scanner_worker()
 }
 
 #[cfg(test)]
@@ -1240,5 +2053,141 @@ ATK% +9.4%
 
         let err = parse_discord_card_ocr_impl("   ").expect_err("blank text must fail");
         assert_eq!(err.code, "DATA_VALIDATION");
+    }
+
+    #[test]
+    fn run_demo_telemetry_simulation_executes_cv_pipeline_and_persists_combat_run() {
+        use wuwa_domain::telemetry::DiagnosticVerdict;
+
+        let state = test_state();
+
+        let report =
+            run_demo_telemetry_simulation_impl(&state, Some("toa_v1_hazard_f1"), Some(20_000.0))
+                .expect("demo telemetry simulation");
+
+        assert_eq!(report.mode, EndgameMode::Toa);
+        assert!((report.duration_secs - 30.0).abs() < 1e-6);
+        assert!(report.observed_dps > 0.0);
+        assert_eq!(report.timeline.len(), 31);
+        assert!(report.boss_hp_remaining_pct < 90.0);
+        assert_eq!(report.verdict, DiagnosticVerdict::SkillIssueClearable);
+
+        let snapshot = state
+            .latest_overlay_snapshot()
+            .expect("read latest snapshot")
+            .expect("demo simulation must populate latest overlay snapshot");
+        assert_eq!(snapshot.status, "ACTIVE");
+        assert!(snapshot.cumulative_dps > 0.0);
+
+        let runs = list_combat_runs_impl(&state, 10).expect("list persisted combat runs");
+        assert_eq!(runs.len(), 1);
+        assert_eq!(runs[0].mode, "tower_of_adversity");
+        assert_eq!(runs[0].floor_id.as_deref(), Some("toa_v1_hazard_f1"));
+        assert!((runs[0].duration_secs - 30.0).abs() < 1e-6);
+        assert!((runs[0].observed_dps - report.observed_dps).abs() < 1e-6);
+
+        let missing_err =
+            run_demo_telemetry_simulation_impl(&state, Some("nonexistent_floor"), None)
+                .expect_err("unknown floor must return NOT_FOUND");
+        assert_eq!(missing_err.code, "NOT_FOUND");
+    }
+
+    #[test]
+    fn list_combat_runs_respects_limit_and_newest_first_order() {
+        let state = test_state();
+
+        run_demo_telemetry_simulation_impl(&state, Some("toa_v1_hazard_f1"), None)
+            .expect("first demo run");
+        run_demo_telemetry_simulation_impl(&state, Some("toa_v1_hazard_f2"), None)
+            .expect("second demo run");
+
+        let all = list_combat_runs_impl(&state, 10).expect("list all runs");
+        assert_eq!(all.len(), 2);
+        assert_eq!(all[0].floor_id.as_deref(), Some("toa_v1_hazard_f2"));
+        assert_eq!(all[1].floor_id.as_deref(), Some("toa_v1_hazard_f1"));
+
+        let top_one = list_combat_runs_impl(&state, 1).expect("list top 1 run");
+        assert_eq!(top_one.len(), 1);
+        assert_eq!(top_one[0].id, all[0].id);
+    }
+
+    #[test]
+    fn save_overlay_position_roundtrips_through_sqlite_app_settings() {
+        let state = test_state();
+
+        assert_eq!(
+            state.load_overlay_position().expect("initial position"),
+            (None, None)
+        );
+
+        save_overlay_position_impl(&state, 1520, 48).expect("save overlay position");
+        assert_eq!(
+            state.load_overlay_position().expect("loaded position"),
+            (Some(1520), Some(48))
+        );
+
+        save_overlay_position_impl(&state, -120, 320).expect("update negative x position");
+        assert_eq!(
+            state.load_overlay_position().expect("reloaded position"),
+            (Some(-120), Some(320))
+        );
+    }
+
+    #[test]
+    fn scan_image_bytes_with_ocr_decodes_png_and_parses_discord_card() {
+        let png_bytes = include_bytes!("../icons/icon.png");
+        let stub_ocr = StubOcrEngine::fixed(
+            "Resonator: Carlotta Lv. 90\nWeapon: The Last Dance R1\n---\n[Cost 4] Sentry Construct (Frosty Resolve)\nMain: Crit Rate +22.0%\nCrit Rate +8.4%\nCrit DMG +16.8%",
+        );
+
+        let parsed = scan_image_bytes_with_ocr(png_bytes, &stub_ocr)
+            .expect("valid PNG bytes + StubOcrEngine should parse card");
+        assert_eq!(parsed.resonator_name.as_deref(), Some("Carlotta"));
+        assert_eq!(parsed.resonator_level, Some(90));
+        assert_eq!(parsed.weapon_name.as_deref(), Some("The Last Dance"));
+        assert_eq!(parsed.weapon_rank, Some(1));
+        assert_eq!(parsed.echoes.len(), 1);
+        assert_eq!(parsed.echoes[0].name, "Sentry Construct");
+
+        let bad_err = scan_image_bytes_with_ocr(b"not a valid image", &stub_ocr)
+            .expect_err("corrupt image bytes must fail");
+        assert_eq!(bad_err.code, "INVALID_IMAGE");
+    }
+
+    #[test]
+    fn scan_screen_echo_with_sources_crops_echo_panel_and_parses_card() {
+        use wuwa_capture::replay::MemoryFrameSource;
+
+        let profile = HudCalibrationProfile::default_16_9();
+        let frame = SyntheticHudBuilder::new(640, 360, profile.clone())
+            .timestamp_ms(500)
+            .build()
+            .expect("synthetic screen frame");
+        let mut source = MemoryFrameSource::new([frame]);
+        let ocr = StubOcrEngine::fixed(
+            "[Cost 3] Lightcrusher (Celestial Light)\nMain: Spectro DMG +30.0%\nCrit Rate +9.3%\nCrit DMG +18.6%",
+        );
+
+        let parsed = scan_screen_echo_with_sources(&mut source, &ocr, &profile)
+            .expect("screen echo scan");
+        assert_eq!(parsed.echoes.len(), 1);
+        assert_eq!(parsed.echoes[0].name, "Lightcrusher");
+        assert_eq!(parsed.echoes[0].cost, EchoCost::Cost3);
+
+        let empty_err = scan_screen_echo_with_sources(&mut source, &ocr, &profile)
+            .expect_err("empty source must report CAPTURE_UNAVAILABLE");
+        assert_eq!(empty_err.code, "CAPTURE_UNAVAILABLE");
+    }
+
+    #[test]
+    fn get_capture_capabilities_reports_current_os_accurately() {
+        let caps = get_capture_capabilities_impl();
+        assert_eq!(caps.os, std::env::consts::OS);
+        assert!(!caps.notes.trim().is_empty());
+
+        let json = serde_json::to_string(&caps).expect("serialize capabilities");
+        let decoded: PlatformCapabilities =
+            serde_json::from_str(&json).expect("deserialize capabilities");
+        assert_eq!(decoded, caps);
     }
 }

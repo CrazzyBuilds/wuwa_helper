@@ -118,5 +118,221 @@
       "era_of_new_wave": 5.42,
       "fatal_finale": 10.896
     }
+  },
+  {
+    "id": "changli",
+    "name": "Changli",
+    "element": "Fusion",
+    "rarity": 5,
+    "base_stats_lvl90": {
+      "id": "changli",
+      "name": "Changli",
+      "element": "Fusion",
+      "level": 90,
+      "base_atk": 462.5,
+      "base_hp": 10387.5,
+      "base_def": 1099.0,
+      "base_crit_rate": 0.05,
+      "base_crit_dmg": 1.5,
+      "base_energy_regen": 1.0
+    },
+    "skill_multipliers": {
+      "flaming_sacrifice_heavy": 6.7254,
+      "radiance_of_fealty_liberation": 12.126,
+      "true_sight_conquest": 4.215,
+      "tripartite_flames_skill": 3.748
+    }
+  },
+  {
+    "id": "jiyan",
+    "name": "Jiyan",
+    "element": "Aero",
+    "rarity": 5,
+    "base_stats_lvl90": {
+      "id": "jiyan",
+      "name": "Jiyan",
+      "element": "Aero",
+      "level": 90,
+      "base_atk": 437.5,
+      "base_hp": 10487.5,
+      "base_def": 1185.0,
+      "base_crit_rate": 0.05,
+      "base_crit_dmg": 1.5,
+      "base_energy_regen": 1.0
+    },
+    "skill_multipliers": {
+      "emerald_storm_finale": 7.648,
+      "qingloong_lance_chain": 5.184,
+      "windqueller_skill": 4.252,
+      "intro_tactical_strike": 1.988
+    }
+  },
+  {
+    "id": "xiangli_yao",
+    "name": "Xiangli Yao",
+    "element": "Electro",
+    "rarity": 5,
+    "base_stats_lvl90": {
+      "id": "xiangli_yao",
+      "name": "Xiangli Yao",
+      "element": "Electro",
+      "level": 90,
+      "base_atk": 425.0,
+      "base_hp": 10625.0,
+      "base_def": 1222.0,
+      "base_crit_rate": 0.05,
+      "base_crit_dmg": 1.5,
+      "base_energy_regen": 1.0
+    },
+    "skill_multipliers": {
+      "cogitation_model_liberation": 14.664,
+      "law_of_reigns_enhanced_skill": 6.425,
+      "decipher_skill": 3.972,
+      "divergence_midair": 2.485
+    }
+  },
+  {
+    "id": "yinlin",
+    "name": "Yinlin",
+    "element": "Electro",
+    "rarity": 5,
+    "base_stats_lvl90": {
+      "id": "yinlin",
+      "name": "Yinlin",
+      "element": "Electro",
+      "level": 90,
+      "base_atk": 400.0,
+      "base_hp": 11000.0,
+      "base_def": 1283.0,
+      "base_crit_rate": 0.05,
+      "base_crit_dmg": 1.5,
+      "base_energy_regen": 1.0
+    },
+    "skill_multipliers": {
+      "chameleon_cipher_heavy": 3.576,
+      "judgment_strike_coordinated": 0.7856,
+      "magnetic_roar_skill": 2.984,
+      "thundering_wrath_liberation": 11.425
+    }
+  },
+  {
+    "id": "zhezhi",
+    "name": "Zhezhi",
+    "element": "Glacio",
+    "rarity": 5,
+    "base_stats_lvl90": {
+      "id": "zhezhi",
+      "name": "Zhezhi",
+      "element": "Glacio",
+      "level": 90,
+      "base_atk": 375.0,
+      "base_hp": 12250.0,
+      "base_def": 1197.0,
+      "base_crit_rate": 0.05,
+      "base_crit_dmg": 1.5,
+      "base_energy_regen": 1.0
+    },
+    "skill_multipliers": {
+      "inklit_spirit_coordinated": 0.654,
+      "manifestation_skill": 3.318,
+      "stroke_of_genius_enhanced": 4.782,
+      "living_canvas_liberation": 2.15
+    }
+  },
+  {
+    "id": "verina",
+    "name": "Verina",
+    "element": "Spectro",
+    "rarity": 5,
+    "base_stats_lvl90": {
+      "id": "verina",
+      "name": "Verina",
+      "element": "Spectro",
+      "level": 90,
+      "base_atk": 337.5,
+      "base_hp": 14237.5,
+      "base_def": 1100.0,
+      "base_crit_rate": 0.05,
+      "base_crit_dmg": 1.5,
+      "base_energy_regen": 1.0
+    },
+    "skill_multipliers": {
+      "arbor_flourish_liberation": 1.988,
+      "botany_experiment_skill": 1.789,
+      "starflower_bloom_coordinated": 0.445,
+      "heavy_starflower_bloom": 1.652
+    }
+  },
+  {
+    "id": "mortefi",
+    "name": "Mortefi",
+    "element": "Fusion",
+    "rarity": 4,
+    "base_stats_lvl90": {
+      "id": "mortefi",
+      "name": "Mortefi",
+      "element": "Fusion",
+      "level": 90,
+      "base_atk": 250.0,
+      "base_hp": 10025.0,
+      "base_def": 1136.0,
+      "base_crit_rate": 0.05,
+      "base_crit_dmg": 1.5,
+      "base_energy_regen": 1.0
+    },
+    "skill_multipliers": {
+      "fury_fugue_enhanced_skill": 4.925,
+      "marcato_coordinated": 0.636,
+      "passionate_variation_skill": 2.186,
+      "violent_finale_liberation": 6.362
+    }
+  },
+  {
+    "id": "phoebe",
+    "name": "Phoebe",
+    "element": "Spectro",
+    "rarity": 5,
+    "base_stats_lvl90": {
+      "id": "phoebe",
+      "name": "Phoebe",
+      "element": "Spectro",
+      "level": 90,
+      "base_atk": 412.5,
+      "base_hp": 10825.0,
+      "base_def": 1258.0,
+      "base_crit_rate": 0.05,
+      "base_crit_dmg": 1.5,
+      "base_energy_regen": 1.0
+    },
+    "skill_multipliers": {
+      "absolution_litany_heavy": 6.384,
+      "dawn_of_enlightenment_liberation": 10.684,
+      "starflash_heavy": 4.125,
+      "to_where_light_shines_skill": 2.864
+    }
+  },
+  {
+    "id": "encore",
+    "name": "Encore",
+    "element": "Fusion",
+    "rarity": 5,
+    "base_stats_lvl90": {
+      "id": "encore",
+      "name": "Encore",
+      "element": "Fusion",
+      "level": 90,
+      "base_atk": 425.0,
+      "base_hp": 10512.5,
+      "base_def": 1246.0,
+      "base_crit_rate": 0.05,
+      "base_crit_dmg": 1.5,
+      "base_energy_regen": 1.0
+    },
+    "skill_multipliers": {
+      "cloudy_frenzy_heavy": 5.348,
+      "cosmos_frolicking_basic_chain": 6.842,
+      "cosmos_rampage_skill": 4.376,
+      "flaming_woolies_skill": 3.512
+    }
   }
 ]

@@ -1038,13 +1038,17 @@ pub fn analyze_combat_run(input: &RunAnalysisInput) -> Result<RunDiagnosticRepor
         && within_time_limit
     {
         DiagnosticVerdict::Cleared
-    } else if let (Some(req), Some(theo)) = (required_dps, input.theoretical_team_dps) {
-        if theo + FLOAT_EPSILON < req {
-            DiagnosticVerdict::BuildGap
-        } else if observed_dps + FLOAT_EPSILON < req {
-            DiagnosticVerdict::SkillIssueClearable
+    } else if !timeline.is_empty() {
+        if let (Some(req), Some(theo)) = (required_dps, input.theoretical_team_dps) {
+            if theo + FLOAT_EPSILON < req {
+                DiagnosticVerdict::BuildGap
+            } else if observed_dps + FLOAT_EPSILON < req {
+                DiagnosticVerdict::SkillIssueClearable
+            } else {
+                DiagnosticVerdict::Cleared
+            }
         } else {
-            DiagnosticVerdict::Cleared
+            DiagnosticVerdict::InsufficientData
         }
     } else {
         DiagnosticVerdict::InsufficientData
@@ -1247,12 +1251,18 @@ impl LiveOverlayTracker {
                 0.0
             };
 
-            let should_push = self
-                .rolling_window
-                .back()
-                .is_none_or(|(last_t, _)| elapsed_secs >= *last_t);
-            if should_push {
-                self.rolling_window.push_back((elapsed_secs, damage_dealt));
+            let updated_window = match self.rolling_window.back_mut() {
+                Some((last_t, last_dmg)) if elapsed_secs == *last_t => {
+                    *last_dmg = damage_dealt;
+                    true
+                }
+                Some((last_t, _)) if elapsed_secs < *last_t => false,
+                _ => {
+                    self.rolling_window.push_back((elapsed_secs, damage_dealt));
+                    true
+                }
+            };
+            if updated_window {
                 let cutoff = elapsed_secs - ROLLING_WINDOW_SECS - FLOAT_EPSILON;
                 while self.rolling_window.len() > 2
                     && self
@@ -1801,5 +1811,48 @@ mod tests {
         assert!(report.observed_dps.is_finite());
         assert_eq!(report.observed_dps, 0.0);
         assert_eq!(report.duration_secs, 60.0);
+    }
+
+    #[test]
+    fn confident_frames_without_boss_hp_return_insufficient_data_even_with_benchmarks() {
+        let samples = vec![
+            sample(0, None, Some(1), Some(20.0), 0.95),
+            sample(15_000, None, Some(2), Some(80.0), 0.95),
+            sample(30_000, None, Some(1), Some(40.0), 0.95),
+        ];
+        let input = RunAnalysisInput {
+            mode: EndgameMode::Toa,
+            floor_name: "Hazard Tower Floor 1".to_string(),
+            total_boss_hp: Some(2_400_000.0),
+            three_star_time_limit_secs: Some(120),
+            theoretical_team_dps: Some(35_000.0),
+            target_rotation_secs: 25.0,
+            member_names: default_members(),
+            samples,
+            inputs: vec![],
+        };
+
+        let report = analyze_combat_run(&input).expect("valid analysis");
+        assert!(report.timeline.is_empty());
+        assert_eq!(report.verdict, DiagnosticVerdict::InsufficientData);
+        assert_eq!(report.observed_dps, 0.0);
+    }
+
+    #[test]
+    fn live_overlay_tracker_updates_duplicate_timestamp_in_place() {
+        let mut tracker = LiveOverlayTracker::new(LiveOverlayConfig {
+            total_boss_hp: Some(1_000_000.0),
+            three_star_time_limit_secs: Some(100),
+            target_rotation_secs: 25.0,
+            outro_buff_duration_secs: 14.0,
+        });
+
+        let _ = tracker.ingest_sample(sample(1_000, Some(100.0), Some(1), None, 0.95));
+        let _ = tracker.ingest_sample(sample(3_000, Some(96.0), Some(1), None, 0.95));
+        let snap = tracker.ingest_sample(sample(3_000, Some(94.0), Some(1), None, 0.95));
+
+        assert_eq!(tracker.rolling_window.len(), 2);
+        assert!((snap.rolling_dps - 30_000.0).abs() < 1e-3);
+        assert!((snap.cumulative_dps - 30_000.0).abs() < 1e-3);
     }
 }

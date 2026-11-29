@@ -15,10 +15,16 @@ struct Migration {
     sql: &'static str,
 }
 
-const MIGRATIONS: &[Migration] = &[Migration {
-    version: 1,
-    sql: include_str!("../migrations/0001_init.sql"),
-}];
+const MIGRATIONS: &[Migration] = &[
+    Migration {
+        version: 1,
+        sql: include_str!("../migrations/0001_init.sql"),
+    },
+    Migration {
+        version: 2,
+        sql: include_str!("../migrations/0002_app_settings.sql"),
+    },
+];
 
 const ECHO_MAIN_STAT_PATH: &str = "<sqlite:echoes.main_stat_kind_json>";
 const ECHO_SUBSTATS_PATH: &str = "<sqlite:echoes.substats_json>";
@@ -554,6 +560,35 @@ impl SqliteRepository {
         }
         Ok(runs)
     }
+
+    /// Reads a persisted application setting by key, returning `Ok(None)` if not present.
+    pub fn get_setting(&self, key: &str) -> Result<Option<String>, DataError> {
+        validate_non_empty("app_setting", "key", key)?;
+        let mut stmt = self
+            .conn
+            .prepare("SELECT value FROM app_settings WHERE key = ?1")?;
+        let mut rows = stmt.query([key])?;
+        if let Some(row) = rows.next()? {
+            let value: String = row.get(0)?;
+            Ok(Some(value))
+        } else {
+            Ok(None)
+        }
+    }
+
+    /// Persists or updates an application setting key-value pair.
+    pub fn set_setting(&self, key: &str, value: &str) -> Result<(), DataError> {
+        validate_non_empty("app_setting", "key", key)?;
+        self.conn.execute(
+            "INSERT INTO app_settings (key, value, updated_at)
+             VALUES (?1, ?2, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+             ON CONFLICT(key) DO UPDATE SET
+                 value = excluded.value,
+                 updated_at = excluded.updated_at",
+            params![key, value],
+        )?;
+        Ok(())
+    }
 }
 
 fn prepare_echo_for_upsert(echo: &Echo) -> Result<(String, String), DataError> {
@@ -748,14 +783,14 @@ mod tests {
     #[test]
     fn applies_migrations_idempotently() {
         let mut repo = SqliteRepository::open_in_memory().expect("open in-memory db");
-        assert_eq!(repo.schema_version().expect("schema version"), 1);
-        assert_eq!(repo.applied_migrations().expect("migrations"), vec![1]);
+        assert_eq!(repo.schema_version().expect("schema version"), 2);
+        assert_eq!(repo.applied_migrations().expect("migrations"), vec![1, 2]);
 
         // Re-running migrations must succeed cleanly without duplicating migration rows.
         repo.apply_migrations()
             .expect("second migration pass must be idempotent");
-        assert_eq!(repo.schema_version().expect("schema version"), 1);
-        assert_eq!(repo.applied_migrations().expect("migrations"), vec![1]);
+        assert_eq!(repo.schema_version().expect("schema version"), 2);
+        assert_eq!(repo.applied_migrations().expect("migrations"), vec![1, 2]);
 
         // Verify file-backed open + reopen is also idempotent.
         let unique = TEMP_DB_COUNTER.fetch_add(1, Ordering::Relaxed);
@@ -766,13 +801,59 @@ mod tests {
         ));
         {
             let file_repo = SqliteRepository::open(&db_path).expect("open file db");
-            assert_eq!(file_repo.schema_version().expect("file schema version"), 1);
+            assert_eq!(file_repo.schema_version().expect("file schema version"), 2);
         }
         {
             let reopened = SqliteRepository::open(&db_path).expect("reopen file db");
-            assert_eq!(reopened.applied_migrations().expect("reopened"), vec![1]);
+            assert_eq!(
+                reopened.applied_migrations().expect("reopened"),
+                vec![1, 2]
+            );
         }
         let _ = fs::remove_file(&db_path);
+    }
+
+    #[test]
+    fn app_settings_roundtrip_and_validation() {
+        let repo = SqliteRepository::open_in_memory().expect("open in-memory db");
+
+        assert_eq!(
+            repo.get_setting("overlay_pos_x").expect("missing key"),
+            None
+        );
+
+        repo.set_setting("overlay_pos_x", "1280")
+            .expect("insert setting");
+        repo.set_setting("overlay_pos_y", "64")
+            .expect("insert second setting");
+        assert_eq!(
+            repo.get_setting("overlay_pos_x").expect("read setting"),
+            Some("1280".to_string())
+        );
+        assert_eq!(
+            repo.get_setting("overlay_pos_y")
+                .expect("read second setting"),
+            Some("64".to_string())
+        );
+
+        // Overwrite existing key via UPSERT.
+        repo.set_setting("overlay_pos_x", "1440")
+            .expect("update setting");
+        assert_eq!(
+            repo.get_setting("overlay_pos_x")
+                .expect("read updated setting"),
+            Some("1440".to_string())
+        );
+
+        // Reject blank keys.
+        assert!(matches!(
+            repo.get_setting("   "),
+            Err(DataError::Validation(_))
+        ));
+        assert!(matches!(
+            repo.set_setting("", "value"),
+            Err(DataError::Validation(_))
+        ));
     }
 
     #[test]
