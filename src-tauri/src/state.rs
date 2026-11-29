@@ -4,6 +4,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::JoinHandle;
 
+use serde::{Deserialize, Serialize};
+use wuwa_capture::roi::HudCalibrationProfile;
 use wuwa_data::static_data::StaticDataset;
 use wuwa_data::storage::SqliteRepository;
 use wuwa_domain::telemetry::{
@@ -19,6 +21,85 @@ pub const OVERLAY_POS_X_KEY: &str = "overlay_pos_x";
 pub const OVERLAY_POS_Y_KEY: &str = "overlay_pos_y";
 /// SQLite `app_settings` key for the configured keyboard layout (`"azerty"` or `"qwerty"`).
 pub const KEYBOARD_LAYOUT_KEY: &str = "keyboard_layout";
+/// SQLite `app_settings` key for persisted JSON capture, HUD profile, and hotkey settings.
+pub const CAPTURE_SETTINGS_KEY: &str = "capture_settings_json";
+
+/// User-configurable global hotkey accelerator strings.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HotkeyConfig {
+    /// Global shortcut to start/stop live telemetry (default `"F7"`).
+    pub toggle_run: String,
+    /// Global shortcut to show/hide the overlay HUD (default `"F8"`).
+    pub toggle_overlay: String,
+    /// Global shortcut to toggle overlay click-through lock vs. drag mode (default `"F9"`).
+    pub toggle_overlay_lock: String,
+    /// Global shortcut to trigger one-shot Echo screen OCR scan (default `"F10"`).
+    pub scan_echo: String,
+}
+
+impl Default for HotkeyConfig {
+    fn default() -> Self {
+        Self {
+            toggle_run: "F7".to_string(),
+            toggle_overlay: "F8".to_string(),
+            toggle_overlay_lock: "F9".to_string(),
+            scan_echo: "F10".to_string(),
+        }
+    }
+}
+
+/// Persisted screen capture target, HUD aspect-ratio profile, and global shortcut settings.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CaptureSettings {
+    /// Capture target identifier (`"auto"`, `"window:<id>"`, or `"monitor:<id>"`).
+    pub capture_target: String,
+    /// HUD ROI aspect-ratio profile (`"16:9"` or `"21:9"`).
+    pub hud_profile: String,
+    /// Configured global shortcut bindings.
+    pub hotkeys: HotkeyConfig,
+}
+
+impl Default for CaptureSettings {
+    fn default() -> Self {
+        Self {
+            capture_target: "auto".to_string(),
+            hud_profile: "16:9".to_string(),
+            hotkeys: HotkeyConfig::default(),
+        }
+    }
+}
+
+/// Resolves the [`HudCalibrationProfile`] for the configured HUD aspect-ratio profile key.
+#[must_use]
+pub fn hud_calibration_for_profile(name: &str) -> HudCalibrationProfile {
+    if name.trim() == "21:9" {
+        HudCalibrationProfile::default_21_9()
+    } else {
+        HudCalibrationProfile::default_16_9()
+    }
+}
+
+fn parse_persisted_capture_settings(raw: Option<String>) -> CaptureSettings {
+    let Some(json) = raw else {
+        return CaptureSettings::default();
+    };
+    let Ok(mut parsed) = serde_json::from_str::<CaptureSettings>(&json) else {
+        return CaptureSettings::default();
+    };
+    let trimmed_target = parsed.capture_target.trim();
+    parsed.capture_target = if trimmed_target.is_empty() {
+        "auto".to_string()
+    } else {
+        trimmed_target.to_string()
+    };
+    let trimmed_profile = parsed.hud_profile.trim();
+    parsed.hud_profile = if trimmed_profile == "21:9" {
+        "21:9".to_string()
+    } else {
+        "16:9".to_string()
+    };
+    parsed
+}
 
 /// Collected telemetry payload produced when a live telemetry session stops.
 #[derive(Debug, Clone)]
@@ -54,6 +135,7 @@ pub struct AppState {
     repo: Mutex<SqliteRepository>,
     dataset: StaticDataset,
     overlay_locked: Mutex<bool>,
+    active_hotkeys: Mutex<HotkeyConfig>,
     telemetry_stop: Mutex<Option<Arc<AtomicBool>>>,
     telemetry_worker: Mutex<Option<JoinHandle<CollectedLiveTelemetry>>>,
     last_telemetry_request: Mutex<Option<StartLiveTelemetryRequest>>,
@@ -66,10 +148,16 @@ impl AppState {
     /// Creates a new [`AppState`] wrapping a local SQLite repository and loaded static dataset.
     #[must_use]
     pub fn new(repo: SqliteRepository, dataset: StaticDataset) -> Self {
+        let initial_hotkeys = parse_persisted_capture_settings(
+            repo.get_setting(CAPTURE_SETTINGS_KEY).ok().flatten(),
+        )
+        .hotkeys;
+
         Self {
             repo: Mutex::new(repo),
             dataset,
             overlay_locked: Mutex::new(true),
+            active_hotkeys: Mutex::new(initial_hotkeys),
             telemetry_stop: Mutex::new(None),
             telemetry_worker: Mutex::new(None),
             last_telemetry_request: Mutex::new(None),
@@ -164,6 +252,54 @@ impl AppState {
         };
         repo.set_setting(KEYBOARD_LAYOUT_KEY, value)?;
         Ok(())
+    }
+
+    /// Returns the currently active global [`HotkeyConfig`].
+    pub fn active_hotkeys(&self) -> Result<HotkeyConfig, IpcError> {
+        self.active_hotkeys
+            .lock()
+            .map(|guard| guard.clone())
+            .map_err(|err| {
+                IpcError::new(
+                    "STATE_LOCK_POISONED",
+                    format!("active_hotkeys mutex poisoned: {err}"),
+                )
+            })
+    }
+
+    /// Updates the in-memory active global [`HotkeyConfig`].
+    pub fn set_active_hotkeys(&self, hotkeys: HotkeyConfig) -> Result<(), IpcError> {
+        let mut guard = self.active_hotkeys.lock().map_err(|err| {
+            IpcError::new(
+                "STATE_LOCK_POISONED",
+                format!("active_hotkeys mutex poisoned: {err}"),
+            )
+        })?;
+        *guard = hotkeys;
+        Ok(())
+    }
+
+    /// Loads persisted [`CaptureSettings`] from SQLite `app_settings`, safely falling back to
+    /// [`CaptureSettings::default`] if absent or corrupted.
+    pub fn load_capture_settings(&self) -> Result<CaptureSettings, IpcError> {
+        let repo = self.lock_repo()?;
+        let raw = repo.get_setting(CAPTURE_SETTINGS_KEY)?;
+        Ok(parse_persisted_capture_settings(raw))
+    }
+
+    /// Persists [`CaptureSettings`] into SQLite `app_settings` and updates `active_hotkeys`.
+    pub fn save_capture_settings(&self, settings: &CaptureSettings) -> Result<(), IpcError> {
+        let serialized = serde_json::to_string(settings).map_err(|err| {
+            IpcError::new(
+                "SERIALIZATION_ERROR",
+                format!("failed to serialize CaptureSettings: {err}"),
+            )
+        })?;
+        {
+            let repo = self.lock_repo()?;
+            repo.set_setting(CAPTURE_SETTINGS_KEY, &serialized)?;
+        }
+        self.set_active_hotkeys(settings.hotkeys.clone())
     }
 
     /// Returns the most recently used [`StartLiveTelemetryRequest`], if any.

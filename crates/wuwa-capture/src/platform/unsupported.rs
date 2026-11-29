@@ -4,17 +4,30 @@
 //! Linux (Wayland/PipeWire + native OCR) support is planned for Phase 5. Deterministic
 //! replay and synthetic fixtures in [`crate::replay`] remain fully functional on all OSes.
 
-use crate::platform::PlatformCapabilities;
+use crate::platform::{CaptureTargetInfo, PlatformCapabilities};
 use crate::ports::{CaptureError, FrameSource, InputSource, KeyboardLayout, OcrEngine};
 
 const UNSUPPORTED_MSG: &str = "live 0-Touch OS capture targets Windows in v1; Linux support is planned in Phase 5 (ADR-0003). Use replay/synthetic sources on non-Windows hosts.";
 
+/// Returns an empty list of capture targets on non-Windows platforms.
+#[must_use]
+pub fn list_capture_targets() -> Vec<CaptureTargetInfo> {
+    Vec::new()
+}
+
 /// Returns [`CaptureError::Unavailable`] on non-Windows platforms.
-pub fn default_frame_source() -> Result<Box<dyn FrameSource>, CaptureError> {
+pub fn default_frame_source_for_target(
+    _target_id: Option<&str>,
+) -> Result<Box<dyn FrameSource>, CaptureError> {
     Err(CaptureError::Unavailable(format!(
         "screen capture unavailable on {}: {UNSUPPORTED_MSG}",
         std::env::consts::OS
     )))
+}
+
+/// Returns [`CaptureError::Unavailable`] on non-Windows platforms.
+pub fn default_frame_source() -> Result<Box<dyn FrameSource>, CaptureError> {
+    default_frame_source_for_target(None)
 }
 
 /// Returns [`CaptureError::Unavailable`] on non-Windows platforms.

@@ -2,6 +2,7 @@ import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type {
+  CaptureSettings,
   CombatRunRecord,
   Echo,
   OverlayStateResponse,
@@ -265,6 +266,37 @@ describe("App tabbed dashboard shell", () => {
     });
     expect(
       await screen.findByRole("button", { name: "Déverrouiller Overlay (F9)" }),
+    ).toBeInTheDocument();
+  });
+
+  it("hydrates custom global hotkeys in the header hint and overlay lock button", async () => {
+    const mockListEchoes = vi.fn<() => Promise<Echo[]>>().mockResolvedValue([]);
+    const mockCaptureSettings = vi.fn<() => Promise<CaptureSettings>>().mockResolvedValue({
+      capture_target: "auto",
+      hud_profile: "21:9",
+      hotkeys: {
+        toggle_run: "Ctrl+Shift+F7",
+        toggle_overlay: "Alt+F8",
+        toggle_overlay_lock: "Alt+F9",
+        scan_echo: "Ctrl+F10",
+      },
+    });
+
+    render(
+      <App
+        catalog={EMPTY_CATALOG}
+        onListEchoes={mockListEchoes}
+        onGetCaptureSettings={mockCaptureSettings}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId("header-hotkey-hint")).toHaveTextContent(
+        /Ctrl\+Shift\+F7.*Run.*Alt\+F8.*Overlay.*Alt\+F9.*Déplacer.*Ctrl\+F10.*Scan/,
+      );
+    });
+    expect(
+      screen.getByRole("button", { name: "Déverrouiller Overlay (Alt+F9)" }),
     ).toBeInTheDocument();
   });
 

@@ -1,16 +1,22 @@
 import { listen } from "@tauri-apps/api/event";
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import {
+  type CaptureSettings,
+  type CaptureTargetInfo,
   type CombatRunRecord,
+  DEFAULT_HOTKEY_CONFIG,
   type DiagnosticVerdict,
   type DpsTimelinePoint,
   type ExecutionFinding,
   type ExecutionFindingKind,
+  type HotkeyConfig,
+  type HudProfileId,
   type IpcError,
   type KeyboardLayout,
   type LiveOverlaySnapshot,
   type PlatformCapabilities,
   type RunDiagnosticReport,
+  SETTINGS_HOTKEYS_CHANGED_EVENT,
   type SavedTeam,
   type StartLiveTelemetryRequest,
   type StaticCatalogResponse,
@@ -21,9 +27,11 @@ import {
   type ToaFloorDefinition,
   deleteCombatRun,
   getCaptureCapabilities,
+  getCaptureSettings,
   getCombatRunReport,
   getKeyboardLayout,
   isTauriRuntime,
+  listCaptureTargets,
   listCombatRuns,
   listTeams,
   parseIpcError,
@@ -31,6 +39,7 @@ import {
   setKeyboardLayout,
   startLiveTelemetry,
   stopLiveTelemetry,
+  updateCaptureSettings,
 } from "../../shared/ipc";
 import {
   type TelemetryTeamPreset,
@@ -44,6 +53,10 @@ export interface TelemetryPageProps {
   initialReport?: RunDiagnosticReport | null;
   initialLiveSnapshot?: LiveOverlaySnapshot | null;
   onGetCaptureCapabilities?: () => Promise<PlatformCapabilities>;
+  onListCaptureTargets?: () => Promise<CaptureTargetInfo[]>;
+  onGetCaptureSettings?: () => Promise<CaptureSettings>;
+  onUpdateCaptureSettings?: (settings: CaptureSettings) => Promise<CaptureSettings>;
+  onHotkeysChanged?: (hotkeys: HotkeyConfig) => void;
   onGetKeyboardLayout?: () => Promise<KeyboardLayout>;
   onSetKeyboardLayout?: (layout: KeyboardLayout) => Promise<KeyboardLayout>;
   onListCombatRuns?: (limit: number) => Promise<CombatRunRecord[]>;
@@ -401,6 +414,10 @@ export function TelemetryPage({
   initialReport = null,
   initialLiveSnapshot = null,
   onGetCaptureCapabilities = getCaptureCapabilities,
+  onListCaptureTargets = listCaptureTargets,
+  onGetCaptureSettings = getCaptureSettings,
+  onUpdateCaptureSettings = updateCaptureSettings,
+  onHotkeysChanged,
   onGetKeyboardLayout = getKeyboardLayout,
   onSetKeyboardLayout = setKeyboardLayout,
   onListCombatRuns = listCombatRuns,
@@ -434,6 +451,17 @@ export function TelemetryPage({
   const [member3, setMember3] = useState<string>("Shorekeeper");
   const [keyboardLayout, setKeyboardLayoutState] = useState<KeyboardLayout>("Azerty");
   const [autoMode, setAutoMode] = useState<boolean>(true);
+
+  // Capture source, HUD aspect ratio profile & global hotkey settings
+  const [captureTargets, setCaptureTargets] = useState<CaptureTargetInfo[]>([]);
+  const [isLoadingTargets, setIsLoadingTargets] = useState<boolean>(false);
+  const [captureTarget, setCaptureTarget] = useState<string>("auto");
+  const [hudProfile, setHudProfile] = useState<HudProfileId>("16:9");
+  const [activeHotkeys, setActiveHotkeys] = useState<HotkeyConfig>(DEFAULT_HOTKEY_CONFIG);
+  const [hotkeysForm, setHotkeysForm] = useState<HotkeyConfig>(DEFAULT_HOTKEY_CONFIG);
+  const [isSavingSettings, setIsSavingSettings] = useState<boolean>(false);
+  const [settingsSuccess, setSettingsSuccess] = useState<string | null>(null);
+  const [settingsError, setSettingsError] = useState<IpcError | null>(null);
 
   const [isLiveRunning, setIsLiveRunning] = useState<boolean>(false);
   const [liveSnapshot, setLiveSnapshot] = useState<LiveOverlaySnapshot | null>(initialLiveSnapshot);
@@ -599,6 +627,18 @@ export function TelemetryPage({
     }
   };
 
+  const refreshCaptureTargets = useCallback(async () => {
+    setIsLoadingTargets(true);
+    try {
+      const targets = await onListCaptureTargets();
+      setCaptureTargets(targets);
+    } catch {
+      // Non-blocking outside desktop runtime.
+    } finally {
+      setIsLoadingTargets(false);
+    }
+  }, [onListCaptureTargets]);
+
   useEffect(() => {
     let active = true;
     onGetCaptureCapabilities()
@@ -630,6 +670,19 @@ export function TelemetryPage({
         // Keep default "Azerty" outside Tauri or if reading layout fails.
       });
 
+    onGetCaptureSettings()
+      .then((loaded) => {
+        if (active) {
+          setCaptureTarget(loaded.capture_target || "auto");
+          setHudProfile(loaded.hud_profile === "21:9" ? "21:9" : "16:9");
+          setActiveHotkeys(loaded.hotkeys);
+          setHotkeysForm(loaded.hotkeys);
+        }
+      })
+      .catch(() => {
+        // Keep default capture settings outside Tauri.
+      });
+
     onListTeams()
       .then((items) => {
         if (active) {
@@ -640,12 +693,20 @@ export function TelemetryPage({
         // Non-blocking outside desktop runtime.
       });
 
+    void refreshCaptureTargets();
     void refreshRuns();
 
     return () => {
       active = false;
     };
-  }, [onGetCaptureCapabilities, onGetKeyboardLayout, onListTeams, refreshRuns]);
+  }, [
+    onGetCaptureCapabilities,
+    onGetCaptureSettings,
+    onGetKeyboardLayout,
+    onListTeams,
+    refreshCaptureTargets,
+    refreshRuns,
+  ]);
 
   useEffect(() => {
     if (!isTauriRuntime()) {
@@ -656,6 +717,24 @@ export function TelemetryPage({
     let unlistenStatus: (() => void) | null = null;
     let unlistenCompleted: (() => void) | null = null;
     let unlistenTick: (() => void) | null = null;
+    let unlistenHotkeys: (() => void) | null = null;
+
+    void listen<HotkeyConfig>(SETTINGS_HOTKEYS_CHANGED_EVENT, (event) => {
+      if (!cancelled) {
+        setActiveHotkeys(event.payload);
+        setHotkeysForm(event.payload);
+      }
+    })
+      .then((unlisten) => {
+        if (cancelled) {
+          unlisten();
+        } else {
+          unlistenHotkeys = unlisten;
+        }
+      })
+      .catch(() => {
+        // Ignore event subscription errors outside full Tauri runtime.
+      });
 
     void listen<TelemetryStatusChangedPayload>(TELEMETRY_STATUS_CHANGED_EVENT, (event) => {
       if (!cancelled) {
@@ -718,6 +797,7 @@ export function TelemetryPage({
       unlistenStatus?.();
       unlistenTick?.();
       unlistenCompleted?.();
+      unlistenHotkeys?.();
     };
   }, [refreshRuns]);
 
@@ -761,6 +841,36 @@ export function TelemetryPage({
       if (parsed.code !== "TAURI_UNAVAILABLE") {
         setActionError(parsed);
       }
+    }
+  };
+
+  const handleSaveCaptureSettings = async () => {
+    setSettingsError(null);
+    setSettingsSuccess(null);
+    setIsSavingSettings(true);
+    try {
+      const saved = await onUpdateCaptureSettings({
+        capture_target: captureTarget,
+        hud_profile: hudProfile,
+        hotkeys: {
+          toggle_run: hotkeysForm.toggle_run.trim(),
+          toggle_overlay: hotkeysForm.toggle_overlay.trim(),
+          toggle_overlay_lock: hotkeysForm.toggle_overlay_lock.trim(),
+          scan_echo: hotkeysForm.scan_echo.trim(),
+        },
+      });
+      setCaptureTarget(saved.capture_target);
+      setHudProfile(saved.hud_profile === "21:9" ? "21:9" : "16:9");
+      setActiveHotkeys(saved.hotkeys);
+      setHotkeysForm(saved.hotkeys);
+      onHotkeysChanged?.(saved.hotkeys);
+      setSettingsSuccess(
+        `Paramètres enregistrés : profil HUD ${saved.hud_profile}, raccourcis globaux appliqués.`,
+      );
+    } catch (err) {
+      setSettingsError(parseIpcError(err));
+    } finally {
+      setIsSavingSettings(false);
     }
   };
 
@@ -959,22 +1069,160 @@ export function TelemetryPage({
           data-testid="telemetry-hotkey-bar"
         >
           <span className="hotkey-chip">
-            <kbd>F7</kbd> Démarrer / Arrêter Run
+            <kbd>{activeHotkeys.toggle_run}</kbd> Démarrer / Arrêter Run
           </span>
           <span className="hotkey-chip">
-            <kbd>F8</kbd> Overlay
+            <kbd>{activeHotkeys.toggle_overlay}</kbd> Overlay
           </span>
           <span className="hotkey-chip">
-            <kbd>F9</kbd> Déplacer / Verrouiller
+            <kbd>{activeHotkeys.toggle_overlay_lock}</kbd> Déplacer / Verrouiller
           </span>
           <span className="hotkey-chip">
-            <kbd>F10</kbd> Scanner Écho
+            <kbd>{activeHotkeys.scan_echo}</kbd> Scanner Écho
           </span>
           {capabilities?.notes && <span className="text-muted">{capabilities.notes}</span>}
           {!capabilities && capabilitiesHint && (
             <span className="text-muted">{capabilitiesHint}</span>
           )}
         </div>
+
+        <details className="capture-settings-panel" data-testid="capture-settings-panel">
+          <summary>Paramètres Capture, Écran &amp; Raccourcis</summary>
+          <div className="capture-settings-body">
+            <div className="capture-settings-row">
+              <div className="field capture-target-field">
+                <label htmlFor="capture-target-select">Source de capture</label>
+                <div className="capture-target-input-row">
+                  <select
+                    id="capture-target-select"
+                    value={captureTarget}
+                    onChange={(e) => setCaptureTarget(e.target.value)}
+                  >
+                    <option value="auto">Auto (Wuthering Waves / Écran principal)</option>
+                    {captureTargets.map((target) => (
+                      <option key={target.id} value={target.id}>
+                        {target.kind === "monitor"
+                          ? `Écran : ${target.title} (${target.width}×${target.height}${target.is_primary ? " · Principal" : ""})`
+                          : `Fenêtre : ${target.title} (${target.width}×${target.height})`}
+                      </option>
+                    ))}
+                    {captureTarget !== "auto" &&
+                      !captureTargets.some((target) => target.id === captureTarget) && (
+                        <option value={captureTarget}>Cible enregistrée ({captureTarget})</option>
+                      )}
+                  </select>
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    onClick={() => void refreshCaptureTargets()}
+                    disabled={isLoadingTargets}
+                  >
+                    {isLoadingTargets ? "..." : "Actualiser"}
+                  </button>
+                </div>
+              </div>
+
+              <div className="field">
+                <label htmlFor="capture-hud-profile">Profil HUD</label>
+                <select
+                  id="capture-hud-profile"
+                  value={hudProfile}
+                  onChange={(e) => setHudProfile(e.target.value === "21:9" ? "21:9" : "16:9")}
+                >
+                  <option value="16:9">16:9 (1920×1080 / 2560×1440)</option>
+                  <option value="21:9">21:9 Ultrawide</option>
+                </select>
+              </div>
+            </div>
+
+            <div className="capture-hotkeys-section">
+              <div className="capture-hotkeys-header">
+                <span className="capture-hotkeys-title">Raccourcis globaux</span>
+                <span className="text-muted">
+                  Exemples : <code>F7</code>, <code>Ctrl+Shift+F7</code>, <code>Alt+F8</code>
+                </span>
+              </div>
+              <div className="capture-hotkeys-grid">
+                <div className="field">
+                  <label htmlFor="hotkey-toggle-run">Run</label>
+                  <input
+                    id="hotkey-toggle-run"
+                    type="text"
+                    value={hotkeysForm.toggle_run}
+                    placeholder="F7"
+                    onChange={(e) =>
+                      setHotkeysForm((prev) => ({ ...prev, toggle_run: e.target.value }))
+                    }
+                  />
+                </div>
+                <div className="field">
+                  <label htmlFor="hotkey-toggle-overlay">Overlay</label>
+                  <input
+                    id="hotkey-toggle-overlay"
+                    type="text"
+                    value={hotkeysForm.toggle_overlay}
+                    placeholder="F8"
+                    onChange={(e) =>
+                      setHotkeysForm((prev) => ({ ...prev, toggle_overlay: e.target.value }))
+                    }
+                  />
+                </div>
+                <div className="field">
+                  <label htmlFor="hotkey-toggle-overlay-lock">Déplacer Overlay</label>
+                  <input
+                    id="hotkey-toggle-overlay-lock"
+                    type="text"
+                    value={hotkeysForm.toggle_overlay_lock}
+                    placeholder="F9"
+                    onChange={(e) =>
+                      setHotkeysForm((prev) => ({ ...prev, toggle_overlay_lock: e.target.value }))
+                    }
+                  />
+                </div>
+                <div className="field">
+                  <label htmlFor="hotkey-scan-echo">Scan Écho</label>
+                  <input
+                    id="hotkey-scan-echo"
+                    type="text"
+                    value={hotkeysForm.scan_echo}
+                    placeholder="F10"
+                    onChange={(e) =>
+                      setHotkeysForm((prev) => ({ ...prev, scan_echo: e.target.value }))
+                    }
+                  />
+                </div>
+              </div>
+            </div>
+
+            <div className="capture-settings-actions">
+              <button
+                type="button"
+                className="btn btn-primary btn-sm"
+                onClick={() => void handleSaveCaptureSettings()}
+                disabled={isSavingSettings}
+              >
+                {isSavingSettings ? "Enregistrement..." : "Enregistrer les paramètres"}
+              </button>
+            </div>
+
+            {settingsSuccess && (
+              <div
+                className="success-banner"
+                aria-live="polite"
+                data-testid="capture-settings-success"
+              >
+                {settingsSuccess}
+              </div>
+            )}
+
+            {settingsError && (
+              <div className="error-banner" role="alert" data-testid="capture-settings-error">
+                <span className="error-code">{settingsError.code}</span>
+                <span>{settingsError.message}</span>
+              </div>
+            )}
+          </div>
+        </details>
 
         <div className="form-grid field-spaced">
           {savedTeams.length > 0 && (

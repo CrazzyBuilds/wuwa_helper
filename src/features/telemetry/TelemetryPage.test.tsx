@@ -2,6 +2,8 @@ import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import type {
+  CaptureSettings,
+  CaptureTargetInfo,
   CombatRunRecord,
   KeyboardLayout,
   LiveOverlaySnapshot,
@@ -674,5 +676,141 @@ describe("TelemetryPage", () => {
     expect(screen.getByTestId("combat-run-row-run-b")).toBeInTheDocument();
     // Comparator hides when fewer than 2 runs remain
     expect(screen.queryByTestId("run-comparator-panel")).not.toBeInTheDocument();
+  });
+
+  it("loads capture targets/settings, saves 21:9 + custom hotkeys, updates cheat sheet, and surfaces INVALID_SHORTCUT errors", async () => {
+    const user = userEvent.setup();
+
+    const initialTargets: CaptureTargetInfo[] = [
+      {
+        id: "window:7001",
+        kind: "window",
+        title: "Wuthering Waves",
+        width: 3440,
+        height: 1440,
+        is_primary: false,
+      },
+      {
+        id: "monitor:1",
+        kind: "monitor",
+        title: "DELL AW3423DWF",
+        width: 3440,
+        height: 1440,
+        is_primary: true,
+      },
+    ];
+
+    const initialSettings: CaptureSettings = {
+      capture_target: "auto",
+      hud_profile: "16:9",
+      hotkeys: {
+        toggle_run: "F7",
+        toggle_overlay: "F8",
+        toggle_overlay_lock: "F9",
+        scan_echo: "F10",
+      },
+    };
+
+    const mockListTargets = vi
+      .fn<() => Promise<CaptureTargetInfo[]>>()
+      .mockResolvedValue(initialTargets);
+    const mockGetSettings = vi
+      .fn<() => Promise<CaptureSettings>>()
+      .mockResolvedValue(initialSettings);
+    const mockUpdateSettings = vi
+      .fn<(settings: CaptureSettings) => Promise<CaptureSettings>>()
+      .mockImplementationOnce(async (settings) => settings)
+      .mockRejectedValueOnce({
+        code: "INVALID_SHORTCUT",
+        message: "invalid global shortcut 'Ctrl+BadKey' for 'toggle_run'",
+      });
+    const mockHotkeysChanged = vi.fn();
+
+    render(
+      <TelemetryPage
+        catalog={SAMPLE_CATALOG}
+        onGetCaptureCapabilities={vi.fn().mockResolvedValue(WINDOWS_CAPABILITIES)}
+        onListCaptureTargets={mockListTargets}
+        onGetCaptureSettings={mockGetSettings}
+        onUpdateCaptureSettings={mockUpdateSettings}
+        onHotkeysChanged={mockHotkeysChanged}
+        onListCombatRuns={vi.fn().mockResolvedValue([])}
+        onListTeams={vi.fn().mockResolvedValue([])}
+      />,
+    );
+
+    const panel = await screen.findByTestId("capture-settings-panel");
+    await user.click(within(panel).getByText("Paramètres Capture, Écran & Raccourcis"));
+
+    await waitFor(() => {
+      expect(mockListTargets).toHaveBeenCalledTimes(1);
+      expect(mockGetSettings).toHaveBeenCalledTimes(1);
+    });
+
+    const sourceSelect = within(panel).getByLabelText("Source de capture");
+    expect(sourceSelect).toHaveValue("auto");
+    expect(within(sourceSelect).getByText(/Wuthering Waves \(3440×1440\)/)).toBeInTheDocument();
+    expect(
+      within(sourceSelect).getByText(/DELL AW3423DWF \(3440×1440 · Principal\)/),
+    ).toBeInTheDocument();
+
+    // Refresh capture targets button triggers another list call
+    await user.click(within(panel).getByRole("button", { name: "Actualiser" }));
+    await waitFor(() => {
+      expect(mockListTargets).toHaveBeenCalledTimes(2);
+    });
+
+    // Select WuWa window + 21:9 ultrawide + custom hotkeys
+    await user.selectOptions(sourceSelect, "window:7001");
+    await user.selectOptions(within(panel).getByLabelText("Profil HUD"), "21:9");
+
+    const runInput = within(panel).getByLabelText("Run");
+    const overlayInput = within(panel).getByLabelText("Overlay");
+    const lockInput = within(panel).getByLabelText("Déplacer Overlay");
+    const scanInput = within(panel).getByLabelText("Scan Écho");
+
+    await user.clear(runInput);
+    await user.type(runInput, "Ctrl+Shift+F7");
+    await user.clear(overlayInput);
+    await user.type(overlayInput, "Alt+F8");
+    await user.clear(lockInput);
+    await user.type(lockInput, "Alt+F9");
+    await user.clear(scanInput);
+    await user.type(scanInput, "Ctrl+F10");
+
+    await user.click(within(panel).getByRole("button", { name: "Enregistrer les paramètres" }));
+
+    const expectedSaved: CaptureSettings = {
+      capture_target: "window:7001",
+      hud_profile: "21:9",
+      hotkeys: {
+        toggle_run: "Ctrl+Shift+F7",
+        toggle_overlay: "Alt+F8",
+        toggle_overlay_lock: "Alt+F9",
+        scan_echo: "Ctrl+F10",
+      },
+    };
+
+    await waitFor(() => {
+      expect(mockUpdateSettings).toHaveBeenCalledWith(expectedSaved);
+    });
+    expect(mockHotkeysChanged).toHaveBeenCalledWith(expectedSaved.hotkeys);
+    expect(await screen.findByTestId("capture-settings-success")).toHaveTextContent(/21:9/);
+
+    // Dynamic Hotkeys Cheat Sheet reflects updated shortcuts immediately
+    const hotkeyBar = screen.getByTestId("telemetry-hotkey-bar");
+    expect(hotkeyBar).toHaveTextContent(/Ctrl\+Shift\+F7.*Démarrer \/ Arrêter Run/);
+    expect(hotkeyBar).toHaveTextContent(/Alt\+F8.*Overlay/);
+    expect(hotkeyBar).toHaveTextContent(/Alt\+F9.*Déplacer \/ Verrouiller/);
+    expect(hotkeyBar).toHaveTextContent(/Ctrl\+F10.*Scanner Écho/);
+
+    // Invalid shortcut surfaces typed INVALID_SHORTCUT alert
+    await user.clear(runInput);
+    await user.type(runInput, "Ctrl+BadKey");
+    await user.click(within(panel).getByRole("button", { name: "Enregistrer les paramètres" }));
+
+    const errorBanner = await screen.findByTestId("capture-settings-error");
+    expect(errorBanner).toHaveAttribute("role", "alert");
+    expect(errorBanner).toHaveTextContent("INVALID_SHORTCUT");
   });
 });

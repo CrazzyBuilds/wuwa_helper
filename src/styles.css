@@ -1844,3 +1844,84 @@ kbd {
     grid-column: auto;
   }
 }
+
+.capture-settings-panel {
+  margin-top: 14px;
+  border-radius: 10px;
+  background: rgba(14, 20, 32, 0.78);
+  border: 1px solid var(--border-subtle);
+  padding: 10px 14px;
+}
+
+.capture-settings-panel summary {
+  cursor: pointer;
+  font-size: 0.86rem;
+  font-weight: 600;
+  color: var(--text-primary);
+  user-select: none;
+}
+
+.capture-settings-body {
+  margin-top: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.capture-settings-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr);
+  gap: 14px;
+  align-items: end;
+}
+
+.capture-target-input-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.capture-target-input-row select {
+  flex: 1;
+  min-width: 0;
+}
+
+.capture-hotkeys-section {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.capture-hotkeys-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.capture-hotkeys-title {
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+.capture-hotkeys-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.capture-settings-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+@media (max-width: 780px) {
+  .capture-settings-row,
+  .capture-hotkeys-grid {
+    grid-template-columns: 1fr;
+  }
+}

@@ -46,8 +46,8 @@ fn restore_overlay_position(app: &tauri::App, state: &AppState) {
     }
 }
 
-/// Registers global hotkeys (`F7` toggle live telemetry, `F8` toggle overlay,
-/// `F9` toggle lock/drag mode, `F10` quick Echo scan).
+/// Registers global hotkeys using persisted [`HotkeyConfig`] bindings (defaulting to
+/// `F7` toggle live telemetry, `F8` toggle overlay, `F9` toggle lock/drag mode, `F10` quick Echo scan).
 ///
 /// Failures on headless Linux CI or restricted Wayland compositors are logged and ignored so
 /// application startup never crashes.
@@ -55,54 +55,76 @@ fn restore_overlay_position(app: &tauri::App, state: &AppState) {
 fn register_global_hotkeys(app: &tauri::App) {
     use tauri::Emitter;
     use tauri_plugin_global_shortcut::{
-        Builder as GlobalShortcutBuilder, Code, GlobalShortcutExt, Shortcut, ShortcutState,
+        Builder as GlobalShortcutBuilder, GlobalShortcutExt, Shortcut, ShortcutState,
     };
 
-    let f7 = Shortcut::new(None, Code::F7);
-    let f8 = Shortcut::new(None, Code::F8);
-    let f9 = Shortcut::new(None, Code::F9);
-    let f10 = Shortcut::new(None, Code::F10);
+    let initial_hotkeys = app
+        .try_state::<AppState>()
+        .and_then(|state| state.active_hotkeys().ok())
+        .unwrap_or_default();
 
     let plugin = GlobalShortcutBuilder::new()
         .with_handler(move |app_handle, shortcut, event| {
             if event.state != ShortcutState::Pressed {
                 return;
             }
-            if *shortcut == f7 {
+            let Some(state) = app_handle.try_state::<AppState>() else {
+                return;
+            };
+            let active = state.active_hotkeys().unwrap_or_default();
+            let matches_hotkey = |raw: &str| {
+                raw.trim()
+                    .parse::<Shortcut>()
+                    .is_ok_and(|parsed| parsed == *shortcut)
+            };
+
+            if matches_hotkey(&active.toggle_run) {
                 let handle = app_handle.clone();
                 let _ = std::thread::Builder::new()
-                    .name("wuwa-hotkey-f7-telemetry".to_string())
+                    .name("wuwa-hotkey-toggle-run".to_string())
                     .spawn(move || {
                         let _ = commands::toggle_live_telemetry_from_hotkey(&handle);
                     });
-            } else if *shortcut == f8 {
-                if let Some(state) = app_handle.try_state::<AppState>() {
-                    let _ = commands::toggle_overlay_window_with_handle(state.inner(), app_handle);
+            } else if matches_hotkey(&active.toggle_overlay) {
+                let _ = commands::toggle_overlay_window_with_handle(state.inner(), app_handle);
+            } else if matches_hotkey(&active.toggle_overlay_lock) {
+                if let Ok(locked) = state.overlay_locked() {
+                    let _ = commands::set_overlay_locked_with_handle(
+                        state.inner(),
+                        app_handle,
+                        !locked,
+                    );
                 }
-            } else if *shortcut == f9 {
-                if let Some(state) = app_handle.try_state::<AppState>() {
-                    if let Ok(locked) = state.overlay_locked() {
-                        let _ = commands::set_overlay_locked_with_handle(
-                            state.inner(),
-                            app_handle,
-                            !locked,
-                        );
-                    }
-                }
-            } else if *shortcut == f10 {
+            } else if matches_hotkey(&active.scan_echo) {
                 let handle = app_handle.clone();
                 let _ = std::thread::Builder::new()
-                    .name("wuwa-hotkey-f10-scan".to_string())
+                    .name("wuwa-hotkey-scan-echo".to_string())
                     .spawn(move || {
-                        let payload = match commands::scan_screen_echo_once_impl() {
-                            Ok(card) => card,
-                            Err(err) => wuwa_data::import::ParsedDiscordCard {
+                        let payload = match handle.try_state::<AppState>() {
+                            Some(app_state) => {
+                                match commands::scan_screen_echo_once_impl(app_state.inner()) {
+                                    Ok(card) => card,
+                                    Err(err) => wuwa_data::import::ParsedDiscordCard {
+                                        resonator_name: None,
+                                        resonator_level: None,
+                                        weapon_name: None,
+                                        weapon_rank: None,
+                                        echoes: Vec::new(),
+                                        warnings: vec![format!("{}: {}", err.code, err.message)],
+                                        raw_ocr_text: None,
+                                    },
+                                }
+                            }
+                            None => wuwa_data::import::ParsedDiscordCard {
                                 resonator_name: None,
                                 resonator_level: None,
                                 weapon_name: None,
                                 weapon_rank: None,
                                 echoes: Vec::new(),
-                                warnings: vec![format!("{}: {}", err.code, err.message)],
+                                warnings: vec![
+                                    "STATE_UNAVAILABLE: application state is not registered"
+                                        .to_string(),
+                                ],
                                 raw_ocr_text: None,
                             },
                         };
@@ -117,10 +139,38 @@ fn register_global_hotkeys(app: &tauri::App) {
         return;
     }
 
-    let global_shortcut = app.global_shortcut();
-    for (label, shortcut) in [("F7", f7), ("F8", f8), ("F9", f9), ("F10", f10)] {
-        if let Err(err) = global_shortcut.register(shortcut) {
-            eprintln!("[wuwa-helper] failed to register global hotkey {label}: {err}");
+    let (effective_hotkeys, parsed) = match commands::validate_hotkey_config(&initial_hotkeys) {
+        Ok(parsed) => (initial_hotkeys, Some(parsed)),
+        Err(err) => {
+            eprintln!(
+                "[wuwa-helper] persisted hotkeys invalid ({err}); falling back to default F7-F10"
+            );
+            let defaults = crate::state::HotkeyConfig::default();
+            if let Some(state) = app.try_state::<AppState>() {
+                let _ = state.set_active_hotkeys(defaults.clone());
+            }
+            let parsed_defaults = commands::validate_hotkey_config(&defaults).ok();
+            (defaults, parsed_defaults)
+        }
+    };
+
+    if let Some(parsed) = parsed {
+        let global_shortcut = app.global_shortcut();
+        for (label, shortcut) in [
+            (effective_hotkeys.toggle_run.as_str(), parsed.toggle_run),
+            (
+                effective_hotkeys.toggle_overlay.as_str(),
+                parsed.toggle_overlay,
+            ),
+            (
+                effective_hotkeys.toggle_overlay_lock.as_str(),
+                parsed.toggle_overlay_lock,
+            ),
+            (effective_hotkeys.scan_echo.as_str(), parsed.scan_echo),
+        ] {
+            if let Err(err) = global_shortcut.register(shortcut) {
+                eprintln!("[wuwa-helper] failed to register global hotkey {label}: {err}");
+            }
         }
     }
 }
@@ -176,6 +226,9 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             commands::export_inventory_json,
             commands::parse_discord_card_ocr_cmd,
             commands::get_capture_capabilities,
+            commands::list_capture_targets,
+            commands::get_capture_settings,
+            commands::update_capture_settings,
             commands::get_keyboard_layout,
             commands::set_keyboard_layout,
             commands::list_combat_runs,

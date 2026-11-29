@@ -11,8 +11,9 @@ use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, State};
 use wuwa_capture::platform::{
-    default_frame_source, default_input_source_for_layout, default_ocr_engine,
-    platform_capture_capabilities, PlatformCapabilities,
+    default_frame_source_for_target, default_input_source_for_layout, default_ocr_engine,
+    list_capture_targets as platform_list_capture_targets, platform_capture_capabilities,
+    CaptureTargetInfo, PlatformCapabilities,
 };
 use wuwa_capture::ports::{CaptureError, Frame, FrameSource, OcrEngine};
 use wuwa_capture::replay::{StubOcrEngine, SyntheticHudBuilder};
@@ -46,7 +47,9 @@ use wuwa_domain::telemetry::{
 };
 
 use crate::error::IpcError;
-use crate::state::{AppState, CollectedLiveTelemetry};
+use crate::state::{
+    hud_calibration_for_profile, AppState, CaptureSettings, CollectedLiveTelemetry, HotkeyConfig,
+};
 
 static RUN_ID_COUNTER: AtomicU64 = AtomicU64::new(1);
 
@@ -685,6 +688,267 @@ pub fn get_capture_capabilities_impl() -> PlatformCapabilities {
 #[tauri::command]
 pub fn get_capture_capabilities() -> PlatformCapabilities {
     get_capture_capabilities_impl()
+}
+
+/// Pure implementation enumerating available screen capture targets (monitors and windows).
+#[must_use]
+pub fn list_capture_targets_impl() -> Vec<CaptureTargetInfo> {
+    platform_list_capture_targets()
+}
+
+/// Tauri command wrapper enumerating available screen capture targets (monitors and windows).
+#[tauri::command]
+pub fn list_capture_targets() -> Vec<CaptureTargetInfo> {
+    list_capture_targets_impl()
+}
+
+/// Parsed desktop global shortcuts validated from a [`HotkeyConfig`].
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ParsedHotkeys {
+    /// Shortcut toggling live telemetry.
+    pub toggle_run: tauri_plugin_global_shortcut::Shortcut,
+    /// Shortcut toggling overlay visibility.
+    pub toggle_overlay: tauri_plugin_global_shortcut::Shortcut,
+    /// Shortcut toggling overlay lock/drag mode.
+    pub toggle_overlay_lock: tauri_plugin_global_shortcut::Shortcut,
+    /// Shortcut triggering one-shot Echo screen OCR scan.
+    pub scan_echo: tauri_plugin_global_shortcut::Shortcut,
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn parse_single_shortcut(
+    field: &str,
+    raw: &str,
+) -> Result<tauri_plugin_global_shortcut::Shortcut, IpcError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(IpcError::new(
+            "INVALID_SHORTCUT",
+            format!("global shortcut for '{field}' must not be empty"),
+        ));
+    }
+    trimmed
+        .parse::<tauri_plugin_global_shortcut::Shortcut>()
+        .map_err(|err| {
+            IpcError::new(
+                "INVALID_SHORTCUT",
+                format!("invalid global shortcut '{trimmed}' for '{field}': {err}"),
+            )
+        })
+}
+
+/// Validates all 4 configured global shortcut strings and rejects duplicate bindings.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub fn validate_hotkey_config(config: &HotkeyConfig) -> Result<ParsedHotkeys, IpcError> {
+    let toggle_run = parse_single_shortcut("toggle_run", &config.toggle_run)?;
+    let toggle_overlay = parse_single_shortcut("toggle_overlay", &config.toggle_overlay)?;
+    let toggle_overlay_lock =
+        parse_single_shortcut("toggle_overlay_lock", &config.toggle_overlay_lock)?;
+    let scan_echo = parse_single_shortcut("scan_echo", &config.scan_echo)?;
+
+    let entries = [
+        ("toggle_run", config.toggle_run.trim(), toggle_run),
+        ("toggle_overlay", config.toggle_overlay.trim(), toggle_overlay),
+        (
+            "toggle_overlay_lock",
+            config.toggle_overlay_lock.trim(),
+            toggle_overlay_lock,
+        ),
+        ("scan_echo", config.scan_echo.trim(), scan_echo),
+    ];
+
+    let mut seen: HashMap<u32, &str> = HashMap::with_capacity(entries.len());
+    for (field, label, shortcut) in entries {
+        if let Some(prev_field) = seen.insert(shortcut.id(), field) {
+            return Err(IpcError::new(
+                "INVALID_SHORTCUT",
+                format!(
+                    "duplicate global shortcut '{label}' assigned to both '{prev_field}' and '{field}'"
+                ),
+            ));
+        }
+    }
+
+    Ok(ParsedHotkeys {
+        toggle_run,
+        toggle_overlay,
+        toggle_overlay_lock,
+        scan_echo,
+    })
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn restore_previous_hotkeys(
+    app: &AppHandle,
+    global_shortcut: &tauri_plugin_global_shortcut::GlobalShortcut<tauri::Wry>,
+) {
+    let Some(state) = app.try_state::<AppState>() else {
+        return;
+    };
+    let Ok(prev) = state.active_hotkeys() else {
+        return;
+    };
+    let Ok(prev_parsed) = validate_hotkey_config(&prev) else {
+        return;
+    };
+    for prev_sc in [
+        prev_parsed.toggle_run,
+        prev_parsed.toggle_overlay,
+        prev_parsed.toggle_overlay_lock,
+        prev_parsed.scan_echo,
+    ] {
+        let _ = global_shortcut.register(prev_sc);
+    }
+}
+
+/// Validates and dynamically re-registers all 4 global shortcuts via `tauri-plugin-global-shortcut`.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub fn apply_global_hotkeys(app: &AppHandle, config: &HotkeyConfig) -> Result<(), IpcError> {
+    let parsed = validate_hotkey_config(config)?;
+
+    let Some(global_shortcut) =
+        app.try_state::<tauri_plugin_global_shortcut::GlobalShortcut<tauri::Wry>>()
+    else {
+        return Ok(());
+    };
+
+    global_shortcut.unregister_all().map_err(|err| {
+        IpcError::new(
+            "INVALID_SHORTCUT",
+            format!("failed to unregister previous global shortcuts: {err}"),
+        )
+    })?;
+
+    let bindings = [
+        ("toggle_run", config.toggle_run.trim(), parsed.toggle_run),
+        (
+            "toggle_overlay",
+            config.toggle_overlay.trim(),
+            parsed.toggle_overlay,
+        ),
+        (
+            "toggle_overlay_lock",
+            config.toggle_overlay_lock.trim(),
+            parsed.toggle_overlay_lock,
+        ),
+        ("scan_echo", config.scan_echo.trim(), parsed.scan_echo),
+    ];
+
+    for (field, label, shortcut) in bindings {
+        if let Err(err) = global_shortcut.register(shortcut) {
+            let _ = global_shortcut.unregister_all();
+            restore_previous_hotkeys(app, global_shortcut.inner());
+            return Err(IpcError::new(
+                "INVALID_SHORTCUT",
+                format!("failed to register global shortcut '{label}' for '{field}': {err}"),
+            ));
+        }
+    }
+
+    Ok(())
+}
+
+fn validate_and_normalize_capture_settings(
+    settings: CaptureSettings,
+) -> Result<CaptureSettings, IpcError> {
+    let raw_target = settings.capture_target.trim();
+    let capture_target = if raw_target.is_empty() || raw_target.eq_ignore_ascii_case("auto") {
+        "auto".to_string()
+    } else if let Some(id_str) = raw_target.strip_prefix("window:") {
+        let id = id_str.trim().parse::<u32>().map_err(|_| {
+            IpcError::new(
+                "INVALID_INPUT",
+                format!("invalid capture_target '{raw_target}' (expected 'window:<u32>')"),
+            )
+        })?;
+        format!("window:{id}")
+    } else if let Some(id_str) = raw_target.strip_prefix("monitor:") {
+        let id = id_str.trim().parse::<u32>().map_err(|_| {
+            IpcError::new(
+                "INVALID_INPUT",
+                format!("invalid capture_target '{raw_target}' (expected 'monitor:<u32>')"),
+            )
+        })?;
+        format!("monitor:{id}")
+    } else {
+        return Err(IpcError::new(
+            "INVALID_INPUT",
+            format!(
+                "unsupported capture_target '{raw_target}' (expected 'auto', 'window:<id>', or 'monitor:<id>')"
+            ),
+        ));
+    };
+
+    let raw_profile = settings.hud_profile.trim();
+    let hud_profile = match raw_profile {
+        "16:9" => "16:9".to_string(),
+        "21:9" => "21:9".to_string(),
+        _ => {
+            return Err(IpcError::new(
+                "INVALID_INPUT",
+                format!("unsupported hud_profile '{raw_profile}' (expected '16:9' or '21:9')"),
+            ));
+        }
+    };
+
+    let hotkeys = HotkeyConfig {
+        toggle_run: settings.hotkeys.toggle_run.trim().to_string(),
+        toggle_overlay: settings.hotkeys.toggle_overlay.trim().to_string(),
+        toggle_overlay_lock: settings.hotkeys.toggle_overlay_lock.trim().to_string(),
+        scan_echo: settings.hotkeys.scan_echo.trim().to_string(),
+    };
+
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
+        let _ = validate_hotkey_config(&hotkeys)?;
+    }
+
+    Ok(CaptureSettings {
+        capture_target,
+        hud_profile,
+        hotkeys,
+    })
+}
+
+/// Pure implementation returning persisted capture target, HUD profile, and hotkey settings.
+pub fn get_capture_settings_impl(state: &AppState) -> Result<CaptureSettings, IpcError> {
+    state.load_capture_settings()
+}
+
+/// Tauri command wrapper returning persisted capture target, HUD profile, and hotkey settings.
+#[tauri::command]
+pub fn get_capture_settings(state: State<'_, AppState>) -> Result<CaptureSettings, IpcError> {
+    get_capture_settings_impl(state.inner())
+}
+
+/// Pure testable implementation validating and persisting [`CaptureSettings`] in SQLite.
+pub fn update_capture_settings_impl(
+    state: &AppState,
+    settings: CaptureSettings,
+) -> Result<CaptureSettings, IpcError> {
+    let normalized = validate_and_normalize_capture_settings(settings)?;
+    state.save_capture_settings(&normalized)?;
+    Ok(normalized)
+}
+
+/// Tauri command wrapper validating, dynamically applying global hotkeys, persisting
+/// [`CaptureSettings`] in SQLite, and broadcasting `"settings://hotkeys-changed"`.
+#[tauri::command]
+pub fn update_capture_settings(
+    state: State<'_, AppState>,
+    app: AppHandle,
+    settings: CaptureSettings,
+) -> Result<CaptureSettings, IpcError> {
+    let normalized = validate_and_normalize_capture_settings(settings)?;
+
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    apply_global_hotkeys(&app, &normalized.hotkeys)?;
+
+    state.save_capture_settings(&normalized)?;
+    let _ = app.emit_to("dashboard", "settings://hotkeys-changed", &normalized.hotkeys);
+    let _ = app.emit_to("overlay", "settings://hotkeys-changed", &normalized.hotkeys);
+    Ok(normalized)
 }
 
 /// Pure implementation returning the persisted keyboard layout (`Azerty` by default).
@@ -1510,17 +1774,21 @@ pub fn start_live_telemetry_with_handle(
         ]
     });
 
+    let capture_settings = state.load_capture_settings().unwrap_or_default();
+    let hud_profile = hud_calibration_for_profile(&capture_settings.hud_profile);
+
     let Some(stop_flag) = state.try_reserve_telemetry_stop()? else {
         return Ok(false);
     };
 
-    let mut frame_source = match default_frame_source() {
-        Ok(source) => source,
-        Err(err) => {
-            state.release_telemetry_stop(&stop_flag);
-            return Err(IpcError::from(err));
-        }
-    };
+    let mut frame_source =
+        match default_frame_source_for_target(Some(capture_settings.capture_target.as_str())) {
+            Ok(source) => source,
+            Err(err) => {
+                state.release_telemetry_stop(&stop_flag);
+                return Err(IpcError::from(err));
+            }
+        };
     let mut input_source = match default_input_source_for_layout(keyboard_layout) {
         Ok(source) => source,
         Err(err) => {
@@ -1549,7 +1817,7 @@ pub fn start_live_telemetry_with_handle(
     let join_handle = match thread::Builder::new()
         .name("wuwa-live-telemetry".to_string())
         .spawn(move || {
-            let profile = HudCalibrationProfile::default_16_9();
+            let profile = hud_profile;
             let mut processor = LiveTelemetryProcessor::new(meta);
             let mut tick: u32 = 0;
 
@@ -1796,19 +2064,20 @@ pub fn scan_screen_echo_with_sources(
     parse_discord_card_ocr(&raw_text).map_err(IpcError::from)
 }
 
-/// Captures a single screen frame using the platform's default 0-Touch capture and OCR engines
+/// Captures a single screen frame using the persisted capture target and HUD profile
 /// and parses the Echo details panel.
-pub fn scan_screen_echo_once_impl() -> Result<ParsedDiscordCard, IpcError> {
-    let mut frame_source = default_frame_source()?;
+pub fn scan_screen_echo_once_impl(state: &AppState) -> Result<ParsedDiscordCard, IpcError> {
+    let settings = state.load_capture_settings().unwrap_or_default();
+    let mut frame_source = default_frame_source_for_target(Some(settings.capture_target.as_str()))?;
     let ocr = default_ocr_engine()?;
-    let profile = HudCalibrationProfile::default_16_9();
+    let profile = hud_calibration_for_profile(&settings.hud_profile);
     scan_screen_echo_with_sources(frame_source.as_mut(), ocr.as_ref(), &profile)
 }
 
 /// Tauri command wrapper capturing and parsing the currently visible Echo details panel once.
 #[tauri::command]
-pub fn scan_screen_echo_once(_state: State<'_, AppState>) -> Result<ParsedDiscordCard, IpcError> {
-    scan_screen_echo_once_impl()
+pub fn scan_screen_echo_once(state: State<'_, AppState>) -> Result<ParsedDiscordCard, IpcError> {
+    scan_screen_echo_once_impl(state.inner())
 }
 
 fn echo_dedup_signature(echo: &Echo) -> String {
@@ -1838,17 +2107,21 @@ pub fn start_watch_and_scan_echoes(
     state: State<'_, AppState>,
     app: AppHandle,
 ) -> Result<bool, IpcError> {
+    let capture_settings = state.load_capture_settings().unwrap_or_default();
+    let echo_roi = hud_calibration_for_profile(&capture_settings.hud_profile).echo_details_panel;
+
     let Some(stop_flag) = state.try_reserve_scanner_stop()? else {
         return Ok(false);
     };
 
-    let mut frame_source = match default_frame_source() {
-        Ok(source) => source,
-        Err(err) => {
-            state.release_scanner_stop(&stop_flag);
-            return Err(IpcError::from(err));
-        }
-    };
+    let mut frame_source =
+        match default_frame_source_for_target(Some(capture_settings.capture_target.as_str())) {
+            Ok(source) => source,
+            Err(err) => {
+                state.release_scanner_stop(&stop_flag);
+                return Err(IpcError::from(err));
+            }
+        };
     let ocr = match default_ocr_engine() {
         Ok(engine) => engine,
         Err(err) => {
@@ -1863,7 +2136,7 @@ pub fn start_watch_and_scan_echoes(
     let join_handle = match thread::Builder::new()
         .name("wuwa-watch-scan-echoes".to_string())
         .spawn(move || {
-            let roi = HudCalibrationProfile::default_16_9().echo_details_panel;
+            let roi = echo_roi;
             let mut prev_frame: Option<Frame> = None;
             let mut pending_stable_scan = false;
             let mut seen_signatures: HashSet<String> = HashSet::new();
@@ -3210,5 +3483,135 @@ ATK% +9.4%
         assert_eq!(snap.input_count, 0);
         assert_eq!(snap.timer_remaining_secs, None);
         assert_eq!(snap.raw_timer_ocr, None);
+    }
+
+    #[test]
+    fn capture_settings_roundtrip_validation_and_corrupted_fallback() {
+        let state = test_state();
+
+        // Defaults on fresh DB
+        let initial = get_capture_settings_impl(&state).expect("default capture settings");
+        assert_eq!(initial, CaptureSettings::default());
+        assert_eq!(initial.capture_target, "auto");
+        assert_eq!(initial.hud_profile, "16:9");
+        assert_eq!(initial.hotkeys.toggle_run, "F7");
+        assert_eq!(initial.hotkeys.toggle_overlay, "F8");
+        assert_eq!(initial.hotkeys.toggle_overlay_lock, "F9");
+        assert_eq!(initial.hotkeys.scan_echo, "F10");
+
+        assert_eq!(
+            hud_calibration_for_profile("16:9"),
+            HudCalibrationProfile::default_16_9()
+        );
+        assert_eq!(
+            hud_calibration_for_profile("21:9"),
+            HudCalibrationProfile::default_21_9()
+        );
+        assert_eq!(
+            hud_calibration_for_profile("unknown"),
+            HudCalibrationProfile::default_16_9()
+        );
+
+        // Update with 21:9, explicit window target, and custom hotkeys
+        let custom = CaptureSettings {
+            capture_target: " window:4242 ".to_string(),
+            hud_profile: " 21:9 ".to_string(),
+            hotkeys: HotkeyConfig {
+                toggle_run: " Ctrl+Shift+F7 ".to_string(),
+                toggle_overlay: "Alt+F8".to_string(),
+                toggle_overlay_lock: "Alt+F9".to_string(),
+                scan_echo: "F10".to_string(),
+            },
+        };
+        let saved = update_capture_settings_impl(&state, custom).expect("save valid settings");
+        assert_eq!(saved.capture_target, "window:4242");
+        assert_eq!(saved.hud_profile, "21:9");
+        assert_eq!(saved.hotkeys.toggle_run, "Ctrl+Shift+F7");
+
+        let reloaded = get_capture_settings_impl(&state).expect("reload persisted settings");
+        assert_eq!(reloaded, saved);
+        assert_eq!(
+            state.active_hotkeys().expect("active hotkeys synced"),
+            saved.hotkeys
+        );
+
+        // Invalid HUD profile rejected
+        let bad_profile = CaptureSettings {
+            hud_profile: "4:3".to_string(),
+            ..saved.clone()
+        };
+        let err = update_capture_settings_impl(&state, bad_profile)
+            .expect_err("invalid hud_profile must fail");
+        assert_eq!(err.code, "INVALID_INPUT");
+
+        // Invalid capture target rejected
+        let bad_target = CaptureSettings {
+            capture_target: "display:99".to_string(),
+            ..saved.clone()
+        };
+        let err = update_capture_settings_impl(&state, bad_target)
+            .expect_err("invalid capture_target must fail");
+        assert_eq!(err.code, "INVALID_INPUT");
+
+        // Invalid shortcut string rejected
+        let bad_shortcut = CaptureSettings {
+            hotkeys: HotkeyConfig {
+                toggle_run: "Ctrl+NotARealKey".to_string(),
+                ..saved.hotkeys.clone()
+            },
+            ..saved.clone()
+        };
+        let err = update_capture_settings_impl(&state, bad_shortcut)
+            .expect_err("invalid shortcut must fail");
+        assert_eq!(err.code, "INVALID_SHORTCUT");
+
+        // Empty shortcut rejected
+        let empty_shortcut = CaptureSettings {
+            hotkeys: HotkeyConfig {
+                scan_echo: "   ".to_string(),
+                ..saved.hotkeys.clone()
+            },
+            ..saved.clone()
+        };
+        let err = update_capture_settings_impl(&state, empty_shortcut)
+            .expect_err("blank shortcut must fail");
+        assert_eq!(err.code, "INVALID_SHORTCUT");
+
+        // Duplicate shortcut (including semantic Ctrl vs Control alias) rejected
+        let duplicate_shortcut = CaptureSettings {
+            hotkeys: HotkeyConfig {
+                toggle_run: "Ctrl+F7".to_string(),
+                toggle_overlay: "Control+F7".to_string(),
+                toggle_overlay_lock: "F9".to_string(),
+                scan_echo: "F10".to_string(),
+            },
+            ..saved
+        };
+        let err = update_capture_settings_impl(&state, duplicate_shortcut)
+            .expect_err("duplicate shortcut must fail");
+        assert_eq!(err.code, "INVALID_SHORTCUT");
+
+        // Corrupted JSON in SQLite safely falls back to defaults
+        {
+            let repo = state.lock_repo().expect("lock repo");
+            repo.set_setting(crate::state::CAPTURE_SETTINGS_KEY, "{not-valid-json")
+                .expect("write corrupt settings");
+        }
+        assert_eq!(
+            get_capture_settings_impl(&state).expect("corrupt json falls back safely"),
+            CaptureSettings::default()
+        );
+    }
+
+    #[test]
+    fn list_capture_targets_returns_serializable_list() {
+        let targets = list_capture_targets_impl();
+        #[cfg(not(target_os = "windows"))]
+        assert!(targets.is_empty());
+
+        let json = serde_json::to_string(&targets).expect("serialize capture targets");
+        let decoded: Vec<CaptureTargetInfo> =
+            serde_json::from_str(&json).expect("deserialize capture targets");
+        assert_eq!(decoded, targets);
     }
 }

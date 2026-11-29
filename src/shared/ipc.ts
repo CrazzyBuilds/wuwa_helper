@@ -559,6 +559,43 @@ export interface OverlayLockChangedPayload {
 
 export type KeyboardLayout = "Azerty" | "Qwerty";
 
+export type HudProfileId = "16:9" | "21:9";
+
+export interface CaptureTargetInfo {
+  id: string;
+  kind: string;
+  title: string;
+  width: number;
+  height: number;
+  is_primary: boolean;
+}
+
+export interface HotkeyConfig {
+  toggle_run: string;
+  toggle_overlay: string;
+  toggle_overlay_lock: string;
+  scan_echo: string;
+}
+
+export interface CaptureSettings {
+  capture_target: string;
+  hud_profile: HudProfileId;
+  hotkeys: HotkeyConfig;
+}
+
+export const DEFAULT_HOTKEY_CONFIG: HotkeyConfig = {
+  toggle_run: "F7",
+  toggle_overlay: "F8",
+  toggle_overlay_lock: "F9",
+  scan_echo: "F10",
+};
+
+export const DEFAULT_CAPTURE_SETTINGS: CaptureSettings = {
+  capture_target: "auto",
+  hud_profile: "16:9",
+  hotkeys: DEFAULT_HOTKEY_CONFIG,
+};
+
 export interface TelemetryStatusChangedPayload {
   running: boolean;
   auto_mode: boolean;
@@ -583,6 +620,7 @@ export const TELEMETRY_OVERLAY_TICK_EVENT = "telemetry://overlay-tick";
 export const TELEMETRY_RUN_COMPLETED_EVENT = "telemetry://run-completed";
 export const TELEMETRY_STATUS_CHANGED_EVENT = "telemetry://status-changed";
 export const SCANNER_ECHO_DETECTED_EVENT = "scanner://echo-detected";
+export const SETTINGS_HOTKEYS_CHANGED_EVENT = "settings://hotkeys-changed";
 
 export type CommandInvoker = <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
 
@@ -781,6 +819,21 @@ export function saveOverlayPosition(x: number, y: number, invoker?: CommandInvok
 
 export function getCaptureCapabilities(invoker?: CommandInvoker): Promise<PlatformCapabilities> {
   return invokeCommand<PlatformCapabilities>("get_capture_capabilities", undefined, invoker);
+}
+
+export function listCaptureTargets(invoker?: CommandInvoker): Promise<CaptureTargetInfo[]> {
+  return invokeCommand<CaptureTargetInfo[]>("list_capture_targets", undefined, invoker);
+}
+
+export function getCaptureSettings(invoker?: CommandInvoker): Promise<CaptureSettings> {
+  return invokeCommand<CaptureSettings>("get_capture_settings", undefined, invoker);
+}
+
+export function updateCaptureSettings(
+  settings: CaptureSettings,
+  invoker?: CommandInvoker,
+): Promise<CaptureSettings> {
+  return invokeCommand<CaptureSettings>("update_capture_settings", { settings }, invoker);
 }
 
 export function getKeyboardLayout(invoker?: CommandInvoker): Promise<KeyboardLayout> {

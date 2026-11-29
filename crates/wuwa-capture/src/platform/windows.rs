@@ -21,44 +21,158 @@ use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, VK_LBUTTON, VK_LSHIFT, VK_RBUTTON, VK_SPACE,
 };
-use xcap::Monitor;
+use xcap::{Monitor, Window};
 
 use crate::platform::{
-    echo_vkey_for_layout, group_ocr_words_into_rows, upscale_rgba_2x, PlatformCapabilities,
+    echo_vkey_for_layout, group_ocr_words_into_rows, is_wuwa_window_title,
+    parse_capture_target_id, upscale_rgba_2x, CaptureTargetInfo, ParsedCaptureTarget,
+    PlatformCapabilities,
 };
 use crate::ports::{
     CaptureError, CombatAction, Frame, FrameSource, InputEvent, InputSource, KeyboardLayout,
     OcrEngine,
 };
 
-/// Passive primary-monitor screen capturer backed by [`xcap::Monitor`].
+/// Enumerates all available display monitors and eligible non-minimized windows on Windows.
 ///
-/// Resolves the primary monitor on each capture so the capturer remains `Send` without
-/// `unsafe` and survives display hotplug or resolution changes gracefully.
+/// Any visible window whose title contains `"wuthering waves"` (case-insensitive) is sorted to
+/// the top, followed by display monitors (primary first), followed by other visible windows.
+#[must_use]
+pub fn list_capture_targets() -> Vec<CaptureTargetInfo> {
+    let mut wuwa_windows = Vec::new();
+    let mut other_windows = Vec::new();
+
+    if let Ok(windows) = Window::all() {
+        for window in windows {
+            if window.is_minimized().unwrap_or(true) {
+                continue;
+            }
+            let Ok(raw_title) = window.title() else {
+                continue;
+            };
+            let title = raw_title.trim().to_string();
+            if title.is_empty() {
+                continue;
+            }
+            let Ok(width) = window.width() else {
+                continue;
+            };
+            let Ok(height) = window.height() else {
+                continue;
+            };
+            if width < 320 || height < 200 {
+                continue;
+            }
+            let Ok(id) = window.id() else {
+                continue;
+            };
+
+            let info = CaptureTargetInfo {
+                id: format!("window:{id}"),
+                kind: "window".to_string(),
+                title,
+                width,
+                height,
+                is_primary: false,
+            };
+
+            if is_wuwa_window_title(&info.title) {
+                wuwa_windows.push(info);
+            } else {
+                other_windows.push(info);
+            }
+        }
+    }
+
+    let mut monitors_info = Vec::new();
+    if let Ok(monitors) = Monitor::all() {
+        for monitor in monitors {
+            let Ok(id) = monitor.id() else {
+                continue;
+            };
+            let raw_name = monitor.name().unwrap_or_default();
+            let title = {
+                let trimmed = raw_name.trim();
+                if trimmed.is_empty() {
+                    format!("Monitor {id}")
+                } else {
+                    trimmed.to_string()
+                }
+            };
+            let width = monitor.width().unwrap_or(0);
+            let height = monitor.height().unwrap_or(0);
+            let is_primary = monitor.is_primary().unwrap_or(false);
+
+            monitors_info.push(CaptureTargetInfo {
+                id: format!("monitor:{id}"),
+                kind: "monitor".to_string(),
+                title,
+                width,
+                height,
+                is_primary,
+            });
+        }
+    }
+
+    monitors_info.sort_by_key(|m| !m.is_primary);
+    other_windows.sort_by(|a, b| {
+        a.title
+            .to_ascii_lowercase()
+            .cmp(&b.title.to_ascii_lowercase())
+    });
+
+    let mut targets =
+        Vec::with_capacity(wuwa_windows.len() + monitors_info.len() + other_windows.len());
+    targets.extend(wuwa_windows);
+    targets.extend(monitors_info);
+    targets.extend(other_windows);
+    targets
+}
+
+/// Passive screen/window capturer backed by [`xcap::Window`] and [`xcap::Monitor`].
+///
+/// Resolves the target window or monitor dynamically on each capture using only its string
+/// identifier (zero raw `HWND`/`HMONITOR` stored) so the capturer remains `Send + Sync`
+/// without `unsafe` and survives display hotplug or resolution changes gracefully.
 #[derive(Debug)]
 pub struct WindowsScreenCapturer {
     started_at: Instant,
+    target_id: Option<String>,
 }
 
 impl WindowsScreenCapturer {
-    /// Creates a new passive Windows screen capturer after verifying that at least one
-    /// monitor is visible to the OS compositor.
+    /// Creates a new passive Windows screen capturer in `"auto"` mode after verifying that at
+    /// least one monitor is visible to the OS compositor.
     pub fn new() -> Result<Self, CaptureError> {
-        let monitors = Monitor::all()
-            .map_err(|err| CaptureError::Unavailable(format!("failed to enumerate monitors: {err}")))?;
+        Self::for_target(None)
+    }
+
+    /// Creates a new passive Windows screen capturer targeting `target_id`
+    /// (`None` / `"auto"`, `"window:<id>"`, or `"monitor:<id>"`).
+    pub fn for_target(target_id: Option<&str>) -> Result<Self, CaptureError> {
+        let parsed = parse_capture_target_id(target_id)?;
+        let normalized_target = match parsed {
+            ParsedCaptureTarget::Auto => None,
+            ParsedCaptureTarget::Window(id) => Some(format!("window:{id}")),
+            ParsedCaptureTarget::Monitor(id) => Some(format!("monitor:{id}")),
+        };
+
+        let monitors = Monitor::all().map_err(|err| {
+            CaptureError::Unavailable(format!("failed to enumerate monitors: {err}"))
+        })?;
         if monitors.is_empty() {
             return Err(CaptureError::Unavailable(
                 "no active display monitors found".to_string(),
             ));
         }
+
         Ok(Self {
             started_at: Instant::now(),
+            target_id: normalized_target,
         })
     }
-}
 
-impl FrameSource for WindowsScreenCapturer {
-    fn next_frame(&mut self) -> Result<Option<Frame>, CaptureError> {
+    fn capture_primary_monitor(&self) -> Result<Frame, CaptureError> {
         let monitors = Monitor::all().map_err(|err| {
             CaptureError::Unavailable(format!("failed to enumerate monitors: {err}"))
         })?;
@@ -79,7 +193,113 @@ impl FrameSource for WindowsScreenCapturer {
         let rgba = image.into_raw();
         let timestamp_ms = u64::try_from(self.started_at.elapsed().as_millis()).unwrap_or(u64::MAX);
 
-        Frame::try_new(timestamp_ms, width, height, rgba).map(Some)
+        Frame::try_new(timestamp_ms, width, height, rgba)
+    }
+
+    fn capture_window_by_id(&self, window_id: u32) -> Result<Frame, CaptureError> {
+        let windows = Window::all().map_err(|err| {
+            CaptureError::Unavailable(format!("failed to enumerate windows: {err}"))
+        })?;
+
+        let target = windows
+            .into_iter()
+            .find(|window| window.id().ok() == Some(window_id))
+            .ok_or_else(|| {
+                CaptureError::Unavailable(format!(
+                    "target window 'window:{window_id}' is no longer available"
+                ))
+            })?;
+
+        if target.is_minimized().unwrap_or(false) {
+            return Err(CaptureError::Unavailable(format!(
+                "target window 'window:{window_id}' is currently minimized"
+            )));
+        }
+
+        let image = target.capture_image().map_err(|err| {
+            CaptureError::Unavailable(format!(
+                "failed to capture target window 'window:{window_id}': {err}"
+            ))
+        })?;
+
+        let (width, height) = image.dimensions();
+        let rgba = image.into_raw();
+        let timestamp_ms = u64::try_from(self.started_at.elapsed().as_millis()).unwrap_or(u64::MAX);
+
+        Frame::try_new(timestamp_ms, width, height, rgba)
+    }
+
+    fn capture_monitor_by_id(&self, monitor_id: u32) -> Result<Frame, CaptureError> {
+        let monitors = Monitor::all().map_err(|err| {
+            CaptureError::Unavailable(format!("failed to enumerate monitors: {err}"))
+        })?;
+
+        let target = monitors
+            .into_iter()
+            .find(|monitor| monitor.id().ok() == Some(monitor_id))
+            .ok_or_else(|| {
+                CaptureError::Unavailable(format!(
+                    "target monitor 'monitor:{monitor_id}' is no longer available"
+                ))
+            })?;
+
+        let image = target.capture_image().map_err(|err| {
+            CaptureError::Unavailable(format!(
+                "failed to capture target monitor 'monitor:{monitor_id}': {err}"
+            ))
+        })?;
+
+        let (width, height) = image.dimensions();
+        let rgba = image.into_raw();
+        let timestamp_ms = u64::try_from(self.started_at.elapsed().as_millis()).unwrap_or(u64::MAX);
+
+        Frame::try_new(timestamp_ms, width, height, rgba)
+    }
+
+    fn capture_auto(&self) -> Result<Frame, CaptureError> {
+        let wuwa_image = Window::all().ok().and_then(|windows| {
+            windows
+                .into_iter()
+                .find(|window| {
+                    if window.is_minimized().unwrap_or(true) {
+                        return false;
+                    }
+                    let matches_title = window
+                        .title()
+                        .ok()
+                        .is_some_and(|title| is_wuwa_window_title(&title));
+                    if !matches_title {
+                        return false;
+                    }
+                    let w = window.width().unwrap_or(0);
+                    let h = window.height().unwrap_or(0);
+                    w >= 640 && h >= 360
+                })
+                .and_then(|window| window.capture_image().ok())
+        });
+
+        if let Some(image) = wuwa_image {
+            let (width, height) = image.dimensions();
+            let rgba = image.into_raw();
+            let timestamp_ms =
+                u64::try_from(self.started_at.elapsed().as_millis()).unwrap_or(u64::MAX);
+            if let Ok(frame) = Frame::try_new(timestamp_ms, width, height, rgba) {
+                return Ok(frame);
+            }
+        }
+
+        self.capture_primary_monitor()
+    }
+}
+
+impl FrameSource for WindowsScreenCapturer {
+    fn next_frame(&mut self) -> Result<Option<Frame>, CaptureError> {
+        let frame = match parse_capture_target_id(self.target_id.as_deref())? {
+            ParsedCaptureTarget::Auto => self.capture_auto()?,
+            ParsedCaptureTarget::Window(id) => self.capture_window_by_id(id)?,
+            ParsedCaptureTarget::Monitor(id) => self.capture_monitor_by_id(id)?,
+        };
+        Ok(Some(frame))
     }
 }
 
@@ -345,9 +565,16 @@ fn is_vkey_pressed(vkey: i32) -> bool {
     state < 0
 }
 
+/// Constructs a Windows passive [`FrameSource`] bound to `target_id`.
+pub fn default_frame_source_for_target(
+    target_id: Option<&str>,
+) -> Result<Box<dyn FrameSource>, CaptureError> {
+    Ok(Box::new(WindowsScreenCapturer::for_target(target_id)?))
+}
+
 /// Constructs the default Windows passive [`FrameSource`].
 pub fn default_frame_source() -> Result<Box<dyn FrameSource>, CaptureError> {
-    Ok(Box::new(WindowsScreenCapturer::new()?))
+    default_frame_source_for_target(None)
 }
 
 /// Constructs a Windows read-only [`InputSource`] configured for `layout`.

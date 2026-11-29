@@ -8,12 +8,16 @@ import { EchoInventoryPage } from "../features/roster/EchoInventoryPage";
 import { TeamsRosterPage } from "../features/roster/TeamsRosterPage";
 import { TelemetryPage } from "../features/telemetry/TelemetryPage";
 import {
+  type CaptureSettings,
+  type CaptureTargetInfo,
   type CombatRunRecord,
   type CompareWeaponsRequest,
+  DEFAULT_HOTKEY_CONFIG,
   type DamageResult,
   type DirectHitInput,
   type Echo,
   type EstimateRefarmRequest,
+  type HotkeyConfig,
   type ImportEchoesSummary,
   type IpcError,
   type KeyboardLayout,
@@ -27,6 +31,7 @@ import {
   type RefarmSlotEstimate,
   type RotationSummary,
   type RunDiagnosticReport,
+  SETTINGS_HOTKEYS_CHANGED_EVENT,
   type SavedResonatorBuild,
   type SavedTeam,
   type StartLiveTelemetryRequest,
@@ -42,11 +47,13 @@ import {
   evaluateTeamRotation,
   exportInventoryJson,
   getCaptureCapabilities,
+  getCaptureSettings,
   getKeyboardLayout,
   getOverlayState,
   getStaticCatalog,
   importEchoesJson,
   isTauriRuntime,
+  listCaptureTargets,
   listCombatRuns,
   listEchoes,
   listResonatorBuilds,
@@ -64,6 +71,7 @@ import {
   stopLiveTelemetry,
   stopWatchAndScanEchoes,
   toggleOverlayWindow,
+  updateCaptureSettings,
   upsertEcho,
   upsertResonatorBuild,
   upsertTeam,
@@ -121,6 +129,9 @@ export interface AppProps {
   onCompareWeaponsAb?: (request: CompareWeaponsRequest) => Promise<WeaponComparisonResult>;
   onEvaluateTeamRotation?: (input: TeamRotationInput) => Promise<RotationSummary>;
   onGetCaptureCapabilities?: () => Promise<PlatformCapabilities>;
+  onListCaptureTargets?: () => Promise<CaptureTargetInfo[]>;
+  onGetCaptureSettings?: () => Promise<CaptureSettings>;
+  onUpdateCaptureSettings?: (settings: CaptureSettings) => Promise<CaptureSettings>;
   onGetKeyboardLayout?: () => Promise<KeyboardLayout>;
   onSetKeyboardLayout?: (layout: KeyboardLayout) => Promise<KeyboardLayout>;
   onListCombatRuns?: (limit: number) => Promise<CombatRunRecord[]>;
@@ -161,6 +172,9 @@ export function App({
   onCompareWeaponsAb = compareWeaponsAb,
   onEvaluateTeamRotation = evaluateTeamRotation,
   onGetCaptureCapabilities = getCaptureCapabilities,
+  onListCaptureTargets = listCaptureTargets,
+  onGetCaptureSettings = getCaptureSettings,
+  onUpdateCaptureSettings = updateCaptureSettings,
   onGetKeyboardLayout = getKeyboardLayout,
   onSetKeyboardLayout = setKeyboardLayout,
   onListCombatRuns = listCombatRuns,
@@ -175,6 +189,7 @@ export function App({
   const [overlayError, setOverlayError] = useState<IpcError | null>(null);
   const [isTogglingOverlay, setIsTogglingOverlay] = useState(false);
   const [isTogglingLock, setIsTogglingLock] = useState(false);
+  const [hotkeys, setHotkeys] = useState<HotkeyConfig>(DEFAULT_HOTKEY_CONFIG);
 
   const [catalog, setCatalog] = useState<StaticCatalogResponse | null>(initialCatalog ?? null);
   const [catalogHint, setCatalogHint] = useState<string | null>(null);
@@ -190,6 +205,48 @@ export function App({
       window.removeEventListener("hashchange", handleHashChange);
     };
   }, []);
+
+  useEffect(() => {
+    if (hash === "#/overlay") {
+      return;
+    }
+
+    let cancelled = false;
+    let unlistenHotkeys: (() => void) | null = null;
+
+    onGetCaptureSettings()
+      .then((settings) => {
+        if (!cancelled) {
+          setHotkeys(settings.hotkeys);
+        }
+      })
+      .catch(() => {
+        // Keep default F7-F10 hotkeys outside Tauri.
+      });
+
+    if (isTauriRuntime()) {
+      void listen<HotkeyConfig>(SETTINGS_HOTKEYS_CHANGED_EVENT, (event) => {
+        if (!cancelled) {
+          setHotkeys(event.payload);
+        }
+      })
+        .then((unlisten) => {
+          if (cancelled) {
+            unlisten();
+          } else {
+            unlistenHotkeys = unlisten;
+          }
+        })
+        .catch(() => {
+          // Ignore event subscription errors.
+        });
+    }
+
+    return () => {
+      cancelled = true;
+      unlistenHotkeys?.();
+    };
+  }, [hash, onGetCaptureSettings]);
 
   useEffect(() => {
     if (hash === "#/overlay" || !isTauriRuntime()) {
@@ -314,7 +371,8 @@ export function App({
 
         <div className="dashboard-actions">
           <span className="hotkey-hint-bar" data-testid="header-hotkey-hint">
-            <kbd>F7</kbd> Run · <kbd>F8</kbd> Overlay · <kbd>F9</kbd> Déplacer · <kbd>F10</kbd> Scan
+            <kbd>{hotkeys.toggle_run}</kbd> Run · <kbd>{hotkeys.toggle_overlay}</kbd> Overlay ·{" "}
+            <kbd>{hotkeys.toggle_overlay_lock}</kbd> Déplacer · <kbd>{hotkeys.scan_echo}</kbd> Scan
           </span>
           <button
             type="button"
@@ -330,7 +388,9 @@ export function App({
             onClick={handleToggleOverlayLock}
             disabled={isTogglingLock}
           >
-            {overlayLocked ? "Déverrouiller Overlay (F9)" : "Verrouiller Overlay (F9)"}
+            {overlayLocked
+              ? `Déverrouiller Overlay (${hotkeys.toggle_overlay_lock})`
+              : `Verrouiller Overlay (${hotkeys.toggle_overlay_lock})`}
           </button>
         </div>
       </header>
@@ -430,6 +490,10 @@ export function App({
             catalog={catalog}
             activeTeamPreset={telemetryTeamPreset}
             onGetCaptureCapabilities={onGetCaptureCapabilities}
+            onListCaptureTargets={onListCaptureTargets}
+            onGetCaptureSettings={onGetCaptureSettings}
+            onUpdateCaptureSettings={onUpdateCaptureSettings}
+            onHotkeysChanged={setHotkeys}
             onGetKeyboardLayout={onGetKeyboardLayout}
             onSetKeyboardLayout={onSetKeyboardLayout}
             onListCombatRuns={onListCombatRuns}

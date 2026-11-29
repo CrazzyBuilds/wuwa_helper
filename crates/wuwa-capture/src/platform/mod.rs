@@ -200,6 +200,71 @@ pub const fn echo_vkey_for_layout(layout: KeyboardLayout) -> i32 {
     }
 }
 
+/// Descriptor for an available screen capture target (visible window or display monitor).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CaptureTargetInfo {
+    /// Stable target identifier (`"auto"`, `"window:<id>"`, or `"monitor:<id>"`).
+    pub id: String,
+    /// Target kind (`"auto"`, `"window"`, or `"monitor"`).
+    pub kind: String,
+    /// Human-readable display label (window title or monitor name).
+    pub title: String,
+    /// Width of the capture surface in pixels.
+    pub width: u32,
+    /// Height of the capture surface in pixels.
+    pub height: u32,
+    /// Whether this target represents the primary display monitor.
+    pub is_primary: bool,
+}
+
+/// Parsed capture target selector resolved from a persisted target ID string.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub(crate) enum ParsedCaptureTarget {
+    Auto,
+    Window(u32),
+    Monitor(u32),
+}
+
+/// Parses an optional capture target identifier (`"auto"`, `"window:<id>"`, or `"monitor:<id>"`).
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub(crate) fn parse_capture_target_id(
+    target_id: Option<&str>,
+) -> Result<ParsedCaptureTarget, CaptureError> {
+    let Some(raw) = target_id.map(str::trim).filter(|value| !value.is_empty()) else {
+        return Ok(ParsedCaptureTarget::Auto);
+    };
+
+    if raw.eq_ignore_ascii_case("auto") {
+        return Ok(ParsedCaptureTarget::Auto);
+    }
+
+    if let Some(id_str) = raw.strip_prefix("window:") {
+        let id = id_str.trim().parse::<u32>().map_err(|_| {
+            CaptureError::Unavailable(format!("invalid window capture target id '{raw}'"))
+        })?;
+        return Ok(ParsedCaptureTarget::Window(id));
+    }
+
+    if let Some(id_str) = raw.strip_prefix("monitor:") {
+        let id = id_str.trim().parse::<u32>().map_err(|_| {
+            CaptureError::Unavailable(format!("invalid monitor capture target id '{raw}'"))
+        })?;
+        return Ok(ParsedCaptureTarget::Monitor(id));
+    }
+
+    Err(CaptureError::Unavailable(format!(
+        "unsupported capture target '{raw}' (expected 'auto', 'window:<id>', or 'monitor:<id>')"
+    )))
+}
+
+/// Returns `true` if a window title matches Wuthering Waves (case-insensitive).
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+#[must_use]
+pub(crate) fn is_wuwa_window_title(title: &str) -> bool {
+    title.to_ascii_lowercase().contains("wuthering waves")
+}
+
 /// Runtime summary of 0-Touch OS capture capabilities on the current platform.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PlatformCapabilities {
@@ -219,16 +284,37 @@ pub struct PlatformCapabilities {
     pub notes: String,
 }
 
-/// Constructs the default passive [`FrameSource`] for the current operating system.
-pub fn default_frame_source() -> Result<Box<dyn FrameSource>, CaptureError> {
+/// Enumerates available passive screen capture targets (monitors and eligible visible windows).
+#[must_use]
+pub fn list_capture_targets() -> Vec<CaptureTargetInfo> {
     #[cfg(target_os = "windows")]
     {
-        windows::default_frame_source()
+        windows::list_capture_targets()
     }
     #[cfg(not(target_os = "windows"))]
     {
-        unsupported::default_frame_source()
+        unsupported::list_capture_targets()
     }
+}
+
+/// Constructs a passive [`FrameSource`] bound to the requested capture target
+/// (`None` / `"auto"`, `"window:<id>"`, or `"monitor:<id>"`).
+pub fn default_frame_source_for_target(
+    target_id: Option<&str>,
+) -> Result<Box<dyn FrameSource>, CaptureError> {
+    #[cfg(target_os = "windows")]
+    {
+        windows::default_frame_source_for_target(target_id)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        unsupported::default_frame_source_for_target(target_id)
+    }
+}
+
+/// Constructs the default passive [`FrameSource`] for the current operating system.
+pub fn default_frame_source() -> Result<Box<dyn FrameSource>, CaptureError> {
+    default_frame_source_for_target(None)
 }
 
 /// Constructs a read-only [`InputSource`] for the current operating system using the
@@ -361,6 +447,59 @@ mod tests {
         assert!(upscale_rgba_2x(2, 2, &[0u8; 4]).is_none());
     }
 
+    #[test]
+    fn capture_target_info_and_parser_handle_auto_window_monitor_and_invalid_ids() {
+        let info = CaptureTargetInfo {
+            id: "window:12345".to_string(),
+            kind: "window".to_string(),
+            title: "Wuthering Waves".to_string(),
+            width: 2560,
+            height: 1440,
+            is_primary: false,
+        };
+        let json = serde_json::to_string(&info).expect("serialize CaptureTargetInfo");
+        let decoded: CaptureTargetInfo =
+            serde_json::from_str(&json).expect("deserialize CaptureTargetInfo");
+        assert_eq!(decoded, info);
+
+        assert_eq!(
+            parse_capture_target_id(None).expect("None -> Auto"),
+            ParsedCaptureTarget::Auto
+        );
+        assert_eq!(
+            parse_capture_target_id(Some("")).expect("empty -> Auto"),
+            ParsedCaptureTarget::Auto
+        );
+        assert_eq!(
+            parse_capture_target_id(Some("auto")).expect("auto -> Auto"),
+            ParsedCaptureTarget::Auto
+        );
+        assert_eq!(
+            parse_capture_target_id(Some("AUTO")).expect("AUTO -> Auto"),
+            ParsedCaptureTarget::Auto
+        );
+        assert_eq!(
+            parse_capture_target_id(Some("window:42")).expect("window:42"),
+            ParsedCaptureTarget::Window(42)
+        );
+        assert_eq!(
+            parse_capture_target_id(Some("monitor:7")).expect("monitor:7"),
+            ParsedCaptureTarget::Monitor(7)
+        );
+        assert!(matches!(
+            parse_capture_target_id(Some("window:not_a_number")),
+            Err(CaptureError::Unavailable(_))
+        ));
+        assert!(matches!(
+            parse_capture_target_id(Some("display:1")),
+            Err(CaptureError::Unavailable(_))
+        ));
+
+        assert!(is_wuwa_window_title("Wuthering Waves  "));
+        assert!(is_wuwa_window_title("WUTHERING WAVES - DirectX 12"));
+        assert!(!is_wuwa_window_title("Discord"));
+    }
+
     #[cfg(not(target_os = "windows"))]
     #[test]
     fn non_windows_factories_return_unavailable_cleanly() {
@@ -370,9 +509,14 @@ mod tests {
         assert!(!caps.native_ocr_available);
         assert_eq!(caps.is_elevated_admin, None);
         assert!(caps.notes.contains("Phase 5"));
+        assert!(list_capture_targets().is_empty());
 
         assert!(matches!(
             default_frame_source(),
+            Err(CaptureError::Unavailable(_))
+        ));
+        assert!(matches!(
+            default_frame_source_for_target(Some("window:1")),
             Err(CaptureError::Unavailable(_))
         ));
         assert!(matches!(

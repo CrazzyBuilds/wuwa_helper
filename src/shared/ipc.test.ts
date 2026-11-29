@@ -1,11 +1,13 @@
 import { describe, expect, it, vi } from "vitest";
 import {
   type ActiveBuffs,
+  type CaptureSettings,
   type CommandInvoker,
   type CompareWeaponsRequest,
   type EstimateRefarmRequest,
   type KeyboardLayout,
   type RunAnalysisInput,
+  SETTINGS_HOTKEYS_CHANGED_EVENT,
   type SavedResonatorBuild,
   type SavedTeam,
   type StartLiveTelemetryRequest,
@@ -21,11 +23,13 @@ import {
   evaluateTeamRotation,
   exportInventoryJson,
   getCaptureCapabilities,
+  getCaptureSettings,
   getCombatRunReport,
   getKeyboardLayout,
   getOverlayState,
   getStaticCatalog,
   importEchoesJson,
+  listCaptureTargets,
   listCombatRuns,
   listResonatorBuilds,
   listTeams,
@@ -40,6 +44,7 @@ import {
   startWatchAndScanEchoes,
   stopLiveTelemetry,
   stopWatchAndScanEchoes,
+  updateCaptureSettings,
   upsertResonatorBuild,
   upsertTeam,
 } from "./ipc";
@@ -271,11 +276,26 @@ describe("Phase 2 typed Tauri IPC client helpers", () => {
 
     expect(TELEMETRY_RUN_COMPLETED_EVENT).toBe("telemetry://run-completed");
     expect(TELEMETRY_STATUS_CHANGED_EVENT).toBe("telemetry://status-changed");
+    expect(SETTINGS_HOTKEYS_CHANGED_EVENT).toBe("settings://hotkeys-changed");
+
+    const captureSettings: CaptureSettings = {
+      capture_target: "window:1001",
+      hud_profile: "21:9",
+      hotkeys: {
+        toggle_run: "Ctrl+Shift+F7",
+        toggle_overlay: "Alt+F8",
+        toggle_overlay_lock: "F9",
+        scan_echo: "F10",
+      },
+    };
 
     await getOverlayState(invoker);
     await setOverlayLocked(false, invoker);
     await saveOverlayPosition(1280, 48, invoker);
     await getCaptureCapabilities(invoker);
+    await listCaptureTargets(invoker);
+    await getCaptureSettings(invoker);
+    await updateCaptureSettings(captureSettings, invoker);
     await getKeyboardLayout(invoker);
     await setKeyboardLayout("Qwerty", invoker);
     await listCombatRuns(20, invoker);
@@ -296,6 +316,9 @@ describe("Phase 2 typed Tauri IPC client helpers", () => {
       { cmd: "set_overlay_locked", args: { locked: false } },
       { cmd: "save_overlay_position", args: { x: 1280, y: 48 } },
       { cmd: "get_capture_capabilities", args: undefined },
+      { cmd: "list_capture_targets", args: undefined },
+      { cmd: "get_capture_settings", args: undefined },
+      { cmd: "update_capture_settings", args: { settings: captureSettings } },
       { cmd: "get_keyboard_layout", args: undefined },
       { cmd: "set_keyboard_layout", args: { layout: "Qwerty" } },
       { cmd: "list_combat_runs", args: { limit: 20 } },
