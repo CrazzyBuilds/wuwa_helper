@@ -515,6 +515,8 @@ export interface LiveOverlaySnapshot {
   current_rotation_secs: number;
   outro_buff_remaining_secs: number;
   confidence: number;
+  input_count?: number;
+  timer_remaining_secs?: number | null;
 }
 
 export interface PlatformCapabilities {

@@ -904,6 +904,8 @@ fn run_demo_telemetry_simulation_with_snapshot(
         current_rotation_secs: 0.0,
         outro_buff_remaining_secs: 0.0,
         confidence: 0.0,
+        input_count: 0,
+        timer_remaining_secs: None,
     };
 
     for sample in &samples {
@@ -973,7 +975,11 @@ pub fn run_demo_telemetry_simulation(
     Ok(report)
 }
 
-fn waiting_overlay_snapshot(confidence: f64) -> LiveOverlaySnapshot {
+fn waiting_overlay_snapshot(
+    confidence: f64,
+    input_count: u32,
+    timer_remaining_secs: Option<f64>,
+) -> LiveOverlaySnapshot {
     LiveOverlaySnapshot {
         status: "WAITING".to_string(),
         elapsed_secs: 0.0,
@@ -985,17 +991,25 @@ fn waiting_overlay_snapshot(confidence: f64) -> LiveOverlaySnapshot {
         current_rotation_secs: 0.0,
         outro_buff_remaining_secs: 0.0,
         confidence,
+        input_count,
+        timer_remaining_secs,
     }
 }
 
 fn paused_overlay_snapshot(
     last_snapshot: Option<&LiveOverlaySnapshot>,
     confidence: f64,
+    input_count: u32,
+    timer_remaining_secs: Option<f64>,
 ) -> LiveOverlaySnapshot {
     if let Some(last) = last_snapshot {
         let mut paused = last.clone();
         paused.status = "PAUSED".to_string();
         paused.confidence = confidence;
+        paused.input_count = input_count;
+        if timer_remaining_secs.is_some() {
+            paused.timer_remaining_secs = timer_remaining_secs;
+        }
         paused
     } else {
         LiveOverlaySnapshot {
@@ -1009,6 +1023,8 @@ fn paused_overlay_snapshot(
             current_rotation_secs: 0.0,
             outro_buff_remaining_secs: 0.0,
             confidence,
+            input_count,
+            timer_remaining_secs,
         }
     }
 }
@@ -1144,6 +1160,9 @@ impl LiveTelemetryProcessor {
         } else {
             0.0
         };
+        let sanitized_timer = sample
+            .timer_remaining_secs
+            .filter(|t| t.is_finite() && *t >= 0.0);
 
         if self.meta.auto_mode {
             let transition = self.auto_controller.update(
@@ -1168,23 +1187,33 @@ impl LiveTelemetryProcessor {
                     self.tracker = LiveOverlayTracker::new(self.overlay_config.clone());
                     self.last_snapshot = None;
                     LiveFrameStepOutput {
-                        snapshot: waiting_overlay_snapshot(safe_conf),
+                        snapshot: waiting_overlay_snapshot(safe_conf, 0, sanitized_timer),
                         completed_attempt,
                     }
                 }
                 AutoRunTransition::Paused => LiveFrameStepOutput {
-                    snapshot: paused_overlay_snapshot(self.last_snapshot.as_ref(), safe_conf),
+                    snapshot: paused_overlay_snapshot(
+                        self.last_snapshot.as_ref(),
+                        safe_conf,
+                        self.tracker.input_count(),
+                        sanitized_timer,
+                    ),
                     completed_attempt: None,
                 },
                 AutoRunTransition::Started
                 | AutoRunTransition::Resumed
                 | AutoRunTransition::None => match self.auto_controller.phase() {
                     AutoRunPhase::Waiting => LiveFrameStepOutput {
-                        snapshot: waiting_overlay_snapshot(safe_conf),
+                        snapshot: waiting_overlay_snapshot(safe_conf, 0, sanitized_timer),
                         completed_attempt: None,
                     },
                     AutoRunPhase::Paused => LiveFrameStepOutput {
-                        snapshot: paused_overlay_snapshot(self.last_snapshot.as_ref(), safe_conf),
+                        snapshot: paused_overlay_snapshot(
+                            self.last_snapshot.as_ref(),
+                            safe_conf,
+                            self.tracker.input_count(),
+                            sanitized_timer,
+                        ),
                         completed_attempt: None,
                     },
                     AutoRunPhase::Running => {
@@ -1206,7 +1235,12 @@ impl LiveTelemetryProcessor {
                 self.manual_pause_started_ms = Some(frame.timestamp_ms);
             }
             LiveFrameStepOutput {
-                snapshot: paused_overlay_snapshot(self.last_snapshot.as_ref(), safe_conf),
+                snapshot: paused_overlay_snapshot(
+                    self.last_snapshot.as_ref(),
+                    safe_conf,
+                    self.tracker.input_count(),
+                    sanitized_timer,
+                ),
                 completed_attempt: None,
             }
         } else {
@@ -1217,6 +1251,11 @@ impl LiveTelemetryProcessor {
                         .manual_accumulated_pause_ms
                         .saturating_add(frame.timestamp_ms.saturating_sub(start_ms));
                 }
+            }
+            // User-confirmed manual combat session: prevent mob-wave / no-boss-bar frames
+            // from freezing LiveOverlayTracker in DEGRADED.
+            if !sample.confidence.is_finite() || sample.confidence < 0.5 {
+                sample.confidence = 0.6;
             }
             sample.timestamp_ms = sample
                 .timestamp_ms
@@ -2797,5 +2836,121 @@ ATK% +9.4%
         let after = proc.ingest_frame(&f_after, &profile, None);
         assert_eq!(after.snapshot.status, "ACTIVE");
         assert!((after.snapshot.elapsed_secs - 2.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn live_telemetry_processor_manual_mode_stays_active_on_blank_frames_and_analyzes_inputs() {
+        let profile = HudCalibrationProfile::default_16_9();
+        let meta = LiveTelemetryRunMeta {
+            mode: EndgameMode::Toa,
+            auto_mode: false,
+            floor_id: None,
+            floor_name: "ToA Floor 1 Mob Wave".to_string(),
+            team_id: None,
+            total_boss_hp: Some(1_500_000.0),
+            three_star_time_limit_secs: Some(120),
+            theoretical_team_dps: Some(30_000.0),
+            target_rotation_secs: 25.0,
+            member_names: [
+                "Jinhsi".to_string(),
+                "Zhezhi".to_string(),
+                "Shorekeeper".to_string(),
+            ],
+        };
+        let mut proc = LiveTelemetryProcessor::new(meta);
+
+        // Neutral gray frames with no boss HP bar and equal slots (raw confidence < 0.5).
+        let blank_at = |ts_ms: u64| {
+            SyntheticHudBuilder::new(640, 360, profile.clone())
+                .timestamp_ms(ts_ms)
+                .background([110, 110, 110, 255])
+                .equal_slots([110, 110, 110, 255])
+                .build()
+                .expect("blank frame")
+        };
+
+        let s0 = proc.ingest_frame(&blank_at(1_000), &profile, None);
+        assert_eq!(s0.snapshot.status, "ACTIVE");
+        assert_eq!(s0.snapshot.elapsed_secs, 0.0);
+        assert_eq!(s0.snapshot.input_count, 0);
+
+        proc.ingest_inputs(vec![
+            InputEvent {
+                timestamp_ms: 2_000,
+                action: CombatAction::Skill,
+            },
+            InputEvent {
+                timestamp_ms: 4_000,
+                action: CombatAction::Swap(2),
+            },
+            InputEvent {
+                timestamp_ms: 5_000,
+                action: CombatAction::Liberation,
+            },
+        ]);
+
+        let s1 = proc.ingest_frame(&blank_at(6_000), &profile, None);
+        assert_eq!(s1.snapshot.status, "ACTIVE");
+        assert!((s1.snapshot.elapsed_secs - 5.0).abs() < 1e-6);
+        assert_eq!(s1.snapshot.active_slot, 2);
+        assert_eq!(s1.snapshot.input_count, 3);
+
+        proc.ingest_inputs(vec![
+            InputEvent {
+                timestamp_ms: 9_000,
+                action: CombatAction::Swap(3),
+            },
+            InputEvent {
+                timestamp_ms: 11_000,
+                action: CombatAction::Skill,
+            },
+        ]);
+
+        let s2 = proc.ingest_frame(&blank_at(13_000), &profile, None);
+        assert_eq!(s2.snapshot.status, "ACTIVE");
+        assert!((s2.snapshot.elapsed_secs - 12.0).abs() < 1e-6);
+        assert_eq!(s2.snapshot.active_slot, 3);
+        assert_eq!(s2.snapshot.input_count, 5);
+
+        let collected = proc.into_collected();
+        let report = analyze_combat_run(&RunAnalysisInput {
+            mode: collected.mode,
+            floor_name: collected.floor_name,
+            total_boss_hp: collected.total_boss_hp,
+            three_star_time_limit_secs: collected.three_star_time_limit_secs,
+            theoretical_team_dps: collected.theoretical_team_dps,
+            target_rotation_secs: collected.target_rotation_secs,
+            member_names: collected.member_names,
+            samples: collected.samples,
+            inputs: collected.inputs,
+        })
+        .expect("manual run analysis");
+
+        assert!((report.duration_secs - 12.0).abs() < 1e-6);
+        assert_eq!(report.total_inputs, 5);
+        assert_eq!(report.field_segments.len(), 3);
+        assert!(report.field_shares[0].total_secs > 0.0);
+        assert!(report.field_shares[1].total_secs > 0.0);
+        assert!(report.field_shares[2].total_secs > 0.0);
+    }
+
+    #[test]
+    fn live_overlay_snapshot_deserializes_legacy_json_without_new_counter_fields() {
+        let legacy_json = r#"{
+            "status": "ACTIVE",
+            "elapsed_secs": 12.5,
+            "boss_hp_pct": 80.0,
+            "active_slot": 1,
+            "rolling_dps": 24000.0,
+            "cumulative_dps": 22000.0,
+            "pace_delta_secs": 2.5,
+            "current_rotation_secs": 12.5,
+            "outro_buff_remaining_secs": 0.0,
+            "confidence": 0.92
+        }"#;
+        let snap: LiveOverlaySnapshot =
+            serde_json::from_str(legacy_json).expect("legacy snapshot should deserialize");
+        assert_eq!(snap.input_count, 0);
+        assert_eq!(snap.timer_remaining_secs, None);
     }
 }

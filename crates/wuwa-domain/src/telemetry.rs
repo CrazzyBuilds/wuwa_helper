@@ -69,10 +69,14 @@ const AUTO_RUN_TIMER_RESET_JUMP_SECS: f64 = 5.0;
 const AUTO_RUN_HP_RESET_JUMP_PCT: f64 = 40.0;
 
 /// Minimum countdown timer drop (seconds) from `Waiting` to transition into `Running`.
-const AUTO_RUN_START_TIMER_DROP_SECS: f64 = 0.05;
+const AUTO_RUN_START_TIMER_DROP_SECS: f64 = 0.02;
 
 /// Minimum countdown timer drop (seconds) from `Paused` to transition back into `Running`.
 const AUTO_RUN_RESUME_TIMER_DROP_SECS: f64 = 0.02;
+
+/// Continuous duration (ms) a missing timer is tolerated during `Waiting` before clearing
+/// the baseline `last_timer_secs` (prevents 1-frame OCR blinks from blocking Auto-Start).
+const AUTO_RUN_WAITING_TIMER_MISSING_MS: u64 = 1_500;
 
 /// Continuous duration (ms) an unchanged timer triggers Auto-Pause in `Running` phase.
 const AUTO_RUN_TIMER_FROZEN_PAUSE_MS: u64 = 1_500;
@@ -246,7 +250,9 @@ impl AutoRunController {
                     }
                 } else if self.last_timer_secs.is_some() {
                     let missing_since = *self.timer_missing_since_ms.get_or_insert(timestamp_ms);
-                    if timestamp_ms.saturating_sub(missing_since) >= 2_000 {
+                    if timestamp_ms.saturating_sub(missing_since)
+                        >= AUTO_RUN_WAITING_TIMER_MISSING_MS
+                    {
                         self.last_timer_secs = None;
                         self.timer_missing_since_ms = None;
                     }
@@ -640,6 +646,12 @@ pub struct LiveOverlaySnapshot {
     pub outro_buff_remaining_secs: f64,
     /// Confidence of the most recently ingested sample (`0.0..=1.0`).
     pub confidence: f64,
+    /// Total combat inputs captured so far in the active run.
+    #[serde(default)]
+    pub input_count: u32,
+    /// Latest stage countdown timer reading in seconds, when OCR succeeded.
+    #[serde(default)]
+    pub timer_remaining_secs: Option<f64>,
 }
 
 /// Validates numeric parameters of a [`RunAnalysisInput`].
@@ -828,12 +840,6 @@ fn reconstruct_field_time(
             confident_samples
                 .iter()
                 .find_map(|s| s.active_slot.filter(|&slot| is_valid_slot(slot)))
-        })
-        .or_else(|| {
-            sorted_inputs.iter().find_map(|e| match e.action {
-                CombatAction::Swap(slot) if is_valid_slot(slot) => Some(slot),
-                _ => None,
-            })
         })
         .unwrap_or(1);
 
@@ -1134,6 +1140,7 @@ fn collect_execution_findings(
 }
 
 /// Builds a concise, human-readable summary message for the diagnostic verdict.
+#[allow(clippy::too_many_arguments)]
 fn build_summary_message(
     floor_name: &str,
     verdict: DiagnosticVerdict,
@@ -1142,6 +1149,8 @@ fn build_summary_message(
     required_dps: Option<f64>,
     execution_efficiency_pct: Option<f64>,
     findings: &[ExecutionFinding],
+    duration_secs: f64,
+    total_inputs: u32,
 ) -> String {
     match verdict {
         DiagnosticVerdict::Cleared => match required_dps {
@@ -1170,9 +1179,17 @@ fn build_summary_message(
                 "{floor_name}: Build gap detected — theoretical team DPS ({theo:.0}) is {deficit:.0} DPS below the {req:.0} DPS 3-star requirement. Prioritize Echo, Weapon, or Forte upgrades."
             )
         }
-        DiagnosticVerdict::InsufficientData => format!(
-            "{floor_name}: Insufficient confident telemetry or benchmark data to determine a Build-vs-Skill verdict."
-        ),
+        DiagnosticVerdict::InsufficientData => {
+            if duration_secs > 0.0 && total_inputs > 0 {
+                format!(
+                    "{floor_name}: Captured {total_inputs} inputs over {duration_secs:.1}s (no boss HP telemetry for DPS verdict; rotation and input execution metrics computed)."
+                )
+            } else {
+                format!(
+                    "{floor_name}: Insufficient confident telemetry or benchmark data to determine a Build-vs-Skill verdict."
+                )
+            }
+        }
     }
 }
 
@@ -1211,47 +1228,68 @@ pub fn analyze_combat_run(input: &RunAnalysisInput) -> Result<RunDiagnosticRepor
     )
     .unwrap_or(u32::MAX);
 
-    let (start_ts_ms, end_ts_ms) = match (confident_samples.first(), confident_samples.last()) {
-        (Some(first), Some(last)) if confident_samples.len() >= 2 => {
-            (first.timestamp_ms, last.timestamp_ms)
+    let has_visual_timeline = confident_samples.len() >= 2;
+    let time_span = if has_visual_timeline {
+        match (confident_samples.first(), confident_samples.last()) {
+            (Some(first), Some(last)) => Some((first.timestamp_ms, last.timestamp_ms)),
+            _ => None,
         }
-        _ => {
-            let boss_hp_remaining_pct = confident_samples
-                .last()
-                .and_then(|s| s.boss_hp_pct)
-                .filter(|hp| hp.is_finite())
-                .map_or(100.0, |hp| hp.clamp(0.0, 100.0));
-            return Ok(RunDiagnosticReport {
-                mode: input.mode,
-                floor_name: input.floor_name.clone(),
-                duration_secs: 0.0,
-                boss_hp_remaining_pct,
-                observed_dps: 0.0,
-                theoretical_team_dps: input.theoretical_team_dps,
+    } else if !sorted_inputs.is_empty() {
+        let mut min_ts = sorted_inputs.first().map(|e| e.timestamp_ms);
+        let mut max_ts = sorted_inputs.last().map(|e| e.timestamp_ms);
+        if let (Some(s_min), Some(s_max)) = (
+            input.samples.iter().map(|s| s.timestamp_ms).min(),
+            input.samples.iter().map(|s| s.timestamp_ms).max(),
+        ) {
+            min_ts = Some(min_ts.map_or(s_min, |cur| cur.min(s_min)));
+            max_ts = Some(max_ts.map_or(s_max, |cur| cur.max(s_max)));
+        }
+        match (min_ts, max_ts) {
+            (Some(first), Some(last)) if last > first => Some((first, last)),
+            _ => None,
+        }
+    } else {
+        None
+    };
+
+    let Some((start_ts_ms, end_ts_ms)) = time_span else {
+        let boss_hp_remaining_pct = confident_samples
+            .last()
+            .and_then(|s| s.boss_hp_pct)
+            .filter(|hp| hp.is_finite())
+            .map_or(100.0, |hp| hp.clamp(0.0, 100.0));
+        return Ok(RunDiagnosticReport {
+            mode: input.mode,
+            floor_name: input.floor_name.clone(),
+            duration_secs: 0.0,
+            boss_hp_remaining_pct,
+            observed_dps: 0.0,
+            theoretical_team_dps: input.theoretical_team_dps,
+            required_dps,
+            execution_efficiency_pct: None,
+            pace_delta_secs: None,
+            measured_avg_rotation_secs: None,
+            target_rotation_secs: input.target_rotation_secs,
+            downtime_secs: 0.0,
+            dodge_count,
+            total_inputs,
+            field_segments: Vec::new(),
+            field_shares: empty_field_shares(&input.member_names),
+            timeline: Vec::new(),
+            findings: Vec::new(),
+            verdict: DiagnosticVerdict::InsufficientData,
+            summary_message: build_summary_message(
+                &input.floor_name,
+                DiagnosticVerdict::InsufficientData,
+                0.0,
+                input.theoretical_team_dps,
                 required_dps,
-                execution_efficiency_pct: None,
-                pace_delta_secs: None,
-                measured_avg_rotation_secs: None,
-                target_rotation_secs: input.target_rotation_secs,
-                downtime_secs: 0.0,
-                dodge_count,
+                None,
+                &[],
+                0.0,
                 total_inputs,
-                field_segments: Vec::new(),
-                field_shares: empty_field_shares(&input.member_names),
-                timeline: Vec::new(),
-                findings: Vec::new(),
-                verdict: DiagnosticVerdict::InsufficientData,
-                summary_message: build_summary_message(
-                    &input.floor_name,
-                    DiagnosticVerdict::InsufficientData,
-                    0.0,
-                    input.theoretical_team_dps,
-                    required_dps,
-                    None,
-                    &[],
-                ),
-            });
-        }
+            ),
+        });
     };
 
     let duration_secs = end_ts_ms.saturating_sub(start_ts_ms) as f64 / 1000.0;
@@ -1289,19 +1327,33 @@ pub fn analyze_combat_run(input: &RunAnalysisInput) -> Result<RunDiagnosticRepor
                 required_dps,
                 None,
                 &[],
+                0.0,
+                total_inputs,
             ),
         });
     }
 
-    let timeline = build_timeline(
-        &confident_samples,
-        start_ts_ms,
-        input.total_boss_hp,
-        input.three_star_time_limit_secs,
-        required_dps,
-    );
+    let timeline = if has_visual_timeline {
+        build_timeline(
+            &confident_samples,
+            start_ts_ms,
+            input.total_boss_hp,
+            input.three_star_time_limit_secs,
+            required_dps,
+        )
+    } else {
+        Vec::new()
+    };
 
-    let boss_hp_remaining_pct = timeline.last().map_or(100.0, |p| p.boss_hp_pct);
+    let boss_hp_remaining_pct = if has_visual_timeline {
+        timeline.last().map_or(100.0, |p| p.boss_hp_pct)
+    } else {
+        confident_samples
+            .last()
+            .and_then(|s| s.boss_hp_pct)
+            .filter(|hp| hp.is_finite())
+            .map_or(100.0, |hp| hp.clamp(0.0, 100.0))
+    };
     let observed_dps = match (input.total_boss_hp, timeline.is_empty()) {
         (Some(hp), false) => (hp * (100.0 - boss_hp_remaining_pct) / 100.0) / duration_secs,
         _ => 0.0,
@@ -1367,6 +1419,8 @@ pub fn analyze_combat_run(input: &RunAnalysisInput) -> Result<RunDiagnosticRepor
         required_dps,
         execution_efficiency_pct,
         &findings,
+        duration_secs,
+        total_inputs,
     );
 
     Ok(RunDiagnosticReport {
@@ -1411,6 +1465,7 @@ pub struct LiveOverlayTracker {
     last_rolling_dps: f64,
     last_cumulative_dps: f64,
     last_pace_delta_secs: Option<f64>,
+    input_count: u32,
 }
 
 impl LiveOverlayTracker {
@@ -1452,7 +1507,14 @@ impl LiveOverlayTracker {
             last_rolling_dps: 0.0,
             last_cumulative_dps: 0.0,
             last_pace_delta_secs: None,
+            input_count: 0,
         }
+    }
+
+    /// Returns the total number of combat inputs ingested by this tracker so far.
+    #[must_use]
+    pub const fn input_count(&self) -> u32 {
+        self.input_count
     }
 
     /// Processes a read-only combat input event.
@@ -1461,6 +1523,7 @@ impl LiveOverlayTracker {
     /// Outro buff countdown when Concerto was `>= 90%`, and reset the rotation timer on
     /// returns to slot 1 after `>= 8.0s`.
     pub fn ingest_input(&mut self, event: InputEvent) {
+        self.input_count = self.input_count.saturating_add(1);
         if let CombatAction::Swap(new_slot) = event.action {
             if !is_valid_slot(new_slot) {
                 return;
@@ -1478,6 +1541,10 @@ impl LiveOverlayTracker {
     /// Frames with non-finite confidence or `confidence < 0.5` are ignored without mutating
     /// DPS, HP, or buff state and return `status = "DEGRADED"`.
     pub fn ingest_sample(&mut self, sample: FrameTelemetrySample) -> LiveOverlaySnapshot {
+        let timer_remaining_secs = sample
+            .timer_remaining_secs
+            .filter(|t| t.is_finite() && *t >= 0.0);
+
         if !sample.confidence.is_finite() || sample.confidence < MIN_CONFIDENT_SAMPLE {
             let safe_confidence = if sample.confidence.is_finite() {
                 sample.confidence.clamp(0.0, 1.0)
@@ -1496,6 +1563,8 @@ impl LiveOverlayTracker {
                 current_rotation_secs: self.current_rotation_secs_at(frozen_ts),
                 outro_buff_remaining_secs: self.outro_remaining_secs_at(frozen_ts),
                 confidence: safe_confidence,
+                input_count: self.input_count,
+                timer_remaining_secs,
             };
         }
 
@@ -1611,6 +1680,8 @@ impl LiveOverlayTracker {
             current_rotation_secs: self.current_rotation_secs_at(effective_ts),
             outro_buff_remaining_secs: self.outro_remaining_secs_at(effective_ts),
             confidence: sample.confidence.clamp(0.0, 1.0),
+            input_count: self.input_count,
+            timer_remaining_secs,
         }
     }
 
@@ -2175,14 +2246,14 @@ mod tests {
             ctrl.update(500, Some(300.0), Some(100.0), false),
             AutoRunTransition::None
         );
-        // Tiny sub-0.05s flicker stays Waiting.
+        // Tiny sub-0.02s flicker stays Waiting.
         assert_eq!(
-            ctrl.update(600, Some(299.98), Some(100.0), false),
+            ctrl.update(600, Some(299.99), Some(100.0), false),
             AutoRunTransition::None
         );
         assert_eq!(ctrl.phase(), AutoRunPhase::Waiting);
 
-        // Timer actively decrements >= 0.05s from baseline => Started!
+        // Timer actively decrements >= 0.02s from baseline => Started!
         assert_eq!(
             ctrl.update(700, Some(299.90), Some(100.0), false),
             AutoRunTransition::Started
@@ -2359,5 +2430,90 @@ mod tests {
         assert_eq!(ctrl.phase(), AutoRunPhase::Waiting);
         assert_eq!(ctrl.accumulated_pause_ms, 0);
         assert_eq!(ctrl.active_timestamp_ms(12_345), 12_345);
+    }
+
+    #[test]
+    fn input_only_run_without_confident_visual_frames_computes_duration_field_shares_and_findings() {
+        // 0 confident visual frames (e.g. manual run on mob wave without boss HP/timer),
+        // 10 combat inputs spanning 20s with swaps (heavy slot 2 share > 38%) and 5 dodges.
+        let inputs = vec![
+            InputEvent { timestamp_ms: 0, action: CombatAction::Skill },
+            InputEvent { timestamp_ms: 2_000, action: CombatAction::Swap(2) },
+            InputEvent { timestamp_ms: 4_000, action: CombatAction::BasicAttack },
+            InputEvent { timestamp_ms: 5_000, action: CombatAction::Dodge },
+            InputEvent { timestamp_ms: 6_000, action: CombatAction::Dodge },
+            InputEvent { timestamp_ms: 7_000, action: CombatAction::Dodge },
+            InputEvent { timestamp_ms: 10_000, action: CombatAction::Dodge },
+            InputEvent { timestamp_ms: 12_000, action: CombatAction::Dodge },
+            InputEvent { timestamp_ms: 14_000, action: CombatAction::Swap(3) },
+            InputEvent { timestamp_ms: 20_000, action: CombatAction::Liberation },
+        ];
+        assert_eq!(inputs.len(), 10);
+
+        let input = RunAnalysisInput {
+            mode: EndgameMode::Toa,
+            floor_name: "Hazard Tower Floor 1 (Mob Wave)".to_string(),
+            total_boss_hp: Some(2_000_000.0),
+            three_star_time_limit_secs: Some(120),
+            theoretical_team_dps: Some(35_000.0),
+            target_rotation_secs: 25.0,
+            member_names: default_members(),
+            samples: vec![
+                sample(0, None, None, None, 0.2),
+                sample(10_000, None, None, None, 0.1),
+            ],
+            inputs,
+        };
+
+        let report = analyze_combat_run(&input).expect("input-only analysis should succeed");
+        assert_eq!(report.verdict, DiagnosticVerdict::InsufficientData);
+        assert!((report.duration_secs - 20.0).abs() < 1e-6);
+        assert_eq!(report.total_inputs, 10);
+        assert_eq!(report.dodge_count, 5);
+        assert!(report.downtime_secs > 3.0);
+        assert!(report.timeline.is_empty());
+
+        // Slot 1: 0..2s (10%), Slot 2: 2..14s (60%), Slot 3: 14..20s (30%).
+        assert_eq!(report.field_segments.len(), 3);
+        assert!((report.field_shares[0].share_pct - 10.0).abs() < 1e-6);
+        assert!((report.field_shares[1].share_pct - 60.0).abs() < 1e-6);
+        assert!((report.field_shares[2].share_pct - 30.0).abs() < 1e-6);
+
+        let kinds: Vec<ExecutionFindingKind> = report.findings.iter().map(|f| f.kind).collect();
+        assert!(kinds.contains(&ExecutionFindingKind::SupportFieldTimeHigh));
+        assert!(kinds.contains(&ExecutionFindingKind::ExcessiveDodging));
+        assert!(kinds.contains(&ExecutionFindingKind::ExcessiveDowntime));
+        assert!(report.summary_message.contains("10 inputs"));
+        assert!(report.summary_message.contains("20.0s"));
+    }
+
+    #[test]
+    fn auto_run_tolerates_brief_ocr_blink_during_waiting_and_starts_on_first_decrement() {
+        let mut ctrl = AutoRunController::new();
+        assert_eq!(
+            ctrl.update(1_000, Some(300.00), None, false),
+            AutoRunTransition::None
+        );
+        // Single-frame OCR blink (< 1500 ms) must preserve baseline last_timer_secs.
+        assert_eq!(
+            ctrl.update(1_100, None, None, false),
+            AutoRunTransition::None
+        );
+        assert_eq!(ctrl.phase(), AutoRunPhase::Waiting);
+        assert_eq!(ctrl.last_timer_secs, Some(300.00));
+
+        // Next tick sees 0.03s decrement (>= 0.02s) -> immediately starts!
+        assert_eq!(
+            ctrl.update(1_200, Some(299.97), None, false),
+            AutoRunTransition::Started
+        );
+        assert_eq!(ctrl.phase(), AutoRunPhase::Running);
+
+        // Verify a prolonged >= 1500 ms OCR absence during Waiting clears the stale baseline.
+        let mut stale = AutoRunController::new();
+        let _ = stale.update(0, Some(300.00), None, false);
+        let _ = stale.update(100, None, None, false);
+        let _ = stale.update(1_600, None, None, false);
+        assert_eq!(stale.last_timer_secs, None);
     }
 }

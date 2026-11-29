@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 import type {
   CombatRunRecord,
   KeyboardLayout,
+  LiveOverlaySnapshot,
   PlatformCapabilities,
   RunDiagnosticReport,
   StartLiveTelemetryRequest,
@@ -360,5 +361,68 @@ describe("TelemetryPage", () => {
 
     await user.selectOptions(screen.getByLabelText("Étage ToA (Benchmark)"), "echoing-4");
     expect(screen.queryByTestId("stage-buff-note")).not.toBeInTheDocument();
+  });
+
+  it("renders the live capture status strip with phase badge, formatted stage timer, input count, slot, and boss HP", async () => {
+    const mockCaps = vi
+      .fn<() => Promise<PlatformCapabilities>>()
+      .mockResolvedValue(WINDOWS_CAPABILITIES);
+    const mockRuns = vi.fn<(limit: number) => Promise<CombatRunRecord[]>>().mockResolvedValue([]);
+
+    const activeSnapshot: LiveOverlaySnapshot = {
+      status: "ACTIVE",
+      elapsed_secs: 18.4,
+      boss_hp_pct: null,
+      active_slot: 2,
+      rolling_dps: 0,
+      cumulative_dps: 0,
+      pace_delta_secs: null,
+      current_rotation_secs: 18.4,
+      outro_buff_remaining_secs: 0,
+      confidence: 0.78,
+      input_count: 27,
+      timer_remaining_secs: 292.03,
+    };
+
+    const { rerender } = render(
+      <TelemetryPage
+        catalog={SAMPLE_CATALOG}
+        initialLiveSnapshot={activeSnapshot}
+        onGetCaptureCapabilities={mockCaps}
+        onListCombatRuns={mockRuns}
+      />,
+    );
+
+    const strip = await screen.findByTestId("telemetry-live-status-strip");
+    expect(within(strip).getByText("Statut Capture Live")).toBeInTheDocument();
+    expect(within(strip).getByTestId("live-phase-badge")).toHaveTextContent("ENREGISTREMENT ACTIF");
+    expect(within(strip).getByTestId("live-timer-read")).toHaveTextContent("04:52.0");
+    expect(within(strip).getByTestId("live-elapsed-secs")).toHaveTextContent("18.4s");
+    expect(within(strip).getByTestId("live-input-count")).toHaveTextContent("27");
+    expect(within(strip).getByTestId("live-active-slot")).toHaveTextContent("P2");
+    expect(within(strip).getByTestId("live-boss-hp")).toHaveTextContent("--");
+
+    rerender(
+      <TelemetryPage
+        key="waiting-phase"
+        catalog={SAMPLE_CATALOG}
+        initialLiveSnapshot={{
+          ...activeSnapshot,
+          status: "WAITING",
+          elapsed_secs: 0,
+          boss_hp_pct: 100,
+          active_slot: 1,
+          input_count: 0,
+          timer_remaining_secs: 300.0,
+        }}
+        onGetCaptureCapabilities={mockCaps}
+        onListCombatRuns={mockRuns}
+      />,
+    );
+
+    expect(await screen.findByTestId("live-phase-badge")).toHaveTextContent("EN ATTENTE DU TIMER");
+    expect(screen.getByTestId("live-timer-read")).toHaveTextContent("05:00.0");
+    expect(screen.getByTestId("live-input-count")).toHaveTextContent("0");
+    expect(screen.getByTestId("live-boss-hp")).toHaveTextContent("100.0%");
   });
 });

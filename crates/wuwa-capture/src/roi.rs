@@ -559,55 +559,160 @@ pub fn detect_pause_modal(frame: &Frame, roi: NormalizedRect) -> bool {
     (white_pixels as f64 / total_pixels as f64) >= 0.55
 }
 
+#[inline]
+const fn is_timer_horizontal_space(ch: char) -> bool {
+    matches!(ch, ' ' | '\t' | '\u{00A0}' | '\u{202F}')
+}
+
+#[inline]
+const fn is_timer_separator(ch: char) -> bool {
+    matches!(ch, ':' | ';' | '.')
+}
+
+/// Normalizes OCR `O`/`o` confusions to `'0'` within alphanumeric tokens composed solely of
+/// digits and `O`/`o` that contain a digit or sit adjacent to a timer separator (`:`, `;`, `.`).
+fn normalize_timer_ocr(ocr_text: &str) -> String {
+    let chars: Vec<char> = ocr_text.chars().collect();
+    let len = chars.len();
+    let mut out = chars.clone();
+    let mut i = 0;
+
+    while i < len {
+        if !chars[i].is_ascii_alphanumeric() {
+            i += 1;
+            continue;
+        }
+
+        let start = i;
+        let mut only_digits_or_o = true;
+        let mut has_digit = false;
+        let mut has_o = false;
+
+        while i < len && chars[i].is_ascii_alphanumeric() {
+            let ch = chars[i];
+            if ch.is_ascii_digit() {
+                has_digit = true;
+            } else if matches!(ch, 'O' | 'o') {
+                has_o = true;
+            } else {
+                only_digits_or_o = false;
+            }
+            i += 1;
+        }
+        let end = i;
+
+        if only_digits_or_o && has_o {
+            let mut prev = start;
+            while prev > 0 && is_timer_horizontal_space(chars[prev - 1]) {
+                prev -= 1;
+            }
+            let prev_is_sep = prev > 0 && is_timer_separator(chars[prev - 1]);
+
+            let mut next = end;
+            while next < len && is_timer_horizontal_space(chars[next]) {
+                next += 1;
+            }
+            let next_is_sep = next < len && is_timer_separator(chars[next]);
+
+            if has_digit || prev_is_sep || next_is_sep {
+                for ch in &mut out[start..end] {
+                    if matches!(*ch, 'O' | 'o') {
+                        *ch = '0';
+                    }
+                }
+            }
+        }
+    }
+
+    out.into_iter().collect()
+}
+
 /// Extracts a `MM:SS:CC` or `MM:SS` countdown timer from OCR text and returns remaining seconds.
 ///
-/// Supports both ToA/WhiWa centisecond timers (e.g. `"04:52:03"` → `292.03`,
-/// `"Countdown 01:20:05"` → `80.05`) and minute-second timers (`"02:45"` → `165.0`),
-/// rejecting out-of-range seconds (`>= 60`) or invalid centiseconds (`>= 100`).
+/// Supports both ToA/WhiWa centisecond timers (e.g. `"04:52:03"`, `"04: 52: 03"`,
+/// `"01 : 20 : 05"`, `"O4:52:03"`, `"04.52.03"` → `292.03` / `80.05`) and minute-second timers
+/// (`"02:45"` → `165.0`), tolerating optional spaces around separators and `;`/`.` OCR separator
+/// confusions in 3-part timers while rejecting out-of-range seconds (`>= 60`) or invalid
+/// centiseconds (`>= 100`).
 #[must_use]
 pub fn parse_timer_text(ocr_text: &str) -> Option<f64> {
-    let bytes = ocr_text.as_bytes();
+    let normalized = normalize_timer_ocr(ocr_text);
+    let chars: Vec<char> = normalized.chars().collect();
+    let len = chars.len();
 
-    for (colon_idx, &b) in bytes.iter().enumerate() {
-        if b != b':' {
+    for (sep1_idx, &sep1) in chars.iter().enumerate() {
+        if !is_timer_separator(sep1) {
             continue;
         }
 
-        // Collect 1..=2 digits immediately preceding ':'.
-        let mut min_start = colon_idx;
-        while min_start > 0 && bytes[min_start - 1].is_ascii_digit() {
+        // Skip optional horizontal whitespace preceding sep1, then collect 1..=2 minute digits.
+        let mut min_end = sep1_idx;
+        while min_end > 0 && is_timer_horizontal_space(chars[min_end - 1]) {
+            min_end -= 1;
+        }
+        let mut min_start = min_end;
+        while min_start > 0 && chars[min_start - 1].is_ascii_digit() {
             min_start -= 1;
         }
-        // Skip the second colon of an already-evaluated `MM:SS:CC` token.
-        if min_start > 0 && bytes[min_start - 1] == b':' {
-            continue;
-        }
-        let min_len = colon_idx - min_start;
+        let min_len = min_end - min_start;
         if !(1..=2).contains(&min_len) {
             continue;
         }
 
-        // Collect exactly 2 digits immediately following ':'.
-        let sec_start = colon_idx + 1;
+        // Skip the second separator of an already-evaluated `MM:SS:CC` token.
+        let mut before_min = min_start;
+        while before_min > 0 && is_timer_horizontal_space(chars[before_min - 1]) {
+            before_min -= 1;
+        }
+        if before_min > 0 && is_timer_separator(chars[before_min - 1]) {
+            let mut before_prev_sep = before_min - 1;
+            while before_prev_sep > 0 && is_timer_horizontal_space(chars[before_prev_sep - 1]) {
+                before_prev_sep -= 1;
+            }
+            if before_prev_sep > 0 && chars[before_prev_sep - 1].is_ascii_digit() {
+                continue;
+            }
+        }
+
+        // Skip optional horizontal whitespace following sep1, then collect exactly 2 second digits.
+        let mut sec_start = sep1_idx + 1;
+        while sec_start < len && is_timer_horizontal_space(chars[sec_start]) {
+            sec_start += 1;
+        }
         let mut sec_end = sec_start;
-        while sec_end < bytes.len() && bytes[sec_end].is_ascii_digit() {
+        while sec_end < len && chars[sec_end].is_ascii_digit() {
             sec_end += 1;
         }
         if sec_end - sec_start != 2 {
             continue;
         }
 
-        let mins: u32 = ocr_text[min_start..colon_idx].parse().ok()?;
-        let secs: u32 = ocr_text[sec_start..sec_end].parse().ok()?;
+        let mins: u32 = chars[min_start..min_end]
+            .iter()
+            .collect::<String>()
+            .parse()
+            .ok()?;
+        let secs: u32 = chars[sec_start..sec_end]
+            .iter()
+            .collect::<String>()
+            .parse()
+            .ok()?;
         if secs >= 60 {
             continue;
         }
 
-        // Check for optional `:CC` centiseconds segment (`MM:SS:CC`).
-        if sec_end < bytes.len() && bytes[sec_end] == b':' {
-            let cs_start = sec_end + 1;
+        // Check for optional `<sep2> CC` centiseconds segment (`MM:SS:CC` / `MM.SS.CC` / `MM;SS;CC`).
+        let mut sep2_idx = sec_end;
+        while sep2_idx < len && is_timer_horizontal_space(chars[sep2_idx]) {
+            sep2_idx += 1;
+        }
+        if sep2_idx < len && is_timer_separator(chars[sep2_idx]) {
+            let mut cs_start = sep2_idx + 1;
+            while cs_start < len && is_timer_horizontal_space(chars[cs_start]) {
+                cs_start += 1;
+            }
             let mut cs_end = cs_start;
-            while cs_end < bytes.len() && bytes[cs_end].is_ascii_digit() {
+            while cs_end < len && chars[cs_end].is_ascii_digit() {
                 cs_end += 1;
             }
             let cs_len = cs_end - cs_start;
@@ -615,7 +720,11 @@ pub fn parse_timer_text(ocr_text: &str) -> Option<f64> {
                 if cs_len != 2 {
                     continue;
                 }
-                let centis: u32 = ocr_text[cs_start..cs_end].parse().ok()?;
+                let centis: u32 = chars[cs_start..cs_end]
+                    .iter()
+                    .collect::<String>()
+                    .parse()
+                    .ok()?;
                 if centis >= 100 {
                     continue;
                 }
@@ -623,7 +732,10 @@ pub fn parse_timer_text(ocr_text: &str) -> Option<f64> {
             }
         }
 
-        return Some(f64::from(mins * 60 + secs));
+        // Only accept 2-part `MM:SS` timers with ':' so decimal numbers (e.g. `12.34`) are ignored.
+        if sep1 == ':' {
+            return Some(f64::from(mins * 60 + secs));
+        }
     }
 
     None
@@ -707,7 +819,7 @@ pub fn extract_telemetry_sample(
         (None, None)
     };
 
-    let confidence = match (boss_hp_pct, active_slot) {
+    let base_confidence = match (boss_hp_pct, active_slot) {
         (Some(_), Some(_)) => 0.7 * hp_conf + 0.3 * slot_conf,
         (Some(_), None) => hp_conf,
         (None, Some(_)) if timer_remaining_secs.is_some() || whiwa_score.is_some() => {
@@ -715,6 +827,11 @@ pub fn extract_telemetry_sample(
         }
         (None, Some(_)) => slot_conf,
         (None, None) => hp_conf.max(slot_conf),
+    };
+    let confidence = if timer_remaining_secs.is_some() || whiwa_score.is_some() {
+        base_confidence.max(0.75)
+    } else {
+        base_confidence
     }
     .clamp(0.0, 1.0);
 
@@ -969,10 +1086,30 @@ mod tests {
         assert_eq!(parse_timer_text("01:60"), None);
         assert_eq!(parse_timer_text("no timer here"), None);
 
-        // Real ToA & WhiWa `MM:SS:CC` countdown format.
+        // Real ToA & WhiWa `MM:SS:CC` countdown format (including spaced WinRT OCR output & noise).
         assert!(
             parse_timer_text("04:52:03").is_some_and(|v| (v - 292.03).abs() < 1e-9),
             "expected 292.03 for 04:52:03"
+        );
+        assert!(
+            parse_timer_text("04: 52: 03").is_some_and(|v| (v - 292.03).abs() < 1e-9),
+            "expected 292.03 for 04: 52: 03"
+        );
+        assert!(
+            parse_timer_text("01 : 20 : 05").is_some_and(|v| (v - 80.05).abs() < 1e-9),
+            "expected 80.05 for 01 : 20 : 05"
+        );
+        assert!(
+            parse_timer_text("O4:52:03").is_some_and(|v| (v - 292.03).abs() < 1e-9),
+            "expected 292.03 for O4:52:03"
+        );
+        assert!(
+            parse_timer_text("04.52.03").is_some_and(|v| (v - 292.03).abs() < 1e-9),
+            "expected 292.03 for 04.52.03"
+        );
+        assert!(
+            parse_timer_text("04;52;03").is_some_and(|v| (v - 292.03).abs() < 1e-9),
+            "expected 292.03 for 04;52;03"
         );
         assert!(
             parse_timer_text("Countdown\n01:20:05").is_some_and(|v| (v - 80.05).abs() < 1e-9),
@@ -982,8 +1119,12 @@ mod tests {
             parse_timer_text("Countdown 01:20:05").is_some_and(|v| (v - 80.05).abs() < 1e-9),
             "expected 80.05 for Countdown 01:20:05"
         );
+        assert_eq!(parse_timer_text("12.34"), None);
+        assert_eq!(parse_timer_text("04;52"), None);
         assert_eq!(parse_timer_text("04:52:100"), None);
+        assert_eq!(parse_timer_text("04: 52: 100"), None);
         assert_eq!(parse_timer_text("04:60:05"), None);
+        assert_eq!(parse_timer_text("04: 60: 05"), None);
     }
 
     #[test]
@@ -1090,6 +1231,46 @@ mod tests {
         assert!(
             sample.confidence >= 0.50,
             "slot-only confident sample must stay >= 0.50, got {}",
+            sample.confidence
+        );
+    }
+
+    #[test]
+    fn extract_telemetry_sample_timer_only_frame_yields_high_confidence() {
+        let profile = HudCalibrationProfile::default_16_9();
+        // Neutral mid-gray mob-wave frame with no boss HP bar and equal slot highlights.
+        let frame = SyntheticHudBuilder::new(1280, 720, profile.clone())
+            .timestamp_ms(9_000)
+            .background([120, 120, 120, 255])
+            .equal_slots([120, 120, 120, 255])
+            .build()
+            .expect("timer-only mob-wave frame");
+
+        let (_, _, timer_w, timer_h) = profile
+            .stage_timer
+            .to_pixel_bounds(1280, 720)
+            .expect("timer bounds");
+        let ocr = StubOcrEngine::with_fn(move |crop| {
+            if crop.width() == timer_w && crop.height() == timer_h {
+                Ok("04: 52: 03".to_string())
+            } else {
+                Ok(String::new())
+            }
+        });
+
+        let sample = extract_telemetry_sample(&frame, &profile, Some(&ocr));
+        assert_eq!(sample.boss_hp_pct, None);
+        assert_eq!(sample.active_slot, None);
+        assert!(
+            sample
+                .timer_remaining_secs
+                .is_some_and(|v| (v - 292.03).abs() < 1e-9),
+            "expected parsed timer 292.03, got {:?}",
+            sample.timer_remaining_secs
+        );
+        assert!(
+            sample.confidence >= 0.75,
+            "timer-only frame must have confidence >= 0.75, got {}",
             sample.confidence
         );
     }

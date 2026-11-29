@@ -8,10 +8,12 @@ import {
   type ExecutionFindingKind,
   type IpcError,
   type KeyboardLayout,
+  type LiveOverlaySnapshot,
   type PlatformCapabilities,
   type RunDiagnosticReport,
   type StartLiveTelemetryRequest,
   type StaticCatalogResponse,
+  TELEMETRY_OVERLAY_TICK_EVENT,
   TELEMETRY_RUN_COMPLETED_EVENT,
   TELEMETRY_STATUS_CHANGED_EVENT,
   type TelemetryStatusChangedPayload,
@@ -31,6 +33,7 @@ import { formatNumber } from "../../shared/wuwaHelpers";
 export interface TelemetryPageProps {
   catalog?: StaticCatalogResponse | null;
   initialReport?: RunDiagnosticReport | null;
+  initialLiveSnapshot?: LiveOverlaySnapshot | null;
   onGetCaptureCapabilities?: () => Promise<PlatformCapabilities>;
   onGetKeyboardLayout?: () => Promise<KeyboardLayout>;
   onSetKeyboardLayout?: (layout: KeyboardLayout) => Promise<KeyboardLayout>;
@@ -104,6 +107,33 @@ function getSeverityMeta(severity: string): { label: string; className: string }
     return { label: "Modérée", className: "finding-severity--medium" };
   }
   return { label: "Info", className: "finding-severity--low" };
+}
+
+function formatStageTimer(secs: number | null | undefined): string {
+  if (secs === null || secs === undefined || !Number.isFinite(secs) || secs < 0) {
+    return "--";
+  }
+  const totalTenths = Math.round(secs * 10);
+  const minutes = Math.floor(totalTenths / 600);
+  const remainingTenths = totalTenths % 600;
+  const wholeSecs = Math.floor(remainingTenths / 10);
+  const tenths = remainingTenths % 10;
+  return `${String(minutes).padStart(2, "0")}:${String(wholeSecs).padStart(2, "0")}.${tenths}`;
+}
+
+function getLivePhaseMeta(status: string | undefined): { label: string; className: string } {
+  switch (status) {
+    case "WAITING":
+      return { label: "EN ATTENTE DU TIMER", className: "overlay-badge--waiting" };
+    case "PAUSED":
+      return { label: "PAUSE MENU", className: "overlay-badge--paused" };
+    case "ACTIVE":
+      return { label: "ENREGISTREMENT ACTIF", className: "overlay-badge--ok" };
+    case "DEGRADED":
+      return { label: "SIGNAL FAIBLE", className: "overlay-badge--degraded" };
+    default:
+      return { label: "EN ATTENTE DU TIMER", className: "overlay-badge--waiting" };
+  }
 }
 
 interface TimelineChartProps {
@@ -330,6 +360,7 @@ function TelemetryTimelineChart({ timeline, requiredDps, theoreticalDps }: Timel
 export function TelemetryPage({
   catalog = null,
   initialReport = null,
+  initialLiveSnapshot = null,
   onGetCaptureCapabilities = getCaptureCapabilities,
   onGetKeyboardLayout = getKeyboardLayout,
   onSetKeyboardLayout = setKeyboardLayout,
@@ -360,6 +391,7 @@ export function TelemetryPage({
   const [autoMode, setAutoMode] = useState<boolean>(true);
 
   const [isLiveRunning, setIsLiveRunning] = useState<boolean>(false);
+  const [liveSnapshot, setLiveSnapshot] = useState<LiveOverlaySnapshot | null>(initialLiveSnapshot);
   const [isStartingLive, setIsStartingLive] = useState<boolean>(false);
   const [isRunningDemo, setIsRunningDemo] = useState<boolean>(false);
   const [actionError, setActionError] = useState<IpcError | null>(null);
@@ -441,10 +473,14 @@ export function TelemetryPage({
     let cancelled = false;
     let unlistenStatus: (() => void) | null = null;
     let unlistenCompleted: (() => void) | null = null;
+    let unlistenTick: (() => void) | null = null;
 
     void listen<TelemetryStatusChangedPayload>(TELEMETRY_STATUS_CHANGED_EVENT, (event) => {
       if (!cancelled) {
         setIsLiveRunning(event.payload.running);
+        if (!event.payload.running) {
+          setLiveSnapshot(null);
+        }
       }
     })
       .then((unlisten) => {
@@ -452,6 +488,22 @@ export function TelemetryPage({
           unlisten();
         } else {
           unlistenStatus = unlisten;
+        }
+      })
+      .catch(() => {
+        // Ignore event subscription errors outside full Tauri runtime.
+      });
+
+    void listen<LiveOverlaySnapshot>(TELEMETRY_OVERLAY_TICK_EVENT, (event) => {
+      if (!cancelled) {
+        setLiveSnapshot(event.payload);
+      }
+    })
+      .then((unlisten) => {
+        if (cancelled) {
+          unlisten();
+        } else {
+          unlistenTick = unlisten;
         }
       })
       .catch(() => {
@@ -481,6 +533,7 @@ export function TelemetryPage({
     return () => {
       cancelled = true;
       unlistenStatus?.();
+      unlistenTick?.();
       unlistenCompleted?.();
     };
   }, [refreshRuns]);
@@ -577,6 +630,7 @@ export function TelemetryPage({
       const started = await onStartLiveTelemetry(request);
       setIsLiveRunning(true);
       if (started) {
+        setLiveSnapshot(null);
         setStatusMessage("Capture live 0-Touch démarrée : l'overlay reçoit les ticks temps réel.");
       } else {
         setStatusMessage(
@@ -598,6 +652,7 @@ export function TelemetryPage({
     try {
       const diagnostic = await onStopLiveTelemetry();
       setIsLiveRunning(false);
+      setLiveSnapshot(null);
       if (diagnostic) {
         setReport(diagnostic);
         setStatusMessage("Capture arrêtée : rapport post-run Build vs Skill généré.");
@@ -619,6 +674,22 @@ export function TelemetryPage({
   const selectedFloor = toaFloors.find((floor) => floor.id === selectedFloorId);
 
   const verdictMeta = report ? VERDICT_META[report.verdict] : null;
+  const showLiveStrip = isLiveRunning || liveSnapshot !== null;
+  const livePhaseMeta = getLivePhaseMeta(liveSnapshot?.status ?? (autoMode ? "WAITING" : "ACTIVE"));
+  const liveElapsedSecs =
+    liveSnapshot && Number.isFinite(liveSnapshot.elapsed_secs) ? liveSnapshot.elapsed_secs : 0;
+  const liveActiveSlot =
+    liveSnapshot && liveSnapshot.active_slot >= 1 && liveSnapshot.active_slot <= 3
+      ? liveSnapshot.active_slot
+      : 1;
+  const liveBossHpLabel =
+    liveSnapshot?.boss_hp_pct !== null &&
+    liveSnapshot?.boss_hp_pct !== undefined &&
+    Number.isFinite(liveSnapshot.boss_hp_pct)
+      ? `${liveSnapshot.boss_hp_pct.toFixed(1)}%`
+      : "--";
+  const liveInputCount = liveSnapshot?.input_count ?? 0;
+  const liveTimerLabel = formatStageTimer(liveSnapshot?.timer_remaining_secs);
 
   return (
     <div className="page-stack">
@@ -848,6 +919,56 @@ export function TelemetryPage({
             </span>
           )}
         </div>
+
+        {showLiveStrip && (
+          <div
+            className="telemetry-live-strip"
+            aria-live="polite"
+            data-testid="telemetry-live-status-strip"
+          >
+            <div className="telemetry-live-strip-header">
+              <span className="telemetry-live-strip-title">Statut Capture Live</span>
+              <span
+                className={`telemetry-live-phase-badge ${livePhaseMeta.className}`}
+                data-testid="live-phase-badge"
+              >
+                {livePhaseMeta.label}
+              </span>
+            </div>
+            <div className="telemetry-live-strip-metrics">
+              <div className="telemetry-live-metric">
+                <span className="telemetry-live-metric-label">Timer Stage</span>
+                <strong className="telemetry-live-metric-value" data-testid="live-timer-read">
+                  {liveTimerLabel}
+                </strong>
+              </div>
+              <div className="telemetry-live-metric">
+                <span className="telemetry-live-metric-label">Écoulé</span>
+                <strong className="telemetry-live-metric-value" data-testid="live-elapsed-secs">
+                  {liveElapsedSecs.toFixed(1)}s
+                </strong>
+              </div>
+              <div className="telemetry-live-metric">
+                <span className="telemetry-live-metric-label">Inputs capturés</span>
+                <strong className="telemetry-live-metric-value" data-testid="live-input-count">
+                  {liveInputCount}
+                </strong>
+              </div>
+              <div className="telemetry-live-metric">
+                <span className="telemetry-live-metric-label">Slot actif</span>
+                <strong className="telemetry-live-metric-value" data-testid="live-active-slot">
+                  P{liveActiveSlot}
+                </strong>
+              </div>
+              <div className="telemetry-live-metric">
+                <span className="telemetry-live-metric-label">PV Boss</span>
+                <strong className="telemetry-live-metric-value" data-testid="live-boss-hp">
+                  {liveBossHpLabel}
+                </strong>
+              </div>
+            </div>
+          </div>
+        )}
 
         {statusMessage && (
           <div className="success-banner" aria-live="polite">
