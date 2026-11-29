@@ -22,8 +22,9 @@ A **0-Touch** desktop companion, Echo/build optimizer, and combat rotation telem
   - Independently **re-optimizes your Echoes** for Weapon A and Weapon B (e.g. automatically flipping Cost-4 Crit Rate vs. Crit DMG and balancing ER).
   - Evaluates full team/solo rotations (including Amplification/Deepen, DEF Ignore, RES Shred, Negative Statuses) and checks **Tower of Adversity 3★ Clearability** against known floor HP pools.
 - **0-Touch Combat Telemetry & Movable Live Overlay (`Télémétrie & Runs` + Overlay HUD)**
-  - **Global Hotkeys:** `F8` Toggle Overlay · `F9` Unlock/Lock Overlay Dragging (saves `(x, y)` position automatically) · `F10` Scan Current Screen Echo.
-  - **Live Overlay HUD:** real-time 3★ Pace delta, Rolling DPS, Boss HP %, Rotation timer, Outro Buff countdown, Active Slot (`P1–P3`), and degraded-frame protection.
+  - **Global Hotkeys (Windows Admin when WuWa runs elevated):** `F7` Start/Stop Live Run · `F8` Toggle Overlay · `F9` Unlock/Lock Overlay Dragging (saves `(x, y)` position automatically) · `F10` Scan Current Screen Echo.
+  - **Auto-Run Mode (ToA & WhiWa):** automatic start when the `MM:SS:CC` stage countdown begins decrementing, instant Auto-Pause on the white Leave/Exit pause modal (excising pause time from DPS/downtime), Auto-Reset on Restart, and Auto-Stop on clear/end — plus selectable **AZERTY (`A` = Echo)** / **QWERTY (`Q` = Echo)** keyboard layout.
+  - **Live Overlay HUD:** real-time 3★ Pace delta, Rolling DPS, Boss HP %, Rotation timer, Outro Buff countdown, Active Slot (`P1–P3`), and `EN ATTENTE` / `PAUSE` / `DEGRADED` status badges.
   - **Post-Run « Build vs Skill » Diagnostic:** inline SVG Boss HP & DPS timeline vs. 3★ Required & Theoretical Team DPS, active character field-time ribbon, execution findings (long rotations, downtime, excessive dodging, support field time, ER deficit), SQLite run history, plus a cross-platform **Demo Simulation** button.
 - **Direct Hit Damage Calculator (`Calculateur Direct`)**.
 
@@ -118,10 +119,11 @@ You have three ways to populate your Echo inventory:
 
 ### 4. Using the Movable Overlay & Global Hotkeys
 - Set *Wuthering Waves* display mode to **Borderless Windowed** (*Fenêtré sans bordure*) — OS-level non-injected overlays cannot draw on top of Exclusive Fullscreen windows.
-- **Global Hotkeys (Windows & Desktop):**
+- **Global Hotkeys (Windows & Desktop — run PowerShell/app as Administrator if *Wuthering Waves* runs elevated due to UIPI):**
+  - **`F7`** — Start / Stop a live telemetry run directly in-game.
   - **`F8`** — Show / Hide the overlay HUD.
   - **`F9`** — Unlock / Lock the overlay to drag it anywhere (including a second monitor); its `(x, y)` position is saved automatically in SQLite.
-  - **`F10`** — Capture & OCR-scan the Echo details panel currently displayed on screen.
+  - **`F10`** — Capture & OCR-scan the Echo details panel currently displayed on screen (supports both Backpack and Character Echo screens, with raw OCR preview).
 - Open the **`Télémétrie & Runs`** tab to start/stop live capture on Windows or click **"Lancer Simulation Démo ToA"** to test the full timeline & "Build vs Skill" diagnostic immediately.
 
 ---
