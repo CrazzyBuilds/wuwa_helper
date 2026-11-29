@@ -15,6 +15,179 @@ pub mod windows;
 #[cfg(not(target_os = "windows"))]
 pub mod unsupported;
 
+/// Maximum source frame edge length eligible for 2x OCR upscaling (`2048 * 2 = 4096`),
+/// staying safely within Windows `OcrEngine::MaxImageDimension()`.
+const DEFAULT_MAX_UPSCALE_SOURCE_DIM: u32 = 2048;
+
+/// Groups OCR word detections `(x, y_center, height, text)` into visual horizontal rows.
+///
+/// `Windows.Media.Ocr` frequently emits multi-column UI panels (such as Echo stat labels on the
+/// left and values on the right) as separate column blocks rather than row-by-row lines.
+/// Clustering words by `y_center` within `(median_height * 0.65).max(6.0)` and sorting each
+/// row left-to-right by `x` reconstructs clean `"<label> <value>"` lines.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+#[must_use]
+pub(crate) fn group_ocr_words_into_rows(words: &[(f32, f32, f32, String)]) -> String {
+    let mut valid: Vec<(f32, f32, f32, &str)> = words
+        .iter()
+        .filter_map(|(x, y_center, height, text)| {
+            let trimmed = text.trim();
+            if trimmed.is_empty()
+                || !x.is_finite()
+                || !y_center.is_finite()
+                || !height.is_finite()
+            {
+                return None;
+            }
+            Some((*x, *y_center, *height, trimmed))
+        })
+        .collect();
+
+    if valid.is_empty() {
+        return String::new();
+    }
+
+    let mut heights: Vec<f32> = valid
+        .iter()
+        .map(|(_, _, height, _)| *height)
+        .filter(|height| *height > 0.0)
+        .collect();
+    heights.sort_by(f32::total_cmp);
+
+    let median_height = if heights.is_empty() {
+        0.0
+    } else if heights.len() % 2 == 1 {
+        heights[heights.len() / 2]
+    } else {
+        let mid = heights.len() / 2;
+        (heights[mid - 1] + heights[mid]) * 0.5
+    };
+    let row_tolerance = (median_height * 0.65).max(6.0);
+
+    valid.sort_by(|a, b| a.1.total_cmp(&b.1).then_with(|| a.0.total_cmp(&b.0)));
+
+    struct OcrRow<'a> {
+        y_sum: f32,
+        count: usize,
+        words: Vec<(f32, &'a str)>,
+    }
+
+    let mut rows: Vec<OcrRow<'_>> = Vec::new();
+    for (x, y_center, _, text) in valid {
+        if let Some(row) = rows.last_mut() {
+            let row_mean_y = row.y_sum / (row.count as f32);
+            if (y_center - row_mean_y).abs() <= row_tolerance {
+                row.y_sum += y_center;
+                row.count += 1;
+                row.words.push((x, text));
+                continue;
+            }
+        }
+        rows.push(OcrRow {
+            y_sum: y_center,
+            count: 1,
+            words: vec![(x, text)],
+        });
+    }
+
+    let mut output_lines = Vec::with_capacity(rows.len());
+    for mut row in rows {
+        row.words.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let line = row
+            .words
+            .into_iter()
+            .map(|(_, text)| text)
+            .collect::<Vec<_>>()
+            .join(" ");
+        output_lines.push(line);
+    }
+
+    output_lines.join("\n")
+}
+
+/// Computes exact pixel-center-aligned bilinear sample indices and quarter-pixel weights (`w0 + w1 == 4`)
+/// for a 2x upscaled coordinate `dst` along an axis of source length `src_len`.
+#[inline]
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+fn bilinear_2x_axis(dst: usize, src_len: usize) -> (usize, usize, u32, u32) {
+    if src_len <= 1 || dst == 0 {
+        (0, 0, 4, 0)
+    } else if dst >= src_len * 2 - 1 {
+        (src_len - 1, src_len - 1, 4, 0)
+    } else {
+        let base = (dst - 1) / 2;
+        let w1 = if (dst & 1) == 1 { 1 } else { 3 };
+        (base, base + 1, 4 - w1, w1)
+    }
+}
+
+/// Performs a fast 2x bilinear upscale on an RGBA8 image buffer when `width.max(height) <= 2048`.
+///
+/// Returns `None` if dimensions are zero, exceed the safe 2x upscale cap (`2048`), overflow,
+/// or do not match `rgba.len()`.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+#[must_use]
+pub(crate) fn upscale_rgba_2x(width: u32, height: u32, rgba: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
+    if width == 0
+        || height == 0
+        || width.max(height) > DEFAULT_MAX_UPSCALE_SOURCE_DIM
+    {
+        return None;
+    }
+
+    let src_w = usize::try_from(width).ok()?;
+    let src_h = usize::try_from(height).ok()?;
+    let expected_len = src_w.checked_mul(src_h)?.checked_mul(4)?;
+    if rgba.len() != expected_len {
+        return None;
+    }
+
+    let out_w_u32 = width.checked_mul(2)?;
+    let out_h_u32 = height.checked_mul(2)?;
+    let out_w = usize::try_from(out_w_u32).ok()?;
+    let out_h = usize::try_from(out_h_u32).ok()?;
+    let out_len = out_w.checked_mul(out_h)?.checked_mul(4)?;
+
+    let mut out = vec![0u8; out_len];
+    let src_stride = src_w * 4;
+    let out_stride = out_w * 4;
+
+    // Precompute horizontal lookup table once per call so inner loops stay tight and branchless.
+    let x_lut: Vec<(usize, usize, u32, u32)> = (0..out_w)
+        .map(|dx| bilinear_2x_axis(dx, src_w))
+        .collect();
+
+    for dy in 0..out_h {
+        let (y0, y1, wy0, wy1) = bilinear_2x_axis(dy, src_h);
+        let row0_offset = y0 * src_stride;
+        let row1_offset = y1 * src_stride;
+        let dst_row_offset = dy * out_stride;
+
+        for (dx, &(x0, x1, wx0, wx1)) in x_lut.iter().enumerate() {
+            let p00 = row0_offset + x0 * 4;
+            let p01 = row0_offset + x1 * 4;
+            let p10 = row1_offset + x0 * 4;
+            let p11 = row1_offset + x1 * 4;
+            let dst = dst_row_offset + dx * 4;
+
+            let w00 = wy0 * wx0;
+            let w01 = wy0 * wx1;
+            let w10 = wy1 * wx0;
+            let w11 = wy1 * wx1;
+
+            for c in 0..4 {
+                let sum = u32::from(rgba[p00 + c]) * w00
+                    + u32::from(rgba[p01 + c]) * w01
+                    + u32::from(rgba[p10 + c]) * w10
+                    + u32::from(rgba[p11 + c]) * w11;
+                out[dst + c] = ((sum + 8) >> 4) as u8;
+            }
+        }
+    }
+
+    Some((out_w_u32, out_h_u32, out))
+}
+
 /// Returns the ASCII virtual-key code bound to Echo activation for the given [`KeyboardLayout`].
 ///
 /// On AZERTY keyboards, `'A'` activates the Echo skill while `'Q'` is left-strafe and is never polled.
@@ -119,6 +292,58 @@ mod tests {
         assert_eq!(echo_vkey_for_layout(KeyboardLayout::Azerty), b'A' as i32);
         assert_ne!(echo_vkey_for_layout(KeyboardLayout::Azerty), b'Q' as i32);
         assert_eq!(echo_vkey_for_layout(KeyboardLayout::Qwerty), b'Q' as i32);
+    }
+
+    #[test]
+    fn group_ocr_words_into_rows_reconstructs_column_scrambled_stats() {
+        let scrambled = vec![
+            (20.0_f32, 100.0_f32, 20.0_f32, "Crit.".to_string()),
+            (68.0_f32, 101.0_f32, 20.0_f32, "DMG".to_string()),
+            (20.0_f32, 130.0_f32, 20.0_f32, "ATK".to_string()),
+            (260.0_f32, 102.0_f32, 20.0_f32, "44.0%".to_string()),
+            (260.0_f32, 131.0_f32, 20.0_f32, "150".to_string()),
+        ];
+
+        let reconstructed = group_ocr_words_into_rows(&scrambled);
+        assert_eq!(reconstructed, "Crit. DMG 44.0%\nATK 150");
+        assert_eq!(group_ocr_words_into_rows(&[]), "");
+    }
+
+    #[test]
+    fn upscale_rgba_2x_bilinear_interpolates_and_respects_dimension_cap() {
+        // 2x2 image: top-left black (0), top-right white (255), bottom-left red, bottom-right blue
+        let rgba: Vec<u8> = vec![
+            0, 0, 0, 255, // (0, 0)
+            255, 255, 255, 255, // (1, 0)
+            200, 0, 0, 255, // (0, 1)
+            0, 0, 200, 255, // (1, 1)
+        ];
+
+        let (out_w, out_h, out) = upscale_rgba_2x(2, 2, &rgba).expect("2x2 image should upscale");
+        assert_eq!((out_w, out_h), (4, 4));
+        assert_eq!(out.len(), 4 * 4 * 4);
+
+        // Corners match source pixels identically
+        assert_eq!(&out[0..4], &[0, 0, 0, 255]);
+        assert_eq!(&out[3 * 4..4 * 4], &[255, 255, 255, 255]);
+        assert_eq!(&out[(3 * 4) * 4..(3 * 4 + 1) * 4], &[200, 0, 0, 255]);
+        assert_eq!(&out[(3 * 4 + 3) * 4..(3 * 4 + 4) * 4], &[0, 0, 200, 255]);
+
+        // Top row interior pixels smoothly interpolate between 0 and 255 (25% -> 64, 75% -> 191)
+        assert_eq!(&out[4..8], &[64, 64, 64, 255]);
+        assert_eq!(&out[8..12], &[191, 191, 191, 255]);
+
+        // 1x1 uniform pixel stays identical across 2x2 output
+        let (w1, h1, out1) = upscale_rgba_2x(1, 1, &[12, 34, 56, 255]).expect("1x1 upscale");
+        assert_eq!((w1, h1), (2, 2));
+        for px in out1.as_chunks::<4>().0 {
+            assert_eq!(px, &[12, 34, 56, 255]);
+        }
+
+        // Oversized frames (> 2048) and mismatched buffer sizes cleanly return None
+        assert!(upscale_rgba_2x(2049, 100, &[]).is_none());
+        assert!(upscale_rgba_2x(0, 10, &[]).is_none());
+        assert!(upscale_rgba_2x(2, 2, &[0u8; 4]).is_none());
     }
 
     #[cfg(not(target_os = "windows"))]

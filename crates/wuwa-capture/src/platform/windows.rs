@@ -19,7 +19,9 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use xcap::Monitor;
 
-use crate::platform::{echo_vkey_for_layout, PlatformCapabilities};
+use crate::platform::{
+    echo_vkey_for_layout, group_ocr_words_into_rows, upscale_rgba_2x, PlatformCapabilities,
+};
 use crate::ports::{
     CaptureError, CombatAction, Frame, FrameSource, InputEvent, InputSource, KeyboardLayout,
     OcrEngine,
@@ -145,28 +147,45 @@ impl OcrEngine for WindowsOcrEngine {
             CaptureError::OcrFailed(format!("COM MTA initialization failed: {err}"))
         })?;
 
-        let width_i32 = i32::try_from(frame.width()).map_err(|_| CaptureError::InvalidFrame {
-            width: frame.width(),
-            height: frame.height(),
-        })?;
-        let height_i32 = i32::try_from(frame.height()).map_err(|_| CaptureError::InvalidFrame {
-            width: frame.width(),
-            height: frame.height(),
-        })?;
-
-        if let Ok(max_dim) = WinRtOcrEngine::MaxImageDimension() {
-            if frame.width() > max_dim || frame.height() > max_dim {
+        let max_dim = WinRtOcrEngine::MaxImageDimension().ok();
+        if let Some(limit) = max_dim {
+            if frame.width() > limit || frame.height() > limit {
                 return Err(CaptureError::OcrFailed(format!(
-                    "frame {}x{} exceeds Windows OCR max dimension {max_dim}",
+                    "frame {}x{} exceeds Windows OCR max dimension {limit}",
                     frame.width(),
                     frame.height()
                 )));
             }
         }
 
+        // Upscale 2x when both doubled dimensions stay within Windows OCR's maximum dimension,
+        // substantially improving recognition of thin game glyphs (`%`, decimal points, `HP`).
+        let upscaled = if max_dim.is_none_or(|limit| {
+            frame.width().checked_mul(2).is_some_and(|w| w <= limit)
+                && frame.height().checked_mul(2).is_some_and(|h| h <= limit)
+        }) {
+            upscale_rgba_2x(frame.width(), frame.height(), frame.rgba())
+        } else {
+            None
+        };
+
+        let (ocr_width, ocr_height, ocr_rgba): (u32, u32, &[u8]) = match upscaled.as_ref() {
+            Some((w, h, buf)) => (*w, *h, buf.as_slice()),
+            None => (frame.width(), frame.height(), frame.rgba()),
+        };
+
+        let width_i32 = i32::try_from(ocr_width).map_err(|_| CaptureError::InvalidFrame {
+            width: ocr_width,
+            height: ocr_height,
+        })?;
+        let height_i32 = i32::try_from(ocr_height).map_err(|_| CaptureError::InvalidFrame {
+            width: ocr_width,
+            height: ocr_height,
+        })?;
+
         // Convert RGBA8 -> BGRA8 for Windows SoftwareBitmap::CreateCopyFromBuffer.
-        let mut bgra = Vec::with_capacity(frame.rgba().len());
-        for px in frame.rgba().chunks_exact(4) {
+        let mut bgra = Vec::with_capacity(ocr_rgba.len());
+        for px in ocr_rgba.as_chunks::<4>().0 {
             bgra.push(px[2]);
             bgra.push(px[1]);
             bgra.push(px[0]);
@@ -175,8 +194,8 @@ impl OcrEngine for WindowsOcrEngine {
 
         if u32::try_from(bgra.len()).is_err() {
             return Err(CaptureError::InvalidFrame {
-                width: frame.width(),
-                height: frame.height(),
+                width: ocr_width,
+                height: ocr_height,
             });
         }
 
@@ -212,15 +231,24 @@ impl OcrEngine for WindowsOcrEngine {
             .Lines()
             .map_err(|err| CaptureError::OcrFailed(format!("OcrResult::Lines failed: {err}")))?;
 
-        let mut recognized_lines = Vec::new();
+        let mut words = Vec::new();
         for line in lines {
-            let text = line
-                .Text()
-                .map_err(|err| CaptureError::OcrFailed(format!("OcrLine::Text failed: {err}")))?;
-            recognized_lines.push(text.to_string());
+            let line_words = line
+                .Words()
+                .map_err(|err| CaptureError::OcrFailed(format!("OcrLine::Words failed: {err}")))?;
+            for word in line_words {
+                let rect = word.BoundingRect().map_err(|err| {
+                    CaptureError::OcrFailed(format!("OcrWord::BoundingRect failed: {err}"))
+                })?;
+                let text = word
+                    .Text()
+                    .map_err(|err| CaptureError::OcrFailed(format!("OcrWord::Text failed: {err}")))?
+                    .to_string_lossy();
+                words.push((rect.X, rect.Y + rect.Height * 0.5, rect.Height, text));
+            }
         }
 
-        Ok(recognized_lines.join("\n"))
+        Ok(group_ocr_words_into_rows(&words))
     }
 }
 

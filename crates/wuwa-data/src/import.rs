@@ -266,6 +266,51 @@ pub fn parse_discord_card_ocr(raw_text: &str) -> Result<ParsedDiscordCard, DataE
             continue;
         }
 
+        if current_block.is_none() && is_truncated_cost_header(line) {
+            let recovered_name = take_recovered_echo_name(
+                &mut pending_echo_name,
+                &mut resonator_name_from_fallback,
+                &mut card,
+            );
+            block_counter += 1;
+            current_block = Some(DiscordEchoDraft {
+                block_index: block_counter,
+                cost: None,
+                name: recovered_name,
+                sonata_set: None,
+                main_stat: None,
+                substats: Vec::new(),
+                locked_by_resonator: None,
+                skipped_secondary_main: false,
+                in_echo_skill_section: false,
+                expecting_sonata_name: false,
+                invalid_reason: None,
+            });
+            continue;
+        }
+
+        if current_block.is_none() && looks_like_main_stat_line(line) {
+            let recovered_name = take_recovered_echo_name(
+                &mut pending_echo_name,
+                &mut resonator_name_from_fallback,
+                &mut card,
+            );
+            block_counter += 1;
+            current_block = Some(DiscordEchoDraft {
+                block_index: block_counter,
+                cost: None,
+                name: recovered_name,
+                sonata_set: None,
+                main_stat: None,
+                substats: Vec::new(),
+                locked_by_resonator: None,
+                skipped_secondary_main: false,
+                in_echo_skill_section: false,
+                expecting_sonata_name: false,
+                invalid_reason: None,
+            });
+        }
+
         if let Some(draft) = current_block.as_mut() {
             process_discord_echo_line(line, draft, &mut card.warnings);
         } else {
@@ -614,15 +659,41 @@ fn parse_numeric_json_value(val: &Value) -> Result<(f64, bool), String> {
     Err("stat value must be a number or numeric string".to_string())
 }
 
+/// Strips a trailing `%` or Windows OCR `%` misread (`0/0`, `o/o`, `O/O`, with optional spaces
+/// such as `0 / 0`) when preceded by an ASCII digit.
+fn strip_percent_suffix(text: &str) -> (&str, bool) {
+    let trimmed = text.trim_end();
+    if let Some(rest) = trimmed.strip_suffix('%') {
+        return (rest.trim_end(), true);
+    }
+
+    let bytes = trimmed.as_bytes();
+    if let Some(&last) = bytes.last() {
+        if matches!(last, b'0' | b'o' | b'O') {
+            let before_second = trimmed[..trimmed.len() - 1].trim_end();
+            if let Some(before_slash) = before_second.strip_suffix('/') {
+                let before_slash = before_slash.trim_end();
+                if let Some(&first) = before_slash.as_bytes().last() {
+                    if matches!(first, b'0' | b'o' | b'O') {
+                        let prefix = before_slash[..before_slash.len() - 1].trim_end();
+                        if prefix.as_bytes().last().is_some_and(u8::is_ascii_digit) {
+                            return (prefix, true);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    (trimmed, false)
+}
+
 fn parse_numeric_str(raw: &str) -> Result<(f64, bool), String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return Err("stat value string is empty".to_string());
     }
-    let (without_pct, had_percent) = match trimmed.strip_suffix('%') {
-        Some(rest) => (rest.trim(), true),
-        None => (trimmed, false),
-    };
+    let (without_pct, had_percent) = strip_percent_suffix(trimmed);
     let without_plus = without_pct
         .strip_prefix('+')
         .map(str::trim)
@@ -639,7 +710,14 @@ fn parse_numeric_str(raw: &str) -> Result<(f64, bool), String> {
 
 fn normalize_percentage(raw: f64, had_percent: bool) -> f64 {
     if had_percent || raw > 1.0 {
-        raw / 100.0
+        // Recover dropped decimal points in OCR percentage stats (e.g. `44.0%` -> `440%`,
+        // `30.0%` -> `300%`, `19.8%` -> `198%`); valid WuWa percentage Echo stats are always <= 100%.
+        let adjusted = if raw > 100.0 && raw <= 1000.0 {
+            raw / 10.0
+        } else {
+            raw
+        };
+        adjusted / 100.0
     } else {
         raw
     }
@@ -955,8 +1033,9 @@ fn is_decorative_separator(line: &str) -> bool {
         .all(|c| matches!(c, '-' | '=' | '_' | '*' | '─' | '━' | '•' | ' '))
 }
 
-/// Pre-joins multi-line wrapped stat labels (e.g. `"Resonance Liberation"` + `"DMG Bonus 8.6%"`)
-/// and split label/value pairs (e.g. `"Havoc DMG Bonus"` + `"30.0%"`) before line-by-line parsing.
+/// Pre-joins multi-line wrapped stat labels (e.g. `"Resonance Liberation"` + `"DMG Bonus 8.6%"`),
+/// column-split stat blocks (`N >= 2` bare stat labels followed by `N` bare numeric/percentage values),
+/// and single split label/value pairs (e.g. `"Havoc DMG Bonus"` + `"30.0%"`) before line-by-line parsing.
 fn pre_join_ocr_lines(raw_text: &str) -> Vec<String> {
     let raw_lines: Vec<&str> = raw_text
         .lines()
@@ -964,12 +1043,11 @@ fn pre_join_ocr_lines(raw_text: &str) -> Vec<String> {
         .filter(|line| !line.is_empty() && !is_decorative_separator(line))
         .collect();
 
-    let mut joined = Vec::with_capacity(raw_lines.len());
+    // Pass 1: Join wrapped partial stat prefixes (e.g. `"Resonance Liberation"` + `"DMG Bonus 8.6%"`).
+    let mut unwrapped = Vec::with_capacity(raw_lines.len());
     let mut i = 0;
     while i < raw_lines.len() {
         let mut current = raw_lines[i].to_string();
-
-        // 1. Join a partial stat prefix (e.g. `"Resonance Liberation"`) with a following `"DMG..."` line.
         if i + 1 < raw_lines.len() {
             let current_stripped = strip_bullet_prefix(&current);
             let next_trimmed = raw_lines[i + 1];
@@ -982,26 +1060,121 @@ fn pre_join_ocr_lines(raw_text: &str) -> Vec<String> {
                 i += 1;
             }
         }
-
-        // 2. Join a standalone known stat label (e.g. `"Havoc DMG Bonus"` or `"ATK"`) with a bare numeric value on the next line.
-        if i + 1 < raw_lines.len() {
-            let current_stripped = strip_bullet_prefix(&current);
-            let next_trimmed = raw_lines[i + 1];
-            if split_stat_label_and_value(current_stripped).is_none()
-                && is_known_stat_label(current_stripped)
-                && is_bare_stat_value(next_trimmed)
-            {
-                current.push(' ');
-                current.push_str(next_trimmed);
-                i += 1;
-            }
-        }
-
-        joined.push(current);
+        unwrapped.push(current);
         i += 1;
     }
 
+    // Pass 2: Zip column-split blocks (`N >= 2` bare labels followed by `N` bare values)
+    // and single split label/value pairs (`1` bare label followed by `1` bare value).
+    let mut joined = Vec::with_capacity(unwrapped.len());
+    let mut idx = 0;
+    while idx < unwrapped.len() {
+        if is_bare_stat_label_line(&unwrapped[idx]) {
+            let mut label_count = 1;
+            while idx + label_count < unwrapped.len()
+                && is_bare_stat_label_line(&unwrapped[idx + label_count])
+            {
+                label_count += 1;
+            }
+
+            let val_start = idx + label_count;
+            let mut value_count = 0;
+            while val_start + value_count < unwrapped.len()
+                && is_bare_stat_value(&unwrapped[val_start + value_count])
+            {
+                value_count += 1;
+            }
+
+            if label_count >= 2 && value_count == label_count {
+                for offset in 0..label_count {
+                    joined.push(format!(
+                        "{} {}",
+                        unwrapped[idx + offset],
+                        unwrapped[val_start + offset]
+                    ));
+                }
+                idx += label_count * 2;
+                continue;
+            }
+
+            if label_count == 1 && value_count >= 1 {
+                joined.push(format!("{} {}", unwrapped[idx], unwrapped[idx + 1]));
+                idx += 2;
+                continue;
+            }
+        }
+
+        joined.push(unwrapped[idx].clone());
+        idx += 1;
+    }
+
     joined
+}
+
+fn is_bare_stat_label_line(line: &str) -> bool {
+    let stripped = strip_bullet_prefix(line);
+    split_stat_label_and_value(stripped).is_none() && is_known_stat_label(stripped)
+}
+
+fn take_recovered_echo_name(
+    pending_echo_name: &mut Option<String>,
+    resonator_name_from_fallback: &mut bool,
+    card: &mut ParsedDiscordCard,
+) -> String {
+    let name = if let Some(recovered_name) = pending_echo_name.take() {
+        if *resonator_name_from_fallback
+            && card.resonator_name.as_deref() == Some(recovered_name.as_str())
+        {
+            card.resonator_name = None;
+        }
+        recovered_name
+    } else {
+        String::new()
+    };
+    *resonator_name_from_fallback = false;
+    name
+}
+
+fn is_truncated_cost_header(line: &str) -> bool {
+    let tokens: Vec<&str> = line.split_whitespace().collect();
+    let Some(&first) = tokens.first() else {
+        return false;
+    };
+    let first_clean =
+        first.trim_matches(|c: char| matches!(c, '[' | ']' | '(' | ')' | ':' | '-'));
+    let is_cost_word = first_clean.eq_ignore_ascii_case("cos")
+        || first_clean.eq_ignore_ascii_case("cost")
+        || first_clean.eq_ignore_ascii_case("cout")
+        || first_clean.eq_ignore_ascii_case("coût");
+    if !is_cost_word {
+        return false;
+    }
+    tokens[1..].iter().all(|tok| {
+        let mut chars = tok.chars();
+        match (chars.next(), chars.next()) {
+            (Some(ch), None) => !ch.is_ascii_digit(),
+            _ => false,
+        }
+    })
+}
+
+fn looks_like_main_stat_line(line: &str) -> bool {
+    let stripped = strip_bullet_prefix(line);
+    let stat_text = strip_prefix_ci(
+        stripped,
+        &[
+            "main stat:",
+            "main:",
+            "stat principale:",
+            "principale:",
+        ],
+    )
+    .unwrap_or(stripped);
+    if let Some((label, _, _)) = split_stat_label_and_value(stat_text) {
+        parse_main_stat_label(&label).is_ok()
+    } else {
+        false
+    }
 }
 
 fn is_partial_stat_prefix(label: &str) -> bool {
@@ -1035,8 +1208,9 @@ fn is_bare_stat_value(line: &str) -> bool {
     if trimmed.is_empty() || is_echo_metadata_line(trimmed) {
         return false;
     }
-    // Reject bare `+25` style enhancement levels without `%`.
-    if trimmed.starts_with('+') && !trimmed.contains('%') {
+    // Reject bare `+25` style enhancement levels without `%` (or `0/0` percent misread).
+    let (_, has_pct) = strip_percent_suffix(trimmed);
+    if trimmed.starts_with('+') && !has_pct {
         return false;
     }
     parse_numeric_str(trimmed).is_ok()
@@ -1509,6 +1683,13 @@ fn is_fraction_count(token: &str) -> bool {
         && right.bytes().all(|b| b.is_ascii_digit())
 }
 
+fn is_sonata_icon_noise_char(c: char) -> bool {
+    matches!(
+        c,
+        '@' | '©' | '®' | '♦' | '★' | '☆' | '✦' | '✧' | '◇' | '◆' | '●' | '○' | '•' | '¤' | '°' | '™'
+    )
+}
+
 fn strip_sonata_count_suffix(text: &str) -> String {
     let mut current = text.trim();
 
@@ -1528,7 +1709,75 @@ fn strip_sonata_count_suffix(text: &str) -> String {
         }
     }
 
-    clean_header_fragment(current)
+    // Strip stray OCR icon glyphs (e.g., `@`, `©`, `®`, `♦`, `★`) around the Sonata set name.
+    let without_icons: String = current
+        .chars()
+        .filter(|&c| !is_sonata_icon_noise_char(c))
+        .collect();
+
+    clean_header_fragment(&without_icons)
+}
+
+fn infer_cost_from_main_stat(kind: MainStatKind) -> Option<EchoCost> {
+    match kind {
+        MainStatKind::CritRate | MainStatKind::CritDmg | MainStatKind::HealingBonus => {
+            Some(EchoCost::Cost4)
+        }
+        MainStatKind::ElementalDmg(_) | MainStatKind::EnergyRegen => Some(EchoCost::Cost3),
+        MainStatKind::AtkPct | MainStatKind::HpPct | MainStatKind::DefPct => None,
+    }
+}
+
+fn infer_cost_from_fixed_secondary_main_stat(
+    kind: SubstatKind,
+    value: f64,
+    had_percent: bool,
+) -> Option<EchoCost> {
+    if had_percent {
+        return None;
+    }
+    match kind {
+        // Max Flat ATK substat roll in WuWa is 60; +25 fixed secondary is 150 (Cost 4) or 100 (Cost 3).
+        SubstatKind::FlatAtk if (120.0..=200.0).contains(&value) => Some(EchoCost::Cost4),
+        SubstatKind::FlatAtk if (75.0..120.0).contains(&value) => Some(EchoCost::Cost3),
+        // Max Flat HP substat roll in WuWa is 580; +25 Cost 1 fixed secondary is 2280.
+        SubstatKind::FlatHp if (800.0..=2500.0).contains(&value) => Some(EchoCost::Cost1),
+        _ => None,
+    }
+}
+
+fn extract_equipped_by(text: &str) -> Option<String> {
+    const MARKERS: &[&str] = &["equipped by", "équipé par", "equipe par"];
+    let lower = text.to_lowercase();
+    for marker in MARKERS {
+        if let Some(pos) = lower.find(marker) {
+            let prev_is_alnum = lower[..pos]
+                .chars()
+                .next_back()
+                .is_some_and(char::is_alphanumeric);
+            if prev_is_alnum {
+                continue;
+            }
+            let prefix_chars = lower[..pos + marker.len()].chars().count();
+            let byte_offset = text
+                .char_indices()
+                .nth(prefix_chars)
+                .map_or(text.len(), |(idx, _)| idx);
+            let after = &text[byte_offset..];
+            let rest = if let Some(after_colon) = after.trim_start().strip_prefix(':') {
+                after_colon
+            } else if after.chars().next().is_some_and(char::is_whitespace) {
+                after
+            } else {
+                continue;
+            };
+            let name = clean_header_fragment(rest);
+            if !name.is_empty() {
+                return Some(name);
+            }
+        }
+    }
+    None
 }
 
 fn is_fixed_secondary_main_stat(
@@ -1571,12 +1820,9 @@ fn process_discord_echo_line(
         return;
     }
 
-    // `Equipped by <Resonator>` (recognized anywhere in the Echo panel, including after Echo Skill / Sonata Effect)
-    if let Some(rest) = strip_prefix_ci(stripped, &["equipped by", "équipé par", "equipe par"]) {
-        let name = clean_header_fragment(rest.trim_start_matches(':'));
-        if !name.is_empty() {
-            draft.locked_by_resonator = Some(name);
-        }
+    // `Equipped by <Resonator>` (recognized anywhere in the line, tolerating avatar icon noise like `G) Equipped by Phrolova`)
+    if let Some(name) = extract_equipped_by(stripped) {
+        draft.locked_by_resonator = Some(name);
         draft.expecting_sonata_name = false;
         return;
     }
@@ -1667,6 +1913,9 @@ fn process_discord_echo_line(
         match parse_main_stat_label(&label) {
             Ok(kind) => {
                 draft.main_stat = Some((kind, normalize_percentage(number, had_percent)));
+                if draft.cost.is_none() {
+                    draft.cost = infer_cost_from_main_stat(kind);
+                }
             }
             Err(err) => {
                 warnings.push(format!(
@@ -1683,10 +1932,23 @@ fn process_discord_echo_line(
                     && !has_leading_substat_marker
                     && draft.substats.is_empty()
                     && !draft.skipped_secondary_main
-                    && is_fixed_secondary_main_stat(draft.cost, roll.kind, roll.value, is_pct_label)
                 {
-                    draft.skipped_secondary_main = true;
-                    return;
+                    if is_fixed_secondary_main_stat(draft.cost, roll.kind, roll.value, is_pct_label)
+                    {
+                        draft.skipped_secondary_main = true;
+                        return;
+                    }
+                    if draft.cost.is_none() {
+                        if let Some(inferred_cost) = infer_cost_from_fixed_secondary_main_stat(
+                            roll.kind,
+                            roll.value,
+                            is_pct_label,
+                        ) {
+                            draft.cost = Some(inferred_cost);
+                            draft.skipped_secondary_main = true;
+                            return;
+                        }
+                    }
                 }
                 draft.substats.push(roll);
             }
@@ -1715,14 +1977,6 @@ fn finalize_discord_echo_draft(draft: DiscordEchoDraft, card: &mut ParsedDiscord
         return;
     };
 
-    if draft.name.trim().is_empty() {
-        card.warnings.push(format!(
-            "echo block {}: missing echo name",
-            draft.block_index
-        ));
-        return;
-    }
-
     let Some((main_stat_kind, main_stat_value)) = draft.main_stat else {
         card.warnings.push(format!(
             "echo block {} ('{}'): missing main stat",
@@ -1731,9 +1985,19 @@ fn finalize_discord_echo_draft(draft: DiscordEchoDraft, card: &mut ParsedDiscord
         return;
     };
 
+    let name = if draft.name.trim().is_empty() {
+        card.warnings.push(format!(
+            "echo block {}: missing echo name, defaulted to 'Unknown Echo'",
+            draft.block_index
+        ));
+        "Unknown Echo".to_string()
+    } else {
+        draft.name
+    };
+
     let echo = Echo {
         id: format!("discord-echo-{}", draft.block_index),
-        name: draft.name,
+        name,
         cost,
         sonata_set: draft.sonata_set.unwrap_or_else(|| "Unknown".to_string()),
         main_stat_kind,
@@ -1773,10 +2037,7 @@ fn split_stat_label_and_value(line: &str) -> Option<(String, f64, bool)> {
         return None;
     }
 
-    let (without_pct, had_percent) = match trimmed.strip_suffix('%') {
-        Some(rest) => (rest.trim_end(), true),
-        None => (trimmed, false),
-    };
+    let (without_pct, had_percent) = strip_percent_suffix(trimmed);
 
     if without_pct.is_empty() {
         return None;
@@ -1833,11 +2094,41 @@ fn split_stat_label_and_value(line: &str) -> Option<(String, f64, bool)> {
     Some((label.to_string(), parsed, had_percent))
 }
 
+fn strip_leading_icon_token(text: &str) -> Option<&str> {
+    let mut chars = text.chars();
+    let first = chars.next()?;
+    if !matches!(first, 'X' | 'x' | 'o' | 'O') {
+        return None;
+    }
+    let rest = chars.as_str();
+    let after_ws = rest.strip_prefix(char::is_whitespace)?;
+    let trimmed = after_ws.trim_start();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed)
+    }
+}
+
 fn strip_bullet_prefix(line: &str) -> &str {
-    line.trim_start_matches(|c: char| {
-        c.is_whitespace() || matches!(c, '+' | '-' | '•' | '*' | '·' | '>' | '✦' | '✧' | '◇' | '◆')
-    })
-    .trim()
+    let mut current = line.trim();
+    loop {
+        let after_symbols = current
+            .trim_start_matches(|c: char| {
+                c.is_whitespace()
+                    || matches!(
+                        c,
+                        '+' | '-' | '•' | '*' | '·' | '>' | '✦' | '✧' | '◇' | '◆' | '×'
+                    )
+            })
+            .trim_start();
+
+        let after_token = strip_leading_icon_token(after_symbols).unwrap_or(after_symbols);
+        if after_token.len() == current.len() {
+            return current;
+        }
+        current = after_token;
+    }
 }
 
 fn clean_header_fragment(text: &str) -> String {
@@ -2588,5 +2879,131 @@ Dream of the Lost 3/3
         assert!((echo.substats[0].value - 0.084).abs() < 1e-9);
         assert_eq!(echo.substats[1].kind, SubstatKind::FlatHp);
         assert!((echo.substats[1].value - 390.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn parses_noisy_windows_ocr_reminiscence_fenrico_column_split_and_percent_misreads() {
+        let ocr = r#"
+Reminiscence: Fenrico +25
+COS
+Crit DMG
+X ATK
++ ATK
+4400/0
+150
+7.90/0
+Resonance Skill DMG Bonus 9.40/0
+Basic Attack DMG Bonus 10.9%
+Energy Regen 9.2%
+o HP 320
+Echo Skill
+Summon the Talons of Decree to deal Aero DMG to nearby enemies.
+Sonata Effect
+Dream of the Lost @ (3/3)
+Holding 0 Resonance Energy increases Crit. Rate and grants Echo Skill DMG Bonus.
+G) Equipped by Phrolova
+"#;
+
+        let parsed = parse_discord_card_ocr(ocr).expect("parse noisy Windows OCR echo panel");
+        assert!(
+            parsed.warnings.is_empty(),
+            "expected zero warnings, got {:?}",
+            parsed.warnings
+        );
+        assert_eq!(parsed.resonator_name, None);
+        assert_eq!(parsed.echoes.len(), 1);
+
+        let echo = &parsed.echoes[0];
+        assert_eq!(echo.name, "Reminiscence: Fenrico");
+        assert_eq!(echo.cost, EchoCost::Cost4);
+        assert_eq!(echo.sonata_set, "Dream of the Lost");
+        assert_eq!(echo.main_stat_kind, MainStatKind::CritDmg);
+        assert!((echo.main_stat_value - 0.44).abs() < 1e-9);
+        assert_eq!(echo.locked_by_resonator.as_deref(), Some("Phrolova"));
+        assert_eq!(echo.substats.len(), 5);
+
+        let expected = [
+            (SubstatKind::AtkPct, 0.079),
+            (SubstatKind::SkillDmgPct, 0.094),
+            (SubstatKind::BasicDmgPct, 0.109),
+            (SubstatKind::EnergyRegen, 0.092),
+            (SubstatKind::FlatHp, 320.0),
+        ];
+        for (actual, (exp_kind, exp_val)) in echo.substats.iter().zip(expected) {
+            assert_eq!(actual.kind, exp_kind);
+            assert!(
+                (actual.value - exp_val).abs() < 1e-9,
+                "expected {exp_kind:?} = {exp_val}, got {}",
+                actual.value
+            );
+        }
+    }
+
+    #[test]
+    fn infers_echo_cost_from_secondary_main_stat_and_normalizes_percent_variants() {
+        // Cost 3 inferred from secondary `ATK 100` with dropped decimal (`3000/0` -> 30.0%) and spaced `o / o`
+        let cost3_ocr = r#"
+Tambourinist +25
+COS
+ATK 3000/0
+X ATK 100
++ Crit. DMG 198 o / o
+× ATK 50
+Sonata Effect
+Sun-sinking Eclipse © (5/5)
+"#;
+        let parsed_c3 = parse_discord_card_ocr(cost3_ocr).expect("parse cost3 inferred echo");
+        assert!(parsed_c3.warnings.is_empty(), "{:?}", parsed_c3.warnings);
+        assert_eq!(parsed_c3.echoes.len(), 1);
+        let c3 = &parsed_c3.echoes[0];
+        assert_eq!(c3.name, "Tambourinist");
+        assert_eq!(c3.cost, EchoCost::Cost3);
+        assert_eq!(c3.sonata_set, "Sun-sinking Eclipse");
+        assert_eq!(c3.main_stat_kind, MainStatKind::AtkPct);
+        assert!((c3.main_stat_value - 0.30).abs() < 1e-9);
+        assert_eq!(c3.substats.len(), 2);
+        assert_eq!(c3.substats[0].kind, SubstatKind::CritDmg);
+        assert!((c3.substats[0].value - 0.198).abs() < 1e-9);
+        assert_eq!(c3.substats[1].kind, SubstatKind::FlatAtk);
+        assert!((c3.substats[1].value - 50.0).abs() < 1e-9);
+
+        // Cost 1 inferred from secondary `HP 2280` when `COST 1` header is completely missing
+        let cost1_ocr = r#"
+Whisperin Core +25
+ATK 18.0 O/O
+HP 2280
+O Crit. Rate 8.4 0 / 0
++ HP 360
+"#;
+        let parsed_c1 = parse_discord_card_ocr(cost1_ocr).expect("parse cost1 inferred echo");
+        assert!(parsed_c1.warnings.is_empty(), "{:?}", parsed_c1.warnings);
+        assert_eq!(parsed_c1.echoes.len(), 1);
+        let c1 = &parsed_c1.echoes[0];
+        assert_eq!(c1.name, "Whisperin Core");
+        assert_eq!(c1.cost, EchoCost::Cost1);
+        assert_eq!(c1.main_stat_kind, MainStatKind::AtkPct);
+        assert!((c1.main_stat_value - 0.18).abs() < 1e-9);
+        assert_eq!(c1.substats.len(), 2);
+        assert_eq!(c1.substats[0].kind, SubstatKind::CritRate);
+        assert!((c1.substats[0].value - 0.084).abs() < 1e-9);
+        assert_eq!(c1.substats[1].kind, SubstatKind::FlatHp);
+        assert!((c1.substats[1].value - 360.0).abs() < 1e-9);
+
+        // Cost 4 inferred from secondary `ATK 150` when main stat is `ATK 33.0%`
+        let cost4_atk_ocr = r#"
+Mourning Aix +25
+COS
+ATK 3300/0
+x ATK 150
++ Crit. Rate 220%
+"#;
+        let parsed_c4 = parse_discord_card_ocr(cost4_atk_ocr).expect("parse cost4 atk echo");
+        assert!(parsed_c4.warnings.is_empty(), "{:?}", parsed_c4.warnings);
+        assert_eq!(parsed_c4.echoes.len(), 1);
+        let c4 = &parsed_c4.echoes[0];
+        assert_eq!(c4.cost, EchoCost::Cost4);
+        assert!((c4.main_stat_value - 0.33).abs() < 1e-9);
+        assert_eq!(c4.substats.len(), 1);
+        assert!((c4.substats[0].value - 0.22).abs() < 1e-9);
     }
 }

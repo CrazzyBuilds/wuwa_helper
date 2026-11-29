@@ -321,7 +321,9 @@ pub fn toggle_overlay_window_with_handle(
         Ok(false)
     } else {
         let locked = state.overlay_locked()?;
+        let _ = window.set_content_protected(true);
         window.show()?;
+        let _ = window.set_content_protected(true);
         window.set_ignore_cursor_events(locked)?;
         Ok(true)
     }
@@ -380,6 +382,7 @@ pub fn set_overlay_locked_with_handle(
         IpcError::new("WINDOW_NOT_FOUND", "overlay webview window is not registered")
     })?;
 
+    let _ = window.set_content_protected(true);
     window.set_ignore_cursor_events(locked)?;
     state.set_overlay_locked(locked)?;
 

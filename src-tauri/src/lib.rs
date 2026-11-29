@@ -138,6 +138,11 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             let dataset = StaticDataset::load_from_dir(&dataset_dir)?;
 
             let state = AppState::new(repo, dataset);
+            if let Some(overlay) = app.get_webview_window("overlay") {
+                // Exclude the overlay HUD from OS screen capture (Win32 WDA_EXCLUDEFROMCAPTURE)
+                // so xcap never captures the overlay on top of Echo panels or Boss HP bars.
+                let _ = overlay.set_content_protected(true);
+            }
             restore_overlay_position(app, &state);
             app.manage(state);
 
