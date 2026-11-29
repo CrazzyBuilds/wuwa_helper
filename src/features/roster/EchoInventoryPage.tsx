@@ -11,6 +11,7 @@ import {
 import {
   type Echo,
   type EchoCost,
+  type FullProfileImportSummary,
   type ImportEchoesSummary,
   type IpcError,
   type ParsedDiscordCard,
@@ -18,8 +19,10 @@ import {
   type StaticCatalogResponse,
   type SubstatRoll,
   deleteEcho,
+  exportFullProfileJson,
   exportInventoryJson,
   importEchoesJson,
+  importFullProfileJson,
   isTauriRuntime,
   listEchoes,
   parseDiscordCardOcr,
@@ -46,6 +49,9 @@ export interface EchoInventoryPageProps {
   onDeleteEcho?: (id: string) => Promise<boolean>;
   onImportEchoesJson?: (rawJson: string) => Promise<ImportEchoesSummary>;
   onExportInventoryJson?: () => Promise<string>;
+  onExportFullProfileJson?: () => Promise<string>;
+  onImportFullProfileJson?: (jsonPayload: string) => Promise<FullProfileImportSummary>;
+  onProfileRestored?: (summary: FullProfileImportSummary) => void;
   onParseDiscordCardOcr?: (rawText: string) => Promise<ParsedDiscordCard>;
   onScanImageBase64DiscordCard?: (imageBase64: string) => Promise<ParsedDiscordCard>;
   onScanScreenEchoOnce?: () => Promise<ParsedDiscordCard>;
@@ -249,6 +255,9 @@ export function EchoInventoryPage({
   onDeleteEcho = deleteEcho,
   onImportEchoesJson = importEchoesJson,
   onExportInventoryJson = exportInventoryJson,
+  onExportFullProfileJson = exportFullProfileJson,
+  onImportFullProfileJson = importFullProfileJson,
+  onProfileRestored,
   onParseDiscordCardOcr = parseDiscordCardOcr,
   onScanImageBase64DiscordCard = scanImageBase64DiscordCard,
   onScanScreenEchoOnce = scanScreenEchoOnce,
@@ -301,6 +310,14 @@ export function EchoInventoryPage({
 
   const [exportedJson, setExportedJson] = useState<string | null>(null);
   const [isExporting, setIsExporting] = useState(false);
+
+  const [profileJson, setProfileJson] = useState("");
+  const [isExportingProfile, setIsExportingProfile] = useState(false);
+  const [isImportingProfile, setIsImportingProfile] = useState(false);
+  const [profileImportSummary, setProfileImportSummary] = useState<FullProfileImportSummary | null>(
+    null,
+  );
+  const [profileError, setProfileError] = useState<IpcError | null>(null);
 
   const refreshEchoes = useCallback(async () => {
     setIsLoading(true);
@@ -774,6 +791,69 @@ export function EchoInventoryPage({
       setInventoryError(parseIpcError(err));
     } finally {
       setIsExporting(false);
+    }
+  };
+
+  const handleExportFullProfile = async () => {
+    setProfileError(null);
+    setStatusMessage(null);
+    setIsExportingProfile(true);
+    try {
+      const snapshot = await onExportFullProfileJson();
+      setExportedJson(snapshot);
+      triggerJsonDownload("wuwa-helper-profile.json", snapshot);
+      setStatusMessage("Sauvegarde complète exportée (wuwa-helper-profile.json).");
+    } catch (err) {
+      setProfileError(parseIpcError(err));
+    } finally {
+      setIsExportingProfile(false);
+    }
+  };
+
+  const handleProfileFileChange = async (event: ChangeEvent<HTMLInputElement>) => {
+    const input = event.target;
+    const file = input.files?.[0];
+    if (!file) {
+      return;
+    }
+    try {
+      const text = await file.text();
+      setProfileJson(text);
+      setProfileError(null);
+    } catch (err) {
+      setProfileError(parseIpcError(err));
+    } finally {
+      input.value = "";
+    }
+  };
+
+  const handleImportFullProfile = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    setProfileError(null);
+    setProfileImportSummary(null);
+    setStatusMessage(null);
+
+    if (!profileJson.trim()) {
+      setProfileError({
+        code: "INVALID_INPUT",
+        message: "Sélectionnez un fichier de profil .json ou collez le JSON avant d'importer.",
+      });
+      return;
+    }
+
+    setIsImportingProfile(true);
+    try {
+      const summary = await onImportFullProfileJson(profileJson);
+      setProfileImportSummary(summary);
+      setStatusMessage(
+        `Profil complet restauré : ${summary.imported_echoes} écho(s), ${summary.imported_builds} build(s), ${summary.imported_teams} équipe(s).`,
+      );
+      await refreshEchoes();
+      onProfileRestored?.(summary);
+    } catch (err) {
+      setProfileError(parseIpcError(err));
+    } finally {
+      setIsImportingProfile(false);
     }
   };
 
@@ -1340,6 +1420,93 @@ export function EchoInventoryPage({
               <div className="form-footer">
                 <button type="submit" className="btn btn-primary" disabled={isImportingJson}>
                   {isImportingJson ? "Import en cours..." : "Importer JSON"}
+                </button>
+              </div>
+            </form>
+          </section>
+
+          <section
+            className="card"
+            aria-labelledby="full-profile-backup-heading"
+            data-testid="full-profile-backup-section"
+          >
+            <div className="section-header-row">
+              <div>
+                <h2 id="full-profile-backup-heading" className="card-title">
+                  Sauvegarde &amp; Restauration Profil Complet
+                </h2>
+                <p className="card-description">
+                  Exportez ou restaurez en un fichier <code>wuwa_helper_profile_v1</code> : Échos,
+                  Builds Résonateurs, Équipes, Clavier, Capture/Raccourcis et Overlay HUD.
+                </p>
+              </div>
+
+              <button
+                type="button"
+                className="btn"
+                onClick={() => void handleExportFullProfile()}
+                disabled={isExportingProfile}
+              >
+                {isExportingProfile ? "Export profil..." : "Exporter profil complet"}
+              </button>
+            </div>
+
+            <form onSubmit={handleImportFullProfile}>
+              <div className="field">
+                <label htmlFor="profile-import-file">Charger un fichier de profil (.json)</label>
+                <input
+                  id="profile-import-file"
+                  type="file"
+                  accept=".json,application/json"
+                  onChange={(e) => void handleProfileFileChange(e)}
+                />
+              </div>
+
+              <div className="field field-spaced">
+                <label htmlFor="profile-import-textarea">Payload JSON de profil complet</label>
+                <textarea
+                  id="profile-import-textarea"
+                  rows={4}
+                  placeholder='{"schema_version":"wuwa_helper_profile_v1","echoes":[...],...}'
+                  value={profileJson}
+                  onChange={(e) => setProfileJson(e.target.value)}
+                />
+              </div>
+
+              {profileError && (
+                <div className="error-banner" role="alert" data-testid="profile-import-error">
+                  <span className="error-code">{profileError.code}</span>
+                  <span>{profileError.message}</span>
+                </div>
+              )}
+
+              {profileImportSummary && (
+                <div className="info-box" data-testid="profile-import-summary">
+                  <div className="info-box-row">
+                    <strong>Profil restauré :</strong>
+                    <span>{profileImportSummary.imported_echoes} écho(s)</span>
+                    <span>· {profileImportSummary.imported_builds} build(s)</span>
+                    <span>· {profileImportSummary.imported_teams} équipe(s)</span>
+                    {profileImportSummary.settings_restored && (
+                      <span className="badge-zero-touch">Paramètres restaurés</span>
+                    )}
+                  </div>
+                  {profileImportSummary.warnings.length > 0 && (
+                    <div className="warning-list">
+                      <strong>Avertissements :</strong>
+                      <ul>
+                        {buildUniqueWarningItems(profileImportSummary.warnings).map((item) => (
+                          <li key={item.key}>{item.text}</li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              <div className="form-footer">
+                <button type="submit" className="btn btn-primary" disabled={isImportingProfile}>
+                  {isImportingProfile ? "Restauration..." : "Importer profil complet"}
                 </button>
               </div>
             </form>

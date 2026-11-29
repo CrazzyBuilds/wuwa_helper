@@ -1,6 +1,6 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
-import type { LiveOverlaySnapshot } from "../../shared/ipc";
+import type { LiveOverlaySnapshot, OverlaySettings } from "../../shared/ipc";
 import { OverlayHud } from "./OverlayHud";
 
 const ACTIVE_SNAPSHOT: LiveOverlaySnapshot = {
@@ -145,5 +145,80 @@ describe("OverlayHud", () => {
     await waitFor(() => {
       expect(mockSavePosition).toHaveBeenCalledWith(320, 140);
     });
+  });
+
+  it("applies custom opacity, compact class, and metric visibility toggles while keeping header, status badge, and drag indicator visible", () => {
+    const customSettings: OverlaySettings = {
+      opacity: 0.65,
+      compact: true,
+      show_pace: true,
+      show_dps: false,
+      show_boss_hp: false,
+      show_rotation: true,
+      show_outro: false,
+      show_active_slot: false,
+    };
+
+    render(
+      <OverlayHud
+        initialSnapshot={ACTIVE_SNAPSHOT}
+        initialLocked={false}
+        initialOverlaySettings={customSettings}
+      />,
+    );
+
+    const panel = screen.getByTestId("overlay-panel");
+    expect(panel).toHaveClass("overlay-card--compact");
+    expect(panel).toHaveStyle({ opacity: "0.65" });
+
+    // Header, status pill, and unlocked drag banner remain visible
+    expect(screen.getByText("WuWa Helper HUD")).toBeInTheDocument();
+    expect(screen.getByTestId("overlay-status-pill")).toHaveTextContent("0-Touch");
+    expect(screen.getByTestId("overlay-drag-banner")).toBeInTheDocument();
+
+    // Enabled metrics remain rendered
+    expect(screen.getByTestId("overlay-pace")).toHaveTextContent("+4.2s");
+    expect(screen.getByTestId("overlay-rotation")).toHaveTextContent("18.4s");
+
+    // Disabled metrics and slot badge are hidden
+    expect(screen.queryByTestId("overlay-dps")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("overlay-boss-hp")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("overlay-outro")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("overlay-active-slot")).not.toBeInTheDocument();
+  });
+
+  it("hydrates overlay appearance settings from onGetOverlaySettings on mount", async () => {
+    const loadedSettings: OverlaySettings = {
+      opacity: 0.72,
+      compact: true,
+      show_pace: false,
+      show_dps: true,
+      show_boss_hp: true,
+      show_rotation: false,
+      show_outro: true,
+      show_active_slot: true,
+    };
+    const mockGetOverlaySettings = vi
+      .fn<() => Promise<OverlaySettings>>()
+      .mockResolvedValue(loadedSettings);
+
+    render(
+      <OverlayHud
+        initialSnapshot={ACTIVE_SNAPSHOT}
+        onGetOverlaySettings={mockGetOverlaySettings}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(mockGetOverlaySettings).toHaveBeenCalledTimes(1);
+    });
+
+    const panel = screen.getByTestId("overlay-panel");
+    expect(panel).toHaveClass("overlay-card--compact");
+    expect(panel).toHaveStyle({ opacity: "0.72" });
+    expect(screen.queryByTestId("overlay-pace")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("overlay-rotation")).not.toBeInTheDocument();
+    expect(screen.getByTestId("overlay-dps")).toHaveTextContent("48,250 DPS");
+    expect(screen.getByTestId("overlay-active-slot")).toHaveTextContent("P2");
   });
 });

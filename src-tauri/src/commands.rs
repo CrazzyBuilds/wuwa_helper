@@ -28,7 +28,10 @@ use wuwa_data::import::{
 use wuwa_data::static_data::{
     ResonatorDefinition, SonataSetDefinition, ToaFloorDefinition, WeaponDefinition,
 };
-use wuwa_data::storage::{CombatRunRecord, SavedResonatorBuild, SavedTeam};
+use wuwa_data::storage::{
+    validate_echo, validate_resonator_build, validate_team, CombatRunRecord, SavedResonatorBuild,
+    SavedTeam,
+};
 use wuwa_domain::damage::{calculate_direct_hit, DamageResult, DirectHitInput};
 use wuwa_domain::echo::{
     analyze_weak_links, optimize_echoes, Echo, OptimizerConstraints, ScoredLoadout, SubstatKind,
@@ -49,6 +52,7 @@ use wuwa_domain::telemetry::{
 use crate::error::IpcError;
 use crate::state::{
     hud_calibration_for_profile, AppState, CaptureSettings, CollectedLiveTelemetry, HotkeyConfig,
+    OverlaySettings, SETTINGS_OVERLAY_CHANGED_EVENT,
 };
 
 static RUN_ID_COUNTER: AtomicU64 = AtomicU64::new(1);
@@ -688,6 +692,185 @@ pub fn export_inventory_json(state: State<'_, AppState>) -> Result<String, IpcEr
     export_inventory_json_impl(state.inner())
 }
 
+/// Schema version tag for full profile backup & restore JSON files.
+pub const FULL_PROFILE_SCHEMA_VERSION: &str = "wuwa_helper_profile_v1";
+
+/// Complete portable backup of user inventory, builds, teams, and desktop settings.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FullProfileBackupV1 {
+    /// Schema identifier (`"wuwa_helper_profile_v1"`).
+    pub schema_version: String,
+    /// All stored Echo inventory items.
+    pub echoes: Vec<Echo>,
+    /// All saved Resonator builds.
+    pub resonator_builds: Vec<SavedResonatorBuild>,
+    /// All saved team presets.
+    pub teams: Vec<SavedTeam>,
+    /// Configured physical keyboard layout (`Azerty` or `Qwerty`).
+    pub keyboard_layout: KeyboardLayout,
+    /// Configured capture target, HUD profile, and global hotkeys.
+    pub capture_settings: CaptureSettings,
+    /// Configured Overlay HUD appearance and metric visibility settings.
+    pub overlay_settings: OverlaySettings,
+}
+
+/// Summary returned after restoring a [`FullProfileBackupV1`] JSON payload.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FullProfileImportSummary {
+    /// Number of Echoes restored into SQLite.
+    pub imported_echoes: usize,
+    /// Number of Resonator builds restored into SQLite.
+    pub imported_builds: usize,
+    /// Number of saved team presets restored into SQLite.
+    pub imported_teams: usize,
+    /// Whether keyboard layout, capture settings, and overlay settings were restored.
+    pub settings_restored: bool,
+    /// Non-fatal operational warnings encountered after restoring data (e.g., OS hotkey rebind notice).
+    pub warnings: Vec<String>,
+}
+
+/// Pure implementation for exporting the complete user profile (Echoes, Builds, Teams, and settings)
+/// as pretty-printed `wuwa_helper_profile_v1` JSON.
+pub fn export_full_profile_json_impl(state: &AppState) -> Result<String, IpcError> {
+    let (echoes, resonator_builds, teams) = {
+        let repo = state.lock_repo()?;
+        let echoes = repo.list_echoes()?;
+        let resonator_builds = repo.list_resonator_builds()?;
+        let teams = repo.list_teams()?;
+        (echoes, resonator_builds, teams)
+    };
+
+    let keyboard_layout = state.load_keyboard_layout()?;
+    let capture_settings = state.load_capture_settings()?;
+    let overlay_settings = state.load_overlay_settings()?;
+
+    let backup = FullProfileBackupV1 {
+        schema_version: FULL_PROFILE_SCHEMA_VERSION.to_string(),
+        echoes,
+        resonator_builds,
+        teams,
+        keyboard_layout,
+        capture_settings,
+        overlay_settings,
+    };
+
+    serde_json::to_string_pretty(&backup).map_err(|err| {
+        IpcError::new(
+            "SERIALIZATION_ERROR",
+            format!("failed to serialize full profile backup: {err}"),
+        )
+    })
+}
+
+/// Tauri command wrapper for exporting the complete user profile backup JSON.
+#[tauri::command]
+pub fn export_full_profile_json(state: State<'_, AppState>) -> Result<String, IpcError> {
+    export_full_profile_json_impl(state.inner())
+}
+
+fn import_full_profile_json_core(
+    state: &AppState,
+    json_payload: &str,
+) -> Result<(FullProfileImportSummary, CaptureSettings, OverlaySettings), IpcError> {
+    let backup: FullProfileBackupV1 = serde_json::from_str(json_payload).map_err(|err| {
+        IpcError::invalid_input(format!("invalid full profile JSON payload: {err}"))
+    })?;
+
+    if backup.schema_version != FULL_PROFILE_SCHEMA_VERSION {
+        return Err(IpcError::invalid_input(format!(
+            "unsupported profile schema_version '{}' (expected '{FULL_PROFILE_SCHEMA_VERSION}')",
+            backup.schema_version
+        )));
+    }
+
+    // Validate all settings and entities strictly BEFORE mutating SQLite or AppState.
+    let normalized_capture = validate_and_normalize_capture_settings(backup.capture_settings)?;
+    validate_overlay_settings(&backup.overlay_settings)?;
+
+    for echo in &backup.echoes {
+        validate_echo(echo)?;
+    }
+    for build in &backup.resonator_builds {
+        validate_resonator_build(build)?;
+    }
+    for team in &backup.teams {
+        validate_team(team)?;
+    }
+
+    {
+        let mut repo = state.lock_repo()?;
+        repo.upsert_echoes_batch(&backup.echoes)?;
+        for build in &backup.resonator_builds {
+            repo.upsert_resonator_build(build)?;
+        }
+        for team in &backup.teams {
+            repo.upsert_team(team)?;
+        }
+    }
+
+    state.save_keyboard_layout(backup.keyboard_layout)?;
+    state.save_capture_settings(&normalized_capture)?;
+    state.save_overlay_settings(&backup.overlay_settings)?;
+
+    let summary = FullProfileImportSummary {
+        imported_echoes: backup.echoes.len(),
+        imported_builds: backup.resonator_builds.len(),
+        imported_teams: backup.teams.len(),
+        settings_restored: true,
+        warnings: Vec::new(),
+    };
+
+    Ok((summary, normalized_capture, backup.overlay_settings))
+}
+
+/// Pure testable implementation for validating and restoring a complete `wuwa_helper_profile_v1` backup.
+pub fn import_full_profile_json_impl(
+    state: &AppState,
+    json_payload: &str,
+) -> Result<FullProfileImportSummary, IpcError> {
+    let (summary, _, _) = import_full_profile_json_core(state, json_payload)?;
+    Ok(summary)
+}
+
+/// Tauri command wrapper for importing a complete `wuwa_helper_profile_v1` backup JSON,
+/// safely re-registering global hotkeys and broadcasting settings updates.
+#[tauri::command(rename_all = "snake_case")]
+pub fn import_full_profile_json(
+    state: State<'_, AppState>,
+    app: AppHandle,
+    json_payload: String,
+) -> Result<FullProfileImportSummary, IpcError> {
+    let (mut summary, capture_settings, overlay_settings) =
+        import_full_profile_json_core(state.inner(), &json_payload)?;
+
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    if let Err(err) = apply_global_hotkeys(&app, &capture_settings.hotkeys) {
+        summary.warnings.push(format!(
+            "Global hotkeys were saved but could not be re-registered immediately: {}",
+            err.message
+        ));
+    }
+
+    let _ = app.emit_to(
+        "dashboard",
+        "settings://hotkeys-changed",
+        &capture_settings.hotkeys,
+    );
+    let _ = app.emit_to(
+        "overlay",
+        "settings://hotkeys-changed",
+        &capture_settings.hotkeys,
+    );
+    let _ = app.emit_to(
+        "dashboard",
+        SETTINGS_OVERLAY_CHANGED_EVENT,
+        &overlay_settings,
+    );
+    let _ = app.emit_to("overlay", SETTINGS_OVERLAY_CHANGED_EVENT, &overlay_settings);
+
+    Ok(summary)
+}
+
 /// Pure implementation for parsing OCR text extracted from a WuWa Discord Bot build card.
 pub fn parse_discord_card_ocr_impl(raw_text: &str) -> Result<ParsedDiscordCard, IpcError> {
     parse_discord_card_ocr(raw_text).map_err(IpcError::from)
@@ -970,6 +1153,52 @@ pub fn update_capture_settings(
     let _ = app.emit_to("dashboard", "settings://hotkeys-changed", &normalized.hotkeys);
     let _ = app.emit_to("overlay", "settings://hotkeys-changed", &normalized.hotkeys);
     Ok(normalized)
+}
+
+/// Validates [`OverlaySettings`] fields (opacity must be finite and within `0.45..=1.0`).
+pub fn validate_overlay_settings(settings: &OverlaySettings) -> Result<(), IpcError> {
+    if !settings.opacity.is_finite() || !(0.45..=1.0).contains(&settings.opacity) {
+        return Err(IpcError::invalid_input(format!(
+            "overlay opacity must be finite and in 0.45..=1.0 (got {})",
+            settings.opacity
+        )));
+    }
+    Ok(())
+}
+
+/// Pure implementation returning persisted [`OverlaySettings`].
+pub fn get_overlay_settings_impl(state: &AppState) -> Result<OverlaySettings, IpcError> {
+    state.load_overlay_settings()
+}
+
+/// Tauri command wrapper returning persisted [`OverlaySettings`].
+#[tauri::command]
+pub fn get_overlay_settings(state: State<'_, AppState>) -> Result<OverlaySettings, IpcError> {
+    get_overlay_settings_impl(state.inner())
+}
+
+/// Pure testable implementation validating and persisting [`OverlaySettings`] in SQLite.
+pub fn update_overlay_settings_impl(
+    state: &AppState,
+    settings: OverlaySettings,
+) -> Result<OverlaySettings, IpcError> {
+    validate_overlay_settings(&settings)?;
+    state.save_overlay_settings(&settings)?;
+    Ok(settings)
+}
+
+/// Tauri command wrapper validating, persisting [`OverlaySettings`] in SQLite,
+/// and broadcasting [`SETTINGS_OVERLAY_CHANGED_EVENT`] to `"dashboard"` and `"overlay"`.
+#[tauri::command]
+pub fn update_overlay_settings(
+    state: State<'_, AppState>,
+    app: AppHandle,
+    settings: OverlaySettings,
+) -> Result<OverlaySettings, IpcError> {
+    let saved = update_overlay_settings_impl(state.inner(), settings)?;
+    let _ = app.emit_to("dashboard", SETTINGS_OVERLAY_CHANGED_EVENT, &saved);
+    let _ = app.emit_to("overlay", SETTINGS_OVERLAY_CHANGED_EVENT, &saved);
+    Ok(saved)
 }
 
 /// Pure implementation returning the persisted keyboard layout (`Azerty` by default).
@@ -3688,5 +3917,269 @@ ATK% +9.4%
         let err = equip_echo_loadout_impl(&state, "phrolova", &["does-not-exist".to_string()])
             .expect_err("missing echo must fail");
         assert_eq!(err.code, "NOT_FOUND");
+    }
+
+    #[test]
+    fn overlay_settings_default_roundtrip_corrupt_fallback_and_opacity_validation() {
+        let state = test_state();
+
+        // Default settings on fresh DB
+        let initial = get_overlay_settings_impl(&state).expect("default overlay settings");
+        assert_eq!(initial, OverlaySettings::default());
+        assert!((initial.opacity - 0.90).abs() < 1e-9);
+        assert!(!initial.compact);
+        assert!(initial.show_pace);
+        assert!(initial.show_dps);
+        assert!(initial.show_boss_hp);
+        assert!(initial.show_rotation);
+        assert!(initial.show_outro);
+        assert!(initial.show_active_slot);
+
+        // Update & roundtrip persistence
+        let custom = OverlaySettings {
+            opacity: 0.72,
+            compact: true,
+            show_pace: true,
+            show_dps: false,
+            show_boss_hp: true,
+            show_rotation: false,
+            show_outro: true,
+            show_active_slot: false,
+        };
+        let saved =
+            update_overlay_settings_impl(&state, custom.clone()).expect("save valid overlay settings");
+        assert_eq!(saved, custom);
+        let reloaded = get_overlay_settings_impl(&state).expect("reload overlay settings");
+        assert_eq!(reloaded, custom);
+
+        // Reject out-of-range and non-finite opacity
+        for bad_opacity in [0.44, 0.0, -0.5, 1.01, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            let err = update_overlay_settings_impl(
+                &state,
+                OverlaySettings {
+                    opacity: bad_opacity,
+                    ..custom.clone()
+                },
+            )
+            .expect_err("out-of-range opacity must be rejected");
+            assert_eq!(err.code, "INVALID_INPUT");
+        }
+
+        // Previous valid settings remain intact after rejected updates
+        assert_eq!(
+            get_overlay_settings_impl(&state).expect("previous settings preserved"),
+            custom
+        );
+
+        // Boundary values 0.45 and 1.0 succeed
+        let min_saved = update_overlay_settings_impl(
+            &state,
+            OverlaySettings {
+                opacity: 0.45,
+                ..OverlaySettings::default()
+            },
+        )
+        .expect("0.45 opacity accepted");
+        assert!((min_saved.opacity - 0.45).abs() < 1e-9);
+
+        let max_saved = update_overlay_settings_impl(
+            &state,
+            OverlaySettings {
+                opacity: 1.0,
+                ..OverlaySettings::default()
+            },
+        )
+        .expect("1.0 opacity accepted");
+        assert!((max_saved.opacity - 1.0).abs() < 1e-9);
+
+        // Partial JSON fills missing fields from #[serde(default)]
+        {
+            let repo = state.lock_repo().expect("lock repo");
+            repo.set_setting(
+                crate::state::OVERLAY_SETTINGS_KEY,
+                r#"{"opacity":0.65,"compact":true}"#,
+            )
+            .expect("write partial json");
+        }
+        let partial = get_overlay_settings_impl(&state).expect("partial json loads");
+        assert!((partial.opacity - 0.65).abs() < 1e-9);
+        assert!(partial.compact);
+        assert!(partial.show_pace && partial.show_dps && partial.show_active_slot);
+
+        // Corrupted JSON falls back cleanly to OverlaySettings::default()
+        {
+            let repo = state.lock_repo().expect("lock repo");
+            repo.set_setting(crate::state::OVERLAY_SETTINGS_KEY, "{broken-json")
+                .expect("write corrupt json");
+        }
+        assert_eq!(
+            get_overlay_settings_impl(&state).expect("corrupt json fallback"),
+            OverlaySettings::default()
+        );
+    }
+
+    #[test]
+    fn full_profile_backup_roundtrip_and_atomic_rejection_on_invalid_payloads() {
+        let source_state = test_state();
+
+        let echo = sample_echo(
+            "backup-e1",
+            "Jue",
+            EchoCost::Cost4,
+            "Celestial Light",
+            0.105,
+            0.21,
+        );
+        upsert_echo_impl(&source_state, &echo).expect("seed echo");
+
+        let build = SavedResonatorBuild {
+            id: "build-jinhsi".to_string(),
+            resonator_id: "jinhsi".to_string(),
+            level: 90,
+            sequence_node: 2,
+            weapon_id: Some("ages_of_harvest".to_string()),
+            weapon_rank: 1,
+            updated_at: "2026-11-29T10:00:00Z".to_string(),
+        };
+        upsert_resonator_build_impl(&source_state, &build).expect("seed build");
+
+        let team = SavedTeam {
+            id: "team-jinhsi".to_string(),
+            name: "Jinhsi Hypercarry".to_string(),
+            member_ids: vec![
+                "jinhsi".to_string(),
+                "zhezhi".to_string(),
+                "shorekeeper".to_string(),
+            ],
+            target_rotation_secs: 24.5,
+            updated_at: "2026-11-29T10:00:00Z".to_string(),
+        };
+        upsert_team_impl(&source_state, &team).expect("seed team");
+
+        set_keyboard_layout_impl(&source_state, KeyboardLayout::Qwerty).expect("seed layout");
+        let capture = CaptureSettings {
+            capture_target: "monitor:2".to_string(),
+            hud_profile: "21:9".to_string(),
+            hotkeys: HotkeyConfig {
+                toggle_run: "Ctrl+F7".to_string(),
+                toggle_overlay: "Ctrl+F8".to_string(),
+                toggle_overlay_lock: "Ctrl+F9".to_string(),
+                scan_echo: "Ctrl+F10".to_string(),
+            },
+        };
+        update_capture_settings_impl(&source_state, capture.clone()).expect("seed capture");
+        let overlay = OverlaySettings {
+            opacity: 0.78,
+            compact: true,
+            show_pace: true,
+            show_dps: true,
+            show_boss_hp: false,
+            show_rotation: true,
+            show_outro: false,
+            show_active_slot: true,
+        };
+        update_overlay_settings_impl(&source_state, overlay.clone()).expect("seed overlay");
+
+        // Export full profile JSON
+        let exported_json =
+            export_full_profile_json_impl(&source_state).expect("export full profile json");
+        let parsed_backup: FullProfileBackupV1 =
+            serde_json::from_str(&exported_json).expect("exported json parses cleanly");
+        assert_eq!(parsed_backup.schema_version, FULL_PROFILE_SCHEMA_VERSION);
+        assert_eq!(parsed_backup.echoes.len(), 1);
+        assert_eq!(parsed_backup.resonator_builds.len(), 1);
+        assert_eq!(parsed_backup.teams.len(), 1);
+        assert_eq!(parsed_backup.keyboard_layout, KeyboardLayout::Qwerty);
+        assert_eq!(parsed_backup.capture_settings, capture);
+        assert_eq!(parsed_backup.overlay_settings, overlay);
+
+        // Import into a brand-new empty DB
+        let dest_state = test_state();
+        let summary = import_full_profile_json_impl(&dest_state, &exported_json)
+            .expect("import full profile into fresh DB");
+        assert_eq!(summary.imported_echoes, 1);
+        assert_eq!(summary.imported_builds, 1);
+        assert_eq!(summary.imported_teams, 1);
+        assert!(summary.settings_restored);
+        assert!(summary.warnings.is_empty());
+
+        assert_eq!(list_echoes_impl(&dest_state).expect("echoes"), vec![echo]);
+        assert_eq!(
+            list_resonator_builds_impl(&dest_state).expect("builds"),
+            vec![build]
+        );
+        assert_eq!(list_teams_impl(&dest_state).expect("teams"), vec![team]);
+        assert_eq!(
+            get_keyboard_layout_impl(&dest_state).expect("layout"),
+            KeyboardLayout::Qwerty
+        );
+        assert_eq!(
+            get_capture_settings_impl(&dest_state).expect("capture"),
+            capture
+        );
+        assert_eq!(
+            dest_state.active_hotkeys().expect("active hotkeys"),
+            capture.hotkeys
+        );
+        assert_eq!(
+            get_overlay_settings_impl(&dest_state).expect("overlay"),
+            overlay
+        );
+
+        // Unsupported schema rejected cleanly without modifying an empty target DB
+        let clean_state = test_state();
+        let mut wrong_schema = parsed_backup.clone();
+        wrong_schema.schema_version = "wuwa_helper_profile_v999".to_string();
+        let wrong_schema_json = serde_json::to_string(&wrong_schema).expect("serialize");
+        let err = import_full_profile_json_impl(&clean_state, &wrong_schema_json)
+            .expect_err("wrong schema must fail");
+        assert_eq!(err.code, "INVALID_INPUT");
+        assert!(list_echoes_impl(&clean_state).expect("echoes").is_empty());
+        assert!(list_resonator_builds_impl(&clean_state)
+            .expect("builds")
+            .is_empty());
+        assert!(list_teams_impl(&clean_state).expect("teams").is_empty());
+
+        // Invalid overlay opacity rejected BEFORE writing echoes/builds/teams (no partial corruption)
+        let mut bad_overlay = parsed_backup.clone();
+        bad_overlay.overlay_settings.opacity = 0.2;
+        let bad_overlay_json = serde_json::to_string(&bad_overlay).expect("serialize");
+        let err = import_full_profile_json_impl(&clean_state, &bad_overlay_json)
+            .expect_err("invalid overlay opacity must fail");
+        assert_eq!(err.code, "INVALID_INPUT");
+        assert!(list_echoes_impl(&clean_state).expect("echoes").is_empty());
+        assert!(list_resonator_builds_impl(&clean_state)
+            .expect("builds")
+            .is_empty());
+        assert!(list_teams_impl(&clean_state).expect("teams").is_empty());
+        assert_eq!(
+            get_keyboard_layout_impl(&clean_state).expect("layout untouched"),
+            KeyboardLayout::Azerty
+        );
+
+        // Invalid hotkey rejected BEFORE writing any entities
+        let mut bad_hotkey = parsed_backup.clone();
+        bad_hotkey.capture_settings.hotkeys.toggle_run = "Ctrl+FakeKey".to_string();
+        let bad_hotkey_json = serde_json::to_string(&bad_hotkey).expect("serialize");
+        let err = import_full_profile_json_impl(&clean_state, &bad_hotkey_json)
+            .expect_err("invalid hotkey must fail");
+        assert_eq!(err.code, "INVALID_SHORTCUT");
+        assert!(list_echoes_impl(&clean_state).expect("echoes").is_empty());
+        assert_eq!(
+            get_overlay_settings_impl(&clean_state).expect("overlay untouched"),
+            OverlaySettings::default()
+        );
+
+        // Invalid team rejected BEFORE writing echoes/builds/settings
+        let mut bad_team = parsed_backup;
+        bad_team.teams[0].target_rotation_secs = -5.0;
+        let bad_team_json = serde_json::to_string(&bad_team).expect("serialize");
+        let err = import_full_profile_json_impl(&clean_state, &bad_team_json)
+            .expect_err("invalid team must fail");
+        assert_eq!(err.code, "DATA_VALIDATION");
+        assert!(list_echoes_impl(&clean_state).expect("echoes").is_empty());
+        assert!(list_resonator_builds_impl(&clean_state)
+            .expect("builds")
+            .is_empty());
     }
 }

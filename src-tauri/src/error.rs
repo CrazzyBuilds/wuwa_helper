@@ -25,6 +25,12 @@ impl IpcError {
             message: message.into(),
         }
     }
+
+    /// Constructs an `INVALID_INPUT` [`IpcError`] with a human-readable message.
+    #[must_use]
+    pub fn invalid_input(message: impl Into<String>) -> Self {
+        Self::new("INVALID_INPUT", message)
+    }
 }
 
 impl fmt::Display for IpcError {

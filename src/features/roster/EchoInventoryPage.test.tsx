@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import type {
   Echo,
+  FullProfileImportSummary,
   ImportEchoesSummary,
   ParsedDiscordCard,
   StaticCatalogResponse,
@@ -776,5 +777,79 @@ describe("EchoInventoryPage", () => {
       locked_by_resonator: "jinhsi",
     });
     expect(screen.queryByTestId("manual-echo-edit-banner")).not.toBeInTheDocument();
+  });
+
+  it("exports full profile JSON and imports a full profile backup with restored counts, inventory refresh, and error handling", async () => {
+    const user = userEvent.setup();
+    const mockList = vi
+      .fn<() => Promise<Echo[]>>()
+      .mockResolvedValueOnce(SAMPLE_ECHOES)
+      .mockResolvedValueOnce(SAMPLE_ECHOES);
+    const mockExportFullProfile = vi
+      .fn<() => Promise<string>>()
+      .mockResolvedValue('{"schema_version":"wuwa_helper_profile_v1","echoes":[]}');
+    const importSummary: FullProfileImportSummary = {
+      imported_echoes: 12,
+      imported_builds: 4,
+      imported_teams: 2,
+      settings_restored: true,
+      warnings: ["Global hotkey notice"],
+    };
+    const mockImportFullProfile = vi
+      .fn<(jsonPayload: string) => Promise<FullProfileImportSummary>>()
+      .mockResolvedValueOnce(importSummary)
+      .mockRejectedValueOnce({
+        code: "INVALID_INPUT",
+        message: "unsupported profile schema_version 'bad'",
+      });
+    const mockProfileRestored = vi.fn();
+
+    render(
+      <EchoInventoryPage
+        catalog={SAMPLE_CATALOG}
+        onListEchoes={mockList}
+        onExportFullProfileJson={mockExportFullProfile}
+        onImportFullProfileJson={mockImportFullProfile}
+        onProfileRestored={mockProfileRestored}
+      />,
+    );
+
+    await screen.findByText("Jue");
+
+    // Export full profile
+    await user.click(screen.getByRole("button", { name: "Exporter profil complet" }));
+    await waitFor(() => {
+      expect(mockExportFullProfile).toHaveBeenCalledTimes(1);
+    });
+    expect(await screen.findByTestId("exported-json-preview")).toHaveTextContent(
+      '"schema_version":"wuwa_helper_profile_v1"',
+    );
+
+    // Import full profile via pasted JSON
+    const profileArea = screen.getByLabelText("Payload JSON de profil complet");
+    await user.click(profileArea);
+    await user.paste('{"schema_version":"wuwa_helper_profile_v1","echoes":[]}');
+    await user.click(screen.getByRole("button", { name: "Importer profil complet" }));
+
+    const summaryBox = await screen.findByTestId("profile-import-summary");
+    expect(summaryBox).toHaveTextContent("12 écho(s)");
+    expect(summaryBox).toHaveTextContent("4 build(s)");
+    expect(summaryBox).toHaveTextContent("2 équipe(s)");
+    expect(summaryBox).toHaveTextContent("Paramètres restaurés");
+    expect(summaryBox).toHaveTextContent("Global hotkey notice");
+    expect(mockImportFullProfile).toHaveBeenCalledWith(
+      '{"schema_version":"wuwa_helper_profile_v1","echoes":[]}',
+    );
+    expect(mockProfileRestored).toHaveBeenCalledWith(importSummary);
+    await waitFor(() => {
+      expect(mockList).toHaveBeenCalledTimes(2);
+    });
+
+    // Invalid schema import surfaces typed error banner
+    await user.click(screen.getByRole("button", { name: "Importer profil complet" }));
+    const errBox = await screen.findByTestId("profile-import-error");
+    expect(errBox).toHaveAttribute("role", "alert");
+    expect(errBox).toHaveTextContent("INVALID_INPUT");
+    expect(errBox).toHaveTextContent("unsupported profile schema_version");
   });
 });

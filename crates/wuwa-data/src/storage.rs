@@ -700,7 +700,8 @@ fn parse_combat_run_row(raw: RawCombatRunRow) -> Result<CombatRunRecord, DataErr
     })
 }
 
-fn prepare_echo_for_upsert(echo: &Echo) -> Result<(String, String), DataError> {
+/// Validates an [`Echo`] before persisting it to SQLite.
+pub fn validate_echo(echo: &Echo) -> Result<(), DataError> {
     echo.validate()?;
     validate_non_empty("echo", "id", &echo.id)?;
     validate_non_empty("echo", "name", &echo.name)?;
@@ -708,6 +709,11 @@ fn prepare_echo_for_upsert(echo: &Echo) -> Result<(String, String), DataError> {
     if let Some(ref locked_by) = echo.locked_by_resonator {
         validate_non_empty("echo", "locked_by_resonator", locked_by)?;
     }
+    Ok(())
+}
+
+fn prepare_echo_for_upsert(echo: &Echo) -> Result<(String, String), DataError> {
+    validate_echo(echo)?;
 
     let main_stat_kind_json =
         serde_json::to_string(&echo.main_stat_kind).map_err(|source| DataError::Json {
@@ -747,7 +753,8 @@ fn validate_non_empty(entity: &str, field: &str, value: &str) -> Result<(), Data
     Ok(())
 }
 
-fn validate_resonator_build(build: &SavedResonatorBuild) -> Result<(), DataError> {
+/// Validates a [`SavedResonatorBuild`] before persisting it to SQLite.
+pub fn validate_resonator_build(build: &SavedResonatorBuild) -> Result<(), DataError> {
     validate_non_empty("resonator_build", "id", &build.id)?;
     validate_non_empty("resonator_build", "resonator_id", &build.resonator_id)?;
     if !(1..=120).contains(&build.level) {
@@ -776,7 +783,8 @@ fn validate_resonator_build(build: &SavedResonatorBuild) -> Result<(), DataError
     Ok(())
 }
 
-fn validate_team(team: &SavedTeam) -> Result<(), DataError> {
+/// Validates a [`SavedTeam`] before persisting it to SQLite.
+pub fn validate_team(team: &SavedTeam) -> Result<(), DataError> {
     validate_non_empty("team", "id", &team.id)?;
     validate_non_empty("team", "name", &team.name)?;
     if team.member_ids.is_empty() || team.member_ids.len() > 3 {

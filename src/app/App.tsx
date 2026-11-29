@@ -17,6 +17,7 @@ import {
   type DirectHitInput,
   type Echo,
   type EstimateRefarmRequest,
+  type FullProfileImportSummary,
   type HotkeyConfig,
   type ImportEchoesSummary,
   type IpcError,
@@ -25,6 +26,7 @@ import {
   type OptimizeEchoesRequest,
   type OptimizeEchoesResponse,
   type OverlayLockChangedPayload,
+  type OverlaySettings,
   type OverlayStateResponse,
   type ParsedDiscordCard,
   type PlatformCapabilities,
@@ -46,13 +48,16 @@ import {
   equipEchoLoadout,
   estimateRefarmGains,
   evaluateTeamRotation,
+  exportFullProfileJson,
   exportInventoryJson,
   getCaptureCapabilities,
   getCaptureSettings,
   getKeyboardLayout,
+  getOverlaySettings,
   getOverlayState,
   getStaticCatalog,
   importEchoesJson,
+  importFullProfileJson,
   isTauriRuntime,
   listCaptureTargets,
   listCombatRuns,
@@ -73,6 +78,7 @@ import {
   stopWatchAndScanEchoes,
   toggleOverlayWindow,
   updateCaptureSettings,
+  updateOverlaySettings,
   upsertEcho,
   upsertResonatorBuild,
   upsertTeam,
@@ -121,6 +127,8 @@ export interface AppProps {
   onDeleteTeam?: (id: string) => Promise<boolean>;
   onImportEchoesJson?: (rawJson: string) => Promise<ImportEchoesSummary>;
   onExportInventoryJson?: () => Promise<string>;
+  onExportFullProfileJson?: () => Promise<string>;
+  onImportFullProfileJson?: (jsonPayload: string) => Promise<FullProfileImportSummary>;
   onParseDiscordCardOcr?: (rawText: string) => Promise<ParsedDiscordCard>;
   onScanImageBase64DiscordCard?: (imageBase64: string) => Promise<ParsedDiscordCard>;
   onScanScreenEchoOnce?: () => Promise<ParsedDiscordCard>;
@@ -134,6 +142,8 @@ export interface AppProps {
   onListCaptureTargets?: () => Promise<CaptureTargetInfo[]>;
   onGetCaptureSettings?: () => Promise<CaptureSettings>;
   onUpdateCaptureSettings?: (settings: CaptureSettings) => Promise<CaptureSettings>;
+  onGetOverlaySettings?: () => Promise<OverlaySettings>;
+  onUpdateOverlaySettings?: (settings: OverlaySettings) => Promise<OverlaySettings>;
   onGetKeyboardLayout?: () => Promise<KeyboardLayout>;
   onSetKeyboardLayout?: (layout: KeyboardLayout) => Promise<KeyboardLayout>;
   onListCombatRuns?: (limit: number) => Promise<CombatRunRecord[]>;
@@ -165,6 +175,8 @@ export function App({
   onDeleteTeam = deleteTeam,
   onImportEchoesJson = importEchoesJson,
   onExportInventoryJson = exportInventoryJson,
+  onExportFullProfileJson = exportFullProfileJson,
+  onImportFullProfileJson = importFullProfileJson,
   onParseDiscordCardOcr = parseDiscordCardOcr,
   onScanImageBase64DiscordCard = scanImageBase64DiscordCard,
   onScanScreenEchoOnce = scanScreenEchoOnce,
@@ -178,6 +190,8 @@ export function App({
   onListCaptureTargets = listCaptureTargets,
   onGetCaptureSettings = getCaptureSettings,
   onUpdateCaptureSettings = updateCaptureSettings,
+  onGetOverlaySettings = getOverlaySettings,
+  onUpdateOverlaySettings = updateOverlaySettings,
   onGetKeyboardLayout = getKeyboardLayout,
   onSetKeyboardLayout = setKeyboardLayout,
   onListCombatRuns = listCombatRuns,
@@ -358,6 +372,16 @@ export function App({
     setActiveTab("telemetry");
   };
 
+  const handleProfileRestored = () => {
+    onGetCaptureSettings()
+      .then((settings) => {
+        setHotkeys(settings.hotkeys);
+      })
+      .catch(() => {
+        // Ignore refresh error outside desktop runtime.
+      });
+  };
+
   return (
     <div className="dashboard-shell">
       <header className="dashboard-header">
@@ -441,6 +465,9 @@ export function App({
             onDeleteEcho={onDeleteEcho}
             onImportEchoesJson={onImportEchoesJson}
             onExportInventoryJson={onExportInventoryJson}
+            onExportFullProfileJson={onExportFullProfileJson}
+            onImportFullProfileJson={onImportFullProfileJson}
+            onProfileRestored={handleProfileRestored}
             onParseDiscordCardOcr={onParseDiscordCardOcr}
             onScanImageBase64DiscordCard={onScanImageBase64DiscordCard}
             onScanScreenEchoOnce={onScanScreenEchoOnce}
@@ -498,6 +525,8 @@ export function App({
             onListCaptureTargets={onListCaptureTargets}
             onGetCaptureSettings={onGetCaptureSettings}
             onUpdateCaptureSettings={onUpdateCaptureSettings}
+            onGetOverlaySettings={onGetOverlaySettings}
+            onUpdateOverlaySettings={onUpdateOverlaySettings}
             onHotkeysChanged={setHotkeys}
             onGetKeyboardLayout={onGetKeyboardLayout}
             onSetKeyboardLayout={onSetKeyboardLayout}

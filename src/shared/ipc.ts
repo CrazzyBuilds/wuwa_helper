@@ -406,6 +406,14 @@ export interface ImportEchoesSummary {
   skipped: ImportItemIssue[];
 }
 
+export interface FullProfileImportSummary {
+  imported_echoes: number;
+  imported_builds: number;
+  imported_teams: number;
+  settings_restored: boolean;
+  warnings: string[];
+}
+
 export interface ParsedDiscordCard {
   resonator_name: string | null;
   resonator_level: number | null;
@@ -608,6 +616,28 @@ export const DEFAULT_CAPTURE_SETTINGS: CaptureSettings = {
   hotkeys: DEFAULT_HOTKEY_CONFIG,
 };
 
+export interface OverlaySettings {
+  opacity: number;
+  compact: boolean;
+  show_pace: boolean;
+  show_dps: boolean;
+  show_boss_hp: boolean;
+  show_rotation: boolean;
+  show_outro: boolean;
+  show_active_slot: boolean;
+}
+
+export const DEFAULT_OVERLAY_SETTINGS: OverlaySettings = {
+  opacity: 0.9,
+  compact: false,
+  show_pace: true,
+  show_dps: true,
+  show_boss_hp: true,
+  show_rotation: true,
+  show_outro: true,
+  show_active_slot: true,
+};
+
 export interface TelemetryStatusChangedPayload {
   running: boolean;
   auto_mode: boolean;
@@ -633,6 +663,7 @@ export const TELEMETRY_RUN_COMPLETED_EVENT = "telemetry://run-completed";
 export const TELEMETRY_STATUS_CHANGED_EVENT = "telemetry://status-changed";
 export const SCANNER_ECHO_DETECTED_EVENT = "scanner://echo-detected";
 export const SETTINGS_HOTKEYS_CHANGED_EVENT = "settings://hotkeys-changed";
+export const SETTINGS_OVERLAY_CHANGED_EVENT = "settings://overlay-changed";
 
 export type CommandInvoker = <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
 
@@ -815,6 +846,21 @@ export function exportInventoryJson(invoker?: CommandInvoker): Promise<string> {
   return invokeCommand<string>("export_inventory_json", undefined, invoker);
 }
 
+export function exportFullProfileJson(invoker?: CommandInvoker): Promise<string> {
+  return invokeCommand<string>("export_full_profile_json", undefined, invoker);
+}
+
+export function importFullProfileJson(
+  jsonPayload: string,
+  invoker?: CommandInvoker,
+): Promise<FullProfileImportSummary> {
+  return invokeCommand<FullProfileImportSummary>(
+    "import_full_profile_json",
+    { json_payload: jsonPayload },
+    invoker,
+  );
+}
+
 export function parseDiscordCardOcr(
   rawText: string,
   invoker?: CommandInvoker,
@@ -839,6 +885,17 @@ export function setOverlayLocked(
 
 export function saveOverlayPosition(x: number, y: number, invoker?: CommandInvoker): Promise<void> {
   return invokeCommand<void>("save_overlay_position", { x, y }, invoker);
+}
+
+export function getOverlaySettings(invoker?: CommandInvoker): Promise<OverlaySettings> {
+  return invokeCommand<OverlaySettings>("get_overlay_settings", undefined, invoker);
+}
+
+export function updateOverlaySettings(
+  settings: OverlaySettings,
+  invoker?: CommandInvoker,
+): Promise<OverlaySettings> {
+  return invokeCommand<OverlaySettings>("update_overlay_settings", { settings }, invoker);
 }
 
 export function getCaptureCapabilities(invoker?: CommandInvoker): Promise<PlatformCapabilities> {

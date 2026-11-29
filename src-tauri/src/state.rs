@@ -23,6 +23,10 @@ pub const OVERLAY_POS_Y_KEY: &str = "overlay_pos_y";
 pub const KEYBOARD_LAYOUT_KEY: &str = "keyboard_layout";
 /// SQLite `app_settings` key for persisted JSON capture, HUD profile, and hotkey settings.
 pub const CAPTURE_SETTINGS_KEY: &str = "capture_settings_json";
+/// SQLite `app_settings` key for persisted JSON Overlay HUD appearance settings.
+pub const OVERLAY_SETTINGS_KEY: &str = "overlay_settings_json";
+/// Tauri event emitted to dashboard and overlay windows whenever [`OverlaySettings`] change.
+pub const SETTINGS_OVERLAY_CHANGED_EVENT: &str = "settings://overlay-changed";
 
 /// User-configurable global hotkey accelerator strings.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -67,6 +71,58 @@ impl Default for CaptureSettings {
             hotkeys: HotkeyConfig::default(),
         }
     }
+}
+
+/// Persisted visual appearance and metric visibility settings for the Overlay HUD.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct OverlaySettings {
+    /// Overlay card opacity in `0.45..=1.0` (default `0.90`).
+    pub opacity: f64,
+    /// Compact density mode (default `false`).
+    pub compact: bool,
+    /// Show the 3-star pace delta tile (default `true`).
+    pub show_pace: bool,
+    /// Show the rolling DPS tile (default `true`).
+    pub show_dps: bool,
+    /// Show the boss HP tile (default `true`).
+    pub show_boss_hp: bool,
+    /// Show the rotation timer tile (default `true`).
+    pub show_rotation: bool,
+    /// Show the Outro buff remaining tile (default `true`).
+    pub show_outro: bool,
+    /// Show the active character slot badge (default `true`).
+    pub show_active_slot: bool,
+}
+
+impl Default for OverlaySettings {
+    fn default() -> Self {
+        Self {
+            opacity: 0.90,
+            compact: false,
+            show_pace: true,
+            show_dps: true,
+            show_boss_hp: true,
+            show_rotation: true,
+            show_outro: true,
+            show_active_slot: true,
+        }
+    }
+}
+
+fn parse_persisted_overlay_settings(raw: Option<String>) -> OverlaySettings {
+    let Some(json) = raw else {
+        return OverlaySettings::default();
+    };
+    let Ok(mut parsed) = serde_json::from_str::<OverlaySettings>(&json) else {
+        return OverlaySettings::default();
+    };
+    parsed.opacity = if parsed.opacity.is_finite() {
+        parsed.opacity.clamp(0.45, 1.0)
+    } else {
+        OverlaySettings::default().opacity
+    };
+    parsed
 }
 
 /// Resolves the [`HudCalibrationProfile`] for the configured HUD aspect-ratio profile key.
@@ -300,6 +356,27 @@ impl AppState {
             repo.set_setting(CAPTURE_SETTINGS_KEY, &serialized)?;
         }
         self.set_active_hotkeys(settings.hotkeys.clone())
+    }
+
+    /// Loads persisted [`OverlaySettings`] from SQLite `app_settings`, safely falling back to
+    /// [`OverlaySettings::default`] if absent or corrupted.
+    pub fn load_overlay_settings(&self) -> Result<OverlaySettings, IpcError> {
+        let repo = self.lock_repo()?;
+        let raw = repo.get_setting(OVERLAY_SETTINGS_KEY)?;
+        Ok(parse_persisted_overlay_settings(raw))
+    }
+
+    /// Persists [`OverlaySettings`] into SQLite `app_settings`.
+    pub fn save_overlay_settings(&self, settings: &OverlaySettings) -> Result<(), IpcError> {
+        let serialized = serde_json::to_string(settings).map_err(|err| {
+            IpcError::new(
+                "SERIALIZATION_ERROR",
+                format!("failed to serialize OverlaySettings: {err}"),
+            )
+        })?;
+        let repo = self.lock_repo()?;
+        repo.set_setting(OVERLAY_SETTINGS_KEY, &serialized)?;
+        Ok(())
     }
 
     /// Returns the most recently used [`StartLiveTelemetryRequest`], if any.

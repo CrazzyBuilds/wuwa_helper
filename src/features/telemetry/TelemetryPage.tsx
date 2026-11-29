@@ -5,6 +5,7 @@ import {
   type CaptureTargetInfo,
   type CombatRunRecord,
   DEFAULT_HOTKEY_CONFIG,
+  DEFAULT_OVERLAY_SETTINGS,
   type DiagnosticVerdict,
   type DpsTimelinePoint,
   type ExecutionFinding,
@@ -14,9 +15,11 @@ import {
   type IpcError,
   type KeyboardLayout,
   type LiveOverlaySnapshot,
+  type OverlaySettings,
   type PlatformCapabilities,
   type RunDiagnosticReport,
   SETTINGS_HOTKEYS_CHANGED_EVENT,
+  SETTINGS_OVERLAY_CHANGED_EVENT,
   type SavedTeam,
   type StartLiveTelemetryRequest,
   type StaticCatalogResponse,
@@ -30,6 +33,7 @@ import {
   getCaptureSettings,
   getCombatRunReport,
   getKeyboardLayout,
+  getOverlaySettings,
   isTauriRuntime,
   listCaptureTargets,
   listCombatRuns,
@@ -40,6 +44,7 @@ import {
   startLiveTelemetry,
   stopLiveTelemetry,
   updateCaptureSettings,
+  updateOverlaySettings,
 } from "../../shared/ipc";
 import {
   type TelemetryTeamPreset,
@@ -56,6 +61,8 @@ export interface TelemetryPageProps {
   onListCaptureTargets?: () => Promise<CaptureTargetInfo[]>;
   onGetCaptureSettings?: () => Promise<CaptureSettings>;
   onUpdateCaptureSettings?: (settings: CaptureSettings) => Promise<CaptureSettings>;
+  onGetOverlaySettings?: () => Promise<OverlaySettings>;
+  onUpdateOverlaySettings?: (settings: OverlaySettings) => Promise<OverlaySettings>;
   onHotkeysChanged?: (hotkeys: HotkeyConfig) => void;
   onGetKeyboardLayout?: () => Promise<KeyboardLayout>;
   onSetKeyboardLayout?: (layout: KeyboardLayout) => Promise<KeyboardLayout>;
@@ -417,6 +424,8 @@ export function TelemetryPage({
   onListCaptureTargets = listCaptureTargets,
   onGetCaptureSettings = getCaptureSettings,
   onUpdateCaptureSettings = updateCaptureSettings,
+  onGetOverlaySettings = getOverlaySettings,
+  onUpdateOverlaySettings = updateOverlaySettings,
   onHotkeysChanged,
   onGetKeyboardLayout = getKeyboardLayout,
   onSetKeyboardLayout = setKeyboardLayout,
@@ -462,6 +471,13 @@ export function TelemetryPage({
   const [isSavingSettings, setIsSavingSettings] = useState<boolean>(false);
   const [settingsSuccess, setSettingsSuccess] = useState<string | null>(null);
   const [settingsError, setSettingsError] = useState<IpcError | null>(null);
+
+  // Overlay HUD appearance settings
+  const [overlaySettingsForm, setOverlaySettingsForm] =
+    useState<OverlaySettings>(DEFAULT_OVERLAY_SETTINGS);
+  const [isSavingOverlaySettings, setIsSavingOverlaySettings] = useState<boolean>(false);
+  const [overlaySettingsSuccess, setOverlaySettingsSuccess] = useState<string | null>(null);
+  const [overlaySettingsError, setOverlaySettingsError] = useState<IpcError | null>(null);
 
   const [isLiveRunning, setIsLiveRunning] = useState<boolean>(false);
   const [liveSnapshot, setLiveSnapshot] = useState<LiveOverlaySnapshot | null>(initialLiveSnapshot);
@@ -683,6 +699,16 @@ export function TelemetryPage({
         // Keep default capture settings outside Tauri.
       });
 
+    onGetOverlaySettings()
+      .then((loaded) => {
+        if (active) {
+          setOverlaySettingsForm(loaded);
+        }
+      })
+      .catch(() => {
+        // Keep default overlay settings outside Tauri.
+      });
+
     onListTeams()
       .then((items) => {
         if (active) {
@@ -703,6 +729,7 @@ export function TelemetryPage({
     onGetCaptureCapabilities,
     onGetCaptureSettings,
     onGetKeyboardLayout,
+    onGetOverlaySettings,
     onListTeams,
     refreshCaptureTargets,
     refreshRuns,
@@ -718,6 +745,7 @@ export function TelemetryPage({
     let unlistenCompleted: (() => void) | null = null;
     let unlistenTick: (() => void) | null = null;
     let unlistenHotkeys: (() => void) | null = null;
+    let unlistenOverlaySettings: (() => void) | null = null;
 
     void listen<HotkeyConfig>(SETTINGS_HOTKEYS_CHANGED_EVENT, (event) => {
       if (!cancelled) {
@@ -730,6 +758,22 @@ export function TelemetryPage({
           unlisten();
         } else {
           unlistenHotkeys = unlisten;
+        }
+      })
+      .catch(() => {
+        // Ignore event subscription errors outside full Tauri runtime.
+      });
+
+    void listen<OverlaySettings>(SETTINGS_OVERLAY_CHANGED_EVENT, (event) => {
+      if (!cancelled) {
+        setOverlaySettingsForm(event.payload);
+      }
+    })
+      .then((unlisten) => {
+        if (cancelled) {
+          unlisten();
+        } else {
+          unlistenOverlaySettings = unlisten;
         }
       })
       .catch(() => {
@@ -798,6 +842,7 @@ export function TelemetryPage({
       unlistenTick?.();
       unlistenCompleted?.();
       unlistenHotkeys?.();
+      unlistenOverlaySettings?.();
     };
   }, [refreshRuns]);
 
@@ -871,6 +916,23 @@ export function TelemetryPage({
       setSettingsError(parseIpcError(err));
     } finally {
       setIsSavingSettings(false);
+    }
+  };
+
+  const handleSaveOverlaySettings = async () => {
+    setOverlaySettingsError(null);
+    setOverlaySettingsSuccess(null);
+    setIsSavingOverlaySettings(true);
+    try {
+      const saved = await onUpdateOverlaySettings(overlaySettingsForm);
+      setOverlaySettingsForm(saved);
+      setOverlaySettingsSuccess(
+        `Apparence de l'Overlay appliquée (opacité ${Math.round(saved.opacity * 100)}%${saved.compact ? ", mode compact" : ""}).`,
+      );
+    } catch (err) {
+      setOverlaySettingsError(parseIpcError(err));
+    } finally {
+      setIsSavingOverlaySettings(false);
     }
   };
 
@@ -1219,6 +1281,175 @@ export function TelemetryPage({
               <div className="error-banner" role="alert" data-testid="capture-settings-error">
                 <span className="error-code">{settingsError.code}</span>
                 <span>{settingsError.message}</span>
+              </div>
+            )}
+          </div>
+        </details>
+
+        <details className="overlay-settings-panel" data-testid="overlay-settings-panel">
+          <summary>Apparence de l'Overlay HUD</summary>
+          <div className="capture-settings-body">
+            <div className="overlay-settings-top-row">
+              <div className="field">
+                <label htmlFor="overlay-opacity-slider">
+                  Opacité de l'Overlay :{" "}
+                  <strong data-testid="overlay-opacity-readout">
+                    {Math.round(overlaySettingsForm.opacity * 100)}%
+                  </strong>
+                </label>
+                <input
+                  id="overlay-opacity-slider"
+                  type="range"
+                  min={45}
+                  max={100}
+                  step={1}
+                  value={Math.round(overlaySettingsForm.opacity * 100)}
+                  onChange={(e) => {
+                    const pct = Number(e.target.value);
+                    setOverlaySettingsForm((prev) => ({
+                      ...prev,
+                      opacity: Math.round(pct) / 100,
+                    }));
+                  }}
+                />
+              </div>
+
+              <label className="telemetry-checkbox-label" htmlFor="overlay-compact-mode">
+                <input
+                  id="overlay-compact-mode"
+                  type="checkbox"
+                  checked={overlaySettingsForm.compact}
+                  onChange={(e) =>
+                    setOverlaySettingsForm((prev) => ({
+                      ...prev,
+                      compact: e.target.checked,
+                    }))
+                  }
+                />
+                <span>Mode compact</span>
+              </label>
+            </div>
+
+            <div className="overlay-toggles-section">
+              <span className="capture-hotkeys-title">Métriques affichées sur l'Overlay</span>
+              <div className="overlay-toggles-grid">
+                <label className="telemetry-checkbox-label" htmlFor="overlay-toggle-pace">
+                  <input
+                    id="overlay-toggle-pace"
+                    type="checkbox"
+                    checked={overlaySettingsForm.show_pace}
+                    onChange={(e) =>
+                      setOverlaySettingsForm((prev) => ({
+                        ...prev,
+                        show_pace: e.target.checked,
+                      }))
+                    }
+                  />
+                  <span>Pace 3★</span>
+                </label>
+
+                <label className="telemetry-checkbox-label" htmlFor="overlay-toggle-dps">
+                  <input
+                    id="overlay-toggle-dps"
+                    type="checkbox"
+                    checked={overlaySettingsForm.show_dps}
+                    onChange={(e) =>
+                      setOverlaySettingsForm((prev) => ({
+                        ...prev,
+                        show_dps: e.target.checked,
+                      }))
+                    }
+                  />
+                  <span>Rolling DPS</span>
+                </label>
+
+                <label className="telemetry-checkbox-label" htmlFor="overlay-toggle-boss-hp">
+                  <input
+                    id="overlay-toggle-boss-hp"
+                    type="checkbox"
+                    checked={overlaySettingsForm.show_boss_hp}
+                    onChange={(e) =>
+                      setOverlaySettingsForm((prev) => ({
+                        ...prev,
+                        show_boss_hp: e.target.checked,
+                      }))
+                    }
+                  />
+                  <span>HP Boss</span>
+                </label>
+
+                <label className="telemetry-checkbox-label" htmlFor="overlay-toggle-rotation">
+                  <input
+                    id="overlay-toggle-rotation"
+                    type="checkbox"
+                    checked={overlaySettingsForm.show_rotation}
+                    onChange={(e) =>
+                      setOverlaySettingsForm((prev) => ({
+                        ...prev,
+                        show_rotation: e.target.checked,
+                      }))
+                    }
+                  />
+                  <span>Timer Rotation</span>
+                </label>
+
+                <label className="telemetry-checkbox-label" htmlFor="overlay-toggle-outro">
+                  <input
+                    id="overlay-toggle-outro"
+                    type="checkbox"
+                    checked={overlaySettingsForm.show_outro}
+                    onChange={(e) =>
+                      setOverlaySettingsForm((prev) => ({
+                        ...prev,
+                        show_outro: e.target.checked,
+                      }))
+                    }
+                  />
+                  <span>Buff Outro</span>
+                </label>
+
+                <label className="telemetry-checkbox-label" htmlFor="overlay-toggle-active-slot">
+                  <input
+                    id="overlay-toggle-active-slot"
+                    type="checkbox"
+                    checked={overlaySettingsForm.show_active_slot}
+                    onChange={(e) =>
+                      setOverlaySettingsForm((prev) => ({
+                        ...prev,
+                        show_active_slot: e.target.checked,
+                      }))
+                    }
+                  />
+                  <span>Slot Actif</span>
+                </label>
+              </div>
+            </div>
+
+            <div className="capture-settings-actions">
+              <button
+                type="button"
+                className="btn btn-primary btn-sm"
+                onClick={() => void handleSaveOverlaySettings()}
+                disabled={isSavingOverlaySettings}
+              >
+                {isSavingOverlaySettings ? "Application..." : "Appliquer à l'Overlay"}
+              </button>
+            </div>
+
+            {overlaySettingsSuccess && (
+              <div
+                className="success-banner"
+                aria-live="polite"
+                data-testid="overlay-settings-success"
+              >
+                {overlaySettingsSuccess}
+              </div>
+            )}
+
+            {overlaySettingsError && (
+              <div className="error-banner" role="alert" data-testid="overlay-settings-error">
+                <span className="error-code">{overlaySettingsError.code}</span>
+                <span>{overlaySettingsError.message}</span>
               </div>
             )}
           </div>

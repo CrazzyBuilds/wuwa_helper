@@ -6,8 +6,10 @@ import {
   type CompareWeaponsRequest,
   type EstimateRefarmRequest,
   type KeyboardLayout,
+  type OverlaySettings,
   type RunAnalysisInput,
   SETTINGS_HOTKEYS_CHANGED_EVENT,
+  SETTINGS_OVERLAY_CHANGED_EVENT,
   type SavedResonatorBuild,
   type SavedTeam,
   type StartLiveTelemetryRequest,
@@ -22,14 +24,17 @@ import {
   equipEchoLoadout,
   estimateRefarmGains,
   evaluateTeamRotation,
+  exportFullProfileJson,
   exportInventoryJson,
   getCaptureCapabilities,
   getCaptureSettings,
   getCombatRunReport,
   getKeyboardLayout,
+  getOverlaySettings,
   getOverlayState,
   getStaticCatalog,
   importEchoesJson,
+  importFullProfileJson,
   listCaptureTargets,
   listCombatRuns,
   listResonatorBuilds,
@@ -46,6 +51,7 @@ import {
   stopLiveTelemetry,
   stopWatchAndScanEchoes,
   updateCaptureSettings,
+  updateOverlaySettings,
   upsertResonatorBuild,
   upsertTeam,
 } from "./ipc";
@@ -345,6 +351,42 @@ describe("Phase 2 typed Tauri IPC client helpers", () => {
       { cmd: "scan_screen_echo_once", args: undefined },
       { cmd: "start_watch_and_scan_echoes", args: undefined },
       { cmd: "stop_watch_and_scan_echoes", args: undefined },
+    ]);
+  });
+
+  it("dispatches Lot 6.2 overlay settings and full profile backup/restore commands with exact names and keys", async () => {
+    const calls: Array<{ cmd: string; args?: Record<string, unknown> }> = [];
+    const invoker: CommandInvoker = async <T>(cmd: string, args?: Record<string, unknown>) => {
+      calls.push({ cmd, args });
+      return {} as T;
+    };
+
+    expect(SETTINGS_OVERLAY_CHANGED_EVENT).toBe("settings://overlay-changed");
+
+    const overlaySettings: OverlaySettings = {
+      opacity: 0.75,
+      compact: true,
+      show_pace: true,
+      show_dps: false,
+      show_boss_hp: true,
+      show_rotation: false,
+      show_outro: true,
+      show_active_slot: false,
+    };
+
+    await getOverlaySettings(invoker);
+    await updateOverlaySettings(overlaySettings, invoker);
+    await exportFullProfileJson(invoker);
+    await importFullProfileJson('{"schema_version":"wuwa_helper_profile_v1"}', invoker);
+
+    expect(calls).toEqual([
+      { cmd: "get_overlay_settings", args: undefined },
+      { cmd: "update_overlay_settings", args: { settings: overlaySettings } },
+      { cmd: "export_full_profile_json", args: undefined },
+      {
+        cmd: "import_full_profile_json",
+        args: { json_payload: '{"schema_version":"wuwa_helper_profile_v1"}' },
+      },
     ]);
   });
 });

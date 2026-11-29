@@ -1018,6 +1018,33 @@ code {
   box-shadow: 0 0 0 2px rgba(56, 189, 248, 0.16);
 }
 
+.overlay-card--compact {
+  padding: 4px 8px;
+  border-radius: 8px;
+}
+
+.overlay-card--compact .overlay-title {
+  font-size: 0.62rem;
+}
+
+.overlay-card--compact .overlay-metrics {
+  gap: 2px 6px;
+  margin-top: 4px;
+}
+
+.overlay-card--compact .overlay-metric-label {
+  font-size: 0.54rem;
+}
+
+.overlay-card--compact .overlay-metric-value {
+  font-size: 0.7rem;
+}
+
+.overlay-card--compact .overlay-hp-track {
+  margin-top: 2px;
+  height: 3px;
+}
+
 .overlay-drag-banner {
   margin-bottom: 4px;
   padding: 2px 6px;
@@ -1938,7 +1965,8 @@ kbd {
   }
 }
 
-.capture-settings-panel {
+.capture-settings-panel,
+.overlay-settings-panel {
   margin-top: 14px;
   border-radius: 10px;
   background: rgba(14, 20, 32, 0.78);
@@ -1946,12 +1974,32 @@ kbd {
   padding: 10px 14px;
 }
 
-.capture-settings-panel summary {
+.capture-settings-panel summary,
+.overlay-settings-panel summary {
   cursor: pointer;
   font-size: 0.86rem;
   font-weight: 600;
   color: var(--text-primary);
   user-select: none;
+}
+
+.overlay-settings-top-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1.4fr) auto;
+  gap: 16px;
+  align-items: center;
+}
+
+.overlay-toggles-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.overlay-toggles-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px 14px;
 }
 
 .capture-settings-body {
@@ -2014,7 +2062,9 @@ kbd {
 
 @media (max-width: 780px) {
   .capture-settings-row,
-  .capture-hotkeys-grid {
+  .capture-hotkeys-grid,
+  .overlay-settings-top-row,
+  .overlay-toggles-grid {
     grid-template-columns: 1fr;
   }
 }

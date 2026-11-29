@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import type {
@@ -7,6 +7,7 @@ import type {
   CombatRunRecord,
   KeyboardLayout,
   LiveOverlaySnapshot,
+  OverlaySettings,
   PlatformCapabilities,
   RunDiagnosticReport,
   SavedTeam,
@@ -812,5 +813,84 @@ describe("TelemetryPage", () => {
     const errorBanner = await screen.findByTestId("capture-settings-error");
     expect(errorBanner).toHaveAttribute("role", "alert");
     expect(errorBanner).toHaveTextContent("INVALID_SHORTCUT");
+  });
+
+  it("hydrates and saves Overlay HUD appearance settings with opacity slider, compact toggle, and metric visibility checkboxes", async () => {
+    const user = userEvent.setup();
+    const initialOverlaySettings: OverlaySettings = {
+      opacity: 0.9,
+      compact: false,
+      show_pace: true,
+      show_dps: true,
+      show_boss_hp: true,
+      show_rotation: true,
+      show_outro: true,
+      show_active_slot: true,
+    };
+
+    const mockGetOverlaySettings = vi
+      .fn<() => Promise<OverlaySettings>>()
+      .mockResolvedValue(initialOverlaySettings);
+    const mockUpdateOverlaySettings = vi
+      .fn<(settings: OverlaySettings) => Promise<OverlaySettings>>()
+      .mockImplementationOnce(async (settings) => settings)
+      .mockRejectedValueOnce({
+        code: "INVALID_INPUT",
+        message: "overlay opacity must be finite and in 0.45..=1.0",
+      });
+
+    render(
+      <TelemetryPage
+        catalog={SAMPLE_CATALOG}
+        onGetCaptureCapabilities={vi.fn().mockResolvedValue(WINDOWS_CAPABILITIES)}
+        onGetOverlaySettings={mockGetOverlaySettings}
+        onUpdateOverlaySettings={mockUpdateOverlaySettings}
+        onListCombatRuns={vi.fn().mockResolvedValue([])}
+        onListTeams={vi.fn().mockResolvedValue([])}
+      />,
+    );
+
+    const panel = await screen.findByTestId("overlay-settings-panel");
+    await user.click(within(panel).getByText("Apparence de l'Overlay HUD"));
+
+    await waitFor(() => {
+      expect(mockGetOverlaySettings).toHaveBeenCalledTimes(1);
+    });
+
+    expect(within(panel).getByTestId("overlay-opacity-readout")).toHaveTextContent("90%");
+
+    const slider = within(panel).getByLabelText(/Opacité de l'Overlay/);
+    fireEvent.change(slider, { target: { value: "68" } });
+    expect(within(panel).getByTestId("overlay-opacity-readout")).toHaveTextContent("68%");
+
+    await user.click(within(panel).getByLabelText("Mode compact"));
+    await user.click(within(panel).getByLabelText("HP Boss"));
+    await user.click(within(panel).getByLabelText("Buff Outro"));
+
+    await user.click(within(panel).getByRole("button", { name: "Appliquer à l'Overlay" }));
+
+    const expectedSaved: OverlaySettings = {
+      opacity: 0.68,
+      compact: true,
+      show_pace: true,
+      show_dps: true,
+      show_boss_hp: false,
+      show_rotation: true,
+      show_outro: false,
+      show_active_slot: true,
+    };
+
+    await waitFor(() => {
+      expect(mockUpdateOverlaySettings).toHaveBeenCalledWith(expectedSaved);
+    });
+    expect(await screen.findByTestId("overlay-settings-success")).toHaveTextContent(
+      /opacité 68%.*mode compact/,
+    );
+
+    // Second apply triggers mocked IPC error
+    await user.click(within(panel).getByRole("button", { name: "Appliquer à l'Overlay" }));
+    const errBanner = await screen.findByTestId("overlay-settings-error");
+    expect(errBanner).toHaveAttribute("role", "alert");
+    expect(errBanner).toHaveTextContent("INVALID_INPUT");
   });
 });
