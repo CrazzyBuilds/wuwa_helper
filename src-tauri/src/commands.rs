@@ -37,7 +37,7 @@ use wuwa_domain::echo::{
     analyze_weak_links, optimize_echoes, Echo, OptimizerConstraints, ScoredLoadout, SubstatKind,
     WeakLinkReport,
 };
-use wuwa_domain::model::{EnemyProfile, ResonatorStats, WeaponStats};
+use wuwa_domain::model::{Element, EnemyProfile, ResonatorStats, WeaponStats};
 use wuwa_domain::rotation::{
     compare_weapon_options_with_passives, estimate_refarm_gains, evaluate_team_rotation,
     optimize_echoes_for_dps, DpsOptimizeEchoesInput, DpsOptimizeEchoesResult, RefarmSlotEstimate,
@@ -50,6 +50,9 @@ use wuwa_domain::telemetry::{
     DiagnosticVerdict, EndgameMode, ExecutionFinding, FrameTelemetrySample, InputEvent,
     KeyboardLayout, LiveOverlayConfig, LiveOverlaySnapshot, LiveOverlayTracker, RunAnalysisInput,
     RunDiagnosticReport,
+};
+use wuwa_domain::toa::{
+    evaluate_toa_vigor_plan, ToaFloorAssignment, ToaVigorEvaluation, ToaVigorPlan,
 };
 
 use crate::error::IpcError;
@@ -846,6 +849,173 @@ pub struct FullProfileBackupV1 {
     /// User-saved custom ToA patch stage / WhiWa token buff presets.
     #[serde(default)]
     pub custom_stage_buffs: Vec<SavedStageBuffPreset>,
+    /// Persisted Tower of Adversity (ToA) Vigor planner configuration.
+    #[serde(default)]
+    pub toa_vigor_plan: Option<ToaVigorPlan>,
+}
+
+/// Persisted Tower of Adversity (ToA) Vigor plan paired with its deterministic evaluation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ToaVigorPlanResponse {
+    /// Persisted or default ToA Vigor plan.
+    pub plan: ToaVigorPlan,
+    /// Deterministic Vigor usage, over-budget flags, resistance warnings, and crest totals.
+    pub evaluation: ToaVigorEvaluation,
+}
+
+const HIGH_RESISTANCE_THRESHOLD: f64 = 0.35;
+
+const CANONICAL_ELEMENTS: [Element; 6] = [
+    Element::Glacio,
+    Element::Fusion,
+    Element::Electro,
+    Element::Aero,
+    Element::Spectro,
+    Element::Havoc,
+];
+
+fn toa_floor_slot_id(tower: &str, floor: u8) -> Option<String> {
+    if !(1..=4).contains(&floor) {
+        return None;
+    }
+    let lower = tower.trim().to_ascii_lowercase();
+    let prefix = if lower.contains("resonant") {
+        "resonant"
+    } else if lower.contains("echoing") {
+        "echoing"
+    } else if lower.contains("hazard") {
+        "hazard"
+    } else {
+        return None;
+    };
+    Some(format!("{prefix}_f{floor}"))
+}
+
+fn build_toa_slot_resistances(state: &AppState) -> HashMap<String, Vec<Element>> {
+    let mut map: HashMap<String, Vec<Element>> = HashMap::new();
+    for floor_def in &state.dataset().toa_floors {
+        let Some(slot_id) = toa_floor_slot_id(&floor_def.tower, floor_def.floor) else {
+            continue;
+        };
+        let high_elements: Vec<Element> = CANONICAL_ELEMENTS
+            .iter()
+            .copied()
+            .filter(|element| {
+                floor_def
+                    .resistances
+                    .get(element)
+                    .copied()
+                    .is_some_and(|res| res.is_finite() && res >= HIGH_RESISTANCE_THRESHOLD)
+            })
+            .collect();
+        if !high_elements.is_empty() {
+            map.insert(slot_id, high_elements);
+        }
+    }
+    map
+}
+
+fn build_resonator_elements(state: &AppState) -> HashMap<String, Element> {
+    state
+        .dataset()
+        .resonators
+        .iter()
+        .map(|res| (res.id.clone(), res.element))
+        .collect()
+}
+
+fn normalize_toa_vigor_plan(plan: ToaVigorPlan) -> ToaVigorPlan {
+    let mut ordered_slot_ids: Vec<String> = Vec::with_capacity(plan.assignments.len());
+    let mut by_slot: HashMap<String, ToaFloorAssignment> =
+        HashMap::with_capacity(plan.assignments.len());
+
+    for raw in plan.assignments {
+        let slot_id = raw.slot_id.trim().to_string();
+        if slot_id.is_empty() {
+            continue;
+        }
+        let mut seen: HashSet<String> = HashSet::with_capacity(3);
+        let mut resonator_ids: Vec<String> = Vec::with_capacity(3);
+        for res_id in raw.resonator_ids {
+            let trimmed = res_id.trim().to_string();
+            if trimmed.is_empty() || !seen.insert(trimmed.clone()) {
+                continue;
+            }
+            resonator_ids.push(trimmed);
+            if resonator_ids.len() == 3 {
+                break;
+            }
+        }
+        if resonator_ids.is_empty() {
+            by_slot.remove(&slot_id);
+            continue;
+        }
+        let team_id = raw
+            .team_id
+            .map(|id| id.trim().to_string())
+            .filter(|id| !id.is_empty());
+        let expected_crests = raw.expected_crests.min(3);
+        if !by_slot.contains_key(&slot_id) {
+            ordered_slot_ids.push(slot_id.clone());
+        }
+        by_slot.insert(
+            slot_id.clone(),
+            ToaFloorAssignment {
+                slot_id,
+                team_id,
+                resonator_ids,
+                expected_crests,
+            },
+        );
+    }
+
+    let assignments = ordered_slot_ids
+        .into_iter()
+        .filter_map(|slot_id| by_slot.remove(&slot_id))
+        .collect();
+
+    ToaVigorPlan {
+        include_extended_hazard: plan.include_extended_hazard,
+        assignments,
+    }
+}
+
+fn evaluate_toa_plan_with_dataset(state: &AppState, plan: ToaVigorPlan) -> ToaVigorPlanResponse {
+    let resonator_elements = build_resonator_elements(state);
+    let slot_resistances = build_toa_slot_resistances(state);
+    let evaluation = evaluate_toa_vigor_plan(&plan, &resonator_elements, &slot_resistances);
+    ToaVigorPlanResponse { plan, evaluation }
+}
+
+/// Pure implementation returning the persisted [`ToaVigorPlan`] and its live evaluation.
+pub fn get_toa_vigor_plan_impl(state: &AppState) -> Result<ToaVigorPlanResponse, IpcError> {
+    let plan = state.load_toa_vigor_plan()?;
+    Ok(evaluate_toa_plan_with_dataset(state, plan))
+}
+
+/// Tauri command wrapper returning the persisted ToA Vigor plan and its evaluation.
+#[tauri::command]
+pub fn get_toa_vigor_plan(state: State<'_, AppState>) -> Result<ToaVigorPlanResponse, IpcError> {
+    get_toa_vigor_plan_impl(state.inner())
+}
+
+/// Pure implementation normalizing, persisting, and evaluating a [`ToaVigorPlan`].
+pub fn save_toa_vigor_plan_impl(
+    state: &AppState,
+    plan: ToaVigorPlan,
+) -> Result<ToaVigorPlanResponse, IpcError> {
+    let normalized = normalize_toa_vigor_plan(plan);
+    state.save_toa_vigor_plan(&normalized)?;
+    Ok(evaluate_toa_plan_with_dataset(state, normalized))
+}
+
+/// Tauri command wrapper saving a ToA Vigor plan to SQLite and returning its fresh evaluation.
+#[tauri::command]
+pub fn save_toa_vigor_plan(
+    state: State<'_, AppState>,
+    plan: ToaVigorPlan,
+) -> Result<ToaVigorPlanResponse, IpcError> {
+    save_toa_vigor_plan_impl(state.inner(), plan)
 }
 
 /// Summary returned after restoring a [`FullProfileBackupV1`] JSON payload.
@@ -996,6 +1166,7 @@ pub fn export_full_profile_json_impl(state: &AppState) -> Result<String, IpcErro
     let capture_settings = state.load_capture_settings()?;
     let overlay_settings = state.load_overlay_settings()?;
     let custom_stage_buffs = state.load_custom_stage_buffs()?;
+    let toa_vigor_plan = state.load_toa_vigor_plan()?;
 
     let backup = FullProfileBackupV1 {
         schema_version: FULL_PROFILE_SCHEMA_VERSION.to_string(),
@@ -1006,6 +1177,7 @@ pub fn export_full_profile_json_impl(state: &AppState) -> Result<String, IpcErro
         capture_settings,
         overlay_settings,
         custom_stage_buffs,
+        toa_vigor_plan: Some(toa_vigor_plan),
     };
 
     serde_json::to_string_pretty(&backup).map_err(|err| {
@@ -1085,6 +1257,10 @@ fn import_full_profile_json_core(
     state.save_keyboard_layout(backup.keyboard_layout)?;
     state.save_capture_settings(&normalized_capture)?;
     state.save_overlay_settings(&backup.overlay_settings)?;
+    if let Some(plan) = backup.toa_vigor_plan {
+        let normalized_plan = normalize_toa_vigor_plan(plan);
+        state.save_toa_vigor_plan(&normalized_plan)?;
+    }
 
     let summary = FullProfileImportSummary {
         imported_echoes: backup.echoes.len(),
@@ -4961,5 +5137,136 @@ ATK% +9.4%
         };
         let res_err = optimize_echoes_dps_impl(&state, &bad_res).expect_err("reject unknown res");
         assert_eq!(res_err.code, "NOT_FOUND");
+    }
+
+    #[test]
+    fn toa_vigor_plan_roundtrips_detects_conflicts_and_falls_back_on_corrupt_json() {
+        let state = test_state();
+
+        // Default empty plan evaluates cleanly to 0/30 crests with static floor resistances populated
+        let initial = get_toa_vigor_plan_impl(&state).expect("get default toa vigor plan");
+        assert!(!initial.plan.include_extended_hazard);
+        assert!(initial.plan.assignments.is_empty());
+        assert_eq!(initial.evaluation.max_possible_crests, 30);
+        assert_eq!(initial.evaluation.total_expected_crests, 0);
+        assert!(initial.evaluation.is_valid);
+        let hazard_f1_slot = initial
+            .evaluation
+            .slots
+            .iter()
+            .find(|s| s.slot_id == "hazard_f1")
+            .expect("hazard_f1 slot");
+        assert!(hazard_f1_slot.resistant_elements.contains(&Element::Spectro));
+
+        // Save 36-star plan with Shorekeeper over-budget (4 + 4 + 5 = 13 Vigor) and Havoc carry vs Hazard F4 (40% Havoc RES)
+        let plan = ToaVigorPlan {
+            include_extended_hazard: true,
+            assignments: vec![
+                ToaFloorAssignment {
+                    slot_id: "resonant_f4".to_string(),
+                    team_id: Some("team-jinhsi".to_string()),
+                    resonator_ids: vec![
+                        "jinhsi".to_string(),
+                        "zhezhi".to_string(),
+                        "shorekeeper".to_string(),
+                    ],
+                    expected_crests: 3,
+                },
+                ToaFloorAssignment {
+                    slot_id: "echoing_f4".to_string(),
+                    team_id: Some("team-carlotta".to_string()),
+                    resonator_ids: vec![
+                        "carlotta".to_string(),
+                        "sanhua".to_string(),
+                        "shorekeeper".to_string(),
+                    ],
+                    expected_crests: 3,
+                },
+                ToaFloorAssignment {
+                    slot_id: "hazard_f4".to_string(),
+                    team_id: Some("team-phrolova".to_string()),
+                    resonator_ids: vec![
+                        "phrolova".to_string(),
+                        "cantarella".to_string(),
+                        "shorekeeper".to_string(),
+                    ],
+                    expected_crests: 3,
+                },
+            ],
+        };
+
+        let saved = save_toa_vigor_plan_impl(&state, plan.clone()).expect("save toa vigor plan");
+        assert_eq!(saved.plan, plan);
+        assert_eq!(saved.evaluation.max_possible_crests, 36);
+        assert_eq!(saved.evaluation.total_expected_crests, 9);
+        assert!(!saved.evaluation.is_valid);
+        assert_eq!(
+            saved.evaluation.over_budget_resonators,
+            vec!["shorekeeper".to_string()]
+        );
+        // Phrolova & Cantarella (Havoc) face 40% Havoc RES on Hazard F4 (Hecate)
+        assert!(saved
+            .evaluation
+            .resistance_conflicts
+            .iter()
+            .any(|c| c.slot_id == "hazard_f4"
+                && c.resonator_id == "phrolova"
+                && c.element == Element::Havoc));
+
+        // Reload from SQLite matches persisted response
+        let reloaded = get_toa_vigor_plan_impl(&state).expect("reload toa vigor plan");
+        assert_eq!(reloaded, saved);
+
+        // Corrupt JSON in app_settings falls back cleanly to default empty plan
+        {
+            let repo = state.lock_repo().expect("lock repo");
+            repo.set_setting(crate::state::TOA_VIGOR_PLAN_KEY, "{broken json")
+                .expect("write corrupt toa json");
+        }
+        let fallback = get_toa_vigor_plan_impl(&state).expect("fallback on corrupt json");
+        assert!(fallback.plan.assignments.is_empty());
+        assert!(!fallback.plan.include_extended_hazard);
+        assert!(fallback.evaluation.is_valid);
+    }
+
+    #[test]
+    fn full_profile_backup_preserves_toa_vigor_plan_and_supports_legacy_backups() {
+        let source = test_state();
+        let plan = ToaVigorPlan {
+            include_extended_hazard: true,
+            assignments: vec![ToaFloorAssignment {
+                slot_id: "hazard_f1".to_string(),
+                team_id: Some("team-phrolova".to_string()),
+                resonator_ids: vec![
+                    "phrolova".to_string(),
+                    "cantarella".to_string(),
+                    "shorekeeper".to_string(),
+                ],
+                expected_crests: 3,
+            }],
+        };
+        save_toa_vigor_plan_impl(&source, plan.clone()).expect("seed toa vigor plan");
+
+        let exported = export_full_profile_json_impl(&source).expect("export profile");
+        let dest = test_state();
+        import_full_profile_json_impl(&dest, &exported).expect("import profile");
+
+        let restored = get_toa_vigor_plan_impl(&dest).expect("get restored toa vigor plan");
+        assert_eq!(restored.plan, plan);
+        assert_eq!(restored.evaluation.max_possible_crests, 36);
+        assert_eq!(restored.evaluation.total_expected_crests, 3);
+
+        // Legacy backup JSON omitting `toa_vigor_plan` deserializes cleanly and keeps existing plan intact
+        let mut legacy_value: serde_json::Value =
+            serde_json::from_str(&exported).expect("parse exported json");
+        if let Some(obj) = legacy_value.as_object_mut() {
+            obj.remove("toa_vigor_plan");
+        }
+        let legacy_json = serde_json::to_string(&legacy_value).expect("serialize legacy json");
+        import_full_profile_json_impl(&dest, &legacy_json).expect("import legacy profile");
+
+        let still_present =
+            get_toa_vigor_plan_impl(&dest).expect("existing toa plan preserved on legacy import");
+        assert_eq!(still_present.plan, plan);
     }
 }

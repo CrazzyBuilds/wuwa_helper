@@ -18,6 +18,7 @@ import {
   TELEMETRY_RUN_COMPLETED_EVENT,
   TELEMETRY_STATUS_CHANGED_EVENT,
   type TeamRotationInput,
+  type ToaVigorPlan,
   analyzeCombatRun,
   compareWeaponsAb,
   deleteCombatRun,
@@ -36,6 +37,7 @@ import {
   getOverlaySettings,
   getOverlayState,
   getStaticCatalog,
+  getToaVigorPlan,
   importEchoesJson,
   importFullProfileJson,
   listCaptureTargets,
@@ -47,6 +49,7 @@ import {
   parseDiscordCardOcr,
   runDemoTelemetrySimulation,
   saveOverlayPosition,
+  saveToaVigorPlan,
   scanImageBase64DiscordCard,
   scanScreenEchoOnce,
   setKeyboardLayout,
@@ -463,5 +466,33 @@ describe("Phase 2 typed Tauri IPC client helpers", () => {
     await optimizeEchoesDps(dpsReq, invoker);
 
     expect(calls).toEqual([{ cmd: "optimize_echoes_dps", args: { request: dpsReq } }]);
+  });
+
+  it("dispatches Lot 8.2 getToaVigorPlan and saveToaVigorPlan commands with exact names and payload", async () => {
+    const calls: Array<{ cmd: string; args?: Record<string, unknown> }> = [];
+    const invoker: CommandInvoker = async <T>(cmd: string, args?: Record<string, unknown>) => {
+      calls.push({ cmd, args });
+      return {} as T;
+    };
+
+    const plan: ToaVigorPlan = {
+      include_extended_hazard: true,
+      assignments: [
+        {
+          slot_id: "hazard_f1",
+          team_id: "team-phrolova",
+          resonator_ids: ["phrolova", "cantarella", "shorekeeper"],
+          expected_crests: 3,
+        },
+      ],
+    };
+
+    await getToaVigorPlan(invoker);
+    await saveToaVigorPlan(plan, invoker);
+
+    expect(calls).toEqual([
+      { cmd: "get_toa_vigor_plan", args: undefined },
+      { cmd: "save_toa_vigor_plan", args: { plan } },
+    ]);
   });
 });

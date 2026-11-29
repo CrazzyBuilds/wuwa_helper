@@ -226,6 +226,8 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             commands::list_custom_stage_buffs,
             commands::upsert_custom_stage_buff,
             commands::delete_custom_stage_buff,
+            commands::get_toa_vigor_plan,
+            commands::save_toa_vigor_plan,
             commands::evaluate_team_rotation_cmd,
             commands::compare_weapons_ab,
             commands::estimate_refarm_gains_cmd,

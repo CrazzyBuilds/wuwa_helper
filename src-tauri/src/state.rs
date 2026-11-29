@@ -12,6 +12,7 @@ use wuwa_domain::stats::ActiveBuffs;
 use wuwa_domain::telemetry::{
     EndgameMode, FrameTelemetrySample, InputEvent, KeyboardLayout, LiveOverlaySnapshot,
 };
+use wuwa_domain::toa::ToaVigorPlan;
 
 use crate::commands::StartLiveTelemetryRequest;
 use crate::error::IpcError;
@@ -28,6 +29,8 @@ pub const CAPTURE_SETTINGS_KEY: &str = "capture_settings_json";
 pub const OVERLAY_SETTINGS_KEY: &str = "overlay_settings_json";
 /// SQLite `app_settings` key for persisted JSON user-saved custom patch stage / WhiWa token buff presets.
 pub const CUSTOM_STAGE_BUFFS_KEY: &str = "custom_stage_buffs_json";
+/// SQLite `app_settings` key for persisted JSON Tower of Adversity (ToA) Vigor plan.
+pub const TOA_VIGOR_PLAN_KEY: &str = "toa_vigor_plan_json";
 /// Tauri event emitted to dashboard and overlay windows whenever [`OverlaySettings`] change.
 pub const SETTINGS_OVERLAY_CHANGED_EVENT: &str = "settings://overlay-changed";
 
@@ -184,6 +187,13 @@ fn parse_persisted_custom_stage_buffs(raw: Option<String>) -> Vec<SavedStageBuff
         return Vec::new();
     };
     serde_json::from_str::<Vec<SavedStageBuffPreset>>(&json).unwrap_or_default()
+}
+
+fn parse_persisted_toa_vigor_plan(raw: Option<String>) -> ToaVigorPlan {
+    let Some(json) = raw else {
+        return ToaVigorPlan::default();
+    };
+    serde_json::from_str::<ToaVigorPlan>(&json).unwrap_or_default()
 }
 
 /// Collected telemetry payload produced when a live telemetry session stops.
@@ -431,6 +441,27 @@ impl AppState {
         })?;
         let repo = self.lock_repo()?;
         repo.set_setting(CUSTOM_STAGE_BUFFS_KEY, &serialized)?;
+        Ok(())
+    }
+
+    /// Loads the persisted [`ToaVigorPlan`] from SQLite `app_settings`, safely falling back to
+    /// [`ToaVigorPlan::default`] when absent or corrupted.
+    pub fn load_toa_vigor_plan(&self) -> Result<ToaVigorPlan, IpcError> {
+        let repo = self.lock_repo()?;
+        let raw = repo.get_setting(TOA_VIGOR_PLAN_KEY)?;
+        Ok(parse_persisted_toa_vigor_plan(raw))
+    }
+
+    /// Persists a [`ToaVigorPlan`] into SQLite `app_settings`.
+    pub fn save_toa_vigor_plan(&self, plan: &ToaVigorPlan) -> Result<(), IpcError> {
+        let serialized = serde_json::to_string(plan).map_err(|err| {
+            IpcError::new(
+                "SERIALIZATION_ERROR",
+                format!("failed to serialize ToaVigorPlan: {err}"),
+            )
+        })?;
+        let repo = self.lock_repo()?;
+        repo.set_setting(TOA_VIGOR_PLAN_KEY, &serialized)?;
         Ok(())
     }
 

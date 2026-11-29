@@ -9,6 +9,8 @@ import type {
   SavedTeam,
   StaticCatalogResponse,
   TeamRotationInput,
+  ToaVigorPlan,
+  ToaVigorPlanResponse,
 } from "../../shared/ipc";
 import type { TelemetryTeamPreset } from "../../shared/wuwaHelpers";
 import { TeamsRosterPage } from "./TeamsRosterPage";
@@ -1003,5 +1005,247 @@ describe("TeamsRosterPage", () => {
       expect(mockEvaluate).toHaveBeenCalledTimes(2);
     });
     expect(mockEvaluate.mock.calls[1][0].apply_loadout_passives).toBe(false);
+  });
+
+  it("applies 1-click WuWa 2.x Meta Team Templates into the Team Creation form", async () => {
+    const user = userEvent.setup();
+    const expandedCatalog: StaticCatalogResponse = {
+      ...SAMPLE_CATALOG,
+      resonators: [
+        ...SAMPLE_CATALOG.resonators,
+        {
+          id: "jinhsi",
+          name: "Jinhsi",
+          element: "Spectro",
+          rarity: 5,
+          base_stats_lvl90: {
+            id: "jinhsi",
+            name: "Jinhsi",
+            element: "Spectro",
+            level: 90,
+            base_atk: 412.5,
+            base_hp: 10825,
+            base_def: 1258,
+            base_crit_rate: 0.05,
+            base_crit_dmg: 1.5,
+            base_energy_regen: 1.0,
+          },
+          skill_multipliers: { incarnation_epiphany_base: 3.48 },
+          recommended_er_pct: 120,
+        },
+        {
+          id: "zhezhi",
+          name: "Zhezhi",
+          element: "Glacio",
+          rarity: 5,
+          base_stats_lvl90: {
+            id: "zhezhi",
+            name: "Zhezhi",
+            element: "Glacio",
+            level: 90,
+            base_atk: 375,
+            base_hp: 12250,
+            base_def: 1197,
+            base_crit_rate: 0.05,
+            base_crit_dmg: 1.5,
+            base_energy_regen: 1.0,
+          },
+          skill_multipliers: { manifestation_skill: 3.31 },
+          recommended_er_pct: 130,
+        },
+      ],
+    };
+
+    render(
+      <TeamsRosterPage
+        catalog={expandedCatalog}
+        echoes={SAMPLE_ECHOES}
+        onListResonatorBuilds={vi.fn().mockResolvedValue([])}
+        onListTeams={vi.fn().mockResolvedValue([])}
+      />,
+    );
+
+    const templateBar = screen.getByTestId("meta-team-templates-bar");
+    const templateSelect = within(templateBar).getByLabelText("Template d'équipe (1 clic)");
+
+    // Apply Jinhsi Hypercarry template
+    await user.selectOptions(templateSelect, "jinhsi-hypercarry");
+    await user.click(within(templateBar).getByRole("button", { name: "Appliquer template" }));
+
+    expect(screen.getByLabelText("Nom de l'équipe")).toHaveValue("Jinhsi Hypercarry");
+    expect(screen.getByLabelText("Slot 1 (Main DPS)")).toHaveValue("jinhsi");
+    expect(screen.getByLabelText("Slot 2 (Sub-DPS)")).toHaveValue("zhezhi");
+    expect(screen.getByLabelText("Slot 3 (Support)")).toHaveValue("shorekeeper");
+    expect(screen.getByLabelText("Durée de rotation cible (s)")).toHaveValue(25);
+
+    // Switch to Phrolova Echo-Havoc template and apply
+    await user.selectOptions(templateSelect, "phrolova-echo-havoc");
+    await user.click(within(templateBar).getByRole("button", { name: "Appliquer template" }));
+
+    expect(screen.getByLabelText("Nom de l'équipe")).toHaveValue("Phrolova Echo-Havoc");
+    expect(screen.getByLabelText("Slot 1 (Main DPS)")).toHaveValue("phrolova");
+    expect(screen.getByLabelText("Slot 2 (Sub-DPS)")).toHaveValue("cantarella");
+    expect(screen.getByLabelText("Slot 3 (Support)")).toHaveValue("shorekeeper");
+  });
+
+  it("renders ToA Vigor Planner, toggles 30★/36★ mode, assigns teams, and alerts on Vigor over-budget and elemental resistance", async () => {
+    const user = userEvent.setup();
+    const savedTeams: SavedTeam[] = [
+      {
+        id: "team-phrolova",
+        name: "Phrolova Echo-Havoc",
+        member_ids: ["phrolova", "cantarella", "shorekeeper"],
+        target_rotation_secs: 25,
+        updated_at: "2026-11-29T10:00:00Z",
+      },
+    ];
+
+    const buildMockResponse = (plan: ToaVigorPlan): ToaVigorPlanResponse => {
+      const slots: ToaVigorPlanResponse["evaluation"]["slots"] = [
+        ...[1, 2, 3, 4].map((floor) => ({
+          slot_id: `resonant_f${floor}`,
+          wing: "Resonant" as const,
+          floor,
+          label: `Resonant Tower — Floor ${floor}`,
+          vigor_cost: floor,
+          max_crests: 3,
+          resistant_elements: [],
+        })),
+        ...[1, 2, 3, 4].map((floor) => ({
+          slot_id: `echoing_f${floor}`,
+          wing: "Echoing" as const,
+          floor,
+          label: `Echoing Tower — Floor ${floor}`,
+          vigor_cost: floor,
+          max_crests: 3,
+          resistant_elements: floor === 4 ? (["Havoc"] as const).slice() : [],
+        })),
+        ...(plan.include_extended_hazard ? [1, 2, 3, 4] : [1, 2]).map((floor) => ({
+          slot_id: `hazard_f${floor}`,
+          wing: "Hazard" as const,
+          floor,
+          label: `Hazard Tower — Floor ${floor}`,
+          vigor_cost: 5,
+          max_crests: 3,
+          resistant_elements: floor === 1 ? (["Spectro"] as const).slice() : [],
+        })),
+      ];
+
+      const usageMap = new Map<string, { vigor: number; slots: string[] }>();
+      const conflicts: ToaVigorPlanResponse["evaluation"]["resistance_conflicts"] = [];
+      let totalCrests = 0;
+
+      for (const slot of slots) {
+        const assigned = plan.assignments.find((a) => a.slot_id === slot.slot_id);
+        if (!assigned || assigned.resonator_ids.length === 0) continue;
+        totalCrests += Math.min(assigned.expected_crests, 3);
+        for (const resId of assigned.resonator_ids) {
+          const prev = usageMap.get(resId) ?? { vigor: 0, slots: [] };
+          prev.vigor += slot.vigor_cost;
+          prev.slots.push(slot.slot_id);
+          usageMap.set(resId, prev);
+
+          const el = SAMPLE_CATALOG.resonators.find((r) => r.id === resId)?.element;
+          if (el && slot.resistant_elements.includes(el)) {
+            conflicts.push({
+              slot_id: slot.slot_id,
+              resonator_id: resId,
+              element: el,
+              message: `${resId} (${el}) faces high ${el} resistance on ${slot.label}`,
+            });
+          }
+        }
+      }
+
+      const usage = Array.from(usageMap.entries()).map(([resonator_id, entry]) => ({
+        resonator_id,
+        vigor_used: entry.vigor,
+        vigor_remaining: 10 - entry.vigor,
+        over_budget: entry.vigor > 10,
+        assigned_slots: entry.slots,
+      }));
+      const overBudget = usage.filter((u) => u.over_budget).map((u) => u.resonator_id);
+
+      return {
+        plan,
+        evaluation: {
+          slots,
+          resonator_usage: usage,
+          over_budget_resonators: overBudget,
+          resistance_conflicts: conflicts,
+          total_expected_crests: totalCrests,
+          max_possible_crests: plan.include_extended_hazard ? 36 : 30,
+          is_valid: overBudget.length === 0,
+        },
+      };
+    };
+
+    let storedPlan: ToaVigorPlan = { include_extended_hazard: false, assignments: [] };
+    const mockGetToaPlan = vi
+      .fn<() => Promise<ToaVigorPlanResponse>>()
+      .mockImplementation(async () => buildMockResponse(storedPlan));
+    const mockSaveToaPlan = vi
+      .fn<(plan: ToaVigorPlan) => Promise<ToaVigorPlanResponse>>()
+      .mockImplementation(async (plan) => {
+        storedPlan = plan;
+        return buildMockResponse(plan);
+      });
+
+    render(
+      <TeamsRosterPage
+        catalog={SAMPLE_CATALOG}
+        echoes={SAMPLE_ECHOES}
+        onListResonatorBuilds={vi.fn().mockResolvedValue([])}
+        onListTeams={vi.fn().mockResolvedValue(savedTeams)}
+        onGetToaVigorPlan={mockGetToaPlan}
+        onSaveToaVigorPlan={mockSaveToaPlan}
+      />,
+    );
+
+    const planner = await screen.findByTestId("toa-vigor-planner-section");
+    await waitFor(() => {
+      expect(mockGetToaPlan).toHaveBeenCalledTimes(1);
+    });
+
+    // Initially 30★ mode (Hazard F1–F2 only)
+    expect(within(planner).getByTestId("toa-vigor-crests-pill")).toHaveTextContent("0 / 30★");
+    expect(within(planner).queryByTestId("toa-slot-hazard_f3")).not.toBeInTheDocument();
+
+    // Toggle to 36★ mode -> Hazard F3 and F4 appear
+    await user.click(within(planner).getByRole("button", { name: "Mode 36★ (Hazard F3–F4)" }));
+    await waitFor(() => {
+      expect(within(planner).getByTestId("toa-vigor-crests-pill")).toHaveTextContent("0 / 36★");
+    });
+    expect(within(planner).getByTestId("toa-slot-hazard_f3")).toBeInTheDocument();
+    expect(within(planner).getByTestId("toa-slot-hazard_f4")).toBeInTheDocument();
+
+    // Assign Phrolova team to Resonant F4 (4V), Echoing F4 (4V, Havoc RES), and Hazard F1 (5V, Spectro RES) -> 13/10 Vigor!
+    await user.selectOptions(
+      within(planner).getByTestId("toa-slot-select-resonant_f4"),
+      "team-phrolova",
+    );
+    await user.selectOptions(
+      within(planner).getByTestId("toa-slot-select-echoing_f4"),
+      "team-phrolova",
+    );
+    await user.selectOptions(
+      within(planner).getByTestId("toa-slot-select-hazard_f1"),
+      "team-phrolova",
+    );
+
+    await waitFor(() => {
+      expect(within(planner).getByTestId("toa-vigor-crests-pill")).toHaveTextContent("9 / 36★");
+    });
+    expect(within(planner).getByTestId("toa-vigor-validity-pill")).toHaveTextContent(
+      "⚠️ 3 dépassement(s)",
+    );
+    expect(within(planner).getByTestId("toa-vigor-usage-shorekeeper")).toHaveTextContent(
+      "13 / 10 Vigor",
+    );
+    expect(within(planner).getByTestId("toa-over-budget-shorekeeper")).toHaveTextContent(
+      "⚠️ Dépassement Vigor !",
+    );
+    expect(within(planner).getByTestId("toa-resistance-warnings")).toHaveTextContent("Phrolova");
+    expect(within(planner).getByTestId("toa-resistance-warnings")).toHaveTextContent("Shorekeeper");
   });
 });

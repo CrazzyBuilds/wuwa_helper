@@ -500,6 +500,60 @@ export interface SavedStageBuffPreset {
   buffs: ActiveBuffs;
 }
 
+export type ToaWing = "Resonant" | "Echoing" | "Hazard";
+
+export interface ToaVigorFloorSlot {
+  slot_id: string;
+  wing: ToaWing;
+  floor: number;
+  label: string;
+  vigor_cost: number;
+  max_crests: number;
+  resistant_elements: Element[];
+}
+
+export interface ToaFloorAssignment {
+  slot_id: string;
+  team_id: string | null;
+  resonator_ids: string[];
+  expected_crests: number;
+}
+
+export interface ToaVigorPlan {
+  include_extended_hazard: boolean;
+  assignments: ToaFloorAssignment[];
+}
+
+export interface ResonatorVigorUsage {
+  resonator_id: string;
+  vigor_used: number;
+  vigor_remaining: number;
+  over_budget: boolean;
+  assigned_slots: string[];
+}
+
+export interface ToaResistanceConflict {
+  slot_id: string;
+  resonator_id: string;
+  element: Element;
+  message: string;
+}
+
+export interface ToaVigorEvaluation {
+  slots: ToaVigorFloorSlot[];
+  resonator_usage: ResonatorVigorUsage[];
+  over_budget_resonators: string[];
+  resistance_conflicts: ToaResistanceConflict[];
+  total_expected_crests: number;
+  max_possible_crests: number;
+  is_valid: boolean;
+}
+
+export interface ToaVigorPlanResponse {
+  plan: ToaVigorPlan;
+  evaluation: ToaVigorEvaluation;
+}
+
 export interface ParsedDiscordCard {
   resonator_name: string | null;
   resonator_level: number | null;
@@ -936,6 +990,17 @@ export function deleteCustomStageBuff(
   invoker?: CommandInvoker,
 ): Promise<boolean> {
   return invokeCommand<boolean>("delete_custom_stage_buff", { preset_id: presetId }, invoker);
+}
+
+export function getToaVigorPlan(invoker?: CommandInvoker): Promise<ToaVigorPlanResponse> {
+  return invokeCommand<ToaVigorPlanResponse>("get_toa_vigor_plan", undefined, invoker);
+}
+
+export function saveToaVigorPlan(
+  plan: ToaVigorPlan,
+  invoker?: CommandInvoker,
+): Promise<ToaVigorPlanResponse> {
+  return invokeCommand<ToaVigorPlanResponse>("save_toa_vigor_plan", { plan }, invoker);
 }
 
 export function evaluateTeamRotation(
