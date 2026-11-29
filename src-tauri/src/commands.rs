@@ -1,7 +1,7 @@
 //! Typed Tauri IPC command handlers and pure testable implementations.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -932,10 +932,6 @@ pub fn start_live_telemetry(
     app: AppHandle,
     request: StartLiveTelemetryRequest,
 ) -> Result<bool, IpcError> {
-    if state.is_telemetry_running()? {
-        return Ok(false);
-    }
-
     let target_rotation_secs = request
         .target_rotation_secs
         .unwrap_or(DEFAULT_TARGET_ROTATION_SECS);
@@ -975,11 +971,26 @@ pub fn start_live_telemetry(
         ]
     });
 
-    let mut frame_source = default_frame_source()?;
-    let mut input_source = default_input_source()?;
+    let Some(stop_flag) = state.try_reserve_telemetry_stop()? else {
+        return Ok(false);
+    };
+
+    let mut frame_source = match default_frame_source() {
+        Ok(source) => source,
+        Err(err) => {
+            state.release_telemetry_stop(&stop_flag);
+            return Err(IpcError::from(err));
+        }
+    };
+    let mut input_source = match default_input_source() {
+        Ok(source) => source,
+        Err(err) => {
+            state.release_telemetry_stop(&stop_flag);
+            return Err(IpcError::from(err));
+        }
+    };
     let ocr_engine = default_ocr_engine().ok();
 
-    let stop_flag = Arc::new(AtomicBool::new(false));
     let worker_stop = Arc::clone(&stop_flag);
     let worker_app = app.clone();
     let mode = request.mode;
@@ -987,7 +998,7 @@ pub fn start_live_telemetry(
     let team_id = request.team_id;
     let theoretical_team_dps = request.theoretical_team_dps;
 
-    let join_handle = thread::Builder::new()
+    let join_handle = match thread::Builder::new()
         .name("wuwa-live-telemetry".to_string())
         .spawn(move || {
             let profile = HudCalibrationProfile::default_16_9();
@@ -1042,15 +1053,18 @@ pub fn start_live_telemetry(
                 samples,
                 inputs,
             }
-        })
-        .map_err(|err| {
-            IpcError::new(
+        }) {
+        Ok(handle) => handle,
+        Err(err) => {
+            state.release_telemetry_stop(&stop_flag);
+            return Err(IpcError::new(
                 "WORKER_SPAWN_FAILED",
                 format!("failed to spawn live telemetry worker thread: {err}"),
-            )
-        })?;
+            ));
+        }
+    };
 
-    state.register_telemetry_worker(stop_flag, join_handle)?;
+    state.attach_telemetry_worker(&stop_flag, join_handle)?;
     Ok(true)
 }
 
@@ -1208,18 +1222,29 @@ pub fn start_watch_and_scan_echoes(
     state: State<'_, AppState>,
     app: AppHandle,
 ) -> Result<bool, IpcError> {
-    if state.is_scanner_running()? {
+    let Some(stop_flag) = state.try_reserve_scanner_stop()? else {
         return Ok(false);
-    }
+    };
 
-    let mut frame_source = default_frame_source()?;
-    let ocr = default_ocr_engine()?;
+    let mut frame_source = match default_frame_source() {
+        Ok(source) => source,
+        Err(err) => {
+            state.release_scanner_stop(&stop_flag);
+            return Err(IpcError::from(err));
+        }
+    };
+    let ocr = match default_ocr_engine() {
+        Ok(engine) => engine,
+        Err(err) => {
+            state.release_scanner_stop(&stop_flag);
+            return Err(IpcError::from(err));
+        }
+    };
 
-    let stop_flag = Arc::new(AtomicBool::new(false));
     let worker_stop = Arc::clone(&stop_flag);
     let worker_app = app.clone();
 
-    let join_handle = thread::Builder::new()
+    let join_handle = match thread::Builder::new()
         .name("wuwa-watch-scan-echoes".to_string())
         .spawn(move || {
             let roi = HudCalibrationProfile::default_16_9().echo_details_panel;
@@ -1264,15 +1289,18 @@ pub fn start_watch_and_scan_echoes(
 
                 thread::sleep(WATCH_SCAN_POLL_INTERVAL);
             }
-        })
-        .map_err(|err| {
-            IpcError::new(
+        }) {
+        Ok(handle) => handle,
+        Err(err) => {
+            state.release_scanner_stop(&stop_flag);
+            return Err(IpcError::new(
                 "WORKER_SPAWN_FAILED",
                 format!("failed to spawn watch-and-scan echo worker thread: {err}"),
-            )
-        })?;
+            ));
+        }
+    };
 
-    state.register_scanner_worker(stop_flag, join_handle)?;
+    state.attach_scanner_worker(&stop_flag, join_handle)?;
     Ok(true)
 }
 

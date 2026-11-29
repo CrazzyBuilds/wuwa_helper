@@ -81,11 +81,17 @@ fn register_global_hotkeys(app: &tauri::App) {
                     }
                 }
             } else if *shortcut == f10 {
-                if let Ok(card) = commands::scan_screen_echo_once_impl() {
-                    if !card.echoes.is_empty() {
-                        let _ = app_handle.emit_to("dashboard", "scanner://echo-detected", &card);
-                    }
-                }
+                let handle = app_handle.clone();
+                let _ = std::thread::Builder::new()
+                    .name("wuwa-hotkey-f10-scan".to_string())
+                    .spawn(move || {
+                        if let Ok(card) = commands::scan_screen_echo_once_impl() {
+                            if !card.echoes.is_empty() {
+                                let _ =
+                                    handle.emit_to("dashboard", "scanner://echo-detected", &card);
+                            }
+                        }
+                    });
             }
         })
         .build();

@@ -174,55 +174,99 @@ impl AppState {
             })
     }
 
-    /// Registers a newly spawned live telemetry worker and its stop flag.
-    pub fn register_telemetry_worker(
-        &self,
-        stop_flag: Arc<AtomicBool>,
-        join_handle: JoinHandle<CollectedLiveTelemetry>,
-    ) -> Result<(), IpcError> {
+    /// Atomically checks and reserves the live telemetry worker slot under a single lock.
+    ///
+    /// Returns `Ok(Some(stop_flag))` when the slot was idle and is now reserved, or `Ok(None)`
+    /// if another live telemetry worker is already running or being started.
+    pub fn try_reserve_telemetry_stop(&self) -> Result<Option<Arc<AtomicBool>>, IpcError> {
         let mut stop_guard = self.telemetry_stop.lock().map_err(|err| {
             IpcError::new(
                 "STATE_LOCK_POISONED",
                 format!("telemetry_stop mutex poisoned: {err}"),
             )
         })?;
-        let mut worker_guard = self.telemetry_worker.lock().map_err(|err| {
-            IpcError::new(
-                "STATE_LOCK_POISONED",
-                format!("telemetry_worker mutex poisoned: {err}"),
-            )
-        })?;
-        *stop_guard = Some(stop_flag);
-        *worker_guard = Some(join_handle);
-        Ok(())
+        if stop_guard.is_some() {
+            return Ok(None);
+        }
+        let flag = Arc::new(AtomicBool::new(false));
+        *stop_guard = Some(Arc::clone(&flag));
+        Ok(Some(flag))
     }
 
-    /// Stops and joins the active live telemetry worker, returning its collected telemetry if running.
-    pub fn stop_telemetry_worker(&self) -> Result<Option<CollectedLiveTelemetry>, IpcError> {
-        let stop_flag = {
-            let mut guard = self.telemetry_stop.lock().map_err(|err| {
+    /// Releases a previously reserved live telemetry stop flag if startup fails before spawning.
+    pub fn release_telemetry_stop(&self, expected_stop: &Arc<AtomicBool>) {
+        if let Ok(mut stop_guard) = self.telemetry_stop.lock() {
+            if stop_guard
+                .as_ref()
+                .is_some_and(|cur| Arc::ptr_eq(cur, expected_stop))
+            {
+                let _ = stop_guard.take();
+            }
+        }
+    }
+
+    /// Attaches a spawned live telemetry [`JoinHandle`] to its reserved stop flag.
+    ///
+    /// If `stop_telemetry_worker` ran concurrently while the thread was spawning, signals stop
+    /// and joins the newly spawned thread cleanly so it never detaches.
+    pub fn attach_telemetry_worker(
+        &self,
+        expected_stop: &Arc<AtomicBool>,
+        join_handle: JoinHandle<CollectedLiveTelemetry>,
+    ) -> Result<(), IpcError> {
+        let attached = {
+            let stop_guard = self.telemetry_stop.lock().map_err(|err| {
                 IpcError::new(
                     "STATE_LOCK_POISONED",
                     format!("telemetry_stop mutex poisoned: {err}"),
                 )
             })?;
-            guard.take()
+            let mut worker_guard = self.telemetry_worker.lock().map_err(|err| {
+                IpcError::new(
+                    "STATE_LOCK_POISONED",
+                    format!("telemetry_worker mutex poisoned: {err}"),
+                )
+            })?;
+            if stop_guard
+                .as_ref()
+                .is_some_and(|cur| Arc::ptr_eq(cur, expected_stop))
+            {
+                *worker_guard = Some(join_handle);
+                None
+            } else {
+                Some(join_handle)
+            }
+        };
+
+        if let Some(unattached) = attached {
+            expected_stop.store(true, Ordering::SeqCst);
+            let _ = unattached.join();
+        }
+        Ok(())
+    }
+
+    /// Stops and joins the active live telemetry worker, returning its collected telemetry if running.
+    pub fn stop_telemetry_worker(&self) -> Result<Option<CollectedLiveTelemetry>, IpcError> {
+        let (stop_flag, handle) = {
+            let mut stop_guard = self.telemetry_stop.lock().map_err(|err| {
+                IpcError::new(
+                    "STATE_LOCK_POISONED",
+                    format!("telemetry_stop mutex poisoned: {err}"),
+                )
+            })?;
+            let mut worker_guard = self.telemetry_worker.lock().map_err(|err| {
+                IpcError::new(
+                    "STATE_LOCK_POISONED",
+                    format!("telemetry_worker mutex poisoned: {err}"),
+                )
+            })?;
+            (stop_guard.take(), worker_guard.take())
         };
 
         let Some(flag) = stop_flag else {
             return Ok(None);
         };
         flag.store(true, Ordering::SeqCst);
-
-        let handle = {
-            let mut guard = self.telemetry_worker.lock().map_err(|err| {
-                IpcError::new(
-                    "STATE_LOCK_POISONED",
-                    format!("telemetry_worker mutex poisoned: {err}"),
-                )
-            })?;
-            guard.take()
-        };
 
         match handle {
             Some(join_handle) => join_handle.join().map(Some).map_err(|_| {
@@ -248,56 +292,99 @@ impl AppState {
             })
     }
 
-    /// Registers a newly spawned passive Echo scanner worker and its stop flag.
-    pub fn register_scanner_worker(
-        &self,
-        stop_flag: Arc<AtomicBool>,
-        join_handle: JoinHandle<()>,
-    ) -> Result<(), IpcError> {
+    /// Atomically checks and reserves the passive Echo scanner worker slot under a single lock.
+    ///
+    /// Returns `Ok(Some(stop_flag))` when idle and now reserved, or `Ok(None)` if already active.
+    pub fn try_reserve_scanner_stop(&self) -> Result<Option<Arc<AtomicBool>>, IpcError> {
         let mut stop_guard = self.scanner_stop.lock().map_err(|err| {
             IpcError::new(
                 "STATE_LOCK_POISONED",
                 format!("scanner_stop mutex poisoned: {err}"),
             )
         })?;
-        let mut worker_guard = self.scanner_worker.lock().map_err(|err| {
-            IpcError::new(
-                "STATE_LOCK_POISONED",
-                format!("scanner_worker mutex poisoned: {err}"),
-            )
-        })?;
-        *stop_guard = Some(stop_flag);
-        *worker_guard = Some(join_handle);
+        if stop_guard.is_some() {
+            return Ok(None);
+        }
+        let flag = Arc::new(AtomicBool::new(false));
+        *stop_guard = Some(Arc::clone(&flag));
+        Ok(Some(flag))
+    }
+
+    /// Releases a previously reserved passive Echo scanner stop flag if startup fails before spawning.
+    pub fn release_scanner_stop(&self, expected_stop: &Arc<AtomicBool>) {
+        if let Ok(mut stop_guard) = self.scanner_stop.lock() {
+            if stop_guard
+                .as_ref()
+                .is_some_and(|cur| Arc::ptr_eq(cur, expected_stop))
+            {
+                let _ = stop_guard.take();
+            }
+        }
+    }
+
+    /// Attaches a spawned passive Echo scanner [`JoinHandle`] to its reserved stop flag.
+    ///
+    /// If `stop_scanner_worker` ran concurrently while the thread was spawning, signals stop
+    /// and joins the newly spawned thread cleanly so it never detaches.
+    pub fn attach_scanner_worker(
+        &self,
+        expected_stop: &Arc<AtomicBool>,
+        join_handle: JoinHandle<()>,
+    ) -> Result<(), IpcError> {
+        let attached = {
+            let stop_guard = self.scanner_stop.lock().map_err(|err| {
+                IpcError::new(
+                    "STATE_LOCK_POISONED",
+                    format!("scanner_stop mutex poisoned: {err}"),
+                )
+            })?;
+            let mut worker_guard = self.scanner_worker.lock().map_err(|err| {
+                IpcError::new(
+                    "STATE_LOCK_POISONED",
+                    format!("scanner_worker mutex poisoned: {err}"),
+                )
+            })?;
+            if stop_guard
+                .as_ref()
+                .is_some_and(|cur| Arc::ptr_eq(cur, expected_stop))
+            {
+                *worker_guard = Some(join_handle);
+                None
+            } else {
+                Some(join_handle)
+            }
+        };
+
+        if let Some(unattached) = attached {
+            expected_stop.store(true, Ordering::SeqCst);
+            let _ = unattached.join();
+        }
         Ok(())
     }
 
     /// Stops and joins the active passive Echo scanner worker.
     /// Returns `Ok(true)` if a worker was running and stopped, `Ok(false)` if none was active.
     pub fn stop_scanner_worker(&self) -> Result<bool, IpcError> {
-        let stop_flag = {
-            let mut guard = self.scanner_stop.lock().map_err(|err| {
+        let (stop_flag, handle) = {
+            let mut stop_guard = self.scanner_stop.lock().map_err(|err| {
                 IpcError::new(
                     "STATE_LOCK_POISONED",
                     format!("scanner_stop mutex poisoned: {err}"),
                 )
             })?;
-            guard.take()
+            let mut worker_guard = self.scanner_worker.lock().map_err(|err| {
+                IpcError::new(
+                    "STATE_LOCK_POISONED",
+                    format!("scanner_worker mutex poisoned: {err}"),
+                )
+            })?;
+            (stop_guard.take(), worker_guard.take())
         };
 
         let Some(flag) = stop_flag else {
             return Ok(false);
         };
         flag.store(true, Ordering::SeqCst);
-
-        let handle = {
-            let mut guard = self.scanner_worker.lock().map_err(|err| {
-                IpcError::new(
-                    "STATE_LOCK_POISONED",
-                    format!("scanner_worker mutex poisoned: {err}"),
-                )
-            })?;
-            guard.take()
-        };
 
         if let Some(join_handle) = handle {
             let _ = join_handle.join();
@@ -308,15 +395,150 @@ impl AppState {
 
 impl Drop for AppState {
     fn drop(&mut self) {
-        if let Ok(mut guard) = self.telemetry_stop.lock() {
-            if let Some(flag) = guard.take() {
+        let telemetry_handle = {
+            let stop_flag = self
+                .telemetry_stop
+                .lock()
+                .ok()
+                .and_then(|mut guard| guard.take());
+            if let Some(flag) = stop_flag {
                 flag.store(true, Ordering::SeqCst);
             }
-        }
-        if let Ok(mut guard) = self.scanner_stop.lock() {
-            if let Some(flag) = guard.take() {
+            self.telemetry_worker
+                .lock()
+                .ok()
+                .and_then(|mut guard| guard.take())
+        };
+
+        let scanner_handle = {
+            let stop_flag = self
+                .scanner_stop
+                .lock()
+                .ok()
+                .and_then(|mut guard| guard.take());
+            if let Some(flag) = stop_flag {
                 flag.store(true, Ordering::SeqCst);
             }
+            self.scanner_worker
+                .lock()
+                .ok()
+                .and_then(|mut guard| guard.take())
+        };
+
+        if let Some(handle) = telemetry_handle {
+            let _ = handle.join();
         }
+        if let Some(handle) = scanner_handle {
+            let _ = handle.join();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+    use std::thread;
+    use std::time::Duration;
+
+    use super::*;
+
+    fn test_state() -> AppState {
+        let repo = SqliteRepository::open_in_memory().expect("in-memory sqlite repo");
+        let data_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../data/v1");
+        let dataset = StaticDataset::load_from_dir(&data_dir).expect("load data/v1 static dataset");
+        AppState::new(repo, dataset)
+    }
+
+    #[test]
+    fn worker_slot_reservation_is_atomic_and_releases_cleanly() {
+        let state = test_state();
+
+        let first = state
+            .try_reserve_telemetry_stop()
+            .expect("reserve telemetry")
+            .expect("slot should be free");
+        assert!(state.is_telemetry_running().expect("running check"));
+        assert!(state
+            .try_reserve_telemetry_stop()
+            .expect("second reserve")
+            .is_none());
+
+        state.release_telemetry_stop(&first);
+        assert!(!state.is_telemetry_running().expect("released check"));
+        assert!(state
+            .try_reserve_telemetry_stop()
+            .expect("re-reserve after release")
+            .is_some());
+
+        let scan_first = state
+            .try_reserve_scanner_stop()
+            .expect("reserve scanner")
+            .expect("scanner slot free");
+        assert!(state.is_scanner_running().expect("scanner running"));
+        assert!(state
+            .try_reserve_scanner_stop()
+            .expect("second scanner reserve")
+            .is_none());
+        state.release_scanner_stop(&scan_first);
+        assert!(!state.is_scanner_running().expect("scanner released"));
+    }
+
+    #[test]
+    fn drop_signals_and_joins_active_worker_threads_deterministically() {
+        let telemetry_exited = Arc::new(AtomicBool::new(false));
+        let scanner_exited = Arc::new(AtomicBool::new(false));
+
+        {
+            let state = test_state();
+
+            let t_stop = state
+                .try_reserve_telemetry_stop()
+                .expect("reserve telemetry")
+                .expect("telemetry free");
+            let t_stop_worker = Arc::clone(&t_stop);
+            let t_exited_worker = Arc::clone(&telemetry_exited);
+            let t_handle = thread::spawn(move || {
+                while !t_stop_worker.load(Ordering::Relaxed) {
+                    thread::sleep(Duration::from_millis(5));
+                }
+                t_exited_worker.store(true, Ordering::SeqCst);
+                CollectedLiveTelemetry {
+                    mode: EndgameMode::Toa,
+                    floor_id: None,
+                    floor_name: "Test".to_string(),
+                    team_id: None,
+                    total_boss_hp: None,
+                    three_star_time_limit_secs: None,
+                    theoretical_team_dps: None,
+                    target_rotation_secs: 25.0,
+                    member_names: ["A".to_string(), "B".to_string(), "C".to_string()],
+                    samples: Vec::new(),
+                    inputs: Vec::new(),
+                }
+            });
+            state
+                .attach_telemetry_worker(&t_stop, t_handle)
+                .expect("attach telemetry");
+
+            let s_stop = state
+                .try_reserve_scanner_stop()
+                .expect("reserve scanner")
+                .expect("scanner free");
+            let s_stop_worker = Arc::clone(&s_stop);
+            let s_exited_worker = Arc::clone(&scanner_exited);
+            let s_handle = thread::spawn(move || {
+                while !s_stop_worker.load(Ordering::Relaxed) {
+                    thread::sleep(Duration::from_millis(5));
+                }
+                s_exited_worker.store(true, Ordering::SeqCst);
+            });
+            state
+                .attach_scanner_worker(&s_stop, s_handle)
+                .expect("attach scanner");
+        }
+
+        // AppState::drop must have signalled and joined both threads before returning.
+        assert!(telemetry_exited.load(Ordering::SeqCst));
+        assert!(scanner_exited.load(Ordering::SeqCst));
     }
 }
