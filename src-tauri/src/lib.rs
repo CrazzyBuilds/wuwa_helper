@@ -206,6 +206,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             commands::list_echoes,
             commands::upsert_echo,
             commands::delete_echo,
+            commands::equip_echo_loadout,
             commands::list_toa_floors,
             commands::optimize_echo_loadout,
             commands::toggle_overlay_window,

@@ -313,6 +313,68 @@ impl SqliteRepository {
         Ok(affected > 0)
     }
 
+    /// Atomically equips `echo_ids` onto `resonator_id` inside one SQLite transaction.
+    ///
+    /// Clears `locked_by_resonator` on any Echoes previously locked by `resonator_id`
+    /// (case-insensitively), verifies all `echo_ids` exist and are unique, and locks them to
+    /// `resonator_id`. Returns the number of equipped Echoes.
+    pub fn equip_echo_loadout(
+        &mut self,
+        resonator_id: &str,
+        echo_ids: &[String],
+    ) -> Result<usize, DataError> {
+        let trimmed_resonator = resonator_id.trim();
+        validate_non_empty("equip_echo_loadout", "resonator_id", trimmed_resonator)?;
+
+        let mut seen = HashSet::with_capacity(echo_ids.len());
+        for id in echo_ids {
+            validate_non_empty("equip_echo_loadout", "echo_id", id)?;
+            if !seen.insert(id.as_str()) {
+                return Err(DataError::Validation(format!(
+                    "equip_echo_loadout contains duplicate echo_id '{id}'"
+                )));
+            }
+        }
+
+        let tx = self.conn.transaction()?;
+        for id in echo_ids {
+            let exists: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM echoes WHERE id = ?1)",
+                [id],
+                |row| row.get(0),
+            )?;
+            if !exists {
+                return Err(DataError::NotFound {
+                    entity: "echo",
+                    id: id.clone(),
+                });
+            }
+        }
+
+        tx.execute(
+            "UPDATE echoes
+             SET locked_by_resonator = NULL,
+                 updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+             WHERE lower(locked_by_resonator) = lower(?1)",
+            [trimmed_resonator],
+        )?;
+
+        {
+            let mut stmt = tx.prepare(
+                "UPDATE echoes
+                 SET locked_by_resonator = ?1,
+                     updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+                 WHERE id = ?2",
+            )?;
+            for id in echo_ids {
+                stmt.execute(params![trimmed_resonator, id])?;
+            }
+        }
+
+        tx.commit()?;
+        Ok(echo_ids.len())
+    }
+
     /// Validates and inserts or updates a [`SavedResonatorBuild`].
     pub fn upsert_resonator_build(&self, build: &SavedResonatorBuild) -> Result<(), DataError> {
         validate_resonator_build(build)?;
@@ -1272,5 +1334,67 @@ mod tests {
             repo.list_echoes().expect("list after failed domain batch"),
             vec![e1, e2]
         );
+    }
+
+    #[test]
+    fn equip_echo_loadout_is_atomic_replaces_resonator_locks_and_validates_inputs() {
+        let mut repo = SqliteRepository::open_in_memory().expect("open in-memory db");
+
+        let mut e1 = sample_echo("eq-1");
+        e1.locked_by_resonator = Some("jinhsi".to_string());
+        let mut e2 = sample_echo("eq-2");
+        e2.locked_by_resonator = Some("Jinhsi".to_string()); // mixed-case previous lock
+        let mut e3 = sample_echo("eq-3");
+        e3.locked_by_resonator = Some("phrolova".to_string());
+        let mut e4 = sample_echo("eq-4");
+        e4.locked_by_resonator = None;
+
+        repo.upsert_echoes_batch(&[e1, e2, e3, e4])
+            .expect("seed echoes");
+
+        // Equip [eq-2, eq-4] onto jinhsi -> eq-1 becomes unlocked, eq-3 stays on phrolova.
+        let count = repo
+            .equip_echo_loadout("jinhsi", &["eq-2".to_string(), "eq-4".to_string()])
+            .expect("equip succeeds");
+        assert_eq!(count, 2);
+
+        let after = repo.list_echoes().expect("list after equip");
+        let lock_of = |id: &str| {
+            after
+                .iter()
+                .find(|e| e.id == id)
+                .and_then(|e| e.locked_by_resonator.clone())
+        };
+        assert_eq!(lock_of("eq-1"), None);
+        assert_eq!(lock_of("eq-2"), Some("jinhsi".to_string()));
+        assert_eq!(lock_of("eq-3"), Some("phrolova".to_string()));
+        assert_eq!(lock_of("eq-4"), Some("jinhsi".to_string()));
+
+        // Missing echo ID returns NotFound and leaves existing locks untouched (rollback).
+        assert!(matches!(
+            repo.equip_echo_loadout("jinhsi", &["eq-1".to_string(), "missing-99".to_string()]),
+            Err(DataError::NotFound {
+                entity: "echo",
+                ref id
+            }) if id == "missing-99"
+        ));
+        let after_rollback = repo.list_echoes().expect("list after rollback");
+        assert_eq!(
+            after_rollback
+                .iter()
+                .find(|e| e.id == "eq-2")
+                .and_then(|e| e.locked_by_resonator.as_deref()),
+            Some("jinhsi")
+        );
+
+        // Reject blank resonator_id and duplicate echo_ids.
+        assert!(matches!(
+            repo.equip_echo_loadout("   ", &["eq-1".to_string()]),
+            Err(DataError::Validation(_))
+        ));
+        assert!(matches!(
+            repo.equip_echo_loadout("jinhsi", &["eq-1".to_string(), "eq-1".to_string()]),
+            Err(DataError::Validation(_))
+        ));
     }
 }

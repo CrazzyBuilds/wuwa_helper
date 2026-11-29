@@ -7,8 +7,9 @@ use std::path::Path;
 
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
+use wuwa_domain::echo::SubstatKind;
 use wuwa_domain::error::DomainError;
-use wuwa_domain::model::{Element, ResonatorStats, WeaponStats};
+use wuwa_domain::model::{DamageKind, Element, ResonatorStats, ScalingStat, WeaponStats};
 use wuwa_domain::stats::ActiveBuffs;
 
 use crate::error::DataError;
@@ -33,6 +34,26 @@ pub struct SonataSetDefinition {
     pub element_bonus: Option<Element>,
 }
 
+fn default_scaling_stat() -> ScalingStat {
+    ScalingStat::Atk
+}
+
+fn default_primary_damage_kind() -> DamageKind {
+    DamageKind::Skill
+}
+
+fn default_role() -> String {
+    "Main DPS".to_string()
+}
+
+fn default_recommended_er_pct() -> f64 {
+    120.0
+}
+
+fn default_recommended_layout() -> String {
+    "4-3-3-1-1".to_string()
+}
+
 /// Static definition of a playable Resonator at Level 90 plus key skill multipliers.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ResonatorDefinition {
@@ -54,6 +75,36 @@ pub struct ResonatorDefinition {
     /// Numeric Outro buffs applied to the incoming Main DPS (defaults to zeroed buffs).
     #[serde(default)]
     pub outro_buffs: ActiveBuffs,
+    /// Primary stat scaling this Resonator's kit (defaults to `Atk`).
+    #[serde(default = "default_scaling_stat")]
+    pub scaling_stat: ScalingStat,
+    /// Primary damage classification of this Resonator's main damage profile (defaults to `Skill`).
+    #[serde(default = "default_primary_damage_kind")]
+    pub primary_damage_kind: DamageKind,
+    /// Combat role label (e.g., `"Main DPS"`, `"Sub-DPS"`, `"Support"`).
+    #[serde(default = "default_role")]
+    pub role: String,
+    /// Recommended total Energy Regen percentage target (e.g., `120.0` for 120%).
+    #[serde(default = "default_recommended_er_pct")]
+    pub recommended_er_pct: f64,
+    /// Recommended Echo cost layout (e.g., `"4-3-3-1-1"` or `"4-4-1-1-1"`).
+    #[serde(default = "default_recommended_layout")]
+    pub recommended_layout: String,
+    /// Optional recommended primary Sonata set ID (must exist in `sonata_sets.json`).
+    #[serde(default)]
+    pub recommended_sonata_id: Option<String>,
+    /// Optional recommended secondary Sonata set ID for mixed sets (must exist in `sonata_sets.json`).
+    #[serde(default)]
+    pub recommended_secondary_sonata_id: Option<String>,
+    /// Optional recommended piece count for the primary Sonata set (e.g., `Some(3)` or `Some(5)`).
+    #[serde(default)]
+    pub recommended_sonata_pieces: Option<u8>,
+    /// Priority substat kinds recommended for this Resonator.
+    #[serde(default)]
+    pub recommended_substats: Vec<SubstatKind>,
+    /// Whether this Resonator's Outro buff persists team-wide across swaps (`true`) or ends on swap (`false`).
+    #[serde(default)]
+    pub outro_is_teamwide: bool,
 }
 
 /// Weapon statistics for a specific Syntonization rank (`1..=5`).
@@ -188,7 +239,7 @@ impl StaticDataset {
     pub fn validate(&self) -> Result<(), DataError> {
         validate_non_empty("static_dataset", "schema_version", &self.schema_version)?;
         validate_sonata_sets(&self.sonata_sets)?;
-        validate_resonators(&self.resonators)?;
+        validate_resonators(&self.resonators, &self.sonata_sets)?;
         validate_weapons(&self.weapons)?;
         validate_toa_floors(&self.toa_floors)?;
         Ok(())
@@ -330,13 +381,59 @@ fn validate_sonata_sets(sets: &[SonataSetDefinition]) -> Result<(), DataError> {
     Ok(())
 }
 
-fn validate_resonators(resonators: &[ResonatorDefinition]) -> Result<(), DataError> {
+fn validate_resonators(
+    resonators: &[ResonatorDefinition],
+    sonata_sets: &[SonataSetDefinition],
+) -> Result<(), DataError> {
+    let sonata_ids: HashSet<&str> = sonata_sets.iter().map(|set| set.id.as_str()).collect();
     let mut seen_ids = HashSet::with_capacity(resonators.len());
     for resonator in resonators {
         validate_non_empty("resonator", "id", &resonator.id)?;
         validate_unique_id(&mut seen_ids, "resonator", &resonator.id)?;
         validate_non_empty(&resonator.id, "name", &resonator.name)?;
         validate_rarity(&resonator.id, resonator.rarity)?;
+        validate_non_empty(&resonator.id, "role", &resonator.role)?;
+        validate_non_empty(
+            &resonator.id,
+            "recommended_layout",
+            &resonator.recommended_layout,
+        )?;
+        if !resonator.recommended_er_pct.is_finite() || resonator.recommended_er_pct < 100.0 {
+            return Err(DataError::Validation(format!(
+                "{}.recommended_er_pct must be finite and >= 100.0 (got {})",
+                resonator.id, resonator.recommended_er_pct
+            )));
+        }
+        if let Some(ref sonata_id) = resonator.recommended_sonata_id {
+            if !sonata_ids.contains(sonata_id.as_str()) {
+                return Err(DataError::Validation(format!(
+                    "resonator '{}': unknown recommended_sonata_id '{sonata_id}'",
+                    resonator.id
+                )));
+            }
+        }
+        if let Some(ref secondary_id) = resonator.recommended_secondary_sonata_id {
+            if !sonata_ids.contains(secondary_id.as_str()) {
+                return Err(DataError::Validation(format!(
+                    "resonator '{}': unknown recommended_secondary_sonata_id '{secondary_id}'",
+                    resonator.id
+                )));
+            }
+            if resonator.recommended_sonata_id.as_deref() == Some(secondary_id.as_str()) {
+                return Err(DataError::Validation(format!(
+                    "resonator '{}': recommended_secondary_sonata_id '{secondary_id}' cannot equal recommended_sonata_id",
+                    resonator.id
+                )));
+            }
+        }
+        if let Some(pieces) = resonator.recommended_sonata_pieces {
+            if !(2..=5).contains(&pieces) {
+                return Err(DataError::Validation(format!(
+                    "{}.recommended_sonata_pieces must be in 2..=5 (got {pieces})",
+                    resonator.id
+                )));
+            }
+        }
 
         let stats = &resonator.base_stats_lvl90;
         if stats.id != resonator.id {
@@ -536,7 +633,7 @@ mod tests {
             StaticDataset::load_from_dir(&real_v1_dir()).expect("real data/v1 should load cleanly");
 
         assert_eq!(dataset.schema_version, "v1");
-        assert_eq!(dataset.sonata_sets.len(), 16);
+        assert_eq!(dataset.sonata_sets.len(), 17);
         assert_eq!(dataset.resonators.len(), 24);
         assert_eq!(dataset.weapons.len(), 20);
         assert_eq!(dataset.toa_floors.len(), 6);
@@ -544,12 +641,40 @@ mod tests {
         let jinhsi = dataset.resonator("jinhsi").expect("jinhsi exists");
         assert_eq!(jinhsi.element, Element::Spectro);
         assert_eq!(jinhsi.base_stats_lvl90.level, 90);
+        assert_eq!(jinhsi.scaling_stat, ScalingStat::Atk);
+        assert_eq!(jinhsi.primary_damage_kind, DamageKind::Skill);
         assert!(jinhsi.skill_multipliers.contains_key("incarnation_epiphany_base"));
 
         let cartethyia = dataset.resonator("cartethyia").expect("cartethyia exists");
         assert_eq!(cartethyia.element, Element::Aero);
+        assert_eq!(cartethyia.scaling_stat, ScalingStat::Hp);
+        assert_eq!(cartethyia.primary_damage_kind, DamageKind::Basic);
+        assert_eq!(cartethyia.recommended_layout, "4-4-1-1-1");
+        assert_eq!(
+            cartethyia.recommended_sonata_id.as_deref(),
+            Some("windward_pilgrimage")
+        );
         assert!(dataset.weapon("lethean_elegy").is_some());
         assert!(dataset.sonata_set("tidebreaking_courage").is_some());
+        assert!(dataset.sonata_set("crown_of_valor").is_some());
+
+        let phrolova = dataset.resonator("phrolova").expect("phrolova exists");
+        assert_eq!(
+            phrolova.recommended_sonata_id.as_deref(),
+            Some("dream_of_the_lost")
+        );
+        assert_eq!(phrolova.recommended_sonata_pieces, Some(3));
+        assert_eq!(
+            phrolova.recommended_secondary_sonata_id.as_deref(),
+            Some("sun_sinking_eclipse")
+        );
+        assert!((phrolova.recommended_er_pct - 100.0).abs() < 1e-9);
+        assert_eq!(
+            phrolova.outro_buff_note.as_deref(),
+            Some("+20% Havoc / +25% Heavy Amp")
+        );
+        assert!((phrolova.outro_buffs.heavy_dmg_bonus - 0.25).abs() < 1e-9);
+        assert!(!phrolova.outro_is_teamwide);
 
         let sanhua = dataset.resonator("sanhua").expect("sanhua exists");
         assert_eq!(sanhua.outro_buff_note.as_deref(), Some("+38% Basic Amp"));
@@ -558,6 +683,9 @@ mod tests {
         let shorekeeper = dataset
             .resonator("shorekeeper")
             .expect("shorekeeper exists");
+        assert_eq!(shorekeeper.scaling_stat, ScalingStat::Hp);
+        assert!(shorekeeper.outro_is_teamwide);
+        assert!((shorekeeper.recommended_er_pct - 250.0).abs() < 1e-9);
         assert!(shorekeeper.outro_buff_note.is_some());
         assert!((shorekeeper.outro_buffs.crit_rate - 0.125).abs() < 1e-9);
         assert!((shorekeeper.outro_buffs.crit_dmg - 0.25).abs() < 1e-9);
@@ -779,6 +907,42 @@ mod tests {
                 field: "def_ignore",
                 ..
             }))
+        ));
+
+        // Unknown recommended_sonata_id rejected
+        let temp_bad_sonata = copy_v1_to_temp("bad_rec_sonata");
+        let mut resonators: Vec<ResonatorDefinition> = serde_json::from_str(
+            &fs::read_to_string(temp_bad_sonata.path().join(RESONATORS_FILE))
+                .expect("read resonators"),
+        )
+        .expect("parse resonators");
+        resonators[0].recommended_sonata_id = Some("nonexistent_sonata".to_string());
+        fs::write(
+            temp_bad_sonata.path().join(RESONATORS_FILE),
+            serde_json::to_string_pretty(&resonators).expect("serialize resonators"),
+        )
+        .expect("write bad rec sonata");
+        assert!(matches!(
+            StaticDataset::load_from_dir(temp_bad_sonata.path()),
+            Err(DataError::Validation(msg)) if msg.contains("recommended_sonata_id")
+        ));
+
+        // recommended_er_pct < 100.0 rejected
+        let temp_bad_er = copy_v1_to_temp("bad_rec_er");
+        let mut resonators: Vec<ResonatorDefinition> = serde_json::from_str(
+            &fs::read_to_string(temp_bad_er.path().join(RESONATORS_FILE))
+                .expect("read resonators"),
+        )
+        .expect("parse resonators");
+        resonators[0].recommended_er_pct = 90.0;
+        fs::write(
+            temp_bad_er.path().join(RESONATORS_FILE),
+            serde_json::to_string_pretty(&resonators).expect("serialize resonators"),
+        )
+        .expect("write bad rec er");
+        assert!(matches!(
+            StaticDataset::load_from_dir(temp_bad_er.path()),
+            Err(DataError::Validation(msg)) if msg.contains("recommended_er_pct")
         ));
     }
 

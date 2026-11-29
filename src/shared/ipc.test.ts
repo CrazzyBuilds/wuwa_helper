@@ -19,6 +19,7 @@ import {
   deleteCombatRun,
   deleteResonatorBuild,
   deleteTeam,
+  equipEchoLoadout,
   estimateRefarmGains,
   evaluateTeamRotation,
   exportInventoryJson,
@@ -101,6 +102,7 @@ describe("Phase 2 typed Tauri IPC client helpers", () => {
     await listTeams(invoker);
     await upsertTeam(team, invoker);
     await deleteTeam(team.id, invoker);
+    await equipEchoLoadout("phrolova", ["e1", "e2", "e3"], invoker);
     await exportInventoryJson(invoker);
 
     expect(calls).toEqual([
@@ -111,6 +113,10 @@ describe("Phase 2 typed Tauri IPC client helpers", () => {
       { cmd: "list_teams", args: undefined },
       { cmd: "upsert_team", args: { team } },
       { cmd: "delete_team", args: { id: "team-1" } },
+      {
+        cmd: "equip_echo_loadout",
+        args: { resonator_id: "phrolova", echo_ids: ["e1", "e2", "e3"] },
+      },
       { cmd: "export_inventory_json", args: undefined },
     ]);
   });

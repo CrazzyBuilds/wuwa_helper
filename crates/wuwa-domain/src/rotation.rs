@@ -1314,6 +1314,7 @@ mod tests {
             min_energy_regen_bonus: 0.0,
             resonator_id: Some("jinhsi".to_string()),
             top_n: 3,
+            ..OptimizerConstraints::default()
         };
 
         let comparison = compare_weapon_options(
@@ -1643,6 +1644,7 @@ mod tests {
             min_energy_regen_bonus: 0.0,
             resonator_id: Some("jinhsi".to_string()),
             top_n: 2,
+            ..OptimizerConstraints::default()
         };
 
         let res = compare_weapon_options(

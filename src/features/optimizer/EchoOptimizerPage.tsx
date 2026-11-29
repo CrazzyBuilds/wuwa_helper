@@ -9,6 +9,7 @@ import {
   type ResonatorDefinition,
   type StaticCatalogResponse,
   type SubstatKind,
+  equipEchoLoadout,
   estimateRefarmGains,
   listEchoes,
   optimizeEchoLoadout,
@@ -34,6 +35,8 @@ export interface EchoOptimizerPageProps {
   onListEchoes?: () => Promise<Echo[]>;
   onOptimizeEchoLoadout?: (request: OptimizeEchoesRequest) => Promise<OptimizeEchoesResponse>;
   onEstimateRefarmGains?: (request: EstimateRefarmRequest) => Promise<RefarmSlotEstimate[]>;
+  onEquipEchoLoadout?: (resonatorId: string, echoIds: string[]) => Promise<number>;
+  onEchoesChanged?: (echoes: Echo[]) => void;
 }
 
 const RANKS = [1, 2, 3, 4, 5] as const;
@@ -49,6 +52,8 @@ export function EchoOptimizerPage({
   onListEchoes = listEchoes,
   onOptimizeEchoLoadout = optimizeEchoLoadout,
   onEstimateRefarmGains = estimateRefarmGains,
+  onEquipEchoLoadout = equipEchoLoadout,
+  onEchoesChanged,
 }: EchoOptimizerPageProps) {
   const resonators = catalog?.resonators ?? [];
   const sonataSets = catalog?.sonata_sets ?? [];
@@ -60,6 +65,7 @@ export function EchoOptimizerPage({
   );
   const [selectedSonata, setSelectedSonata] = useState<string>("");
   const [sonataPieces, setSonataPieces] = useState<"2" | "3" | "5">("5");
+  const [secondarySonata, setSecondarySonata] = useState<string>("");
   const [minErBonusPct, setMinErBonusPct] = useState<string>("0");
   const [topN, setTopN] = useState<string>("3");
   const [desiredSubstats, setDesiredSubstats] = useState<SubstatKind[]>([
@@ -70,6 +76,9 @@ export function EchoOptimizerPage({
   const [result, setResult] = useState<OptimizeEchoesResponse | null>(null);
   const [lastOptSnapshot, setLastOptSnapshot] = useState<OptimizationSnapshot | null>(null);
   const [error, setError] = useState<IpcError | null>(null);
+  const [equippingIdx, setEquippingIdx] = useState<number | null>(null);
+  const [equipStatus, setEquipStatus] = useState<string | null>(null);
+  const [equipError, setEquipError] = useState<IpcError | null>(null);
 
   const [selectedWeaponId, setSelectedWeaponId] = useState<string>(() => weapons[0]?.id ?? "");
   const [selectedWeaponRank, setSelectedWeaponRank] = useState<number>(1);
@@ -121,6 +130,56 @@ export function EchoOptimizerPage({
 
   const echoById = useMemo(() => indexEchoesById(loadedEchoes), [loadedEchoes]);
 
+  const sonataById = useMemo(() => new Map(sonataSets.map((set) => [set.id, set])), [sonataSets]);
+
+  const showSecondarySonata =
+    Boolean(selectedSonata) && (sonataPieces === "2" || sonataPieces === "3");
+
+  const secondarySonataOptions = useMemo(
+    () =>
+      sonataSets.filter(
+        (set) => set.name.trim().toLowerCase() !== selectedSonata.trim().toLowerCase(),
+      ),
+    [selectedSonata, sonataSets],
+  );
+
+  const recommendedPrimarySonata = selectedResonator?.recommended_sonata_id
+    ? (sonataById.get(selectedResonator.recommended_sonata_id) ?? null)
+    : null;
+  const recommendedSecondarySonata = selectedResonator?.recommended_secondary_sonata_id
+    ? (sonataById.get(selectedResonator.recommended_secondary_sonata_id) ?? null)
+    : null;
+
+  const handleApplyMetaPreset = () => {
+    if (!selectedResonator) {
+      return;
+    }
+    if (recommendedPrimarySonata) {
+      setSelectedSonata(recommendedPrimarySonata.name);
+      const pieces = selectedResonator.recommended_sonata_pieces;
+      const nextPieces: "2" | "3" | "5" = pieces === 3 ? "3" : pieces === 2 ? "2" : "5";
+      setSonataPieces(nextPieces);
+      if (recommendedSecondarySonata && (nextPieces === "2" || nextPieces === "3")) {
+        setSecondarySonata(recommendedSecondarySonata.name);
+      } else {
+        setSecondarySonata("");
+      }
+    } else {
+      setSelectedSonata("");
+      setSecondarySonata("");
+    }
+
+    const erBonus = Math.max(0, Math.round((selectedResonator.recommended_er_pct ?? 120) - 100));
+    setMinErBonusPct(String(erBonus));
+
+    if (
+      selectedResonator.recommended_substats &&
+      selectedResonator.recommended_substats.length > 0
+    ) {
+      setDesiredSubstats([...selectedResonator.recommended_substats]);
+    }
+  };
+
   const toggleSubstat = (kind: SubstatKind) => {
     setDesiredSubstats((prev) =>
       prev.includes(kind) ? prev.filter((item) => item !== kind) : [...prev, kind],
@@ -130,6 +189,8 @@ export function EchoOptimizerPage({
   const handleOptimize = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     setError(null);
+    setEquipStatus(null);
+    setEquipError(null);
     setRefarmEstimates(null);
     setRefarmError(null);
 
@@ -160,12 +221,19 @@ export function EchoOptimizerPage({
 
     const snapshotResonator = selectedResonator;
     const snapshotSubstats = [...desiredSubstats];
+    const effectiveSecondary = showSecondarySonata && secondarySonata ? secondarySonata : null;
 
     const request: OptimizeEchoesRequest = {
       constraints: {
         max_cost: 12,
         max_slots: 5,
         required_sonata: selectedSonata ? [selectedSonata, Number(sonataPieces)] : null,
+        ...(effectiveSecondary
+          ? {
+              secondary_sonata_set: effectiveSecondary,
+              secondary_sonata_pieces: 2,
+            }
+          : {}),
         min_energy_regen_bonus: erBonusPct / 100,
         resonator_id: snapshotResonator ? snapshotResonator.id : null,
         top_n: parsedTopN,
@@ -187,6 +255,37 @@ export function EchoOptimizerPage({
       setError(parseIpcError(err));
     } finally {
       setIsOptimizing(false);
+    }
+  };
+
+  const handleEquipLoadout = async (loadoutIdx: number, echoIds: string[]) => {
+    const targetResonator = lastOptSnapshot?.resonator ?? selectedResonator;
+    if (!targetResonator) {
+      setEquipError({
+        code: "INVALID_INPUT",
+        message: "Sélectionnez un Résonateur cible avant d'équiper un loadout.",
+      });
+      return;
+    }
+    setEquippingIdx(loadoutIdx);
+    setEquipStatus(null);
+    setEquipError(null);
+    try {
+      const count = await onEquipEchoLoadout(targetResonator.id, echoIds);
+      setEquipStatus(
+        `Loadout #${loadoutIdx + 1} équipé sur ${targetResonator.name} (${count} écho(s) verrouillé(s)).`,
+      );
+      try {
+        const refreshed = await onListEchoes();
+        setLoadedEchoes(refreshed);
+        onEchoesChanged?.(refreshed);
+      } catch {
+        // Non-blocking refresh failure outside Tauri runtime.
+      }
+    } catch (err) {
+      setEquipError(parseIpcError(err));
+    } finally {
+      setEquippingIdx(null);
     }
   };
 
@@ -277,7 +376,13 @@ export function EchoOptimizerPage({
               <select
                 id="opt-sonata"
                 value={selectedSonata}
-                onChange={(e) => setSelectedSonata(e.target.value)}
+                onChange={(e) => {
+                  const next = e.target.value;
+                  setSelectedSonata(next);
+                  if (!next || next.toLowerCase() === secondarySonata.toLowerCase()) {
+                    setSecondarySonata("");
+                  }
+                }}
               >
                 <option value="">Aucune contrainte</option>
                 {sonataSets.map((set) => (
@@ -294,7 +399,13 @@ export function EchoOptimizerPage({
               <select
                 id="opt-sonata-pieces"
                 value={sonataPieces}
-                onChange={(e) => setSonataPieces(e.target.value as "2" | "3" | "5")}
+                onChange={(e) => {
+                  const nextPieces = e.target.value as "2" | "3" | "5";
+                  setSonataPieces(nextPieces);
+                  if (nextPieces === "5") {
+                    setSecondarySonata("");
+                  }
+                }}
                 disabled={!selectedSonata}
               >
                 <option value="5">5 pièces</option>
@@ -302,6 +413,25 @@ export function EchoOptimizerPage({
                 <option value="2">2 pièces</option>
               </select>
             </div>
+
+            {showSecondarySonata && (
+              <div className="field">
+                <label htmlFor="opt-secondary-sonata">2e Set Sonata (2p, optionnel)</label>
+                <select
+                  id="opt-secondary-sonata"
+                  value={secondarySonata}
+                  onChange={(e) => setSecondarySonata(e.target.value)}
+                >
+                  <option value="">Aucun (libre)</option>
+                  {secondarySonataOptions.map((set) => (
+                    <option key={set.id} value={set.name}>
+                      {set.name}
+                      {set.element_bonus ? ` (${set.element_bonus})` : ""}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
 
             <div className="field">
               <label htmlFor="opt-min-er">Min ER Bonus (%)</label>
@@ -330,17 +460,51 @@ export function EchoOptimizerPage({
           </div>
 
           {selectedResonator && (
-            <div className="inline-meta-bar">
-              <span>
-                Élément : <strong>{selectedResonator.element}</strong>
-              </span>
-              <span>
-                ID verrou : <code>{selectedResonator.id}</code>
-              </span>
-              <span>
-                ATK Base Lv.90 :{" "}
-                <strong>{formatNumber(selectedResonator.base_stats_lvl90.base_atk, 1)}</strong>
-              </span>
+            <div className="meta-guide-card" data-testid="meta-build-guide">
+              <div className="meta-guide-header">
+                <div>
+                  <span className="kv-label">Guide Build Méta — {selectedResonator.name}</span>
+                  <div className="badge-row">
+                    <span className="badge-sonata">{selectedResonator.role ?? "Main DPS"}</span>
+                    <span className="badge-cost">
+                      Scaling : {(selectedResonator.scaling_stat ?? "Atk").toUpperCase()}
+                    </span>
+                    <span className="badge-cost">
+                      Layout : {selectedResonator.recommended_layout ?? "4-3-3-1-1"}
+                    </span>
+                    <span className="badge-cost">
+                      ER cible : {Math.round(selectedResonator.recommended_er_pct ?? 120)}%
+                    </span>
+                  </div>
+                </div>
+                <button type="button" className="btn btn-sm" onClick={handleApplyMetaPreset}>
+                  Appliquer preset méta
+                </button>
+              </div>
+
+              <div className="meta-guide-details">
+                <span>
+                  Set Sonata :{" "}
+                  <strong>
+                    {recommendedPrimarySonata
+                      ? recommendedSecondarySonata
+                        ? `${selectedResonator.recommended_sonata_pieces ?? 3}p ${recommendedPrimarySonata.name} + 2p ${recommendedSecondarySonata.name}`
+                        : `${selectedResonator.recommended_sonata_pieces ?? 5}p ${recommendedPrimarySonata.name}`
+                      : "Libre"}
+                  </strong>
+                </span>
+                {selectedResonator.recommended_substats &&
+                  selectedResonator.recommended_substats.length > 0 && (
+                    <span>
+                      Substats :{" "}
+                      <strong>
+                        {selectedResonator.recommended_substats
+                          .map((kind) => SUBSTAT_LABELS[kind])
+                          .join(" > ")}
+                      </strong>
+                    </span>
+                  )}
+              </div>
             </div>
           )}
 
@@ -393,6 +557,19 @@ export function EchoOptimizerPage({
               Classés par Roll Value (RV) total décroissant dans le budget 12-Cost.
             </p>
 
+            {equipStatus && (
+              <div className="success-banner" aria-live="polite" data-testid="equip-loadout-status">
+                {equipStatus}
+              </div>
+            )}
+
+            {equipError && (
+              <div className="error-banner" role="alert">
+                <span className="error-code">{equipError.code}</span>
+                <span>{equipError.message}</span>
+              </div>
+            )}
+
             <div className="loadout-list" data-testid="optimizer-loadouts">
               {result.loadouts.map((loadout, idx) => (
                 <article
@@ -438,6 +615,19 @@ export function EchoOptimizerPage({
                       );
                     })}
                   </ul>
+
+                  <div className="loadout-card-footer">
+                    <button
+                      type="button"
+                      className="btn btn-sm btn-primary"
+                      onClick={() => void handleEquipLoadout(idx, loadout.echo_ids)}
+                      disabled={
+                        equippingIdx !== null || !(lastOptSnapshot?.resonator ?? selectedResonator)
+                      }
+                    >
+                      {equippingIdx === idx ? "Équipement..." : "Équiper ce loadout"}
+                    </button>
+                  </div>
                 </article>
               ))}
             </div>

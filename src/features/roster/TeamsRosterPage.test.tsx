@@ -638,4 +638,121 @@ describe("TeamsRosterPage", () => {
     expect(slot1NoOutro[0].step_buffs.crit_rate).toBeCloseTo(0);
     expect(slot1NoOutro[0].step_buffs.amplification_bonus).toBeCloseTo(0.1);
   });
+
+  it("renders Teamwide vs Swap-Cancel Outro badges and uses Resonator scaling_stat (Hp) & primary_damage_kind in rotation steps", async () => {
+    const user = userEvent.setup();
+    const catalogWithMeta: StaticCatalogResponse = {
+      ...SAMPLE_CATALOG,
+      resonators: [
+        {
+          id: "cartethyia",
+          name: "Cartethyia",
+          element: "Aero",
+          rarity: 5,
+          base_stats_lvl90: {
+            id: "cartethyia",
+            name: "Cartethyia",
+            element: "Aero",
+            level: 90,
+            base_atk: 312.5,
+            base_hp: 14800,
+            base_def: 611,
+            base_crit_rate: 0.05,
+            base_crit_dmg: 1.5,
+            base_energy_regen: 1.0,
+          },
+          skill_multipliers: {
+            fleurdelys_sword_combo: 7.645,
+          },
+          scaling_stat: "Hp",
+          primary_damage_kind: "Basic",
+        },
+        {
+          ...SAMPLE_CATALOG.resonators[1],
+          outro_buff_note: "+20% Havoc / +25% Skill Amp",
+          outro_is_teamwide: false,
+          outro_buffs: {
+            atk_pct: 0,
+            flat_atk: 0,
+            hp_pct: 0,
+            flat_hp: 0,
+            def_pct: 0,
+            flat_def: 0,
+            crit_rate: 0,
+            crit_dmg: 0,
+            energy_regen: 0,
+            elemental_dmg_bonus: 0.2,
+            basic_dmg_bonus: 0,
+            heavy_dmg_bonus: 0,
+            skill_dmg_bonus: 0.25,
+            liberation_dmg_bonus: 0,
+            amplification_bonus: 0,
+            def_ignore: 0,
+            res_shred: 0,
+          },
+        },
+        {
+          ...SAMPLE_CATALOG.resonators[2],
+          scaling_stat: "Hp",
+          outro_buff_note: "+12.5% CR / +25% CD / +15% All-DMG Amp",
+          outro_is_teamwide: true,
+          outro_buffs: {
+            atk_pct: 0,
+            flat_atk: 0,
+            hp_pct: 0,
+            flat_hp: 0,
+            def_pct: 0,
+            flat_def: 0,
+            crit_rate: 0.125,
+            crit_dmg: 0.25,
+            energy_regen: 0,
+            elemental_dmg_bonus: 0,
+            basic_dmg_bonus: 0,
+            heavy_dmg_bonus: 0,
+            skill_dmg_bonus: 0,
+            liberation_dmg_bonus: 0,
+            amplification_bonus: 0.15,
+            def_ignore: 0,
+            res_shred: 0,
+          },
+        },
+      ],
+    };
+
+    const mockEvaluate = vi
+      .fn<(input: TeamRotationInput) => Promise<RotationSummary>>()
+      .mockResolvedValue({
+        rotation_name: "Équipe Principale",
+        duration_secs: 25,
+        total_damage: 900000,
+        team_dps: 36000,
+        member_contributions: [],
+        step_breakdown: [],
+        er_alerts: [],
+        clearability: null,
+      });
+
+    render(
+      <TeamsRosterPage
+        catalog={catalogWithMeta}
+        echoes={SAMPLE_ECHOES}
+        onListResonatorBuilds={vi.fn().mockResolvedValue([])}
+        onListTeams={vi.fn().mockResolvedValue([])}
+        onEvaluateTeamRotation={mockEvaluate}
+      />,
+    );
+
+    expect(screen.getByTestId("outro-scope-cantarella")).toHaveTextContent("Swap-Cancel");
+    expect(screen.getByTestId("outro-scope-shorekeeper")).toHaveTextContent("Équipe entière");
+
+    await user.click(screen.getByRole("button", { name: "Simuler DPS de l'Équipe" }));
+    await waitFor(() => {
+      expect(mockEvaluate).toHaveBeenCalledTimes(1);
+    });
+
+    const evalArg = mockEvaluate.mock.calls[0][0];
+    const cartStep = evalArg.steps.find((s) => s.resonator_id === "cartethyia");
+    expect(cartStep?.scaling_stat).toBe("Hp");
+    expect(cartStep?.damage_kind).toBe("Basic");
+  });
 });

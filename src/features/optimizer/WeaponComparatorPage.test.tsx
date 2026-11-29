@@ -481,4 +481,87 @@ describe("WeaponComparatorPage", () => {
     expect(req.steps[0].step_buffs.elemental_dmg_bonus).toBeCloseTo(0.3);
     expect(req.enemy.resistance_shred).toBeCloseTo(0.1);
   });
+
+  it("uses Resonator scaling_stat (Hp) and primary_damage_kind when building weapon comparison steps", async () => {
+    const user = userEvent.setup();
+    const hpCatalog: StaticCatalogResponse = {
+      ...SAMPLE_CATALOG,
+      resonators: [
+        {
+          id: "cartethyia",
+          name: "Cartethyia",
+          element: "Aero",
+          rarity: 5,
+          base_stats_lvl90: {
+            id: "cartethyia",
+            name: "Cartethyia",
+            element: "Aero",
+            level: 90,
+            base_atk: 312.5,
+            base_hp: 14800,
+            base_def: 611,
+            base_crit_rate: 0.05,
+            base_crit_dmg: 1.5,
+            base_energy_regen: 1.0,
+          },
+          skill_multipliers: {
+            fleurdelys_sword_combo: 7.645,
+          },
+          scaling_stat: "Hp",
+          primary_damage_kind: "Basic",
+        },
+      ],
+    };
+
+    const mockCompare = vi
+      .fn<(req: CompareWeaponsRequest) => Promise<WeaponComparisonResult>>()
+      .mockResolvedValue({
+        option_a: {
+          label: "Ages of Harvest R1",
+          weapon_id: "ages_of_harvest",
+          best_loadout: {
+            echo_ids: ["echo-cd-4"],
+            total_cost: 4,
+            total_energy_regen_bonus: 0.2,
+            score: 21000,
+          },
+          team_dps: 21000,
+          total_damage: 525000,
+          er_deficit: 0,
+        },
+        option_b: {
+          label: "Verdant Summit R1",
+          weapon_id: "verdant_summit",
+          best_loadout: {
+            echo_ids: ["echo-cr-4"],
+            total_cost: 4,
+            total_energy_regen_bonus: 0.2,
+            score: 19500,
+          },
+          team_dps: 19500,
+          total_damage: 487500,
+          er_deficit: 0,
+        },
+        dps_delta: -1500,
+        dps_delta_pct: -7.1,
+        winner: "OptionA",
+      });
+
+    render(
+      <WeaponComparatorPage
+        catalog={hpCatalog}
+        echoes={SAMPLE_ECHOES}
+        onCompareWeaponsAb={mockCompare}
+      />,
+    );
+
+    await user.click(screen.getByRole("button", { name: "Comparer A/B & Vérifier ToA" }));
+    await waitFor(() => {
+      expect(mockCompare).toHaveBeenCalledTimes(1);
+    });
+
+    const req = mockCompare.mock.calls[0][0];
+    expect(req.steps[0].scaling_stat).toBe("Hp");
+    expect(req.steps[0].damage_kind).toBe("Basic");
+  });
 });

@@ -95,6 +95,8 @@ export interface OptimizerConstraints {
   max_cost: number;
   max_slots: number;
   required_sonata: [string, number] | null;
+  secondary_sonata_set?: string | null;
+  secondary_sonata_pieces?: number | null;
   min_energy_regen_bonus: number;
   resonator_id: string | null;
   top_n: number;
@@ -166,6 +168,16 @@ export interface ResonatorDefinition {
   skill_multipliers: Record<string, number>;
   outro_buff_note?: string | null;
   outro_buffs?: ActiveBuffs;
+  scaling_stat?: ScalingStat;
+  primary_damage_kind?: DamageKind;
+  role?: string;
+  recommended_er_pct?: number;
+  recommended_layout?: string;
+  recommended_sonata_id?: string | null;
+  recommended_secondary_sonata_id?: string | null;
+  recommended_sonata_pieces?: number | null;
+  recommended_substats?: SubstatKind[];
+  outro_is_teamwide?: boolean;
 }
 
 export interface WeaponRankStats {
@@ -711,6 +723,18 @@ export function upsertEcho(echo: Echo, invoker?: CommandInvoker): Promise<void> 
 
 export function deleteEcho(id: string, invoker?: CommandInvoker): Promise<boolean> {
   return invokeCommand<boolean>("delete_echo", { id }, invoker);
+}
+
+export function equipEchoLoadout(
+  resonatorId: string,
+  echoIds: string[],
+  invoker?: CommandInvoker,
+): Promise<number> {
+  return invokeCommand<number>(
+    "equip_echo_loadout",
+    { resonator_id: resonatorId, echo_ids: echoIds },
+    invoker,
+  );
 }
 
 export function listToaFloors(invoker?: CommandInvoker): Promise<ToaFloorDefinition[]> {

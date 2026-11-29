@@ -277,4 +277,126 @@ describe("EchoOptimizerPage", () => {
       3,
     ]);
   });
+
+  it("applies Meta Build Preset for Phrolova (3p+2p mixed Sonata) and equips optimized loadout", async () => {
+    const user = userEvent.setup();
+    const mockOptimize = vi
+      .fn<(req: OptimizeEchoesRequest) => Promise<OptimizeEchoesResponse>>()
+      .mockResolvedValue({
+        loadouts: [
+          {
+            echo_ids: ["e1", "e3"],
+            total_cost: 12,
+            total_energy_regen_bonus: 0,
+            score: 16.5,
+          },
+        ],
+        weak_links: [],
+      });
+    const mockEquip = vi
+      .fn<(resonatorId: string, echoIds: string[]) => Promise<number>>()
+      .mockResolvedValue(2);
+    const mockList = vi.fn<() => Promise<Echo[]>>().mockResolvedValue(SAMPLE_ECHOES);
+
+    const catalogWithPhrolova: StaticCatalogResponse = {
+      ...SAMPLE_CATALOG,
+      sonata_sets: [
+        ...SAMPLE_CATALOG.sonata_sets,
+        {
+          id: "dream_of_the_lost",
+          name: "Dream of the Lost",
+          two_piece_effect: "3-Piece Set (no 2-piece bonus).",
+          five_piece_effect: "3-Piece Set: +20% CR & +35% Echo Skill DMG.",
+          element_bonus: null,
+        },
+        {
+          id: "sun_sinking_eclipse",
+          name: "Sun-sinking Eclipse",
+          two_piece_effect: "Havoc DMG +10%.",
+          five_piece_effect: "Havoc DMG +30%.",
+          element_bonus: "Havoc",
+        },
+      ],
+      resonators: [
+        {
+          id: "phrolova",
+          name: "Phrolova",
+          element: "Havoc",
+          rarity: 5,
+          base_stats_lvl90: {
+            id: "phrolova",
+            name: "Phrolova",
+            element: "Havoc",
+            level: 90,
+            base_atk: 437.5,
+            base_hp: 10775,
+            base_def: 1136,
+            base_crit_rate: 0.05,
+            base_crit_dmg: 1.5,
+            base_energy_regen: 1.0,
+          },
+          skill_multipliers: { movement_of_fate_skill: 3.82 },
+          scaling_stat: "Atk",
+          primary_damage_kind: "Skill",
+          role: "Main DPS",
+          recommended_er_pct: 100,
+          recommended_layout: "4-3-3-1-1",
+          recommended_sonata_id: "dream_of_the_lost",
+          recommended_secondary_sonata_id: "sun_sinking_eclipse",
+          recommended_sonata_pieces: 3,
+          recommended_substats: ["CritRate", "CritDmg", "AtkPct", "SkillDmgPct"],
+        },
+      ],
+    };
+
+    render(
+      <EchoOptimizerPage
+        catalog={catalogWithPhrolova}
+        echoes={SAMPLE_ECHOES}
+        onListEchoes={mockList}
+        onOptimizeEchoLoadout={mockOptimize}
+        onEquipEchoLoadout={mockEquip}
+      />,
+    );
+
+    const guide = screen.getByTestId("meta-build-guide");
+    expect(guide).toHaveTextContent("Guide Build Méta — Phrolova");
+    expect(guide).toHaveTextContent("3p Dream of the Lost + 2p Sun-sinking Eclipse");
+    expect(guide).toHaveTextContent("ER cible : 100%");
+
+    await user.click(screen.getByRole("button", { name: "Appliquer preset méta" }));
+
+    expect(screen.getByLabelText("Set Sonata requis (optionnel)")).toHaveValue("Dream of the Lost");
+    expect(screen.getByLabelText("Nombre de pièces Sonata")).toHaveValue("3");
+    expect(screen.getByLabelText("2e Set Sonata (2p, optionnel)")).toHaveValue(
+      "Sun-sinking Eclipse",
+    );
+    expect(screen.getByLabelText("Min ER Bonus (%)")).toHaveValue(0);
+
+    await user.click(screen.getByRole("button", { name: "Optimiser les Échos" }));
+    await waitFor(() => {
+      expect(mockOptimize).toHaveBeenCalledTimes(1);
+    });
+    expect(mockOptimize).toHaveBeenCalledWith({
+      constraints: {
+        max_cost: 12,
+        max_slots: 5,
+        required_sonata: ["Dream of the Lost", 3],
+        secondary_sonata_set: "Sun-sinking Eclipse",
+        secondary_sonata_pieces: 2,
+        min_energy_regen_bonus: 0,
+        resonator_id: "phrolova",
+        top_n: 3,
+      },
+      desired_substats: ["CritRate", "CritDmg", "AtkPct", "SkillDmgPct"],
+    });
+
+    await user.click(await screen.findByRole("button", { name: "Équiper ce loadout" }));
+    await waitFor(() => {
+      expect(mockEquip).toHaveBeenCalledWith("phrolova", ["e1", "e3"]);
+    });
+    expect(await screen.findByTestId("equip-loadout-status")).toHaveTextContent(
+      "Loadout #1 équipé sur Phrolova (2 écho(s) verrouillé(s)).",
+    );
+  });
 });

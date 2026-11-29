@@ -196,6 +196,13 @@ export function mainStatKindFromKey(key: string): MainStatKind {
   return match ? match.kind : "CritRate";
 }
 
+export function mainStatKeyFromKind(kind: MainStatKind): string {
+  if (typeof kind === "object" && "ElementalDmg" in kind) {
+    return `ElementalDmg:${kind.ElementalDmg}`;
+  }
+  return kind;
+}
+
 export function createEmptyBuffs(overrides?: Partial<ActiveBuffs>): ActiveBuffs {
   return {
     atk_pct: 0,
@@ -259,7 +266,7 @@ export function mergeActiveBuffs(
   return merged;
 }
 
-function inferDamageKind(skillKey: string): DamageKind {
+function inferDamageKind(skillKey: string, fallbackKind: DamageKind): DamageKind {
   const lower = skillKey.toLowerCase();
   if (lower.includes("liberation") || lower.includes("burst")) {
     return "Liberation";
@@ -273,6 +280,15 @@ function inferDamageKind(skillKey: string): DamageKind {
   if (lower.includes("heavy")) {
     return "Heavy";
   }
+  if (lower.includes("basic")) {
+    return "Basic";
+  }
+  if (lower.includes("coordinated")) {
+    return "Coordinated";
+  }
+  if (lower.includes("echo")) {
+    return "Echo";
+  }
   if (
     lower.includes("skill") ||
     lower.includes("epiphany") ||
@@ -281,10 +297,10 @@ function inferDamageKind(skillKey: string): DamageKind {
   ) {
     return "Skill";
   }
-  return "Basic";
+  return fallbackKind;
 }
 
-function inferScalingStat(skillKey: string): ScalingStat {
+function inferScalingStat(skillKey: string, defaultScaling: ScalingStat): ScalingStat {
   const lower = skillKey.toLowerCase();
   if (lower.includes("_hp") || lower.includes("hp_scaling")) {
     return "Hp";
@@ -292,7 +308,7 @@ function inferScalingStat(skillKey: string): ScalingStat {
   if (lower.includes("_def") || lower.includes("def_scaling")) {
     return "Def";
   }
-  return "Atk";
+  return defaultScaling;
 }
 
 function formatSkillLabel(skillKey: string): string {
@@ -308,6 +324,8 @@ export function buildRotationStepsForResonator(
   teamBuffOverrides?: Partial<ActiveBuffs>,
 ): RotationStep[] {
   const buffs = createEmptyBuffs(teamBuffOverrides);
+  const defaultScaling: ScalingStat = resonator.scaling_stat ?? "Atk";
+  const defaultDamageKind: DamageKind = resonator.primary_damage_kind ?? "Skill";
   const entries = Object.entries(resonator.skill_multipliers).filter(
     ([, multiplier]) => Number.isFinite(multiplier) && multiplier > 0,
   );
@@ -317,8 +335,8 @@ export function buildRotationStepsForResonator(
       {
         resonator_id: resonator.id,
         label: `${resonator.name} Standard Rotation`,
-        damage_kind: "Skill",
-        scaling_stat: "Atk",
+        damage_kind: defaultDamageKind,
+        scaling_stat: defaultScaling,
         skill_multiplier: 10.0,
         hits: 1,
         flat_damage_bonus: 0,
@@ -333,8 +351,8 @@ export function buildRotationStepsForResonator(
     return {
       resonator_id: resonator.id,
       label: formatSkillLabel(skillKey),
-      damage_kind: inferDamageKind(skillKey),
-      scaling_stat: inferScalingStat(skillKey),
+      damage_kind: inferDamageKind(skillKey, resonator.primary_damage_kind ?? "Basic"),
+      scaling_stat: inferScalingStat(skillKey, defaultScaling),
       skill_multiplier: multiplier,
       hits: isPerStack ? 20 : 1,
       flat_damage_bonus: 0,

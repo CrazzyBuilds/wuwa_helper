@@ -43,6 +43,7 @@ import {
   deleteEcho,
   deleteResonatorBuild,
   deleteTeam,
+  equipEchoLoadout,
   estimateRefarmGains,
   evaluateTeamRotation,
   exportInventoryJson,
@@ -111,6 +112,7 @@ export interface AppProps {
   onListEchoes?: () => Promise<Echo[]>;
   onUpsertEcho?: (echo: Echo) => Promise<void>;
   onDeleteEcho?: (id: string) => Promise<boolean>;
+  onEquipEchoLoadout?: (resonatorId: string, echoIds: string[]) => Promise<number>;
   onListResonatorBuilds?: () => Promise<SavedResonatorBuild[]>;
   onUpsertResonatorBuild?: (build: SavedResonatorBuild) => Promise<void>;
   onDeleteResonatorBuild?: (id: string) => Promise<boolean>;
@@ -154,6 +156,7 @@ export function App({
   onListEchoes = listEchoes,
   onUpsertEcho = upsertEcho,
   onDeleteEcho = deleteEcho,
+  onEquipEchoLoadout = equipEchoLoadout,
   onListResonatorBuilds = listResonatorBuilds,
   onUpsertResonatorBuild = upsertResonatorBuild,
   onDeleteResonatorBuild = deleteResonatorBuild,
@@ -470,6 +473,8 @@ export function App({
             onListEchoes={onListEchoes}
             onOptimizeEchoLoadout={onOptimizeEchoLoadout}
             onEstimateRefarmGains={onEstimateRefarmGains}
+            onEquipEchoLoadout={onEquipEchoLoadout}
+            onEchoesChanged={setSharedEchoes}
           />
         )}
 

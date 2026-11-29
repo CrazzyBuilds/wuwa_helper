@@ -9,6 +9,32 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const VALID_ELEMENTS = new Set(["Glacio", "Fusion", "Electro", "Aero", "Spectro", "Havoc"]);
+const VALID_SCALING_STATS = new Set(["Atk", "Hp", "Def"]);
+const VALID_DAMAGE_KINDS = new Set([
+  "Basic",
+  "Heavy",
+  "Skill",
+  "Liberation",
+  "Intro",
+  "Outro",
+  "Echo",
+  "Coordinated",
+]);
+const VALID_SUBSTAT_KINDS = new Set([
+  "CritRate",
+  "CritDmg",
+  "AtkPct",
+  "HpPct",
+  "DefPct",
+  "FlatAtk",
+  "FlatHp",
+  "FlatDef",
+  "EnergyRegen",
+  "BasicDmgPct",
+  "HeavyDmgPct",
+  "SkillDmgPct",
+  "LiberationDmgPct",
+]);
 const VALID_ACTIVE_BUFF_FIELDS = new Set([
   "atk_pct",
   "flat_atk",
@@ -141,9 +167,10 @@ function validateSonataSets(sets) {
       );
     }
   }
+  return seenIds;
 }
 
-function validateResonators(resonators) {
+function validateResonators(resonators, sonataSetIds) {
   const file = "resonators.json";
   const seenIds = new Set();
 
@@ -220,6 +247,97 @@ function validateResonators(resonators) {
       addError(file, `${id}: 'outro_buff_note' must be a non-empty string when present`);
     }
     validateOptionalActiveBuffs(file, id, "outro_buffs", resonator.outro_buffs);
+
+    if (resonator.scaling_stat !== undefined && !VALID_SCALING_STATS.has(resonator.scaling_stat)) {
+      addError(
+        file,
+        `${id}: 'scaling_stat' must be one of Atk/Hp/Def (got ${JSON.stringify(resonator.scaling_stat)})`,
+      );
+    }
+    if (
+      resonator.primary_damage_kind !== undefined &&
+      !VALID_DAMAGE_KINDS.has(resonator.primary_damage_kind)
+    ) {
+      addError(
+        file,
+        `${id}: invalid 'primary_damage_kind' ${JSON.stringify(resonator.primary_damage_kind)}`,
+      );
+    }
+    if (resonator.role !== undefined && !isNonEmptyString(resonator.role)) {
+      addError(file, `${id}: 'role' must be a non-empty string when present`);
+    }
+    if (
+      resonator.recommended_er_pct !== undefined &&
+      (!isFiniteNumber(resonator.recommended_er_pct) || resonator.recommended_er_pct < 100.0)
+    ) {
+      addError(
+        file,
+        `${id}: 'recommended_er_pct' must be finite and >= 100.0 (got ${resonator.recommended_er_pct})`,
+      );
+    }
+    if (
+      resonator.recommended_layout !== undefined &&
+      !isNonEmptyString(resonator.recommended_layout)
+    ) {
+      addError(file, `${id}: 'recommended_layout' must be a non-empty string when present`);
+    }
+    if (resonator.recommended_sonata_id !== undefined && resonator.recommended_sonata_id !== null) {
+      if (
+        !isNonEmptyString(resonator.recommended_sonata_id) ||
+        !sonataSetIds.has(resonator.recommended_sonata_id)
+      ) {
+        addError(
+          file,
+          `${id}: unknown 'recommended_sonata_id' ${JSON.stringify(resonator.recommended_sonata_id)}`,
+        );
+      }
+    }
+    if (
+      resonator.recommended_secondary_sonata_id !== undefined &&
+      resonator.recommended_secondary_sonata_id !== null
+    ) {
+      if (
+        !isNonEmptyString(resonator.recommended_secondary_sonata_id) ||
+        !sonataSetIds.has(resonator.recommended_secondary_sonata_id)
+      ) {
+        addError(
+          file,
+          `${id}: unknown 'recommended_secondary_sonata_id' ${JSON.stringify(resonator.recommended_secondary_sonata_id)}`,
+        );
+      } else if (resonator.recommended_secondary_sonata_id === resonator.recommended_sonata_id) {
+        addError(
+          file,
+          `${id}: 'recommended_secondary_sonata_id' cannot equal 'recommended_sonata_id'`,
+        );
+      }
+    }
+    if (
+      resonator.recommended_sonata_pieces !== undefined &&
+      resonator.recommended_sonata_pieces !== null &&
+      !isIntInRange(resonator.recommended_sonata_pieces, 2, 5)
+    ) {
+      addError(
+        file,
+        `${id}: 'recommended_sonata_pieces' must be an integer in 2..=5 (got ${resonator.recommended_sonata_pieces})`,
+      );
+    }
+    if (resonator.recommended_substats !== undefined) {
+      if (!Array.isArray(resonator.recommended_substats)) {
+        addError(file, `${id}: 'recommended_substats' must be an array when present`);
+      } else {
+        for (const sub of resonator.recommended_substats) {
+          if (!VALID_SUBSTAT_KINDS.has(sub)) {
+            addError(file, `${id}: invalid substat ${JSON.stringify(sub)} in recommended_substats`);
+          }
+        }
+      }
+    }
+    if (
+      resonator.outro_is_teamwide !== undefined &&
+      typeof resonator.outro_is_teamwide !== "boolean"
+    ) {
+      addError(file, `${id}: 'outro_is_teamwide' must be a boolean when present`);
+    }
   }
 }
 
@@ -364,8 +482,8 @@ const resonators = readJsonArray("resonators.json");
 const weapons = readJsonArray("weapons.json");
 const toaFloors = readJsonArray("toa_floors.json");
 
-if (sonataSets) validateSonataSets(sonataSets);
-if (resonators) validateResonators(resonators);
+const sonataSetIds = sonataSets ? validateSonataSets(sonataSets) : new Set();
+if (resonators) validateResonators(resonators, sonataSetIds);
 if (weapons) validateWeapons(weapons);
 if (toaFloors) validateToaFloors(toaFloors);
 

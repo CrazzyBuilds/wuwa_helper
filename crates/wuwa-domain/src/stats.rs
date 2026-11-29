@@ -213,6 +213,9 @@ impl UnbuffedStatTotals {
         let mut liberation_dmg_bonus = 0.0;
 
         for echo in echoes {
+            flat_atk += echo.cost.fixed_secondary_flat_atk();
+            flat_hp += echo.cost.fixed_secondary_flat_hp();
+
             match echo.main_stat_kind {
                 MainStatKind::CritRate => echo_cr += echo.main_stat_value,
                 MainStatKind::CritDmg => echo_cd += echo.main_stat_value,
@@ -523,12 +526,14 @@ mod tests {
 
         // Base ATK = 412 + 588 = 1000
         // ATK% = 0.12 (weapon) + 0.09 (e4 sub) + 0.18 (e1 main) + 0.25 (buff) = 0.64
-        // Flat ATK = 50 + 150 = 200
-        // Total ATK = 1000 * 1.64 + 200 = 1840
-        assert!(approx_eq(stats.atk, 1840.0, 1e-9));
+        // Fixed secondary Flat ATK = 150 (Cost4) + 100 (Cost3) + 0 (Cost1) = 250
+        // Flat ATK = 50 (e4 sub) + 250 (echo fixed secondary) + 150 (buff) = 450
+        // Total ATK = 1000 * 1.64 + 450 = 2090
+        assert!(approx_eq(stats.atk, 2090.0, 1e-9));
 
-        // HP = 10825 * (1 + 0.08 + 0.10) + 450 + 500 = 12773.5 + 950 = 13723.5
-        assert!(approx_eq(stats.hp, 13723.5, 1e-9));
+        // Fixed secondary Flat HP = 0 (Cost4) + 0 (Cost3) + 2280 (Cost1) = 2280
+        // HP = 10825 * (1 + 0.08 + 0.10) + 450 + 2280 + 500 = 12773.5 + 3230 = 16003.5
+        assert!(approx_eq(stats.hp, 16003.5, 1e-9));
 
         // DEF = 1258 * (1 + 0.10 + 0.15) + 60 + 100 = 1572.5 + 160 = 1732.5
         assert!(approx_eq(stats.def, 1732.5, 1e-9));
@@ -697,5 +702,65 @@ mod tests {
                 ..
             })
         ));
+    }
+
+    #[test]
+    fn fixed_secondary_main_stats_match_43311_vs_44111_layouts() {
+        let resonator = sample_resonator();
+        let weapon = WeaponStats {
+            id: "flat_wpn".to_string(),
+            name: "Flat Weapon".to_string(),
+            base_atk: 588.0,
+            atk_pct: 0.0,
+            crit_rate: 0.0,
+            crit_dmg: 0.0,
+            energy_regen: 0.0,
+            dmg_bonus: 0.0,
+        };
+
+        let plain_echo = |id: &str, cost: EchoCost| Echo {
+            id: id.to_string(),
+            name: id.to_string(),
+            cost,
+            sonata_set: "Celestial Light".to_string(),
+            main_stat_kind: MainStatKind::CritRate,
+            main_stat_value: 0.0,
+            substats: vec![],
+            locked_by_resonator: None,
+        };
+
+        let c4_a = plain_echo("c4_a", EchoCost::Cost4);
+        let c4_b = plain_echo("c4_b", EchoCost::Cost4);
+        let c3_a = plain_echo("c3_a", EchoCost::Cost3);
+        let c3_b = plain_echo("c3_b", EchoCost::Cost3);
+        let c1_a = plain_echo("c1_a", EchoCost::Cost1);
+        let c1_b = plain_echo("c1_b", EchoCost::Cost1);
+        let c1_c = plain_echo("c1_c", EchoCost::Cost1);
+
+        // 4-3-3-1-1 => +150 + 100 + 100 = +350 Flat ATK, +2280 + 2280 = +4560 Flat HP
+        let layout_43311 = UnbuffedStatTotals::from_loadout(
+            &resonator,
+            &weapon,
+            &[&c4_a, &c3_a, &c3_b, &c1_a, &c1_b],
+        )
+        .expect("valid 4-3-3-1-1");
+        assert!(approx_eq(layout_43311.flat_atk, 350.0, 1e-9));
+        assert!(approx_eq(layout_43311.flat_hp, 4560.0, 1e-9));
+        let stats_43311 = layout_43311.with_buffs(&ActiveBuffs::default());
+        assert!(approx_eq(stats_43311.atk, 1000.0 + 350.0, 1e-9));
+        assert!(approx_eq(stats_43311.hp, 10825.0 + 4560.0, 1e-9));
+
+        // 4-4-1-1-1 => +150 + 150 = +300 Flat ATK, +2280 * 3 = +6840 Flat HP
+        let layout_44111 = UnbuffedStatTotals::from_loadout(
+            &resonator,
+            &weapon,
+            &[&c4_a, &c4_b, &c1_a, &c1_b, &c1_c],
+        )
+        .expect("valid 4-4-1-1-1");
+        assert!(approx_eq(layout_44111.flat_atk, 300.0, 1e-9));
+        assert!(approx_eq(layout_44111.flat_hp, 6840.0, 1e-9));
+        let stats_44111 = layout_44111.with_buffs(&ActiveBuffs::default());
+        assert!(approx_eq(stats_44111.atk, 1000.0 + 300.0, 1e-9));
+        assert!(approx_eq(stats_44111.hp, 10825.0 + 6840.0, 1e-9));
     }
 }

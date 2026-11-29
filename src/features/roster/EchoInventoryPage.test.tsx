@@ -663,4 +663,118 @@ describe("EchoInventoryPage", () => {
     expect(mockUpsert).toHaveBeenCalledTimes(1);
     expect(mockUpsert.mock.calls[0]?.[0]?.id).toMatch(/^scan-[0-9a-f]{8}$/);
   });
+
+  it("filters echoes by search query, cost, sonata set, and equipped resonator with count readout", async () => {
+    const user = userEvent.setup();
+    const echoes: Echo[] = [
+      ...SAMPLE_ECHOES,
+      {
+        id: "echo-warrior-3",
+        name: "Havoc Warrior",
+        cost: "Cost1",
+        sonata_set: "Sun-sinking Eclipse",
+        main_stat_kind: "AtkPct",
+        main_stat_value: 0.18,
+        substats: [{ kind: "CritRate", value: 0.084 }],
+        locked_by_resonator: "phrolova",
+      },
+    ];
+    const mockList = vi.fn<() => Promise<Echo[]>>().mockResolvedValue(echoes);
+
+    render(<EchoInventoryPage catalog={SAMPLE_CATALOG} onListEchoes={mockList} />);
+
+    await screen.findByTestId("echo-inventory-list");
+    expect(screen.getByTestId("echo-filter-count")).toHaveTextContent("Affichage : 3 / 3 écho(s)");
+
+    // Filter by cost
+    await user.selectOptions(
+      screen.getByLabelText("Coût", { selector: "#echo-filter-cost" }),
+      "Cost1",
+    );
+    expect(screen.getByTestId("echo-filter-count")).toHaveTextContent("Affichage : 1 / 3 écho(s)");
+    expect(
+      within(screen.getByTestId("echo-inventory-list")).getByText("Havoc Warrior"),
+    ).toBeInTheDocument();
+    expect(screen.queryByText("Jue")).not.toBeInTheDocument();
+
+    // Reset filters
+    await user.click(screen.getByRole("button", { name: "Réinitialiser les filtres" }));
+    expect(screen.getByTestId("echo-filter-count")).toHaveTextContent("Affichage : 3 / 3 écho(s)");
+
+    // Filter by Sonata + search
+    await user.selectOptions(
+      screen.getByLabelText("Set Sonata", { selector: "#echo-filter-sonata" }),
+      "Celestial Light",
+    );
+    expect(screen.getByTestId("echo-filter-count")).toHaveTextContent("Affichage : 2 / 3 écho(s)");
+
+    await user.type(screen.getByLabelText("Rechercher (nom / Sonata)"), "light");
+    expect(screen.getByTestId("echo-filter-count")).toHaveTextContent("Affichage : 2 / 3 écho(s)");
+
+    // Filter by unlocked only
+    await user.selectOptions(screen.getByLabelText("Résonateur équipé"), "__unlocked__");
+    expect(screen.getByTestId("echo-filter-count")).toHaveTextContent("Affichage : 1 / 3 écho(s)");
+    expect(
+      within(screen.getByTestId("echo-inventory-list")).getByText("Lightcrusher"),
+    ).toBeInTheDocument();
+  });
+
+  it("edits an existing echo in-place, preserves extra substats, and updates via upsertEcho", async () => {
+    const user = userEvent.setup();
+    const original: Echo = {
+      id: "echo-edit-1",
+      name: "Jue",
+      cost: "Cost4",
+      sonata_set: "Celestial Light",
+      main_stat_kind: "CritRate",
+      main_stat_value: 0.22,
+      substats: [
+        { kind: "CritRate", value: 0.084 },
+        { kind: "SkillDmgPct", value: 0.094 },
+      ],
+      locked_by_resonator: "jinhsi",
+    };
+
+    const mockList = vi.fn<() => Promise<Echo[]>>().mockResolvedValue([original]);
+    const mockUpsert = vi.fn<(echo: Echo) => Promise<void>>().mockResolvedValue(undefined);
+
+    render(
+      <EchoInventoryPage
+        catalog={SAMPLE_CATALOG}
+        onListEchoes={mockList}
+        onUpsertEcho={mockUpsert}
+      />,
+    );
+
+    await screen.findByText("Jue");
+    await user.click(screen.getByRole("button", { name: "Éditer Jue" }));
+
+    const editBanner = screen.getByTestId("manual-echo-edit-banner");
+    expect(editBanner).toHaveTextContent("Modification de l'écho Jue (echo-edit-1)");
+    expect(screen.getByLabelText("Nom de l'Écho")).toHaveValue("Jue");
+    expect(screen.getByLabelText("ID (optionnel)")).toBeDisabled();
+
+    const cdInput = screen.getByLabelText("Substat Crit DMG (%)");
+    await user.type(cdInput, "18.6");
+    await user.click(screen.getByRole("button", { name: "Mettre à jour l'écho" }));
+
+    await waitFor(() => {
+      expect(mockUpsert).toHaveBeenCalledTimes(1);
+    });
+    expect(mockUpsert).toHaveBeenCalledWith({
+      id: "echo-edit-1",
+      name: "Jue",
+      cost: "Cost4",
+      sonata_set: "Celestial Light",
+      main_stat_kind: "CritRate",
+      main_stat_value: 0.22,
+      substats: [
+        { kind: "CritRate", value: 0.084 },
+        { kind: "CritDmg", value: 0.186 },
+        { kind: "SkillDmgPct", value: 0.094 },
+      ],
+      locked_by_resonator: "jinhsi",
+    });
+    expect(screen.queryByTestId("manual-echo-edit-banner")).not.toBeInTheDocument();
+  });
 });

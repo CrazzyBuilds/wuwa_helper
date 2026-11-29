@@ -44,6 +44,7 @@ impl From<DomainError> for IpcError {
             DomainError::CostBudgetExceeded { .. } => "COST_BUDGET_EXCEEDED",
             DomainError::DuplicateSubstat { .. } => "DUPLICATE_SUBSTAT",
             DomainError::TooManySubstats { .. } => "TOO_MANY_SUBSTATS",
+            DomainError::InvalidEchoConstraint(_) => "INVALID_ECHO_CONSTRAINT",
             DomainError::NoValidLoadout => "NO_VALID_LOADOUT",
         };
         Self::new(code, err.to_string())

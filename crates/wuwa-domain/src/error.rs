@@ -49,6 +49,10 @@ pub enum DomainError {
         count: usize,
     },
 
+    /// An optimizer constraint is invalid or contradictory.
+    #[error("invalid echo optimizer constraint: {0}")]
+    InvalidEchoConstraint(String),
+
     /// No echo combination satisfies all optimizer constraints.
     #[error("no valid echo loadout satisfies constraints")]
     NoValidLoadout,
@@ -83,6 +87,11 @@ mod tests {
         }
         .to_string()
         .contains("6"));
+        assert!(
+            DomainError::InvalidEchoConstraint("3p + 3p > 5".to_string())
+                .to_string()
+                .contains("3p + 3p > 5")
+        );
         assert!(!DomainError::NoValidLoadout.to_string().is_empty());
     }
 }

@@ -21,7 +21,16 @@
       "incarnation_epiphany_per_incandescence": 0.4454,
       "intro_loongs_halo": 1.5906,
       "resonance_liberation_purge_of_light": 11.5056
-    }
+    },
+    "scaling_stat": "Atk",
+    "primary_damage_kind": "Skill",
+    "role": "Main DPS",
+    "recommended_er_pct": 120.0,
+    "recommended_layout": "4-3-3-1-1",
+    "recommended_sonata_id": "celestial_light",
+    "recommended_sonata_pieces": 5,
+    "recommended_substats": ["CritRate", "CritDmg", "AtkPct", "SkillDmgPct", "EnergyRegen"],
+    "outro_is_teamwide": false
   },
   {
     "id": "camellya",
@@ -45,7 +54,16 @@
       "ephemeral_burst": 12.5597,
       "resonance_liberation_fervor_efflorescent": 12.0281,
       "sweet_dream_spin": 6.324
-    }
+    },
+    "scaling_stat": "Atk",
+    "primary_damage_kind": "Basic",
+    "role": "Main DPS",
+    "recommended_er_pct": 120.0,
+    "recommended_layout": "4-3-3-1-1",
+    "recommended_sonata_id": "sun_sinking_eclipse",
+    "recommended_sonata_pieces": 5,
+    "recommended_substats": ["CritRate", "CritDmg", "AtkPct", "BasicDmgPct", "EnergyRegen"],
+    "outro_is_teamwide": false
   },
   {
     "id": "shorekeeper",
@@ -75,7 +93,16 @@
       "crit_rate": 0.125,
       "crit_dmg": 0.25,
       "amplification_bonus": 0.15
-    }
+    },
+    "scaling_stat": "Hp",
+    "primary_damage_kind": "Intro",
+    "role": "Support",
+    "recommended_er_pct": 250.0,
+    "recommended_layout": "4-3-3-1-1",
+    "recommended_sonata_id": "rejuvenating_glow",
+    "recommended_sonata_pieces": 5,
+    "recommended_substats": ["EnergyRegen", "HpPct", "CritDmg"],
+    "outro_is_teamwide": true
   },
   {
     "id": "sanhua",
@@ -103,7 +130,16 @@
     "outro_buff_note": "+38% Basic Amp",
     "outro_buffs": {
       "basic_dmg_bonus": 0.38
-    }
+    },
+    "scaling_stat": "Atk",
+    "primary_damage_kind": "Liberation",
+    "role": "Sub-DPS",
+    "recommended_er_pct": 130.0,
+    "recommended_layout": "4-3-3-1-1",
+    "recommended_sonata_id": "moonlit_clouds",
+    "recommended_sonata_pieces": 5,
+    "recommended_substats": ["CritRate", "CritDmg", "AtkPct", "EnergyRegen", "LiberationDmgPct"],
+    "outro_is_teamwide": false
   },
   {
     "id": "carlotta",
@@ -127,7 +163,16 @@
       "death_knell_shot": 3.185,
       "era_of_new_wave": 5.42,
       "fatal_finale": 10.896
-    }
+    },
+    "scaling_stat": "Atk",
+    "primary_damage_kind": "Skill",
+    "role": "Main DPS",
+    "recommended_er_pct": 120.0,
+    "recommended_layout": "4-3-3-1-1",
+    "recommended_sonata_id": "frosty_resolve",
+    "recommended_sonata_pieces": 5,
+    "recommended_substats": ["CritRate", "CritDmg", "AtkPct", "SkillDmgPct", "EnergyRegen"],
+    "outro_is_teamwide": false
   },
   {
     "id": "changli",
@@ -156,7 +201,16 @@
     "outro_buffs": {
       "elemental_dmg_bonus": 0.2,
       "liberation_dmg_bonus": 0.25
-    }
+    },
+    "scaling_stat": "Atk",
+    "primary_damage_kind": "Skill",
+    "role": "Sub-DPS",
+    "recommended_er_pct": 125.0,
+    "recommended_layout": "4-3-3-1-1",
+    "recommended_sonata_id": "molten_rift",
+    "recommended_sonata_pieces": 5,
+    "recommended_substats": ["CritRate", "CritDmg", "AtkPct", "SkillDmgPct", "EnergyRegen"],
+    "outro_is_teamwide": false
   },
   {
     "id": "jiyan",
@@ -180,7 +234,16 @@
       "qingloong_lance_chain": 5.184,
       "windqueller_skill": 4.252,
       "intro_tactical_strike": 1.988
-    }
+    },
+    "scaling_stat": "Atk",
+    "primary_damage_kind": "Heavy",
+    "role": "Main DPS",
+    "recommended_er_pct": 130.0,
+    "recommended_layout": "4-3-3-1-1",
+    "recommended_sonata_id": "sierra_gale",
+    "recommended_sonata_pieces": 5,
+    "recommended_substats": ["CritRate", "CritDmg", "AtkPct", "HeavyDmgPct", "EnergyRegen"],
+    "outro_is_teamwide": false
   },
   {
     "id": "xiangli_yao",
@@ -204,7 +267,16 @@
       "law_of_reigns_enhanced_skill": 6.425,
       "decipher_skill": 3.972,
       "divergence_midair": 2.485
-    }
+    },
+    "scaling_stat": "Atk",
+    "primary_damage_kind": "Liberation",
+    "role": "Main DPS",
+    "recommended_er_pct": 125.0,
+    "recommended_layout": "4-3-3-1-1",
+    "recommended_sonata_id": "void_thunder",
+    "recommended_sonata_pieces": 5,
+    "recommended_substats": ["CritRate", "CritDmg", "AtkPct", "LiberationDmgPct", "EnergyRegen"],
+    "outro_is_teamwide": false
   },
   {
     "id": "yinlin",
@@ -233,7 +305,16 @@
     "outro_buffs": {
       "elemental_dmg_bonus": 0.2,
       "liberation_dmg_bonus": 0.25
-    }
+    },
+    "scaling_stat": "Atk",
+    "primary_damage_kind": "Coordinated",
+    "role": "Sub-DPS",
+    "recommended_er_pct": 130.0,
+    "recommended_layout": "4-3-3-1-1",
+    "recommended_sonata_id": "empyrean_anthem",
+    "recommended_sonata_pieces": 5,
+    "recommended_substats": ["CritRate", "CritDmg", "AtkPct", "SkillDmgPct", "EnergyRegen"],
+    "outro_is_teamwide": false
   },
   {
     "id": "zhezhi",
@@ -262,7 +343,16 @@
     "outro_buffs": {
       "elemental_dmg_bonus": 0.2,
       "skill_dmg_bonus": 0.25
-    }
+    },
+    "scaling_stat": "Atk",
+    "primary_damage_kind": "Basic",
+    "role": "Sub-DPS",
+    "recommended_er_pct": 130.0,
+    "recommended_layout": "4-3-3-1-1",
+    "recommended_sonata_id": "empyrean_anthem",
+    "recommended_sonata_pieces": 5,
+    "recommended_substats": ["CritRate", "CritDmg", "AtkPct", "BasicDmgPct", "EnergyRegen"],
+    "outro_is_teamwide": false
   },
   {
     "id": "verina",
@@ -291,7 +381,16 @@
     "outro_buffs": {
       "atk_pct": 0.2,
       "amplification_bonus": 0.15
-    }
+    },
+    "scaling_stat": "Atk",
+    "primary_damage_kind": "Liberation",
+    "role": "Support",
+    "recommended_er_pct": 200.0,
+    "recommended_layout": "4-3-3-1-1",
+    "recommended_sonata_id": "rejuvenating_glow",
+    "recommended_sonata_pieces": 5,
+    "recommended_substats": ["EnergyRegen", "AtkPct", "FlatAtk"],
+    "outro_is_teamwide": true
   },
   {
     "id": "mortefi",
@@ -319,7 +418,16 @@
     "outro_buff_note": "+38% Heavy Amp",
     "outro_buffs": {
       "heavy_dmg_bonus": 0.38
-    }
+    },
+    "scaling_stat": "Atk",
+    "primary_damage_kind": "Liberation",
+    "role": "Sub-DPS",
+    "recommended_er_pct": 140.0,
+    "recommended_layout": "4-3-3-1-1",
+    "recommended_sonata_id": "empyrean_anthem",
+    "recommended_sonata_pieces": 5,
+    "recommended_substats": ["CritRate", "CritDmg", "AtkPct", "LiberationDmgPct", "EnergyRegen"],
+    "outro_is_teamwide": false
   },
   {
     "id": "phoebe",
@@ -348,7 +456,16 @@
     "outro_buffs": {
       "amplification_bonus": 0.2,
       "res_shred": 0.1
-    }
+    },
+    "scaling_stat": "Atk",
+    "primary_damage_kind": "Heavy",
+    "role": "Main DPS",
+    "recommended_er_pct": 120.0,
+    "recommended_layout": "4-3-3-1-1",
+    "recommended_sonata_id": "eternal_radiance",
+    "recommended_sonata_pieces": 5,
+    "recommended_substats": ["CritRate", "CritDmg", "AtkPct", "HeavyDmgPct", "EnergyRegen"],
+    "outro_is_teamwide": false
   },
   {
     "id": "encore",
@@ -372,7 +489,16 @@
       "cosmos_frolicking_basic_chain": 6.842,
       "cosmos_rampage_skill": 4.376,
       "flaming_woolies_skill": 3.512
-    }
+    },
+    "scaling_stat": "Atk",
+    "primary_damage_kind": "Basic",
+    "role": "Main DPS",
+    "recommended_er_pct": 125.0,
+    "recommended_layout": "4-3-3-1-1",
+    "recommended_sonata_id": "molten_rift",
+    "recommended_sonata_pieces": 5,
+    "recommended_substats": ["CritRate", "CritDmg", "AtkPct", "BasicDmgPct", "EnergyRegen"],
+    "outro_is_teamwide": false
   },
   {
     "id": "phrolova",
@@ -396,7 +522,22 @@
       "movement_of_fate_skill": 3.82,
       "scarlet_coda_heavy": 6.45,
       "waltz_of_forsaken_depths_liberation": 11.86
-    }
+    },
+    "outro_buff_note": "+20% Havoc / +25% Heavy Amp",
+    "outro_buffs": {
+      "elemental_dmg_bonus": 0.2,
+      "heavy_dmg_bonus": 0.25
+    },
+    "scaling_stat": "Atk",
+    "primary_damage_kind": "Skill",
+    "role": "Main DPS",
+    "recommended_er_pct": 100.0,
+    "recommended_layout": "4-3-3-1-1",
+    "recommended_sonata_id": "dream_of_the_lost",
+    "recommended_secondary_sonata_id": "sun_sinking_eclipse",
+    "recommended_sonata_pieces": 3,
+    "recommended_substats": ["CritRate", "CritDmg", "AtkPct", "SkillDmgPct"],
+    "outro_is_teamwide": false
   },
   {
     "id": "rover_havoc",
@@ -420,7 +561,16 @@
       "deadening_abyss_liberation": 15.221,
       "devastation_heavy": 4.682,
       "lifetaker_enhanced_skill": 4.198
-    }
+    },
+    "scaling_stat": "Atk",
+    "primary_damage_kind": "Liberation",
+    "role": "Main DPS",
+    "recommended_er_pct": 120.0,
+    "recommended_layout": "4-3-3-1-1",
+    "recommended_sonata_id": "sun_sinking_eclipse",
+    "recommended_sonata_pieces": 5,
+    "recommended_substats": ["CritRate", "CritDmg", "AtkPct", "BasicDmgPct", "LiberationDmgPct"],
+    "outro_is_teamwide": false
   },
   {
     "id": "rover_spectro",
@@ -448,7 +598,16 @@
     "outro_buff_note": "-10% Spectro RES Shred",
     "outro_buffs": {
       "res_shred": 0.1
-    }
+    },
+    "scaling_stat": "Atk",
+    "primary_damage_kind": "Skill",
+    "role": "Sub-DPS",
+    "recommended_er_pct": 130.0,
+    "recommended_layout": "4-3-3-1-1",
+    "recommended_sonata_id": "eternal_radiance",
+    "recommended_sonata_pieces": 5,
+    "recommended_substats": ["CritRate", "CritDmg", "AtkPct", "SkillDmgPct", "EnergyRegen"],
+    "outro_is_teamwide": false
   },
   {
     "id": "brant",
@@ -477,7 +636,16 @@
     "outro_buffs": {
       "elemental_dmg_bonus": 0.2,
       "skill_dmg_bonus": 0.25
-    }
+    },
+    "scaling_stat": "Atk",
+    "primary_damage_kind": "Basic",
+    "role": "Sub-DPS",
+    "recommended_er_pct": 260.0,
+    "recommended_layout": "4-3-3-1-1",
+    "recommended_sonata_id": "tidebreaking_courage",
+    "recommended_sonata_pieces": 5,
+    "recommended_substats": ["EnergyRegen", "CritRate", "CritDmg", "BasicDmgPct", "AtkPct"],
+    "outro_is_teamwide": false
   },
   {
     "id": "cantarella",
@@ -506,7 +674,16 @@
     "outro_buffs": {
       "elemental_dmg_bonus": 0.2,
       "skill_dmg_bonus": 0.25
-    }
+    },
+    "scaling_stat": "Atk",
+    "primary_damage_kind": "Basic",
+    "role": "Sub-DPS",
+    "recommended_er_pct": 130.0,
+    "recommended_layout": "4-3-3-1-1",
+    "recommended_sonata_id": "midnight_veil",
+    "recommended_sonata_pieces": 5,
+    "recommended_substats": ["CritRate", "CritDmg", "AtkPct", "BasicDmgPct", "EnergyRegen"],
+    "outro_is_teamwide": false
   },
   {
     "id": "roccia",
@@ -535,7 +712,16 @@
     "outro_buffs": {
       "elemental_dmg_bonus": 0.2,
       "basic_dmg_bonus": 0.25
-    }
+    },
+    "scaling_stat": "Atk",
+    "primary_damage_kind": "Heavy",
+    "role": "Sub-DPS",
+    "recommended_er_pct": 125.0,
+    "recommended_layout": "4-3-3-1-1",
+    "recommended_sonata_id": "midnight_veil",
+    "recommended_sonata_pieces": 5,
+    "recommended_substats": ["CritRate", "CritDmg", "AtkPct", "HeavyDmgPct", "EnergyRegen"],
+    "outro_is_teamwide": false
   },
   {
     "id": "zani",
@@ -559,7 +745,16 @@
       "inferno_mode_liberation": 10.842,
       "rekindle_liberation_opener": 6.125,
       "targeted_action_skill": 4.186
-    }
+    },
+    "scaling_stat": "Atk",
+    "primary_damage_kind": "Heavy",
+    "role": "Main DPS",
+    "recommended_er_pct": 120.0,
+    "recommended_layout": "4-3-3-1-1",
+    "recommended_sonata_id": "eternal_radiance",
+    "recommended_sonata_pieces": 5,
+    "recommended_substats": ["CritRate", "CritDmg", "AtkPct", "HeavyDmgPct", "EnergyRegen"],
+    "outro_is_teamwide": false
   },
   {
     "id": "ciaccona",
@@ -588,7 +783,16 @@
     "outro_buffs": {
       "elemental_dmg_bonus": 0.24,
       "amplification_bonus": 0.15
-    }
+    },
+    "scaling_stat": "Atk",
+    "primary_damage_kind": "Liberation",
+    "role": "Sub-DPS",
+    "recommended_er_pct": 130.0,
+    "recommended_layout": "4-3-3-1-1",
+    "recommended_sonata_id": "gusts_of_welkin",
+    "recommended_sonata_pieces": 5,
+    "recommended_substats": ["CritRate", "CritDmg", "AtkPct", "EnergyRegen", "LiberationDmgPct"],
+    "outro_is_teamwide": true
   },
   {
     "id": "cartethyia",
@@ -612,7 +816,16 @@
       "fleurdelys_sword_combo": 7.645,
       "may_tempest_break_the_tides_skill": 4.812,
       "sword_to_answer_waves_forte": 6.948
-    }
+    },
+    "scaling_stat": "Hp",
+    "primary_damage_kind": "Basic",
+    "role": "Main DPS",
+    "recommended_er_pct": 120.0,
+    "recommended_layout": "4-4-1-1-1",
+    "recommended_sonata_id": "windward_pilgrimage",
+    "recommended_sonata_pieces": 5,
+    "recommended_substats": ["CritRate", "CritDmg", "HpPct", "BasicDmgPct", "EnergyRegen"],
+    "outro_is_teamwide": false
   },
   {
     "id": "calcharo",
@@ -636,6 +849,15 @@
       "extermination_order_skill": 4.316,
       "mercy_heavy": 3.845,
       "phantom_etching_liberation": 9.874
-    }
+    },
+    "scaling_stat": "Atk",
+    "primary_damage_kind": "Liberation",
+    "role": "Main DPS",
+    "recommended_er_pct": 125.0,
+    "recommended_layout": "4-3-3-1-1",
+    "recommended_sonata_id": "void_thunder",
+    "recommended_sonata_pieces": 5,
+    "recommended_substats": ["CritRate", "CritDmg", "AtkPct", "LiberationDmgPct", "EnergyRegen"],
+    "outro_is_teamwide": false
   }
 ]

@@ -1,5 +1,13 @@
 import { listen } from "@tauri-apps/api/event";
-import { type ChangeEvent, type FormEvent, useCallback, useEffect, useRef, useState } from "react";
+import {
+  type ChangeEvent,
+  type FormEvent,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import {
   type Echo,
   type EchoCost,
@@ -27,6 +35,7 @@ import {
   formatEchoCost,
   formatMainStat,
   formatSubstatRoll,
+  mainStatKeyFromKind,
   mainStatKindFromKey,
 } from "../../shared/wuwaHelpers";
 
@@ -254,8 +263,16 @@ export function EchoInventoryPage({
   const [deletingId, setDeletingId] = useState<string | null>(null);
 
   const [manualForm, setManualForm] = useState<ManualEchoFormState>(DEFAULT_MANUAL_FORM);
+  const [editingEchoId, setEditingEchoId] = useState<string | null>(null);
+  const [editingEchoOriginalName, setEditingEchoOriginalName] = useState<string | null>(null);
+  const [preservedSubstats, setPreservedSubstats] = useState<SubstatRoll[]>([]);
   const [isSavingManual, setIsSavingManual] = useState(false);
   const [manualError, setManualError] = useState<IpcError | null>(null);
+
+  const [searchQuery, setSearchQuery] = useState("");
+  const [filterCost, setFilterCost] = useState<"" | EchoCost>("");
+  const [filterSonata, setFilterSonata] = useState("");
+  const [filterResonator, setFilterResonator] = useState("");
 
   const [rawJson, setRawJson] = useState("");
   const [isImportingJson, setIsImportingJson] = useState(false);
@@ -463,13 +480,27 @@ export function EchoInventoryPage({
         return;
       }
       if (parsed > 0) {
-        substats.push({ kind: item.kind, value: parsed / 100 });
+        substats.push({ kind: item.kind, value: Math.round(parsed * 10000) / 1_000_000 });
+      }
+    }
+
+    const MANUAL_SUBSTAT_KINDS = new Set<SubstatRoll["kind"]>([
+      "CritRate",
+      "CritDmg",
+      "AtkPct",
+      "EnergyRegen",
+    ]);
+    for (const preserved of preservedSubstats) {
+      if (!MANUAL_SUBSTAT_KINDS.has(preserved.kind) && substats.length < 5) {
+        substats.push(preserved);
       }
     }
 
     const echoId =
-      manualForm.id.trim() ||
-      `echo-${name.toLowerCase().replace(/[^a-z0-9]+/g, "-")}-${Date.now()}`;
+      editingEchoId ??
+      (manualForm.id.trim() ||
+        `echo-${name.toLowerCase().replace(/[^a-z0-9]+/g, "-")}-${Date.now()}`);
+    const wasEditing = editingEchoId !== null;
 
     const payload: Echo = {
       id: echoId,
@@ -477,7 +508,7 @@ export function EchoInventoryPage({
       cost: manualForm.cost,
       sonata_set: sonataSet,
       main_stat_kind: mainStatKindFromKey(manualForm.mainStatKey),
-      main_stat_value: mainStatPct / 100,
+      main_stat_value: Math.round(mainStatPct * 10000) / 1_000_000,
       substats,
       locked_by_resonator: manualForm.lockedByResonator.trim() || null,
     };
@@ -485,14 +516,63 @@ export function EchoInventoryPage({
     setIsSavingManual(true);
     try {
       await onUpsertEcho(payload);
-      setManualForm((prev) => ({ ...prev, id: "", name: "" }));
-      setStatusMessage(`Écho « ${payload.name} » (${payload.id}) enregistré dans l'inventaire.`);
+      if (wasEditing) {
+        setEditingEchoId(null);
+        setEditingEchoOriginalName(null);
+        setPreservedSubstats([]);
+        setManualForm(DEFAULT_MANUAL_FORM);
+        setStatusMessage(`Écho « ${payload.name} » (${payload.id}) mis à jour dans l'inventaire.`);
+      } else {
+        setManualForm((prev) => ({ ...prev, id: "", name: "" }));
+        setStatusMessage(`Écho « ${payload.name} » (${payload.id}) enregistré dans l'inventaire.`);
+      }
       await refreshEchoes();
     } catch (err) {
       setManualError(parseIpcError(err));
     } finally {
       setIsSavingManual(false);
     }
+  };
+
+  const handleStartEdit = (echo: Echo) => {
+    const findPct = (kind: SubstatRoll["kind"]): string => {
+      const found = echo.substats.find((roll) => roll.kind === kind);
+      return found ? (found.value * 100).toFixed(1) : "";
+    };
+    const otherSubstats = echo.substats.filter(
+      (roll) =>
+        roll.kind !== "CritRate" &&
+        roll.kind !== "CritDmg" &&
+        roll.kind !== "AtkPct" &&
+        roll.kind !== "EnergyRegen",
+    );
+
+    setEditingEchoId(echo.id);
+    setEditingEchoOriginalName(echo.name);
+    setPreservedSubstats(otherSubstats);
+    setManualError(null);
+    setStatusMessage(null);
+    setManualForm({
+      id: echo.id,
+      name: echo.name,
+      cost: echo.cost,
+      sonataSet: echo.sonata_set,
+      mainStatKey: mainStatKeyFromKind(echo.main_stat_kind),
+      mainStatPct: (echo.main_stat_value * 100).toFixed(1),
+      critRatePct: findPct("CritRate"),
+      critDmgPct: findPct("CritDmg"),
+      atkPct: findPct("AtkPct"),
+      energyRegenPct: findPct("EnergyRegen"),
+      lockedByResonator: echo.locked_by_resonator ?? "",
+    });
+  };
+
+  const handleCancelEdit = () => {
+    setEditingEchoId(null);
+    setEditingEchoOriginalName(null);
+    setPreservedSubstats([]);
+    setManualError(null);
+    setManualForm(DEFAULT_MANUAL_FORM);
   };
 
   const handleDelete = async (echo: Echo) => {
@@ -502,6 +582,9 @@ export function EchoInventoryPage({
     try {
       const deleted = await onDeleteEcho(echo.id);
       if (deleted) {
+        if (editingEchoId === echo.id) {
+          handleCancelEdit();
+        }
         setStatusMessage(`Écho « ${echo.name} » supprimé.`);
       }
       await refreshEchoes();
@@ -696,6 +779,78 @@ export function EchoInventoryPage({
 
   const sonataOptions = catalog?.sonata_sets ?? [];
 
+  const availableFilterSonatas = useMemo(() => {
+    const names = new Set<string>();
+    for (const set of sonataOptions) {
+      names.add(set.name);
+    }
+    for (const echo of echoes) {
+      if (echo.sonata_set.trim()) {
+        names.add(echo.sonata_set);
+      }
+    }
+    return [...names].sort((a, b) => a.localeCompare(b));
+  }, [echoes, sonataOptions]);
+
+  const availableFilterResonators = useMemo(() => {
+    const owners = new Map<string, string>();
+    for (const res of catalog?.resonators ?? []) {
+      owners.set(res.id.toLowerCase(), res.id);
+    }
+    for (const echo of echoes) {
+      const locked = echo.locked_by_resonator?.trim();
+      if (locked && !owners.has(locked.toLowerCase())) {
+        owners.set(locked.toLowerCase(), locked);
+      }
+    }
+    return [...owners.values()].sort((a, b) => a.localeCompare(b));
+  }, [catalog?.resonators, echoes]);
+
+  const hasActiveFilters =
+    searchQuery.trim() !== "" || filterCost !== "" || filterSonata !== "" || filterResonator !== "";
+
+  const filteredEchoes = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return echoes.filter((echo) => {
+      if (
+        q &&
+        !echo.name.toLowerCase().includes(q) &&
+        !echo.sonata_set.toLowerCase().includes(q) &&
+        !echo.id.toLowerCase().includes(q)
+      ) {
+        return false;
+      }
+      if (filterCost && echo.cost !== filterCost) {
+        return false;
+      }
+      if (filterSonata && echo.sonata_set.toLowerCase() !== filterSonata.toLowerCase()) {
+        return false;
+      }
+      if (filterResonator === "__unlocked__") {
+        if (echo.locked_by_resonator !== null) {
+          return false;
+        }
+      } else if (filterResonator) {
+        const locked = echo.locked_by_resonator?.trim().toLowerCase() ?? "";
+        const targetLower = filterResonator.trim().toLowerCase();
+        const catalogRes = catalog?.resonators.find((r) => r.id.toLowerCase() === targetLower);
+        const matchesId = locked === targetLower;
+        const matchesName = catalogRes ? locked === catalogRes.name.toLowerCase() : false;
+        if (!matchesId && !matchesName) {
+          return false;
+        }
+      }
+      return true;
+    });
+  }, [catalog?.resonators, echoes, filterCost, filterResonator, filterSonata, searchQuery]);
+
+  const resetFilters = () => {
+    setSearchQuery("");
+    setFilterCost("");
+    setFilterSonata("");
+    setFilterResonator("");
+  };
+
   return (
     <div className="page-stack">
       <section className="card card-wide" aria-labelledby="inventory-list-heading">
@@ -757,14 +912,98 @@ export function EchoInventoryPage({
           </div>
         )}
 
+        {echoes.length > 0 && (
+          <div className="echo-filter-bar" data-testid="echo-filter-bar">
+            <div className="form-grid">
+              <div className="field">
+                <label htmlFor="echo-filter-search">Rechercher (nom / Sonata)</label>
+                <input
+                  id="echo-filter-search"
+                  type="search"
+                  placeholder="ex. Jue, Dream of the Lost..."
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                />
+              </div>
+
+              <div className="field">
+                <label htmlFor="echo-filter-cost">Coût</label>
+                <select
+                  id="echo-filter-cost"
+                  value={filterCost}
+                  onChange={(e) => setFilterCost(e.target.value as "" | EchoCost)}
+                >
+                  <option value="">Tous</option>
+                  <option value="Cost4">Cost 4</option>
+                  <option value="Cost3">Cost 3</option>
+                  <option value="Cost1">Cost 1</option>
+                </select>
+              </div>
+
+              <div className="field">
+                <label htmlFor="echo-filter-sonata">Set Sonata</label>
+                <select
+                  id="echo-filter-sonata"
+                  value={filterSonata}
+                  onChange={(e) => setFilterSonata(e.target.value)}
+                >
+                  <option value="">Tous les sets</option>
+                  {availableFilterSonatas.map((name) => (
+                    <option key={name} value={name}>
+                      {name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="field">
+                <label htmlFor="echo-filter-resonator">Résonateur équipé</label>
+                <select
+                  id="echo-filter-resonator"
+                  value={filterResonator}
+                  onChange={(e) => setFilterResonator(e.target.value)}
+                >
+                  <option value="">Tous</option>
+                  <option value="__unlocked__">Non équipé (libre)</option>
+                  {availableFilterResonators.map((resKey) => {
+                    const matched = catalog?.resonators.find(
+                      (r) => r.id.toLowerCase() === resKey.toLowerCase(),
+                    );
+                    return (
+                      <option key={resKey} value={resKey}>
+                        {matched ? matched.name : resKey}
+                      </option>
+                    );
+                  })}
+                </select>
+              </div>
+            </div>
+
+            <div className="echo-filter-meta">
+              <span className="text-muted" data-testid="echo-filter-count">
+                Affichage : <strong>{filteredEchoes.length}</strong> / {echoes.length} écho(s)
+              </span>
+              {hasActiveFilters && (
+                <button type="button" className="btn btn-sm" onClick={resetFilters}>
+                  Réinitialiser les filtres
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+
         {echoes.length === 0 ? (
           <p className="empty-state">
             Aucun Écho enregistré pour le moment. Ajoutez-en un manuellement ou importez votre
             inventaire ci-dessous.
           </p>
+        ) : filteredEchoes.length === 0 ? (
+          <p className="empty-state" data-testid="echo-filter-empty">
+            Aucun Écho ne correspond aux filtres actifs.
+          </p>
         ) : (
           <div className="echo-grid" data-testid="echo-inventory-list">
-            {echoes.map((echo) => (
+            {filteredEchoes.map((echo) => (
               <article key={echo.id} className="echo-card">
                 <div className="echo-card-header">
                   <div>
@@ -802,6 +1041,14 @@ export function EchoInventoryPage({
                 <div className="echo-card-footer">
                   <button
                     type="button"
+                    className="btn btn-sm"
+                    aria-label={`Éditer ${echo.name}`}
+                    onClick={() => handleStartEdit(echo)}
+                  >
+                    Éditer
+                  </button>
+                  <button
+                    type="button"
                     className="btn btn-danger btn-sm"
                     aria-label={`Supprimer ${echo.name}`}
                     onClick={() => void handleDelete(echo)}
@@ -819,11 +1066,23 @@ export function EchoInventoryPage({
       <div className="two-col-grid">
         <section className="card" aria-labelledby="manual-echo-heading">
           <h2 id="manual-echo-heading" className="card-title">
-            Ajout rapide d'un Écho
+            {editingEchoId ? "Modification d'un Écho" : "Ajout rapide d'un Écho"}
           </h2>
           <p className="card-description">
             Ajoutez ou mettez à jour une pièce manuellement dans votre base SQLite locale.
           </p>
+
+          {editingEchoId && (
+            <div className="edit-mode-banner" data-testid="manual-echo-edit-banner">
+              <span>
+                Modification de l'écho <strong>{editingEchoOriginalName ?? editingEchoId}</strong> (
+                <code>{editingEchoId}</code>)
+              </span>
+              <button type="button" className="btn btn-sm" onClick={handleCancelEdit}>
+                Annuler
+              </button>
+            </div>
+          )}
 
           <form onSubmit={handleManualSubmit}>
             <div className="form-grid">
@@ -845,6 +1104,7 @@ export function EchoInventoryPage({
                   type="text"
                   placeholder="Auto-généré si vide"
                   value={manualForm.id}
+                  disabled={editingEchoId !== null}
                   onChange={(e) => setManualForm((prev) => ({ ...prev, id: e.target.value }))}
                 />
               </div>
@@ -995,8 +1255,22 @@ export function EchoInventoryPage({
 
             <div className="form-footer">
               <button type="submit" className="btn btn-primary" disabled={isSavingManual}>
-                {isSavingManual ? "Enregistrement..." : "Ajouter l'Écho"}
+                {isSavingManual
+                  ? "Enregistrement..."
+                  : editingEchoId
+                    ? "Mettre à jour l'écho"
+                    : "Ajouter l'Écho"}
               </button>
+              {editingEchoId && (
+                <button
+                  type="button"
+                  className="btn"
+                  onClick={handleCancelEdit}
+                  disabled={isSavingManual}
+                >
+                  Annuler
+                </button>
+              )}
             </div>
           </form>
         </section>

@@ -176,7 +176,13 @@ export function TeamsRosterPage({
   );
   const teammateOutros = useMemo(() => {
     const seen = new Set<string>();
-    const detected: Array<{ id: string; name: string; note: string; buffs: ActiveBuffs }> = [];
+    const detected: Array<{
+      id: string;
+      name: string;
+      note: string;
+      buffs: ActiveBuffs;
+      isTeamwide: boolean;
+    }> = [];
     for (const id of [slot2Id, slot3Id]) {
       if (!id || id === slot1Id || seen.has(id)) {
         continue;
@@ -189,6 +195,7 @@ export function TeamsRosterPage({
           name: res.name,
           note: res.outro_buff_note,
           buffs: res.outro_buffs,
+          isTeamwide: Boolean(res.outro_is_teamwide),
         });
       }
     }
@@ -1014,6 +1021,14 @@ export function TeamsRosterPage({
                     data-testid={`outro-pill-${item.id}`}
                   >
                     <strong>{item.name}:</strong> {item.note}
+                    <span
+                      className={`outro-scope-badge ${
+                        item.isTeamwide ? "outro-scope-teamwide" : "outro-scope-swap"
+                      }`}
+                      data-testid={`outro-scope-${item.id}`}
+                    >
+                      {item.isTeamwide ? "Équipe entière" : "Swap-Cancel"}
+                    </span>
                   </span>
                 ))}
               </div>

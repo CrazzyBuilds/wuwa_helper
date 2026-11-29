@@ -250,6 +250,27 @@ pub fn delete_echo(state: State<'_, AppState>, id: String) -> Result<bool, IpcEr
     delete_echo_impl(state.inner(), &id)
 }
 
+/// Pure implementation for atomically equipping an Echo loadout onto a Resonator in SQLite.
+pub fn equip_echo_loadout_impl(
+    state: &AppState,
+    resonator_id: &str,
+    echo_ids: &[String],
+) -> Result<usize, IpcError> {
+    let mut repo = state.lock_repo()?;
+    repo.equip_echo_loadout(resonator_id, echo_ids)
+        .map_err(IpcError::from)
+}
+
+/// Tauri command wrapper for atomically equipping an Echo loadout onto a Resonator.
+#[tauri::command(rename_all = "snake_case")]
+pub fn equip_echo_loadout(
+    state: State<'_, AppState>,
+    resonator_id: String,
+    echo_ids: Vec<String>,
+) -> Result<usize, IpcError> {
+    equip_echo_loadout_impl(state.inner(), &resonator_id, &echo_ids)
+}
+
 /// Pure implementation for listing loaded Tower of Adversity floor definitions.
 #[must_use]
 pub fn list_toa_floors_impl(state: &AppState) -> Vec<ToaFloorDefinition> {
@@ -2349,6 +2370,7 @@ mod tests {
                 min_energy_regen_bonus: 0.0,
                 resonator_id: None,
                 top_n: 3,
+                ..OptimizerConstraints::default()
             },
             desired_substats: vec![SubstatKind::CritRate, SubstatKind::CritDmg],
         };
@@ -2401,6 +2423,10 @@ mod tests {
             })
             .code,
             "TOO_MANY_SUBSTATS"
+        );
+        assert_eq!(
+            IpcError::from(DomainError::InvalidEchoConstraint("3p + 3p".to_string())).code,
+            "INVALID_ECHO_CONSTRAINT"
         );
         assert_eq!(IpcError::from(DomainError::NoValidLoadout).code, "NO_VALID_LOADOUT");
 
@@ -2729,6 +2755,7 @@ mod tests {
                 min_energy_regen_bonus: 0.0,
                 resonator_id: None,
                 top_n: 3,
+                ..OptimizerConstraints::default()
             },
             option_a: WeaponOption {
                 label: "High CR Option".to_string(),
@@ -3613,5 +3640,53 @@ ATK% +9.4%
         let decoded: Vec<CaptureTargetInfo> =
             serde_json::from_str(&json).expect("deserialize capture targets");
         assert_eq!(decoded, targets);
+    }
+
+    #[test]
+    fn equip_echo_loadout_and_mixed_3p_2p_optimize_command_roundtrip() {
+        let state = test_state();
+        let echoes = vec![
+            sample_echo("p1", "Reminiscence: Fenrico", EchoCost::Cost4, "Dream of the Lost", 0.095, 0.190),
+            sample_echo("p2", "Nightmare: Tambourinist", EchoCost::Cost3, "Dream of the Lost", 0.084, 0.168),
+            sample_echo("p3", "Nightmare: Havoc Warrior", EchoCost::Cost1, "Dream of the Lost", 0.084, 0.168),
+            sample_echo("s1", "Tambourinist", EchoCost::Cost3, "Sun-sinking Eclipse", 0.084, 0.168),
+            sample_echo("s2", "Havoc Dreadmane", EchoCost::Cost1, "Sun-sinking Eclipse", 0.084, 0.168),
+        ];
+        for echo in &echoes {
+            upsert_echo_impl(&state, echo).expect("upsert echo");
+        }
+
+        let opt_req = OptimizeEchoesRequest {
+            constraints: OptimizerConstraints {
+                max_cost: 12,
+                max_slots: 5,
+                required_sonata: Some(("Dream of the Lost".to_string(), 3)),
+                secondary_sonata_set: Some("Sun-sinking Eclipse".to_string()),
+                secondary_sonata_pieces: Some(2),
+                min_energy_regen_bonus: 0.0,
+                resonator_id: Some("phrolova".to_string()),
+                top_n: 3,
+            },
+            desired_substats: vec![SubstatKind::CritRate, SubstatKind::CritDmg],
+        };
+
+        let opt_res =
+            optimize_echo_loadout_impl(&state, &opt_req).expect("3p+2p optimize should succeed");
+        assert_eq!(opt_res.loadouts.len(), 1);
+        assert_eq!(opt_res.loadouts[0].echo_ids.len(), 5);
+
+        let equipped_count =
+            equip_echo_loadout_impl(&state, "phrolova", &opt_res.loadouts[0].echo_ids)
+                .expect("equip should succeed");
+        assert_eq!(equipped_count, 5);
+
+        let listed = list_echoes_impl(&state).expect("list echoes");
+        assert!(listed
+            .iter()
+            .all(|e| e.locked_by_resonator.as_deref() == Some("phrolova")));
+
+        let err = equip_echo_loadout_impl(&state, "phrolova", &["does-not-exist".to_string()])
+            .expect_err("missing echo must fail");
+        assert_eq!(err.code, "NOT_FOUND");
     }
 }

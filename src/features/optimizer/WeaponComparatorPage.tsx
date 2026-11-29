@@ -79,7 +79,7 @@ export function WeaponComparatorPage({
   const [weaponBId, setWeaponBId] = useState<string>(() => weapons[1]?.id ?? weapons[0]?.id ?? "");
   const [weaponBRank, setWeaponBRank] = useState<number>(1);
   const [selectedSonata, setSelectedSonata] = useState<string>("");
-  const [sonataPieces, setSonataPieces] = useState<"2" | "5">("5");
+  const [sonataPieces, setSonataPieces] = useState<"2" | "3" | "5">("5");
   const [minErTotalPct, setMinErTotalPct] = useState<string>("120");
   const [durationSecs, setDurationSecs] = useState<string>("25");
   const [selectedToaFloorId, setSelectedToaFloorId] = useState<string>(
@@ -565,10 +565,11 @@ export function WeaponComparatorPage({
               <select
                 id="cmp-sonata-pieces"
                 value={sonataPieces}
-                onChange={(e) => setSonataPieces(e.target.value as "2" | "5")}
+                onChange={(e) => setSonataPieces(e.target.value as "2" | "3" | "5")}
                 disabled={!selectedSonata}
               >
                 <option value="5">5 pièces</option>
+                <option value="3">3 pièces</option>
                 <option value="2">2 pièces</option>
               </select>
             </div>
