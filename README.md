@@ -19,6 +19,7 @@ A **0-Touch** desktop companion, Echo/build optimizer, and combat rotation telem
   - **Expected Re-Farm DPS Gain:** simulates replacing each slot with median (50%) and strong (75%) substat rolls.
 - **Roster & 3-Member Team Simulator (`Roster & Équipes`)**
   - Save your personal Resonator builds (level, Sequence `S0–S6`, weapon `R1–R5`, automatic count of locked Echoes) and 3-member teams locally in SQLite.
+  - **Built-in Outro Buff Presets:** 13 supports & sub-DPS (*Shorekeeper, Verina, Sanhua, Zhezhi, Yinlin, Changli, Mortefi, Roccia, Cantarella, Phoebe, Ciaccona, Brant, Baizhi*) carry their signature Outro buffs and automatically merge onto Slot 1 (Main DPS) in team simulations (toggleable).
   - Simulate full 3-character team rotations with **editable ToA/WhiWa stage buffs** (`ATK%`, `Elemental DMG%`, `Skill/Lib DMG%`, `Amplification%`, `DEF Ignore%`, `RES Shred%`), per-member DPS share %, ER deficit alerts, and 3★ Clearability verdict.
   - **1-Click Telemetry Link:** send any simulated team's exact theoretical DPS, target rotation duration, floor, and 3 member names straight into `Télémétrie & Runs`.
 - **Fair A/B Weapon Comparator & ToA Clearability (`Comparateur A/B & ToA`)**
@@ -27,10 +28,11 @@ A **0-Touch** desktop companion, Echo/build optimizer, and combat rotation telem
   - Evaluates full team/solo rotations (including Amplification/Deepen, DEF Ignore, RES Shred, Negative Statuses) and checks **Tower of Adversity 3★ Clearability** against known floor HP pools.
 - **0-Touch Combat Telemetry & Movable Live Overlay (`Télémétrie & Runs` + Overlay HUD)**
   - **Automatic Windows Admin (UIPI) Detection:** warns clearly if WuWa Helper is not running elevated when capturing an Admin game.
-  - **Global Hotkeys (Windows Admin when WuWa runs elevated):** `F7` Start/Stop Live Run · `F8` Toggle Overlay · `F9` Unlock/Lock Overlay Dragging (saves `(x, y)` position automatically) · `F10` Scan Current Screen Echo.
+  - **Multi-Monitor / Window Targeting & HUD Profiles:** target the *Wuthering Waves* window automatically (`Auto`), a specific window, or any display monitor, and switch between **`16:9`** and **`21:9` Ultrawide** normalized HUD calibration profiles.
+  - **Customizable Global Hotkeys (saved in SQLite, re-registered live):** default `F7` Start/Stop Live Run · `F8` Toggle Overlay · `F9` Unlock/Lock Overlay Dragging (saves `(x, y)` position automatically) · `F10` Scan Current Screen Echo.
   - **Auto-Run Mode (ToA & WhiWa):** automatic start when the `MM:SS:CC` stage countdown begins decrementing, instant Auto-Pause on the white Leave/Exit pause modal (excising pause time from DPS/downtime), Auto-Reset on Restart, and Auto-Stop on clear/end — plus selectable **AZERTY (`A` = Echo)** / **QWERTY (`Q` = Echo)** keyboard layout.
   - **Live Overlay HUD:** real-time 3★ Pace delta, Rolling DPS, Boss HP %, Rotation timer, Outro Buff countdown, Active Slot (`P1–P3`), and `EN ATTENTE` / `PAUSE` / `DEGRADED` status badges.
-  - **Post-Run « Build vs Skill » Diagnostic:** inline SVG Boss HP & DPS timeline vs. 3★ Required & Theoretical Team DPS, active character field-time ribbon, execution findings (long rotations, downtime, excessive dodging, support field time, ER deficit), SQLite run history, plus a cross-platform **Demo Simulation** button.
+  - **Post-Run « Build vs Skill » Diagnostic, Clickable History & 2-Run Comparator:** inline SVG Boss HP & DPS timeline vs. 3★ Required & Theoretical Team DPS, active character field-time ribbon, execution findings, clickable & deletable SQLite run history, side-by-side **Essai A vs Essai B** delta comparison, plus a cross-platform **Demo Simulation** button.
 - **Direct Hit Damage Calculator (`Calculateur Direct`)**.
 
 ---
@@ -155,7 +157,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 - `crates/wuwa-domain` — Pure Rust core (damage engine, Negative Statuses, stat aggregation, team rotation engine, combinatorial Echo optimizer, A/B weapon comparator, re-farm gain estimator).
 - `crates/wuwa-data` — Versioned static game datasets (`data/v1/*.json`), community JSON / Discord OCR importers, and local SQLite persistence with versioned migrations.
 - `crates/wuwa-capture` — Platform-abstracted 0-Touch traits (`FrameSource`, `InputSource`, `OcrEngine`) ready for Windows DXGI/Raw Input, video replay tests, and future Linux/gamepad adapters.
-- `src-tauri` — Tauri v2 Composition Root (multi-window `dashboard` + `overlay`, 18 typed IPC commands).
+- `src-tauri` — Tauri v2 Composition Root (multi-window `dashboard` + `overlay`, typed IPC commands with SQLite settings & dynamic global shortcuts).
 - `src` — React 19 + TypeScript frontend (Vite, Biome, Vitest).
 
 ## License
