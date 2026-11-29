@@ -304,6 +304,37 @@ export function buildRotationStepsForResonator(
   });
 }
 
+export interface TelemetryTeamPreset {
+  teamId: string;
+  teamName: string;
+  floorId: string | null;
+  theoreticalTeamDps: number;
+  targetRotationSecs: number;
+  memberNames: [string, string, string];
+}
+
+export function decimalToPct(value: number | undefined | null): number {
+  if (typeof value !== "number" || !Number.isFinite(value)) {
+    return 0;
+  }
+  return Math.round(value * 10000) / 100;
+}
+
+export function getLockedEchoesForResonator(
+  echoes: ReadonlyArray<Echo>,
+  resonator: Pick<ResonatorDefinition, "id" | "name">,
+): Echo[] {
+  const idLower = resonator.id.trim().toLowerCase();
+  const nameLower = resonator.name.trim().toLowerCase();
+  return echoes.filter((echo) => {
+    const locked = echo.locked_by_resonator?.trim().toLowerCase();
+    if (!locked) {
+      return false;
+    }
+    return locked === idLower || locked === nameLower;
+  });
+}
+
 export function getWeaponStatsForRank(
   weapon: WeaponDefinition,
   rank: number,

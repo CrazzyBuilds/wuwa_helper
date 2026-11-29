@@ -358,4 +358,127 @@ describe("WeaponComparatorPage", () => {
     expect(alert).toHaveTextContent("echo-missing-99");
     expect(mockEvaluate).not.toHaveBeenCalled();
   });
+
+  it("pre-fills editable stage buff inputs from selectedFloor.stage_buffs on mount and floor switch", async () => {
+    const user = userEvent.setup();
+    const catalogWithBuffs: StaticCatalogResponse = {
+      ...SAMPLE_CATALOG,
+      toa_floors: [
+        {
+          ...SAMPLE_CATALOG.toa_floors[0],
+          id: "floor-a",
+          stage_buff_note: "Spectro DMG +20%, ATK +15%",
+          stage_buffs: {
+            atk_pct: 0.15,
+            flat_atk: 0,
+            hp_pct: 0,
+            flat_hp: 0,
+            def_pct: 0,
+            flat_def: 0,
+            crit_rate: 0,
+            crit_dmg: 0,
+            energy_regen: 0,
+            elemental_dmg_bonus: 0.2,
+            basic_dmg_bonus: 0,
+            heavy_dmg_bonus: 0,
+            skill_dmg_bonus: 0,
+            liberation_dmg_bonus: 0,
+            amplification_bonus: 0.1,
+            def_ignore: 0,
+            res_shred: 0.05,
+          },
+        },
+        {
+          ...SAMPLE_CATALOG.toa_floors[0],
+          id: "floor-b",
+          floor: 2,
+          boss_name: "Crownless",
+          stage_buff_note: "Elemental DMG +30%, RES Shred -10%",
+          stage_buffs: {
+            atk_pct: 0.25,
+            flat_atk: 0,
+            hp_pct: 0,
+            flat_hp: 0,
+            def_pct: 0,
+            flat_def: 0,
+            crit_rate: 0,
+            crit_dmg: 0,
+            energy_regen: 0,
+            elemental_dmg_bonus: 0.3,
+            basic_dmg_bonus: 0,
+            heavy_dmg_bonus: 0,
+            skill_dmg_bonus: 0,
+            liberation_dmg_bonus: 0,
+            amplification_bonus: 0,
+            def_ignore: 0,
+            res_shred: 0.1,
+          },
+        },
+      ],
+    };
+
+    const mockCompare = vi
+      .fn<(req: CompareWeaponsRequest) => Promise<WeaponComparisonResult>>()
+      .mockResolvedValue({
+        option_a: {
+          label: "Ages of Harvest R1",
+          weapon_id: "ages_of_harvest",
+          best_loadout: {
+            echo_ids: ["echo-cd-4"],
+            total_cost: 4,
+            total_energy_regen_bonus: 0.2,
+            score: 18500,
+          },
+          team_dps: 18500,
+          total_damage: 462500,
+          er_deficit: 0,
+        },
+        option_b: {
+          label: "Verdant Summit R1",
+          weapon_id: "verdant_summit",
+          best_loadout: {
+            echo_ids: ["echo-cr-4"],
+            total_cost: 4,
+            total_energy_regen_bonus: 0.2,
+            score: 17000,
+          },
+          team_dps: 17000,
+          total_damage: 425000,
+          er_deficit: 0,
+        },
+        dps_delta: -1500,
+        dps_delta_pct: -8.1,
+        winner: "OptionA",
+      });
+
+    render(
+      <WeaponComparatorPage
+        catalog={catalogWithBuffs}
+        echoes={SAMPLE_ECHOES}
+        onCompareWeaponsAb={mockCompare}
+      />,
+    );
+
+    expect(screen.getByLabelText(/Buff Outro Amplification : \+10%/)).toHaveValue("10");
+    expect(screen.getByLabelText(/Buff Équipe ATK% : \+15%/)).toHaveValue("15");
+    expect(screen.getByLabelText(/Buff Étage DMG% \(Élémental\) : \+20%/)).toHaveValue("20");
+    expect(screen.getByLabelText(/Réduction RES Ennemi : -5%/)).toHaveValue("5");
+
+    await user.selectOptions(screen.getByLabelText("Étage Tower of Adversity (3★)"), "floor-b");
+
+    expect(screen.getByLabelText(/Buff Outro Amplification : \+0%/)).toHaveValue("0");
+    expect(screen.getByLabelText(/Buff Équipe ATK% : \+25%/)).toHaveValue("25");
+    expect(screen.getByLabelText(/Buff Étage DMG% \(Élémental\) : \+30%/)).toHaveValue("30");
+    expect(screen.getByLabelText(/Réduction RES Ennemi : -10%/)).toHaveValue("10");
+
+    await user.click(screen.getByRole("button", { name: "Comparer A/B & Vérifier ToA" }));
+
+    await waitFor(() => {
+      expect(mockCompare).toHaveBeenCalledTimes(1);
+    });
+    const req = mockCompare.mock.calls[0][0];
+    expect(req.steps[0].step_buffs.atk_pct).toBeCloseTo(0.25);
+    expect(req.steps[0].step_buffs.elemental_dmg_bonus).toBeCloseTo(0.3);
+    expect(req.enemy.resistance_shred).toBeCloseTo(0.1);
+  });
 });

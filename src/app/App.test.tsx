@@ -6,7 +6,11 @@ import type {
   Echo,
   OverlayStateResponse,
   PlatformCapabilities,
+  RotationSummary,
+  SavedResonatorBuild,
+  SavedTeam,
   StaticCatalogResponse,
+  TeamRotationInput,
 } from "../shared/ipc";
 import { App } from "./App";
 
@@ -16,6 +20,84 @@ const EMPTY_CATALOG: StaticCatalogResponse = {
   resonators: [],
   weapons: [],
   toa_floors: [],
+};
+
+const RICH_CATALOG: StaticCatalogResponse = {
+  schema_version: "v1",
+  sonata_sets: [],
+  resonators: [
+    {
+      id: "phrolova",
+      name: "Phrolova",
+      element: "Havoc",
+      rarity: 5,
+      base_stats_lvl90: {
+        id: "phrolova",
+        name: "Phrolova",
+        element: "Havoc",
+        level: 90,
+        base_atk: 438,
+        base_hp: 10500,
+        base_def: 1180,
+        base_crit_rate: 0.05,
+        base_crit_dmg: 1.5,
+        base_energy_regen: 1.0,
+      },
+      skill_multipliers: { resonance_liberation: 10.0 },
+    },
+    {
+      id: "cantarella",
+      name: "Cantarella",
+      element: "Havoc",
+      rarity: 5,
+      base_stats_lvl90: {
+        id: "cantarella",
+        name: "Cantarella",
+        element: "Havoc",
+        level: 90,
+        base_atk: 390,
+        base_hp: 11200,
+        base_def: 1200,
+        base_crit_rate: 0.05,
+        base_crit_dmg: 1.5,
+        base_energy_regen: 1.0,
+      },
+      skill_multipliers: { resonance_skill: 4.0 },
+    },
+    {
+      id: "shorekeeper",
+      name: "Shorekeeper",
+      element: "Spectro",
+      rarity: 5,
+      base_stats_lvl90: {
+        id: "shorekeeper",
+        name: "Shorekeeper",
+        element: "Spectro",
+        level: 90,
+        base_atk: 310,
+        base_hp: 16712,
+        base_def: 1150,
+        base_crit_rate: 0.05,
+        base_crit_dmg: 1.5,
+        base_energy_regen: 1.0,
+      },
+      skill_multipliers: { intro_skill: 2.0 },
+    },
+  ],
+  weapons: [],
+  toa_floors: [
+    {
+      id: "hazard-4",
+      cycle_id: "2026-11",
+      tower: "Hazard Tower",
+      floor: 4,
+      boss_name: "Fallacy of No Return",
+      enemy_level: 100,
+      total_hp: 3000000,
+      three_star_time_limit_secs: 120,
+      resistances: { Havoc: 0.1 },
+    },
+  ],
 };
 
 const DEMO_CAPABILITIES: PlatformCapabilities = {
@@ -31,9 +113,11 @@ describe("App tabbed dashboard shell", () => {
     window.location.hash = "";
   });
 
-  it("renders all 5 dashboard tabs and switches views cleanly", async () => {
+  it("renders all 6 dashboard tabs and switches views cleanly", async () => {
     const user = userEvent.setup();
     const mockListEchoes = vi.fn<() => Promise<Echo[]>>().mockResolvedValue([]);
+    const mockListBuilds = vi.fn<() => Promise<SavedResonatorBuild[]>>().mockResolvedValue([]);
+    const mockListTeams = vi.fn<() => Promise<SavedTeam[]>>().mockResolvedValue([]);
     const mockCaps = vi
       .fn<() => Promise<PlatformCapabilities>>()
       .mockResolvedValue(DEMO_CAPABILITIES);
@@ -43,19 +127,26 @@ describe("App tabbed dashboard shell", () => {
       <App
         catalog={EMPTY_CATALOG}
         onListEchoes={mockListEchoes}
+        onListResonatorBuilds={mockListBuilds}
+        onListTeams={mockListTeams}
         onGetCaptureCapabilities={mockCaps}
         onListCombatRuns={mockRuns}
       />,
     );
 
     const tabInventory = screen.getByRole("tab", { name: "Inventaire & Import" });
+    const tabTeams = screen.getByRole("tab", { name: "Roster & Équipes" });
     const tabOptimizer = screen.getByRole("tab", { name: "Optimiseur d'Échos" });
     const tabComparator = screen.getByRole("tab", { name: "Comparateur A/B & ToA" });
-    const tabCalculator = screen.getByRole("tab", { name: "Calculateur Direct" });
     const tabTelemetry = screen.getByRole("tab", { name: "Télémétrie & Runs" });
+    const tabCalculator = screen.getByRole("tab", { name: "Calculateur Direct" });
 
     expect(tabInventory).toHaveAttribute("aria-selected", "true");
     expect(await screen.findByText(/Inventaire d'Échos/)).toBeInTheDocument();
+
+    await user.click(tabTeams);
+    expect(tabTeams).toHaveAttribute("aria-selected", "true");
+    expect(await screen.findByText(/Mes Résonateurs \(Builds sauvegardés\)/)).toBeInTheDocument();
 
     await user.click(tabOptimizer);
     expect(tabOptimizer).toHaveAttribute("aria-selected", "true");
@@ -65,13 +156,79 @@ describe("App tabbed dashboard shell", () => {
     expect(tabComparator).toHaveAttribute("aria-selected", "true");
     expect(screen.getByText(/Comparateur d'Armes A\/B Équitable/)).toBeInTheDocument();
 
-    await user.click(tabCalculator);
-    expect(tabCalculator).toHaveAttribute("aria-selected", "true");
-    expect(screen.getByText("Direct Hit Damage Calculator")).toBeInTheDocument();
-
     await user.click(tabTelemetry);
     expect(tabTelemetry).toHaveAttribute("aria-selected", "true");
     expect(await screen.findByText(/Télémétrie 0-Touch/)).toBeInTheDocument();
+
+    await user.click(tabCalculator);
+    expect(tabCalculator).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByText("Direct Hit Damage Calculator")).toBeInTheDocument();
+  });
+
+  it("hands off simulated team preset from Roster & Équipes directly into Télémétrie & Runs in 1 click", async () => {
+    const user = userEvent.setup();
+    const mockListEchoes = vi.fn<() => Promise<Echo[]>>().mockResolvedValue([]);
+    const mockListBuilds = vi.fn<() => Promise<SavedResonatorBuild[]>>().mockResolvedValue([]);
+    const mockListTeams = vi.fn<() => Promise<SavedTeam[]>>().mockResolvedValue([]);
+    const mockCaps = vi
+      .fn<() => Promise<PlatformCapabilities>>()
+      .mockResolvedValue(DEMO_CAPABILITIES);
+    const mockRuns = vi.fn<(limit: number) => Promise<CombatRunRecord[]>>().mockResolvedValue([]);
+    const mockEvaluate = vi
+      .fn<(input: TeamRotationInput) => Promise<RotationSummary>>()
+      .mockResolvedValue({
+        rotation_name: "Équipe Principale",
+        duration_secs: 25,
+        total_damage: 1200000,
+        team_dps: 48000,
+        member_contributions: [
+          {
+            resonator_id: "phrolova",
+            total_damage: 900000,
+            dps: 36000,
+            share_pct: 75,
+            energy_regen: 1.25,
+            min_energy_regen: 1.2,
+          },
+        ],
+        step_breakdown: [],
+        er_alerts: [],
+        clearability: {
+          required_dps: 25000,
+          theoretical_dps: 48000,
+          margin_pct: 92,
+          is_clearable: true,
+        },
+      });
+
+    render(
+      <App
+        initialTab="teams"
+        catalog={RICH_CATALOG}
+        onListEchoes={mockListEchoes}
+        onListResonatorBuilds={mockListBuilds}
+        onListTeams={mockListTeams}
+        onEvaluateTeamRotation={mockEvaluate}
+        onGetCaptureCapabilities={mockCaps}
+        onListCombatRuns={mockRuns}
+      />,
+    );
+
+    await user.click(screen.getByRole("button", { name: "Simuler DPS de l'Équipe" }));
+    const sendButton = await screen.findByRole("button", {
+      name: "Utiliser cette équipe en Télémétrie →",
+    });
+    await user.click(sendButton);
+
+    expect(screen.getByRole("tab", { name: "Télémétrie & Runs" })).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+    expect(await screen.findByTestId("active-team-preset-badge")).toHaveTextContent(
+      "Équipe active : Équipe Principale (48,000 DPS théorique)",
+    );
+    expect(screen.getByLabelText("DPS Théorique de l'équipe")).toHaveValue(48000);
+    expect(screen.getByLabelText("Perso Slot 1 (Main DPS)")).toHaveValue("Phrolova");
   });
 
   it("toggles overlay lock/unlock from the top header bar and displays hotkey hints", async () => {

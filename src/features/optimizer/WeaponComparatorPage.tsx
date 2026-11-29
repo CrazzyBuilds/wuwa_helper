@@ -20,6 +20,7 @@ import {
 } from "../../shared/ipc";
 import {
   buildRotationStepsForResonator,
+  decimalToPct,
   formatEchoCost,
   formatMainStat,
   formatNumber,
@@ -85,9 +86,18 @@ export function WeaponComparatorPage({
     () => toaFloors[0]?.id ?? "",
   );
 
-  const [outroAmpPct, setOutroAmpPct] = useState<number>(0);
-  const [teamAtkPct, setTeamAtkPct] = useState<number>(0);
-  const [resShredPct, setResShredPct] = useState<number>(0);
+  const [outroAmpPct, setOutroAmpPct] = useState<number>(() =>
+    decimalToPct(toaFloors[0]?.stage_buffs?.amplification_bonus),
+  );
+  const [teamAtkPct, setTeamAtkPct] = useState<number>(() =>
+    decimalToPct(toaFloors[0]?.stage_buffs?.atk_pct),
+  );
+  const [resShredPct, setResShredPct] = useState<number>(() =>
+    decimalToPct(toaFloors[0]?.stage_buffs?.res_shred),
+  );
+  const [stageDmgBonusPct, setStageDmgBonusPct] = useState<number>(() =>
+    decimalToPct(toaFloors[0]?.stage_buffs?.elemental_dmg_bonus),
+  );
 
   const [isComparing, setIsComparing] = useState(false);
   const [result, setResult] = useState<WeaponComparisonResult | null>(null);
@@ -157,6 +167,16 @@ export function WeaponComparatorPage({
   );
   const echoById = useMemo(() => indexEchoesById(loadedEchoes), [loadedEchoes]);
 
+  useEffect(() => {
+    if (!selectedFloor) {
+      return;
+    }
+    setOutroAmpPct(decimalToPct(selectedFloor.stage_buffs?.amplification_bonus));
+    setTeamAtkPct(decimalToPct(selectedFloor.stage_buffs?.atk_pct));
+    setResShredPct(decimalToPct(selectedFloor.stage_buffs?.res_shred));
+    setStageDmgBonusPct(decimalToPct(selectedFloor.stage_buffs?.elemental_dmg_bonus));
+  }, [selectedFloor]);
+
   const buildEnemyProfile = (): EnemyProfile => {
     const baseResistance =
       selectedFloor && selectedResonator
@@ -215,6 +235,7 @@ export function WeaponComparatorPage({
     const steps = buildRotationStepsForResonator(selectedResonator, {
       amplification_bonus: outroAmpPct / 100,
       atk_pct: teamAtkPct / 100,
+      elemental_dmg_bonus: stageDmgBonusPct / 100,
     });
     const enemy = buildEnemyProfile();
     const minEnergyRegen = parsedMinEr / 100;
@@ -620,6 +641,12 @@ export function WeaponComparatorPage({
             </div>
           )}
 
+          {selectedFloor?.stage_buff_note && (
+            <div className="stage-buff-note" data-testid="comparator-stage-buff-note">
+              <strong>Buff d'étage :</strong> {selectedFloor.stage_buff_note}
+            </div>
+          )}
+
           <div className="buff-sliders-grid">
             <div className="field">
               <label htmlFor="cmp-outro-amp">Buff Outro Amplification : +{outroAmpPct}%</label>
@@ -628,7 +655,7 @@ export function WeaponComparatorPage({
                 type="range"
                 min={0}
                 max={100}
-                step={5}
+                step={1}
                 value={outroAmpPct}
                 onChange={(e) => setOutroAmpPct(Number(e.target.value))}
               />
@@ -641,9 +668,24 @@ export function WeaponComparatorPage({
                 type="range"
                 min={0}
                 max={100}
-                step={5}
+                step={1}
                 value={teamAtkPct}
                 onChange={(e) => setTeamAtkPct(Number(e.target.value))}
+              />
+            </div>
+
+            <div className="field">
+              <label htmlFor="cmp-stage-dmg">
+                Buff Étage DMG% (Élémental) : +{stageDmgBonusPct}%
+              </label>
+              <input
+                id="cmp-stage-dmg"
+                type="range"
+                min={0}
+                max={100}
+                step={1}
+                value={stageDmgBonusPct}
+                onChange={(e) => setStageDmgBonusPct(Number(e.target.value))}
               />
             </div>
 
@@ -654,7 +696,7 @@ export function WeaponComparatorPage({
                 type="range"
                 min={0}
                 max={50}
-                step={5}
+                step={1}
                 value={resShredPct}
                 onChange={(e) => setResShredPct(Number(e.target.value))}
               />

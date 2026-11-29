@@ -5,6 +5,7 @@ import { EchoOptimizerPage } from "../features/optimizer/EchoOptimizerPage";
 import { WeaponComparatorPage } from "../features/optimizer/WeaponComparatorPage";
 import { OverlayHud } from "../features/overlay/OverlayHud";
 import { EchoInventoryPage } from "../features/roster/EchoInventoryPage";
+import { TeamsRosterPage } from "../features/roster/TeamsRosterPage";
 import { TelemetryPage } from "../features/telemetry/TelemetryPage";
 import {
   type CombatRunRecord,
@@ -26,6 +27,8 @@ import {
   type RefarmSlotEstimate,
   type RotationSummary,
   type RunDiagnosticReport,
+  type SavedResonatorBuild,
+  type SavedTeam,
   type StartLiveTelemetryRequest,
   type StaticCatalogResponse,
   type TeamRotationInput,
@@ -33,6 +36,8 @@ import {
   compareWeaponsAb,
   computeDirectDamage,
   deleteEcho,
+  deleteResonatorBuild,
+  deleteTeam,
   estimateRefarmGains,
   evaluateTeamRotation,
   exportInventoryJson,
@@ -44,6 +49,8 @@ import {
   isTauriRuntime,
   listCombatRuns,
   listEchoes,
+  listResonatorBuilds,
+  listTeams,
   optimizeEchoLoadout,
   parseDiscordCardOcr,
   parseIpcError,
@@ -58,9 +65,18 @@ import {
   stopWatchAndScanEchoes,
   toggleOverlayWindow,
   upsertEcho,
+  upsertResonatorBuild,
+  upsertTeam,
 } from "../shared/ipc";
+import type { TelemetryTeamPreset } from "../shared/wuwaHelpers";
 
-export type DashboardTabId = "inventory" | "optimizer" | "comparator" | "calculator" | "telemetry";
+export type DashboardTabId =
+  | "inventory"
+  | "teams"
+  | "optimizer"
+  | "comparator"
+  | "telemetry"
+  | "calculator";
 
 interface TabDefinition {
   id: DashboardTabId;
@@ -69,10 +85,11 @@ interface TabDefinition {
 
 const DASHBOARD_TABS: ReadonlyArray<TabDefinition> = [
   { id: "inventory", label: "Inventaire & Import" },
+  { id: "teams", label: "Roster & Équipes" },
   { id: "optimizer", label: "Optimiseur d'Échos" },
   { id: "comparator", label: "Comparateur A/B & ToA" },
-  { id: "calculator", label: "Calculateur Direct" },
   { id: "telemetry", label: "Télémétrie & Runs" },
+  { id: "calculator", label: "Calculateur Direct" },
 ];
 
 export interface AppProps {
@@ -86,6 +103,12 @@ export interface AppProps {
   onListEchoes?: () => Promise<Echo[]>;
   onUpsertEcho?: (echo: Echo) => Promise<void>;
   onDeleteEcho?: (id: string) => Promise<boolean>;
+  onListResonatorBuilds?: () => Promise<SavedResonatorBuild[]>;
+  onUpsertResonatorBuild?: (build: SavedResonatorBuild) => Promise<void>;
+  onDeleteResonatorBuild?: (id: string) => Promise<boolean>;
+  onListTeams?: () => Promise<SavedTeam[]>;
+  onUpsertTeam?: (team: SavedTeam) => Promise<void>;
+  onDeleteTeam?: (id: string) => Promise<boolean>;
   onImportEchoesJson?: (rawJson: string) => Promise<ImportEchoesSummary>;
   onExportInventoryJson?: () => Promise<string>;
   onParseDiscordCardOcr?: (rawText: string) => Promise<ParsedDiscordCard>;
@@ -120,6 +143,12 @@ export function App({
   onListEchoes = listEchoes,
   onUpsertEcho = upsertEcho,
   onDeleteEcho = deleteEcho,
+  onListResonatorBuilds = listResonatorBuilds,
+  onUpsertResonatorBuild = upsertResonatorBuild,
+  onDeleteResonatorBuild = deleteResonatorBuild,
+  onListTeams = listTeams,
+  onUpsertTeam = upsertTeam,
+  onDeleteTeam = deleteTeam,
   onImportEchoesJson = importEchoesJson,
   onExportInventoryJson = exportInventoryJson,
   onParseDiscordCardOcr = parseDiscordCardOcr,
@@ -150,6 +179,7 @@ export function App({
   const [catalog, setCatalog] = useState<StaticCatalogResponse | null>(initialCatalog ?? null);
   const [catalogHint, setCatalogHint] = useState<string | null>(null);
   const [sharedEchoes, setSharedEchoes] = useState<Echo[] | undefined>(undefined);
+  const [telemetryTeamPreset, setTelemetryTeamPreset] = useState<TelemetryTeamPreset | null>(null);
 
   useEffect(() => {
     const handleHashChange = () => {
@@ -263,6 +293,11 @@ export function App({
     }
   };
 
+  const handleSendTeamToTelemetry = (preset: TelemetryTeamPreset) => {
+    setTelemetryTeamPreset(preset);
+    setActiveTab("telemetry");
+  };
+
   return (
     <div className="dashboard-shell">
       <header className="dashboard-header">
@@ -352,6 +387,22 @@ export function App({
           />
         )}
 
+        {activeTab === "teams" && (
+          <TeamsRosterPage
+            catalog={catalog}
+            echoes={sharedEchoes}
+            onListResonatorBuilds={onListResonatorBuilds}
+            onUpsertResonatorBuild={onUpsertResonatorBuild}
+            onDeleteResonatorBuild={onDeleteResonatorBuild}
+            onListTeams={onListTeams}
+            onUpsertTeam={onUpsertTeam}
+            onDeleteTeam={onDeleteTeam}
+            onListEchoes={onListEchoes}
+            onEvaluateTeamRotation={onEvaluateTeamRotation}
+            onSendTeamToTelemetry={handleSendTeamToTelemetry}
+          />
+        )}
+
         {activeTab === "optimizer" && (
           <EchoOptimizerPage
             catalog={catalog}
@@ -377,10 +428,12 @@ export function App({
         {activeTab === "telemetry" && (
           <TelemetryPage
             catalog={catalog}
+            activeTeamPreset={telemetryTeamPreset}
             onGetCaptureCapabilities={onGetCaptureCapabilities}
             onGetKeyboardLayout={onGetKeyboardLayout}
             onSetKeyboardLayout={onSetKeyboardLayout}
             onListCombatRuns={onListCombatRuns}
+            onListTeams={onListTeams}
             onRunDemoTelemetrySimulation={onRunDemoTelemetrySimulation}
             onStartLiveTelemetry={onStartLiveTelemetry}
             onStopLiveTelemetry={onStopLiveTelemetry}

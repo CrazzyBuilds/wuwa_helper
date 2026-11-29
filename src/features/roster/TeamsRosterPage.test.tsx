@@ -1,0 +1,513 @@
+import { render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { describe, expect, it, vi } from "vitest";
+import type {
+  Echo,
+  RotationSummary,
+  SavedResonatorBuild,
+  SavedTeam,
+  StaticCatalogResponse,
+  TeamRotationInput,
+} from "../../shared/ipc";
+import type { TelemetryTeamPreset } from "../../shared/wuwaHelpers";
+import { TeamsRosterPage } from "./TeamsRosterPage";
+
+const SAMPLE_CATALOG: StaticCatalogResponse = {
+  schema_version: "v1",
+  sonata_sets: [],
+  resonators: [
+    {
+      id: "phrolova",
+      name: "Phrolova",
+      element: "Havoc",
+      rarity: 5,
+      base_stats_lvl90: {
+        id: "phrolova",
+        name: "Phrolova",
+        element: "Havoc",
+        level: 90,
+        base_atk: 438,
+        base_hp: 10500,
+        base_def: 1180,
+        base_crit_rate: 0.05,
+        base_crit_dmg: 1.5,
+        base_energy_regen: 1.0,
+      },
+      skill_multipliers: {
+        resonance_skill_overture: 4.5,
+        resonance_liberation_finale: 12.2,
+      },
+    },
+    {
+      id: "cantarella",
+      name: "Cantarella",
+      element: "Havoc",
+      rarity: 5,
+      base_stats_lvl90: {
+        id: "cantarella",
+        name: "Cantarella",
+        element: "Havoc",
+        level: 90,
+        base_atk: 390,
+        base_hp: 11200,
+        base_def: 1200,
+        base_crit_rate: 0.05,
+        base_crit_dmg: 1.5,
+        base_energy_regen: 1.0,
+      },
+      skill_multipliers: {
+        resonance_skill_mirage: 3.1,
+      },
+    },
+    {
+      id: "shorekeeper",
+      name: "Shorekeeper",
+      element: "Spectro",
+      rarity: 5,
+      base_stats_lvl90: {
+        id: "shorekeeper",
+        name: "Shorekeeper",
+        element: "Spectro",
+        level: 90,
+        base_atk: 310,
+        base_hp: 16712,
+        base_def: 1150,
+        base_crit_rate: 0.05,
+        base_crit_dmg: 1.5,
+        base_energy_regen: 1.0,
+      },
+      skill_multipliers: {
+        intro_discernment: 2.0,
+      },
+    },
+  ],
+  weapons: [
+    {
+      id: "lethean_elegy",
+      name: "Lethean Elegy",
+      weapon_type: "Rectifier",
+      rarity: 5,
+      ranks: [
+        {
+          rank: 1,
+          stats: {
+            id: "lethean_elegy",
+            name: "Lethean Elegy",
+            base_atk: 587.5,
+            atk_pct: 0.12,
+            crit_rate: 0.243,
+            crit_dmg: 0,
+            energy_regen: 0,
+            dmg_bonus: 0.2,
+          },
+        },
+        {
+          rank: 3,
+          stats: {
+            id: "lethean_elegy",
+            name: "Lethean Elegy",
+            base_atk: 587.5,
+            atk_pct: 0.18,
+            crit_rate: 0.243,
+            crit_dmg: 0,
+            energy_regen: 0,
+            dmg_bonus: 0.3,
+          },
+        },
+      ],
+    },
+    {
+      id: "stellar_symphony",
+      name: "Stellar Symphony",
+      weapon_type: "Rectifier",
+      rarity: 5,
+      ranks: [
+        {
+          rank: 1,
+          stats: {
+            id: "stellar_symphony",
+            name: "Stellar Symphony",
+            base_atk: 412.5,
+            atk_pct: 0,
+            crit_rate: 0,
+            crit_dmg: 0,
+            energy_regen: 0.77,
+            dmg_bonus: 0,
+          },
+        },
+      ],
+    },
+  ],
+  toa_floors: [
+    {
+      id: "hazard-4",
+      cycle_id: "2026-11",
+      tower: "Hazard Tower",
+      floor: 4,
+      boss_name: "Fallacy of No Return",
+      enemy_level: 100,
+      total_hp: 3000000,
+      three_star_time_limit_secs: 120,
+      resistances: { Havoc: 0.1, Spectro: 0.4 },
+      stage_buff_note: "ATK +15%, Havoc DMG +20%, Skill DMG +25%, DEF Ignore +10%.",
+      stage_buffs: {
+        atk_pct: 0.15,
+        flat_atk: 0,
+        hp_pct: 0,
+        flat_hp: 0,
+        def_pct: 0,
+        flat_def: 0,
+        crit_rate: 0,
+        crit_dmg: 0,
+        energy_regen: 0,
+        elemental_dmg_bonus: 0.2,
+        basic_dmg_bonus: 0,
+        heavy_dmg_bonus: 0,
+        skill_dmg_bonus: 0.25,
+        liberation_dmg_bonus: 0,
+        amplification_bonus: 0.1,
+        def_ignore: 0.1,
+        res_shred: 0.05,
+      },
+    },
+    {
+      id: "echoing-4",
+      cycle_id: "2026-11",
+      tower: "Echoing Tower",
+      floor: 4,
+      boss_name: "Mourning Aix",
+      enemy_level: 100,
+      total_hp: 2400000,
+      three_star_time_limit_secs: 120,
+      resistances: { Havoc: 0.1 },
+      stage_buff_note: null,
+      stage_buffs: {
+        atk_pct: 0.3,
+        flat_atk: 0,
+        hp_pct: 0,
+        flat_hp: 0,
+        def_pct: 0,
+        flat_def: 0,
+        crit_rate: 0,
+        crit_dmg: 0,
+        energy_regen: 0,
+        elemental_dmg_bonus: 0,
+        basic_dmg_bonus: 0,
+        heavy_dmg_bonus: 0,
+        skill_dmg_bonus: 0,
+        liberation_dmg_bonus: 0,
+        amplification_bonus: 0,
+        def_ignore: 0,
+        res_shred: 0.15,
+      },
+    },
+  ],
+};
+
+const SAMPLE_ECHOES: Echo[] = [
+  {
+    id: "echo-phro-1",
+    name: "Nightmare Hecate",
+    cost: "Cost4",
+    sonata_set: "Midnight Veil",
+    main_stat_kind: "CritRate",
+    main_stat_value: 0.22,
+    substats: [{ kind: "CritDmg", value: 0.18 }],
+    locked_by_resonator: "Phrolova", // OCR-style capitalized display name!
+  },
+  {
+    id: "echo-phro-2",
+    name: "Havoc Dreadmane",
+    cost: "Cost3",
+    sonata_set: "Midnight Veil",
+    main_stat_kind: { ElementalDmg: "Havoc" },
+    main_stat_value: 0.3,
+    substats: [{ kind: "EnergyRegen", value: 0.1 }],
+    locked_by_resonator: "phrolova", // ID-style lowercase!
+  },
+  {
+    id: "echo-sk-1",
+    name: "Fallacy of No Return",
+    cost: "Cost4",
+    sonata_set: "Rejuvenating Glow",
+    main_stat_kind: "HealingBonus",
+    main_stat_value: 0.264,
+    substats: [{ kind: "EnergyRegen", value: 0.12 }],
+    locked_by_resonator: "Shorekeeper",
+  },
+];
+
+describe("TeamsRosterPage", () => {
+  it("saves and deletes a Resonator build and counts locked echoes matching ID or name case-insensitively", async () => {
+    const user = userEvent.setup();
+    let storedBuilds: SavedResonatorBuild[] = [];
+
+    const mockListBuilds = vi
+      .fn<() => Promise<SavedResonatorBuild[]>>()
+      .mockImplementation(async () => [...storedBuilds]);
+    const mockUpsertBuild = vi
+      .fn<(build: SavedResonatorBuild) => Promise<void>>()
+      .mockImplementation(async (build) => {
+        storedBuilds = [...storedBuilds.filter((item) => item.id !== build.id), build];
+      });
+    const mockDeleteBuild = vi
+      .fn<(id: string) => Promise<boolean>>()
+      .mockImplementation(async (id) => {
+        storedBuilds = storedBuilds.filter((item) => item.id !== id);
+        return true;
+      });
+    const mockListTeams = vi.fn<() => Promise<SavedTeam[]>>().mockResolvedValue([]);
+    const mockListEchoes = vi.fn<() => Promise<Echo[]>>().mockResolvedValue(SAMPLE_ECHOES);
+
+    render(
+      <TeamsRosterPage
+        catalog={SAMPLE_CATALOG}
+        onListResonatorBuilds={mockListBuilds}
+        onUpsertResonatorBuild={mockUpsertBuild}
+        onDeleteResonatorBuild={mockDeleteBuild}
+        onListTeams={mockListTeams}
+        onListEchoes={mockListEchoes}
+      />,
+    );
+
+    await user.selectOptions(screen.getByLabelText("Résonateur"), "phrolova");
+    const levelInput = screen.getByLabelText("Niveau (1–90)");
+    await user.clear(levelInput);
+    await user.type(levelInput, "90");
+    await user.selectOptions(screen.getByLabelText("Séquence (S0–S6)"), "2");
+    await user.selectOptions(screen.getByLabelText("Arme"), "lethean_elegy");
+    await user.selectOptions(screen.getByLabelText("Rang d'arme (R1–R5)"), "3");
+
+    await user.click(screen.getByRole("button", { name: "Enregistrer le build" }));
+
+    await waitFor(() => {
+      expect(mockUpsertBuild).toHaveBeenCalledWith(
+        expect.objectContaining({
+          id: "build-phrolova",
+          resonator_id: "phrolova",
+          level: 90,
+          sequence_node: 2,
+          weapon_id: "lethean_elegy",
+          weapon_rank: 3,
+        }),
+      );
+    });
+
+    const card = await screen.findByTestId("build-card-phrolova");
+    expect(card).toHaveTextContent("Phrolova");
+    expect(card).toHaveTextContent("Havoc");
+    expect(card).toHaveTextContent("Lv.90 · S2");
+    expect(card).toHaveTextContent("Lethean Elegy R3");
+    // Both "Phrolova" and "phrolova" locked echoes matched!
+    expect(screen.getByTestId("build-echo-count-phrolova")).toHaveTextContent("2 / 5 Écho(s)");
+
+    await user.click(within(card).getByRole("button", { name: "Supprimer le build Phrolova" }));
+
+    await waitFor(() => {
+      expect(mockDeleteBuild).toHaveBeenCalledWith("build-phrolova");
+    });
+    expect(screen.queryByTestId("build-card-phrolova")).not.toBeInTheDocument();
+  });
+
+  it("saves a 3-member team, pre-fills editable stage buffs, simulates 3-member DPS with ER alerts, and sends preset to Telemetry", async () => {
+    const user = userEvent.setup();
+    let storedTeams: SavedTeam[] = [];
+
+    const initialBuilds: SavedResonatorBuild[] = [
+      {
+        id: "build-phrolova",
+        resonator_id: "phrolova",
+        level: 90,
+        sequence_node: 1,
+        weapon_id: "lethean_elegy",
+        weapon_rank: 1,
+        updated_at: "2026-11-29T10:00:00Z",
+      },
+      {
+        id: "build-shorekeeper",
+        resonator_id: "shorekeeper",
+        level: 90,
+        sequence_node: 0,
+        weapon_id: "stellar_symphony",
+        weapon_rank: 1,
+        updated_at: "2026-11-29T10:00:00Z",
+      },
+    ];
+
+    const mockListBuilds = vi
+      .fn<() => Promise<SavedResonatorBuild[]>>()
+      .mockResolvedValue(initialBuilds);
+    const mockListTeams = vi
+      .fn<() => Promise<SavedTeam[]>>()
+      .mockImplementation(async () => [...storedTeams]);
+    const mockUpsertTeam = vi
+      .fn<(team: SavedTeam) => Promise<void>>()
+      .mockImplementation(async (team) => {
+        storedTeams = [...storedTeams.filter((t) => t.id !== team.id), team];
+      });
+    const mockDeleteTeam = vi
+      .fn<(id: string) => Promise<boolean>>()
+      .mockImplementation(async (id) => {
+        storedTeams = storedTeams.filter((t) => t.id !== id);
+        return true;
+      });
+    const mockListEchoes = vi.fn<() => Promise<Echo[]>>().mockResolvedValue(SAMPLE_ECHOES);
+
+    const mockSummary: RotationSummary = {
+      rotation_name: "Phrolova Hypercarry",
+      duration_secs: 25,
+      total_damage: 1125000,
+      team_dps: 45000,
+      member_contributions: [
+        {
+          resonator_id: "phrolova",
+          total_damage: 787500,
+          dps: 31500,
+          share_pct: 70.0,
+          energy_regen: 1.1,
+          min_energy_regen: 1.2,
+        },
+        {
+          resonator_id: "cantarella",
+          total_damage: 270000,
+          dps: 10800,
+          share_pct: 24.0,
+          energy_regen: 1.4,
+          min_energy_regen: 1.35,
+        },
+        {
+          resonator_id: "shorekeeper",
+          total_damage: 67500,
+          dps: 2700,
+          share_pct: 6.0,
+          energy_regen: 1.89,
+          min_energy_regen: 1.5,
+        },
+      ],
+      step_breakdown: [],
+      er_alerts: [
+        {
+          resonator_id: "phrolova",
+          current_er: 1.1,
+          required_er: 1.2,
+          deficit: 0.1,
+        },
+      ],
+      clearability: {
+        required_dps: 25000,
+        theoretical_dps: 45000,
+        margin_pct: 80.0,
+        is_clearable: true,
+      },
+    };
+
+    const mockEvaluate = vi
+      .fn<(input: TeamRotationInput) => Promise<RotationSummary>>()
+      .mockResolvedValue(mockSummary);
+    const mockSendToTelemetry = vi.fn<(preset: TelemetryTeamPreset) => void>();
+
+    render(
+      <TeamsRosterPage
+        catalog={SAMPLE_CATALOG}
+        onListResonatorBuilds={mockListBuilds}
+        onListTeams={mockListTeams}
+        onUpsertTeam={mockUpsertTeam}
+        onDeleteTeam={mockDeleteTeam}
+        onListEchoes={mockListEchoes}
+        onEvaluateTeamRotation={mockEvaluate}
+        onSendTeamToTelemetry={mockSendToTelemetry}
+      />,
+    );
+
+    // Stage buffs pre-filled from Hazard Tower F4
+    expect(screen.getByLabelText("ATK %")).toHaveValue(15);
+    expect(screen.getByLabelText("Elemental DMG %")).toHaveValue(20);
+    expect(screen.getByLabelText("Skill/Lib DMG %")).toHaveValue(25);
+    expect(screen.getByLabelText("Amplification %")).toHaveValue(10);
+    expect(screen.getByLabelText("DEF Ignore %")).toHaveValue(10);
+    expect(screen.getByLabelText("RES Shred %")).toHaveValue(5);
+    expect(screen.getByTestId("roster-stage-buff-note")).toHaveTextContent(/ATK \+15%/);
+
+    // Switch floor and verify stage buffs update, then switch back
+    await user.selectOptions(screen.getByLabelText("Étage Tower of Adversity (3★)"), "echoing-4");
+    expect(screen.getByLabelText("ATK %")).toHaveValue(30);
+    expect(screen.getByLabelText("RES Shred %")).toHaveValue(15);
+
+    await user.selectOptions(screen.getByLabelText("Étage Tower of Adversity (3★)"), "hazard-4");
+    expect(screen.getByLabelText("ATK %")).toHaveValue(15);
+
+    // Manually edit ATK% stage buff to 25%
+    const atkBuffInput = screen.getByLabelText("ATK %");
+    await user.clear(atkBuffInput);
+    await user.type(atkBuffInput, "25");
+
+    // Fill team form and save
+    const nameInput = screen.getByLabelText("Nom de l'équipe");
+    await user.clear(nameInput);
+    await user.type(nameInput, "Phrolova Hypercarry");
+    await user.selectOptions(screen.getByLabelText("Slot 1 (Main DPS)"), "phrolova");
+    await user.selectOptions(screen.getByLabelText("Slot 2 (Sub-DPS)"), "cantarella");
+    await user.selectOptions(screen.getByLabelText("Slot 3 (Support)"), "shorekeeper");
+
+    await user.click(screen.getByRole("button", { name: "Enregistrer l'équipe" }));
+
+    await waitFor(() => {
+      expect(mockUpsertTeam).toHaveBeenCalledWith(
+        expect.objectContaining({
+          id: "team-phrolova-hypercarry",
+          name: "Phrolova Hypercarry",
+          member_ids: ["phrolova", "cantarella", "shorekeeper"],
+          target_rotation_secs: 25,
+        }),
+      );
+    });
+
+    const teamCard = await screen.findByTestId("team-card-team-phrolova-hypercarry");
+    expect(teamCard).toHaveTextContent("Phrolova · Cantarella · Shorekeeper");
+
+    // Simulate 3-member team DPS
+    await user.click(screen.getByRole("button", { name: "Simuler DPS de l'Équipe" }));
+
+    await waitFor(() => {
+      expect(mockEvaluate).toHaveBeenCalledTimes(1);
+    });
+
+    const evalArg = mockEvaluate.mock.calls[0][0];
+    expect(evalArg.members).toHaveLength(3);
+    expect(evalArg.members[0].resonator.id).toBe("phrolova");
+    expect(evalArg.members[0].weapon.id).toBe("lethean_elegy");
+    expect(evalArg.members[0].echoes).toHaveLength(2);
+    expect(evalArg.members[2].weapon.id).toBe("stellar_symphony");
+    expect(evalArg.members[2].echoes).toHaveLength(1);
+    // Editable stage buffs applied in step_buffs (no double-counting in enemy)
+    expect(evalArg.steps[0].step_buffs.atk_pct).toBeCloseTo(0.25);
+    expect(evalArg.steps[0].step_buffs.elemental_dmg_bonus).toBeCloseTo(0.2);
+    expect(evalArg.steps[0].step_buffs.skill_dmg_bonus).toBeCloseTo(0.25);
+    expect(evalArg.steps[0].step_buffs.def_ignore).toBeCloseTo(0.1);
+    expect(evalArg.steps[0].step_buffs.res_shred).toBeCloseTo(0.05);
+    expect(evalArg.enemy.def_ignore).toBe(0);
+    expect(evalArg.enemy.resistance_shred).toBe(0);
+
+    // Check rendered results
+    const results = await screen.findByTestId("team-simulation-results");
+    expect(within(results).getByTestId("team-sim-dps")).toHaveTextContent("45,000.0 DPS");
+    expect(within(results).getByTestId("team-sim-clearability")).toHaveTextContent(
+      "Clearable ✅ +80.0%",
+    );
+    expect(within(results).getByTestId("member-contrib-phrolova")).toHaveTextContent("70.0%");
+    expect(within(results).getByTestId("er-deficit-alert-phrolova")).toHaveTextContent(
+      "Déficit ER -10.0%",
+    );
+
+    // 1-click send to Telemetry
+    await user.click(screen.getByRole("button", { name: "Utiliser cette équipe en Télémétrie →" }));
+    expect(mockSendToTelemetry).toHaveBeenCalledWith({
+      teamId: "team-phrolova-hypercarry",
+      teamName: "Phrolova Hypercarry",
+      floorId: "hazard-4",
+      theoreticalTeamDps: 45000,
+      targetRotationSecs: 25,
+      memberNames: ["Phrolova", "Cantarella", "Shorekeeper"],
+    });
+  });
+});

@@ -11,6 +11,7 @@ import {
   type LiveOverlaySnapshot,
   type PlatformCapabilities,
   type RunDiagnosticReport,
+  type SavedTeam,
   type StartLiveTelemetryRequest,
   type StaticCatalogResponse,
   TELEMETRY_OVERLAY_TICK_EVENT,
@@ -22,22 +23,25 @@ import {
   getKeyboardLayout,
   isTauriRuntime,
   listCombatRuns,
+  listTeams,
   parseIpcError,
   runDemoTelemetrySimulation,
   setKeyboardLayout,
   startLiveTelemetry,
   stopLiveTelemetry,
 } from "../../shared/ipc";
-import { formatNumber } from "../../shared/wuwaHelpers";
+import { type TelemetryTeamPreset, formatNumber } from "../../shared/wuwaHelpers";
 
 export interface TelemetryPageProps {
   catalog?: StaticCatalogResponse | null;
+  activeTeamPreset?: TelemetryTeamPreset | null;
   initialReport?: RunDiagnosticReport | null;
   initialLiveSnapshot?: LiveOverlaySnapshot | null;
   onGetCaptureCapabilities?: () => Promise<PlatformCapabilities>;
   onGetKeyboardLayout?: () => Promise<KeyboardLayout>;
   onSetKeyboardLayout?: (layout: KeyboardLayout) => Promise<KeyboardLayout>;
   onListCombatRuns?: (limit: number) => Promise<CombatRunRecord[]>;
+  onListTeams?: () => Promise<SavedTeam[]>;
   onRunDemoTelemetrySimulation?: (
     floorId?: string | null,
     theoreticalTeamDps?: number | null,
@@ -359,21 +363,26 @@ function TelemetryTimelineChart({ timeline, requiredDps, theoreticalDps }: Timel
 
 export function TelemetryPage({
   catalog = null,
+  activeTeamPreset = null,
   initialReport = null,
   initialLiveSnapshot = null,
   onGetCaptureCapabilities = getCaptureCapabilities,
   onGetKeyboardLayout = getKeyboardLayout,
   onSetKeyboardLayout = setKeyboardLayout,
   onListCombatRuns = listCombatRuns,
+  onListTeams = listTeams,
   onRunDemoTelemetrySimulation = runDemoTelemetrySimulation,
   onStartLiveTelemetry = startLiveTelemetry,
   onStopLiveTelemetry = stopLiveTelemetry,
 }: TelemetryPageProps) {
   const toaFloors = catalog?.toa_floors ?? [];
+  const resonators = catalog?.resonators ?? [];
   const defaultFloor: ToaFloorDefinition | undefined = toaFloors[0];
 
   const [capabilities, setCapabilities] = useState<PlatformCapabilities | null>(null);
   const [capabilitiesHint, setCapabilitiesHint] = useState<string | null>(null);
+  const [savedTeams, setSavedTeams] = useState<SavedTeam[]>([]);
+  const [selectedTeamId, setSelectedTeamId] = useState<string>(activeTeamPreset?.teamId ?? "");
 
   const [selectedFloorId, setSelectedFloorId] = useState<string>(defaultFloor?.id ?? "");
   const [bossHpInput, setBossHpInput] = useState<string>(
@@ -410,6 +419,26 @@ export function TelemetryPage({
       setTimeLimitInput(String(first.three_star_time_limit_secs));
     }
   }, [selectedFloorId, toaFloors]);
+
+  useEffect(() => {
+    if (!activeTeamPreset) {
+      return;
+    }
+    setSelectedTeamId(activeTeamPreset.teamId);
+    if (activeTeamPreset.floorId) {
+      setSelectedFloorId(activeTeamPreset.floorId);
+      const matched = toaFloors.find((floor) => floor.id === activeTeamPreset.floorId);
+      if (matched) {
+        setBossHpInput(String(matched.total_hp));
+        setTimeLimitInput(String(matched.three_star_time_limit_secs));
+      }
+    }
+    setTheoreticalDpsInput(String(Math.round(activeTeamPreset.theoreticalTeamDps)));
+    setTargetRotationInput(String(activeTeamPreset.targetRotationSecs));
+    setMember1(activeTeamPreset.memberNames[0]);
+    setMember2(activeTeamPreset.memberNames[1]);
+    setMember3(activeTeamPreset.memberNames[2]);
+  }, [activeTeamPreset, toaFloors]);
 
   const refreshRuns = useCallback(async () => {
     setIsLoadingRuns(true);
@@ -458,12 +487,22 @@ export function TelemetryPage({
         // Keep default "Azerty" outside Tauri or if reading layout fails.
       });
 
+    onListTeams()
+      .then((items) => {
+        if (active) {
+          setSavedTeams(items);
+        }
+      })
+      .catch(() => {
+        // Non-blocking outside desktop runtime.
+      });
+
     void refreshRuns();
 
     return () => {
       active = false;
     };
-  }, [onGetCaptureCapabilities, onGetKeyboardLayout, refreshRuns]);
+  }, [onGetCaptureCapabilities, onGetKeyboardLayout, onListTeams, refreshRuns]);
 
   useEffect(() => {
     if (!isTauriRuntime()) {
@@ -547,6 +586,24 @@ export function TelemetryPage({
     }
   };
 
+  const handleSavedTeamChange = (teamId: string) => {
+    setSelectedTeamId(teamId);
+    const matched = savedTeams.find((team) => team.id === teamId);
+    if (!matched) {
+      return;
+    }
+    const resolveName = (memberId: string | undefined, fallback: string) => {
+      if (!memberId) {
+        return fallback;
+      }
+      return resonators.find((res) => res.id === memberId)?.name ?? memberId;
+    };
+    setTargetRotationInput(String(matched.target_rotation_secs));
+    setMember1(resolveName(matched.member_ids[0], "Slot 1"));
+    setMember2(resolveName(matched.member_ids[1], "Slot 2"));
+    setMember3(resolveName(matched.member_ids[2], "Slot 3"));
+  };
+
   const handleKeyboardLayoutChange = async (nextLayout: KeyboardLayout) => {
     setKeyboardLayoutState(nextLayout);
     setActionError(null);
@@ -611,6 +668,7 @@ export function TelemetryPage({
       floor_name: matchedFloor
         ? `${matchedFloor.tower} F${matchedFloor.floor} (${matchedFloor.boss_name})`
         : null,
+      team_id: selectedTeamId || null,
       total_boss_hp: Number.isFinite(bossHp) && bossHp > 0 ? bossHp : null,
       three_star_time_limit_secs: Number.isFinite(timeLimit) && timeLimit > 0 ? timeLimit : null,
       theoretical_team_dps:
@@ -709,14 +767,21 @@ export function TelemetryPage({
 
           <div className="telemetry-platform-stack">
             {capabilities ? (
-              <span
-                className={isLiveReady ? "badge-zero-touch" : "badge-sonata"}
-                data-testid="platform-capabilities-badge"
-              >
-                {isLiveReady
-                  ? `${capabilities.os} DXGI/OCR/Inputs Ready ✅`
-                  : `${capabilities.os} — Mode Démo / Replay ℹ️`}
-              </span>
+              <>
+                <span
+                  className={isLiveReady ? "badge-zero-touch" : "badge-sonata"}
+                  data-testid="platform-capabilities-badge"
+                >
+                  {isLiveReady
+                    ? `${capabilities.os} DXGI/OCR/Inputs Ready ✅`
+                    : `${capabilities.os} — Mode Démo / Replay ℹ️`}
+                </span>
+                {capabilities.os === "windows" && capabilities.is_elevated_admin === true && (
+                  <span className="badge-zero-touch" data-testid="windows-admin-ok-pill">
+                    Mode Admin OK
+                  </span>
+                )}
+              </>
             ) : (
               <span className="badge-cost" data-testid="platform-capabilities-badge">
                 Détection plateforme...
@@ -724,6 +789,23 @@ export function TelemetryPage({
             )}
           </div>
         </div>
+
+        {capabilities?.os === "windows" && capabilities.is_elevated_admin === false && (
+          <div className="warning-banner" role="alert" data-testid="windows-uipi-warning">
+            <strong>Windows UIPI :</strong> WuWa Helper n'est pas lancé en Administrateur. Si
+            Wuthering Waves tourne en Admin, relancez WuWa Helper en Administrateur pour que F7–F10
+            et vos touches de combat fonctionnent en jeu.
+          </div>
+        )}
+
+        {activeTeamPreset && (
+          <div className="active-team-badge-row" data-testid="active-team-preset-badge">
+            <span className="badge-sonata">
+              Équipe active : {activeTeamPreset.teamName} (
+              {formatNumber(Math.round(activeTeamPreset.theoreticalTeamDps), 0)} DPS théorique)
+            </span>
+          </div>
+        )}
 
         <div
           className="hotkey-cheat-sheet"
@@ -749,6 +831,24 @@ export function TelemetryPage({
         </div>
 
         <div className="form-grid field-spaced">
+          {savedTeams.length > 0 && (
+            <div className="field field-span-2">
+              <label htmlFor="telemetry-saved-team">Équipe sauvegardée</label>
+              <select
+                id="telemetry-saved-team"
+                value={selectedTeamId}
+                onChange={(e) => handleSavedTeamChange(e.target.value)}
+              >
+                <option value="">Configuration manuelle</option>
+                {savedTeams.map((team) => (
+                  <option key={team.id} value={team.id}>
+                    {team.name} ({team.target_rotation_secs}s)
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+
           <div className="field field-span-2">
             <label htmlFor="telemetry-toa-floor">Étage ToA (Benchmark)</label>
             {toaFloors.length > 0 ? (

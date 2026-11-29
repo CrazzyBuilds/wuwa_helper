@@ -7,9 +7,11 @@ import type {
   LiveOverlaySnapshot,
   PlatformCapabilities,
   RunDiagnosticReport,
+  SavedTeam,
   StartLiveTelemetryRequest,
   StaticCatalogResponse,
 } from "../../shared/ipc";
+import type { TelemetryTeamPreset } from "../../shared/wuwaHelpers";
 import { TelemetryPage } from "./TelemetryPage";
 
 const SAMPLE_CATALOG: StaticCatalogResponse = {
@@ -430,5 +432,103 @@ describe("TelemetryPage", () => {
     expect(screen.getByTestId("live-raw-timer-ocr")).toHaveTextContent("OCR Timer: vide");
     expect(screen.getByTestId("live-input-count")).toHaveTextContent("0");
     expect(screen.getByTestId("live-boss-hp")).toHaveTextContent("100.0%");
+  });
+
+  it("renders Windows UIPI warning banner when is_elevated_admin is false and Mode Admin OK pill when true", async () => {
+    const mockRuns = vi.fn<(limit: number) => Promise<CombatRunRecord[]>>().mockResolvedValue([]);
+    const mockTeams = vi.fn<() => Promise<SavedTeam[]>>().mockResolvedValue([]);
+    const mockNonAdminCaps = vi.fn<() => Promise<PlatformCapabilities>>().mockResolvedValue({
+      ...WINDOWS_CAPABILITIES,
+      is_elevated_admin: false,
+    });
+
+    const { unmount } = render(
+      <TelemetryPage
+        catalog={SAMPLE_CATALOG}
+        onGetCaptureCapabilities={mockNonAdminCaps}
+        onListCombatRuns={mockRuns}
+        onListTeams={mockTeams}
+      />,
+    );
+
+    const warning = await screen.findByTestId("windows-uipi-warning");
+    expect(warning).toHaveAttribute("role", "alert");
+    expect(warning).toHaveTextContent(
+      /Windows UIPI : WuWa Helper n'est pas lancé en Administrateur/,
+    );
+    expect(screen.queryByTestId("windows-admin-ok-pill")).not.toBeInTheDocument();
+
+    unmount();
+
+    const mockAdminCaps = vi.fn<() => Promise<PlatformCapabilities>>().mockResolvedValue({
+      ...WINDOWS_CAPABILITIES,
+      is_elevated_admin: true,
+    });
+
+    render(
+      <TelemetryPage
+        catalog={SAMPLE_CATALOG}
+        onGetCaptureCapabilities={mockAdminCaps}
+        onListCombatRuns={mockRuns}
+        onListTeams={mockTeams}
+      />,
+    );
+
+    expect(await screen.findByTestId("windows-admin-ok-pill")).toHaveTextContent("Mode Admin OK");
+    expect(screen.queryByTestId("windows-uipi-warning")).not.toBeInTheDocument();
+  });
+
+  it("auto-fills floor, DPS, rotation, and members from activeTeamPreset and supports saved team dropdown", async () => {
+    const user = userEvent.setup();
+    const mockCaps = vi
+      .fn<() => Promise<PlatformCapabilities>>()
+      .mockResolvedValue(LINUX_CAPABILITIES);
+    const mockRuns = vi.fn<(limit: number) => Promise<CombatRunRecord[]>>().mockResolvedValue([]);
+    const mockTeams = vi.fn<() => Promise<SavedTeam[]>>().mockResolvedValue([
+      {
+        id: "team-carlotta",
+        name: "Carlotta Frost",
+        member_ids: ["Carlotta", "Zhezhi", "Verina"],
+        target_rotation_secs: 28,
+        updated_at: "2026-11-29T10:00:00Z",
+      },
+    ]);
+
+    const preset: TelemetryTeamPreset = {
+      teamId: "team-phrolova",
+      teamName: "Phrolova Hypercarry",
+      floorId: "echoing-4",
+      theoreticalTeamDps: 51234.7,
+      targetRotationSecs: 24,
+      memberNames: ["Phrolova", "Cantarella", "Shorekeeper"],
+    };
+
+    render(
+      <TelemetryPage
+        catalog={SAMPLE_CATALOG}
+        activeTeamPreset={preset}
+        onGetCaptureCapabilities={mockCaps}
+        onListCombatRuns={mockRuns}
+        onListTeams={mockTeams}
+      />,
+    );
+
+    expect(await screen.findByTestId("active-team-preset-badge")).toHaveTextContent(
+      "Équipe active : Phrolova Hypercarry (51,235 DPS théorique)",
+    );
+    expect(screen.getByLabelText("Étage ToA (Benchmark)")).toHaveValue("echoing-4");
+    expect(screen.getByLabelText("PV Totaux du Boss")).toHaveValue(2600000);
+    expect(screen.getByLabelText("DPS Théorique de l'équipe")).toHaveValue(51235);
+    expect(screen.getByLabelText("Durée de rotation cible (s)")).toHaveValue(24);
+    expect(screen.getByLabelText("Perso Slot 1 (Main DPS)")).toHaveValue("Phrolova");
+    expect(screen.getByLabelText("Perso Slot 2 (Sub-DPS)")).toHaveValue("Cantarella");
+    expect(screen.getByLabelText("Perso Slot 3 (Support)")).toHaveValue("Shorekeeper");
+
+    // Select another saved team from dropdown
+    const teamSelect = await screen.findByLabelText("Équipe sauvegardée");
+    await user.selectOptions(teamSelect, "team-carlotta");
+    expect(screen.getByLabelText("Durée de rotation cible (s)")).toHaveValue(28);
+    expect(screen.getByLabelText("Perso Slot 1 (Main DPS)")).toHaveValue("Carlotta");
+    expect(screen.getByLabelText("Perso Slot 3 (Support)")).toHaveValue("Verina");
   });
 });
