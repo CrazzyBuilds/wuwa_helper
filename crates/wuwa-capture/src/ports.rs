@@ -1,8 +1,9 @@
 //! Hexagonal 0-Touch capture ports for passive screen capture, read-only input
 //! logging, and OCR recognition.
 
-use serde::{Deserialize, Serialize};
 use thiserror::Error;
+
+pub use wuwa_domain::telemetry::{CombatAction, InputEvent};
 
 /// Errors produced by 0-Touch capture and OCR ports.
 #[derive(Debug, Error, PartialEq, Eq)]
@@ -18,27 +19,6 @@ pub enum CaptureError {
     /// Text recognition failed for a frame or region of interest.
     #[error("OCR recognition failed: {0}")]
     OcrFailed(String),
-}
-
-/// High-level combat action observed from read-only OS input logging.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum CombatAction {
-    /// Switch to the resonator in the given 1-indexed team slot.
-    Swap(u8),
-    BasicAttack,
-    HeavyAttack,
-    Skill,
-    Liberation,
-    Echo,
-    Dodge,
-    Jump,
-}
-
-/// A timestamped combat input event.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub struct InputEvent {
-    pub timestamp_ms: u64,
-    pub action: CombatAction,
 }
 
 /// An RGBA8 video frame captured passively from the OS compositor or replay source.

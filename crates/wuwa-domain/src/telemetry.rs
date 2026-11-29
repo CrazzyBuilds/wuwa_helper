@@ -1,0 +1,1805 @@
+//! Combat telemetry models, offline run analyzer ("Build vs Skill" diagnostic engine),
+//! and streaming [`LiveOverlayTracker`] for real-time HUD overlays.
+//!
+//! All types and algorithms in this module are pure, deterministic, and side-effect free:
+//! they consume normalized [`FrameTelemetrySample`] snapshots and [`InputEvent`] logs
+//! without performing any OS capture, OCR, or I/O.
+
+use std::collections::VecDeque;
+
+use serde::{Deserialize, Serialize};
+
+use crate::error::DomainError;
+
+/// Minimum frame confidence required for a telemetry sample to be trusted.
+const MIN_CONFIDENT_SAMPLE: f64 = 0.5;
+
+/// Trailing window duration (seconds) used for rolling DPS calculations.
+const ROLLING_WINDOW_SECS: f64 = 5.0;
+
+/// Minimum interval (seconds) between returns to slot 1 to count as a full rotation cycle.
+/// Shorter returns are treated as quickswap micro-blips.
+const MIN_ROTATION_RETURN_SECS: f64 = 8.0;
+
+/// Gap threshold (seconds) between consecutive offensive inputs considered combat downtime.
+const DOWNTIME_GAP_THRESHOLD_SECS: f64 = 1.5;
+
+/// Multiplier over `target_rotation_secs` above which `RotationTooLong` is emitted.
+const ROTATION_TOO_LONG_MULTIPLIER: f64 = 1.12;
+
+/// Fraction of total run duration above which `ExcessiveDowntime` is emitted.
+const EXCESSIVE_DOWNTIME_SHARE: f64 = 0.15;
+
+/// Minimum dodge count required before evaluating the dodge-to-offense ratio.
+const MIN_DODGES_FOR_FINDING: u32 = 5;
+
+/// Dodge-to-offensive-input ratio above which `ExcessiveDodging` is emitted.
+const EXCESSIVE_DODGE_RATIO: f64 = 0.25;
+
+/// Maximum recommended field-time percentage for support slots (2 and 3).
+const SUPPORT_FIELD_TIME_LIMIT_PCT: f64 = 38.0;
+
+/// Multiplier over `target_rotation_secs` for consecutive Liberation gaps that signals
+/// a potential Energy Regen deficit.
+const ER_DEFICIT_LIBERATION_MULTIPLIER: f64 = 1.35;
+
+/// Boss HP remaining threshold (`<= 0.5%`) treated as a kill / cleared fight.
+const BOSS_CLEARED_HP_PCT: f64 = 0.5;
+
+/// Minimum Concerto gauge percentage required on swap to trigger an Outro buff countdown.
+const OUTRO_CONCERTO_THRESHOLD_PCT: f64 = 90.0;
+
+/// Default Outro buff duration in seconds when none (or an invalid duration) is configured.
+const DEFAULT_OUTRO_BUFF_SECS: f64 = 14.0;
+
+/// Default target rotation duration in seconds for [`LiveOverlayConfig`].
+const DEFAULT_TARGET_ROTATION_SECS: f64 = 25.0;
+
+/// Milliseconds after a `Swap` input during which a stale visual `active_slot` frame
+/// showing the outgoing character is ignored before visual samples regain authority.
+const SWAP_VISUAL_SETTLE_MS: u64 = 300;
+
+/// Small floating-point tolerance for boundary comparisons.
+const FLOAT_EPSILON: f64 = 1e-9;
+
+/// High-level combat action observed from read-only OS input logging.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CombatAction {
+    /// Switch to the resonator in the given 1-indexed team slot (`1..=3`).
+    Swap(u8),
+    /// Basic attack input.
+    BasicAttack,
+    /// Heavy attack input.
+    HeavyAttack,
+    /// Resonance Skill input.
+    Skill,
+    /// Resonance Liberation input.
+    Liberation,
+    /// Echo skill activation input.
+    Echo,
+    /// Dodge / dash input.
+    Dodge,
+    /// Jump input.
+    Jump,
+}
+
+impl CombatAction {
+    /// Returns `true` when this action is an offensive combat input used for
+    /// downtime and dodge-ratio calculations.
+    #[must_use]
+    pub const fn is_offensive(self) -> bool {
+        matches!(
+            self,
+            Self::BasicAttack | Self::HeavyAttack | Self::Skill | Self::Liberation | Self::Echo
+        )
+    }
+}
+
+/// A timestamped combat input event.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InputEvent {
+    /// Monotonic event timestamp in milliseconds.
+    pub timestamp_ms: u64,
+    /// High-level combat action triggered at `timestamp_ms`.
+    pub action: CombatAction,
+}
+
+/// Supported endgame modes for combat telemetry analysis.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum EndgameMode {
+    /// Tower of Adversity (boss HP clear within 3-star time limit).
+    Toa,
+    /// Whimpering Wastes (wave-based score attack).
+    WhiWa,
+}
+
+/// Single normalized HUD telemetry reading extracted from a captured video frame.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FrameTelemetrySample {
+    /// Frame timestamp in milliseconds.
+    pub timestamp_ms: u64,
+    /// Observed boss remaining HP percentage (`0.0..=100.0`).
+    pub boss_hp_pct: Option<f64>,
+    /// Remaining stage countdown timer in seconds.
+    pub timer_remaining_secs: Option<f64>,
+    /// Currently active on-field team slot (`1..=3`).
+    pub active_slot: Option<u8>,
+    /// Current Concerto Energy gauge fill percentage (`0.0..=100.0`).
+    pub concerto_pct: Option<f64>,
+    /// Observed Whimpering Wastes score, when in `WhiWa` mode.
+    pub whiwa_score: Option<u32>,
+    /// Vision/OCR extraction confidence (`0.0..=1.0`); frames `< 0.5` are ignored as degraded.
+    pub confidence: f64,
+}
+
+/// Complete input bundle for offline post-run combat telemetry analysis.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RunAnalysisInput {
+    /// Endgame mode for this run.
+    pub mode: EndgameMode,
+    /// Human-readable floor or stage name (e.g., `"Hazard Tower Floor 2"`).
+    pub floor_name: String,
+    /// Total boss HP pool used to convert HP% depletion into damage and DPS.
+    pub total_boss_hp: Option<f64>,
+    /// Time limit in seconds for a 3-star clear (e.g., `120`).
+    pub three_star_time_limit_secs: Option<u32>,
+    /// Theoretical team DPS computed by the rotation/damage model.
+    pub theoretical_team_dps: Option<f64>,
+    /// Target rotation cycle length in seconds (must be finite and `> 0.0`).
+    pub target_rotation_secs: f64,
+    /// Display names for team slots 1, 2, and 3 (slot 1 = main DPS).
+    pub member_names: [String; 3],
+    /// Raw telemetry frames captured during the run.
+    pub samples: Vec<FrameTelemetrySample>,
+    /// Read-only combat input events logged during the run.
+    pub inputs: Vec<InputEvent>,
+}
+
+/// Single point on the post-run DPS and pace timeline.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DpsTimelinePoint {
+    /// Seconds elapsed since the first confident telemetry frame.
+    pub elapsed_secs: f64,
+    /// Clamped boss HP remaining percentage (`0.0..=100.0`).
+    pub boss_hp_pct: f64,
+    /// Cumulative average DPS from run start up to `elapsed_secs`.
+    pub cumulative_dps: f64,
+    /// Trailing 5-second rolling DPS at `elapsed_secs`.
+    pub rolling_dps: f64,
+    /// Required average DPS for a 3-star clear, when both boss HP and time limit are known.
+    pub required_dps: Option<f64>,
+    /// Seconds ahead (`> 0`) or behind (`< 0`) 3-star clear pace.
+    pub pace_delta_secs: Option<f64>,
+}
+
+/// Contiguous on-field time interval attributed to a single team slot.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FieldTimeSegment {
+    /// 1-indexed team slot (`1..=3`).
+    pub slot: u8,
+    /// Resonator name for this slot.
+    pub member_name: String,
+    /// Segment start time in seconds relative to run start.
+    pub start_secs: f64,
+    /// Segment end time in seconds relative to run start.
+    pub end_secs: f64,
+    /// Segment duration in seconds (`end_secs - start_secs`).
+    pub duration_secs: f64,
+}
+
+/// Aggregated on-field time summary for one team slot across the entire run.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SlotFieldShare {
+    /// 1-indexed team slot (`1..=3`).
+    pub slot: u8,
+    /// Resonator name for this slot.
+    pub member_name: String,
+    /// Total seconds spent on-field.
+    pub total_secs: f64,
+    /// Percentage share of total run duration (`0.0..=100.0`).
+    pub share_pct: f64,
+}
+
+/// Category of an actionable execution diagnostic finding.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ExecutionFindingKind {
+    /// Average rotation duration exceeded `target_rotation_secs * 1.12`.
+    RotationTooLong,
+    /// Combat downtime exceeded 15% of total run duration.
+    ExcessiveDowntime,
+    /// High dodge frequency relative to offensive inputs disrupted DPS uptime.
+    ExcessiveDodging,
+    /// A support slot (slot 2 or 3) occupied more than 38% of total field time.
+    SupportFieldTimeHigh,
+    /// Consecutive Resonance Liberation casts were delayed past `target_rotation_secs * 1.35`.
+    PotentialErDeficit,
+}
+
+/// Actionable execution finding emitted by [`analyze_combat_run`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ExecutionFinding {
+    /// Classification of the execution issue.
+    pub kind: ExecutionFindingKind,
+    /// Severity label (`"high"` or `"medium"`).
+    pub severity: String,
+    /// Human-readable coaching recommendation.
+    pub message: String,
+    /// Observed metric value that triggered the finding.
+    pub metric_value: f64,
+    /// Target / threshold value compared against `metric_value`.
+    pub target_value: f64,
+}
+
+/// High-level "Build vs Skill" verdict for a combat run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum DiagnosticVerdict {
+    /// Boss defeated within the 3-star time limit, or observed DPS is on clear pace.
+    Cleared,
+    /// Theoretical team build DPS meets the 3-star requirement, but execution fell short.
+    SkillIssueClearable,
+    /// Theoretical team build DPS is below the 3-star requirement; gear/build upgrades needed.
+    BuildGap,
+    /// Not enough confident telemetry or benchmark data to render a verdict.
+    InsufficientData,
+}
+
+/// Full post-run combat telemetry and "Build vs Skill" diagnostic report.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RunDiagnosticReport {
+    /// Endgame mode analyzed.
+    pub mode: EndgameMode,
+    /// Floor or stage name.
+    pub floor_name: String,
+    /// Total analyzed run duration in seconds.
+    pub duration_secs: f64,
+    /// Final observed boss HP remaining percentage (`0.0..=100.0`).
+    pub boss_hp_remaining_pct: f64,
+    /// Overall observed DPS across `duration_secs`.
+    pub observed_dps: f64,
+    /// Theoretical team DPS provided in the input.
+    pub theoretical_team_dps: Option<f64>,
+    /// Required average DPS for a 3-star clear, when boss HP and time limit are known.
+    pub required_dps: Option<f64>,
+    /// Execution efficiency `(observed_dps / theoretical_team_dps) * 100.0`, when computable.
+    pub execution_efficiency_pct: Option<f64>,
+    /// Final pace delta in seconds (`> 0` ahead of 3-star pace, `< 0` behind).
+    pub pace_delta_secs: Option<f64>,
+    /// Average measured rotation duration from slot-1 return intervals (`>= 8.0s`).
+    pub measured_avg_rotation_secs: Option<f64>,
+    /// Configured target rotation duration in seconds.
+    pub target_rotation_secs: f64,
+    /// Total downtime in seconds (sum of gaps `> 1.5s` between offensive inputs).
+    pub downtime_secs: f64,
+    /// Total number of `Dodge` inputs logged.
+    pub dodge_count: u32,
+    /// Total number of input events logged.
+    pub total_inputs: u32,
+    /// Chronological on-field segments reconstructed from swaps and visual slot samples.
+    pub field_segments: Vec<FieldTimeSegment>,
+    /// Aggregated field-time share for slots 1, 2, and 3.
+    pub field_shares: Vec<SlotFieldShare>,
+    /// Sample-by-sample DPS and pace timeline.
+    pub timeline: Vec<DpsTimelinePoint>,
+    /// Actionable execution coaching findings.
+    pub findings: Vec<ExecutionFinding>,
+    /// Overall "Build vs Skill" diagnostic verdict.
+    pub verdict: DiagnosticVerdict,
+    /// Concise human-readable diagnostic summary.
+    pub summary_message: String,
+}
+
+/// Configuration for the streaming [`LiveOverlayTracker`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LiveOverlayConfig {
+    /// Total boss HP pool used to compute live DPS from HP% depletion.
+    pub total_boss_hp: Option<f64>,
+    /// Time limit in seconds for a 3-star clear used for live pace delta calculation.
+    pub three_star_time_limit_secs: Option<u32>,
+    /// Target rotation duration in seconds.
+    pub target_rotation_secs: f64,
+    /// Outro buff countdown duration in seconds triggered on high-Concerto swaps (default `14.0`).
+    pub outro_buff_duration_secs: f64,
+}
+
+impl Default for LiveOverlayConfig {
+    fn default() -> Self {
+        Self {
+            total_boss_hp: None,
+            three_star_time_limit_secs: None,
+            target_rotation_secs: DEFAULT_TARGET_ROTATION_SECS,
+            outro_buff_duration_secs: DEFAULT_OUTRO_BUFF_SECS,
+        }
+    }
+}
+
+/// Real-time HUD snapshot emitted by [`LiveOverlayTracker::ingest_sample`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LiveOverlaySnapshot {
+    /// Tracker status (`"ACTIVE"` for confident frames, `"DEGRADED"` when confidence `< 0.5`).
+    pub status: String,
+    /// Elapsed fight time in seconds since the first confident sample.
+    pub elapsed_secs: f64,
+    /// Latest trusted boss remaining HP percentage (`0.0..=100.0`).
+    pub boss_hp_pct: Option<f64>,
+    /// Active on-field team slot (`1..=3`).
+    pub active_slot: u8,
+    /// Trailing 5-second rolling DPS.
+    pub rolling_dps: f64,
+    /// Cumulative average DPS from fight start.
+    pub cumulative_dps: f64,
+    /// Seconds ahead (`> 0`) or behind (`< 0`) 3-star pace.
+    pub pace_delta_secs: Option<f64>,
+    /// Elapsed seconds in the current rotation cycle since the last slot-1 anchor.
+    pub current_rotation_secs: f64,
+    /// Remaining seconds on the active Outro buff countdown (`0.0` when inactive).
+    pub outro_buff_remaining_secs: f64,
+    /// Confidence of the most recently ingested sample (`0.0..=1.0`).
+    pub confidence: f64,
+}
+
+/// Validates numeric parameters of a [`RunAnalysisInput`].
+fn validate_run_input(input: &RunAnalysisInput) -> Result<(), DomainError> {
+    if !input.target_rotation_secs.is_finite() || input.target_rotation_secs <= 0.0 {
+        return Err(DomainError::InvalidStat {
+            field: "target_rotation_secs",
+            value: input.target_rotation_secs,
+        });
+    }
+
+    if let Some(hp) = input.total_boss_hp {
+        if !hp.is_finite() || hp <= 0.0 {
+            return Err(DomainError::InvalidStat {
+                field: "total_boss_hp",
+                value: hp,
+            });
+        }
+    }
+
+    if let Some(dps) = input.theoretical_team_dps {
+        if !dps.is_finite() || dps < 0.0 {
+            return Err(DomainError::InvalidStat {
+                field: "theoretical_team_dps",
+                value: dps,
+            });
+        }
+    }
+
+    if let Some(limit) = input.three_star_time_limit_secs {
+        if limit == 0 {
+            return Err(DomainError::InvalidStat {
+                field: "three_star_time_limit_secs",
+                value: 0.0,
+            });
+        }
+    }
+
+    Ok(())
+}
+
+/// Returns `true` if `slot` is a valid 1-indexed Wuthering Waves team slot (`1..=3`).
+const fn is_valid_slot(slot: u8) -> bool {
+    matches!(slot, 1..=3)
+}
+
+/// Returns the display name for a validated 1-indexed team slot (`1..=3`).
+fn member_name_for_slot(member_names: &[String; 3], slot: u8) -> String {
+    match slot {
+        1 => member_names[0].clone(),
+        2 => member_names[1].clone(),
+        3 => member_names[2].clone(),
+        _ => format!("Slot {slot}"),
+    }
+}
+
+/// Returns zeroed [`SlotFieldShare`] entries for slots 1, 2, and 3.
+fn empty_field_shares(member_names: &[String; 3]) -> Vec<SlotFieldShare> {
+    [1u8, 2, 3]
+        .into_iter()
+        .map(|slot| SlotFieldShare {
+            slot,
+            member_name: member_name_for_slot(member_names, slot),
+            total_secs: 0.0,
+            share_pct: 0.0,
+        })
+        .collect()
+}
+
+/// Computes `pace_delta_secs` given boss HP%, elapsed time, and optional benchmarks.
+///
+/// Positive values indicate being ahead of 3-star pace; negative values indicate falling behind.
+fn compute_pace_delta_secs(
+    boss_hp_pct: f64,
+    elapsed_secs: f64,
+    total_boss_hp: Option<f64>,
+    three_star_time_limit_secs: Option<u32>,
+) -> Option<f64> {
+    total_boss_hp?;
+    let time_limit = f64::from(three_star_time_limit_secs?);
+    let expected_elapsed_for_hp = time_limit * ((100.0 - boss_hp_pct) / 100.0);
+    Some(expected_elapsed_for_hp - elapsed_secs)
+}
+
+/// Builds the DPS and pace timeline from confident samples.
+fn build_timeline(
+    confident_samples: &[&FrameTelemetrySample],
+    start_ts_ms: u64,
+    total_boss_hp: Option<f64>,
+    three_star_time_limit_secs: Option<u32>,
+    required_dps: Option<f64>,
+) -> Vec<DpsTimelinePoint> {
+    let mut timeline = Vec::with_capacity(confident_samples.len());
+    let mut damage_points: Vec<(f64, f64)> = Vec::with_capacity(confident_samples.len());
+
+    for sample in confident_samples {
+        let Some(raw_hp) = sample.boss_hp_pct else {
+            continue;
+        };
+        if !raw_hp.is_finite() {
+            continue;
+        }
+
+        let boss_hp_pct = raw_hp.clamp(0.0, 100.0);
+        let elapsed_secs = sample.timestamp_ms.saturating_sub(start_ts_ms) as f64 / 1000.0;
+        let damage_dealt = total_boss_hp.map_or(0.0, |hp| hp * (100.0 - boss_hp_pct) / 100.0);
+        let cumulative_dps = if elapsed_secs > 0.0 {
+            damage_dealt / elapsed_secs
+        } else {
+            0.0
+        };
+
+        let window_start = elapsed_secs - ROLLING_WINDOW_SECS - FLOAT_EPSILON;
+        let anchor = damage_points
+            .iter()
+            .copied()
+            .find(|(t, _)| *t >= window_start)
+            .or_else(|| damage_points.last().copied());
+
+        let rolling_dps = match anchor {
+            Some((anchor_t, anchor_dmg)) => {
+                let dt = elapsed_secs - anchor_t;
+                if dt > 0.0 {
+                    ((damage_dealt - anchor_dmg).max(0.0)) / dt
+                } else {
+                    0.0
+                }
+            }
+            None => 0.0,
+        };
+
+        let pace_delta_secs = compute_pace_delta_secs(
+            boss_hp_pct,
+            elapsed_secs,
+            total_boss_hp,
+            three_star_time_limit_secs,
+        );
+
+        damage_points.push((elapsed_secs, damage_dealt));
+        timeline.push(DpsTimelinePoint {
+            elapsed_secs,
+            boss_hp_pct,
+            cumulative_dps,
+            rolling_dps,
+            required_dps,
+            pace_delta_secs,
+        });
+    }
+
+    timeline
+}
+
+/// Source classification used when fusing visual `active_slot` frames with `Swap` inputs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum SlotObservationSource {
+    /// Visual HUD slot reading (processed before a `Swap` at the identical timestamp).
+    Visual,
+    /// Explicit `CombatAction::Swap(slot)` input event.
+    SwapInput,
+}
+
+/// Reconstructs contiguous field-time segments and per-slot shares by fusing
+/// `Swap(1..=3)` inputs with visual `active_slot` samples.
+fn reconstruct_field_time(
+    confident_samples: &[&FrameTelemetrySample],
+    sorted_inputs: &[InputEvent],
+    start_ts_ms: u64,
+    end_ts_ms: u64,
+    member_names: &[String; 3],
+) -> (Vec<FieldTimeSegment>, Vec<SlotFieldShare>) {
+    let initial_slot = confident_samples
+        .first()
+        .and_then(|s| s.active_slot)
+        .filter(|&slot| is_valid_slot(slot))
+        .or_else(|| {
+            sorted_inputs
+                .iter()
+                .rev()
+                .find(|e| e.timestamp_ms <= start_ts_ms && matches!(e.action, CombatAction::Swap(s) if is_valid_slot(s)))
+                .and_then(|e| match e.action {
+                    CombatAction::Swap(slot) => Some(slot),
+                    _ => None,
+                })
+        })
+        .or_else(|| {
+            confident_samples
+                .iter()
+                .find_map(|s| s.active_slot.filter(|&slot| is_valid_slot(slot)))
+        })
+        .or_else(|| {
+            sorted_inputs.iter().find_map(|e| match e.action {
+                CombatAction::Swap(slot) if is_valid_slot(slot) => Some(slot),
+                _ => None,
+            })
+        })
+        .unwrap_or(1);
+
+    let mut observations: Vec<(u64, SlotObservationSource, u8)> = Vec::new();
+
+    for sample in confident_samples {
+        if sample.timestamp_ms >= start_ts_ms && sample.timestamp_ms <= end_ts_ms {
+            if let Some(slot) = sample.active_slot.filter(|&s| is_valid_slot(s)) {
+                observations.push((sample.timestamp_ms, SlotObservationSource::Visual, slot));
+            }
+        }
+    }
+
+    for event in sorted_inputs {
+        if event.timestamp_ms >= start_ts_ms && event.timestamp_ms <= end_ts_ms {
+            if let CombatAction::Swap(slot) = event.action {
+                if is_valid_slot(slot) {
+                    observations.push((event.timestamp_ms, SlotObservationSource::SwapInput, slot));
+                }
+            }
+        }
+    }
+
+    observations.sort_by_key(|&(ts, src, _)| (ts, src));
+
+    let mut raw_segments: Vec<(u8, u64, u64)> = Vec::new();
+    let mut current_slot = initial_slot;
+    let mut seg_start_ms = start_ts_ms;
+    let mut last_swap_input_ms: Option<u64> = None;
+
+    for (ts, source, slot) in observations {
+        if source == SlotObservationSource::Visual
+            && slot != current_slot
+            && last_swap_input_ms
+                .is_some_and(|swap_ts| ts.saturating_sub(swap_ts) <= SWAP_VISUAL_SETTLE_MS)
+        {
+            continue;
+        }
+
+        if source == SlotObservationSource::SwapInput {
+            last_swap_input_ms = Some(ts);
+        }
+
+        if slot != current_slot {
+            if ts > seg_start_ms {
+                raw_segments.push((current_slot, seg_start_ms, ts));
+            }
+            current_slot = slot;
+            seg_start_ms = ts;
+        }
+    }
+
+    if end_ts_ms > seg_start_ms {
+        raw_segments.push((current_slot, seg_start_ms, end_ts_ms));
+    }
+
+    let mut field_segments: Vec<FieldTimeSegment> = Vec::with_capacity(raw_segments.len());
+    let mut slot_totals_secs = [0.0f64; 3];
+
+    for (slot, seg_start, seg_end) in raw_segments {
+        let start_secs = seg_start.saturating_sub(start_ts_ms) as f64 / 1000.0;
+        let end_secs = seg_end.saturating_sub(start_ts_ms) as f64 / 1000.0;
+        let duration_secs = (end_secs - start_secs).max(0.0);
+
+        if let Some(last) = field_segments.last_mut() {
+            if last.slot == slot {
+                last.end_secs = end_secs;
+                last.duration_secs = (last.end_secs - last.start_secs).max(0.0);
+                if let Some(slot_total) = slot_totals_secs.get_mut(usize::from(slot.saturating_sub(1))) {
+                    *slot_total += duration_secs;
+                }
+                continue;
+            }
+        }
+
+        if let Some(slot_total) = slot_totals_secs.get_mut(usize::from(slot.saturating_sub(1))) {
+            *slot_total += duration_secs;
+        }
+
+        field_segments.push(FieldTimeSegment {
+            slot,
+            member_name: member_name_for_slot(member_names, slot),
+            start_secs,
+            end_secs,
+            duration_secs,
+        });
+    }
+
+    let total_secs: f64 = slot_totals_secs.iter().sum();
+    let field_shares = [1u8, 2, 3]
+        .into_iter()
+        .map(|slot| {
+            let slot_secs = slot_totals_secs[usize::from(slot - 1)];
+            let share_pct = if total_secs > 0.0 {
+                (slot_secs / total_secs) * 100.0
+            } else {
+                0.0
+            };
+            SlotFieldShare {
+                slot,
+                member_name: member_name_for_slot(member_names, slot),
+                total_secs: slot_secs,
+                share_pct,
+            }
+        })
+        .collect();
+
+    (field_segments, field_shares)
+}
+
+/// Estimates average rotation duration from intervals between returns to slot 1
+/// that are at least `MIN_ROTATION_RETURN_SECS` (`8.0s`).
+fn estimate_avg_rotation_secs(field_segments: &[FieldTimeSegment]) -> Option<f64> {
+    let mut last_anchor_secs: Option<f64> = None;
+    let mut total_interval_secs = 0.0;
+    let mut cycle_count: u32 = 0;
+
+    for seg in field_segments {
+        if seg.slot != 1 {
+            continue;
+        }
+        match last_anchor_secs {
+            None => {
+                last_anchor_secs = Some(seg.start_secs);
+            }
+            Some(anchor) => {
+                let interval = seg.start_secs - anchor;
+                if interval + FLOAT_EPSILON >= MIN_ROTATION_RETURN_SECS {
+                    total_interval_secs += interval;
+                    cycle_count += 1;
+                    last_anchor_secs = Some(seg.start_secs);
+                }
+            }
+        }
+    }
+
+    if cycle_count > 0 {
+        Some(total_interval_secs / f64::from(cycle_count))
+    } else {
+        None
+    }
+}
+
+/// Aggregated input-cadence metrics derived from sorted [`InputEvent`] logs.
+#[derive(Debug, Clone, Copy)]
+struct InputCadenceMetrics {
+    downtime_secs: f64,
+    total_offensive_inputs: usize,
+    dodge_count: u32,
+    max_liberation_gap_secs: Option<f64>,
+}
+
+/// Computes combat downtime (sum of gaps `> 1.5s` between consecutive offensive inputs),
+/// total offensive input count, dodge count, and maximum interval between consecutive
+/// Liberation casts.
+fn analyze_input_cadence(sorted_inputs: &[InputEvent], dodge_count: u32) -> InputCadenceMetrics {
+    let mut downtime_secs = 0.0;
+    let mut total_offensive_inputs: usize = 0;
+    let mut prev_offensive_ms: Option<u64> = None;
+
+    let mut prev_liberation_ms: Option<u64> = None;
+    let mut max_liberation_gap_secs: Option<f64> = None;
+
+    for event in sorted_inputs {
+        if event.action.is_offensive() {
+            total_offensive_inputs += 1;
+            if let Some(prev_ms) = prev_offensive_ms {
+                let gap_secs = event.timestamp_ms.saturating_sub(prev_ms) as f64 / 1000.0;
+                if gap_secs > DOWNTIME_GAP_THRESHOLD_SECS {
+                    downtime_secs += gap_secs;
+                }
+            }
+            prev_offensive_ms = Some(event.timestamp_ms);
+        }
+
+        if event.action == CombatAction::Liberation {
+            if let Some(prev_lib_ms) = prev_liberation_ms {
+                let gap_secs = event.timestamp_ms.saturating_sub(prev_lib_ms) as f64 / 1000.0;
+                max_liberation_gap_secs = Some(
+                    max_liberation_gap_secs.map_or(gap_secs, |cur| cur.max(gap_secs)),
+                );
+            }
+            prev_liberation_ms = Some(event.timestamp_ms);
+        }
+    }
+
+    InputCadenceMetrics {
+        downtime_secs,
+        total_offensive_inputs,
+        dodge_count,
+        max_liberation_gap_secs,
+    }
+}
+
+/// Collects actionable execution coaching findings from the analyzed run metrics.
+fn collect_execution_findings(
+    target_rotation_secs: f64,
+    duration_secs: f64,
+    measured_avg_rotation_secs: Option<f64>,
+    cadence: InputCadenceMetrics,
+    field_shares: &[SlotFieldShare],
+) -> Vec<ExecutionFinding> {
+    let mut findings = Vec::new();
+
+    if let Some(avg_rot) = measured_avg_rotation_secs {
+        let threshold = target_rotation_secs * ROTATION_TOO_LONG_MULTIPLIER;
+        if avg_rot > threshold {
+            let severity = if avg_rot > target_rotation_secs * 1.25 {
+                "high"
+            } else {
+                "medium"
+            };
+            findings.push(ExecutionFinding {
+                kind: ExecutionFindingKind::RotationTooLong,
+                severity: severity.to_string(),
+                message: format!(
+                    "Average rotation took {avg_rot:.1}s vs {target_rotation_secs:.1}s target; tighten swap cadence and cancel recovery frames."
+                ),
+                metric_value: avg_rot,
+                target_value: target_rotation_secs,
+            });
+        }
+    }
+
+    let downtime_target = duration_secs * EXCESSIVE_DOWNTIME_SHARE;
+    if cadence.downtime_secs > downtime_target {
+        let downtime_pct = if duration_secs > 0.0 {
+            (cadence.downtime_secs / duration_secs) * 100.0
+        } else {
+            0.0
+        };
+        let severity = if downtime_pct > 25.0 { "high" } else { "medium" };
+        findings.push(ExecutionFinding {
+            kind: ExecutionFindingKind::ExcessiveDowntime,
+            severity: severity.to_string(),
+            message: format!(
+                "Detected {:.1}s of combat downtime ({downtime_pct:.1}% of fight, target <= 15.0%); keep offensive pressure active between windows.",
+                cadence.downtime_secs
+            ),
+            metric_value: cadence.downtime_secs,
+            target_value: downtime_target,
+        });
+    }
+
+    let offensive_denom = cadence.total_offensive_inputs.max(1) as f64;
+    let dodge_ratio = f64::from(cadence.dodge_count) / offensive_denom;
+    if cadence.dodge_count >= MIN_DODGES_FOR_FINDING && dodge_ratio > EXCESSIVE_DODGE_RATIO {
+        let dodge_pct = dodge_ratio * 100.0;
+        let severity = if dodge_ratio > 0.40 { "high" } else { "medium" };
+        findings.push(ExecutionFinding {
+            kind: ExecutionFindingKind::ExcessiveDodging,
+            severity: severity.to_string(),
+            message: format!(
+                "Logged {} dodges ({dodge_pct:.1}% of offensive inputs, target <= 25.0%); excessive dodging breaks combo strings and delays Concerto.",
+                cadence.dodge_count
+            ),
+            metric_value: dodge_pct,
+            target_value: EXCESSIVE_DODGE_RATIO * 100.0,
+        });
+    }
+
+    for share in field_shares {
+        if (share.slot == 2 || share.slot == 3) && share.share_pct > SUPPORT_FIELD_TIME_LIMIT_PCT {
+            let severity = if share.share_pct > 45.0 {
+                "high"
+            } else {
+                "medium"
+            };
+            findings.push(ExecutionFinding {
+                kind: ExecutionFindingKind::SupportFieldTimeHigh,
+                severity: severity.to_string(),
+                message: format!(
+                    "Support slot {} ({}) spent {:.1}% on-field (target <= {:.1}%); funnel more field time to slot 1 main DPS.",
+                    share.slot, share.member_name, share.share_pct, SUPPORT_FIELD_TIME_LIMIT_PCT
+                ),
+                metric_value: share.share_pct,
+                target_value: SUPPORT_FIELD_TIME_LIMIT_PCT,
+            });
+        }
+    }
+
+    if let Some(max_gap) = cadence.max_liberation_gap_secs {
+        let er_threshold = target_rotation_secs * ER_DEFICIT_LIBERATION_MULTIPLIER;
+        if max_gap > er_threshold {
+            findings.push(ExecutionFinding {
+                kind: ExecutionFindingKind::PotentialErDeficit,
+                severity: "medium".to_string(),
+                message: format!(
+                    "Max Resonance Liberation interval reached {max_gap:.1}s (threshold {er_threshold:.1}s); check Energy Regen substats or funnel more skill particles."
+                ),
+                metric_value: max_gap,
+                target_value: er_threshold,
+            });
+        }
+    }
+
+    findings
+}
+
+/// Builds a concise, human-readable summary message for the diagnostic verdict.
+fn build_summary_message(
+    floor_name: &str,
+    verdict: DiagnosticVerdict,
+    observed_dps: f64,
+    theoretical_team_dps: Option<f64>,
+    required_dps: Option<f64>,
+    execution_efficiency_pct: Option<f64>,
+    findings: &[ExecutionFinding],
+) -> String {
+    match verdict {
+        DiagnosticVerdict::Cleared => match required_dps {
+            Some(req) => format!(
+                "{floor_name}: Cleared / on 3-star pace ({observed_dps:.0} observed DPS vs {req:.0} required DPS)."
+            ),
+            None => format!("{floor_name}: Cleared ({observed_dps:.0} observed DPS)."),
+        },
+        DiagnosticVerdict::SkillIssueClearable => {
+            let theo = theoretical_team_dps.unwrap_or(0.0);
+            let req = required_dps.unwrap_or(0.0);
+            let eff = execution_efficiency_pct.unwrap_or(0.0);
+            let top_hint = findings.first().map_or_else(
+                || "Tighten rotation execution and uptime.".to_string(),
+                |f| f.message.clone(),
+            );
+            format!(
+                "{floor_name}: Build is clearable ({theo:.0} theoretical DPS >= {req:.0} required), but observed {observed_dps:.0} DPS ({eff:.1}% efficiency). {top_hint}"
+            )
+        }
+        DiagnosticVerdict::BuildGap => {
+            let theo = theoretical_team_dps.unwrap_or(0.0);
+            let req = required_dps.unwrap_or(0.0);
+            let deficit = (req - theo).max(0.0);
+            format!(
+                "{floor_name}: Build gap detected — theoretical team DPS ({theo:.0}) is {deficit:.0} DPS below the {req:.0} DPS 3-star requirement. Prioritize Echo, Weapon, or Forte upgrades."
+            )
+        }
+        DiagnosticVerdict::InsufficientData => format!(
+            "{floor_name}: Insufficient confident telemetry or benchmark data to determine a Build-vs-Skill verdict."
+        ),
+    }
+}
+
+/// Analyzes a recorded combat run, reconstructing DPS timelines, on-field shares,
+/// execution findings, and a "Build vs Skill" diagnostic verdict.
+///
+/// # Errors
+///
+/// Returns [`DomainError::InvalidStat`] when `target_rotation_secs`, `total_boss_hp`,
+/// `theoretical_team_dps`, or `three_star_time_limit_secs` contains an invalid or
+/// non-finite value.
+pub fn analyze_combat_run(input: &RunAnalysisInput) -> Result<RunDiagnosticReport, DomainError> {
+    validate_run_input(input)?;
+
+    let mut confident_samples: Vec<&FrameTelemetrySample> = input
+        .samples
+        .iter()
+        .filter(|s| s.confidence.is_finite() && s.confidence >= MIN_CONFIDENT_SAMPLE)
+        .collect();
+    confident_samples.sort_by_key(|s| s.timestamp_ms);
+
+    let mut sorted_inputs = input.inputs.clone();
+    sorted_inputs.sort_by_key(|e| e.timestamp_ms);
+
+    let required_dps = match (input.total_boss_hp, input.three_star_time_limit_secs) {
+        (Some(hp), Some(limit)) => Some(hp / f64::from(limit)),
+        _ => None,
+    };
+
+    let total_inputs = u32::try_from(sorted_inputs.len()).unwrap_or(u32::MAX);
+    let dodge_count = u32::try_from(
+        sorted_inputs
+            .iter()
+            .filter(|e| e.action == CombatAction::Dodge)
+            .count(),
+    )
+    .unwrap_or(u32::MAX);
+
+    let (start_ts_ms, end_ts_ms) = match (confident_samples.first(), confident_samples.last()) {
+        (Some(first), Some(last)) if confident_samples.len() >= 2 => {
+            (first.timestamp_ms, last.timestamp_ms)
+        }
+        _ => {
+            let boss_hp_remaining_pct = confident_samples
+                .last()
+                .and_then(|s| s.boss_hp_pct)
+                .filter(|hp| hp.is_finite())
+                .map_or(100.0, |hp| hp.clamp(0.0, 100.0));
+            return Ok(RunDiagnosticReport {
+                mode: input.mode,
+                floor_name: input.floor_name.clone(),
+                duration_secs: 0.0,
+                boss_hp_remaining_pct,
+                observed_dps: 0.0,
+                theoretical_team_dps: input.theoretical_team_dps,
+                required_dps,
+                execution_efficiency_pct: None,
+                pace_delta_secs: None,
+                measured_avg_rotation_secs: None,
+                target_rotation_secs: input.target_rotation_secs,
+                downtime_secs: 0.0,
+                dodge_count,
+                total_inputs,
+                field_segments: Vec::new(),
+                field_shares: empty_field_shares(&input.member_names),
+                timeline: Vec::new(),
+                findings: Vec::new(),
+                verdict: DiagnosticVerdict::InsufficientData,
+                summary_message: build_summary_message(
+                    &input.floor_name,
+                    DiagnosticVerdict::InsufficientData,
+                    0.0,
+                    input.theoretical_team_dps,
+                    required_dps,
+                    None,
+                    &[],
+                ),
+            });
+        }
+    };
+
+    let duration_secs = end_ts_ms.saturating_sub(start_ts_ms) as f64 / 1000.0;
+    if duration_secs <= 0.0 {
+        let boss_hp_remaining_pct = confident_samples
+            .last()
+            .and_then(|s| s.boss_hp_pct)
+            .filter(|hp| hp.is_finite())
+            .map_or(100.0, |hp| hp.clamp(0.0, 100.0));
+        return Ok(RunDiagnosticReport {
+            mode: input.mode,
+            floor_name: input.floor_name.clone(),
+            duration_secs: 0.0,
+            boss_hp_remaining_pct,
+            observed_dps: 0.0,
+            theoretical_team_dps: input.theoretical_team_dps,
+            required_dps,
+            execution_efficiency_pct: None,
+            pace_delta_secs: None,
+            measured_avg_rotation_secs: None,
+            target_rotation_secs: input.target_rotation_secs,
+            downtime_secs: 0.0,
+            dodge_count,
+            total_inputs,
+            field_segments: Vec::new(),
+            field_shares: empty_field_shares(&input.member_names),
+            timeline: Vec::new(),
+            findings: Vec::new(),
+            verdict: DiagnosticVerdict::InsufficientData,
+            summary_message: build_summary_message(
+                &input.floor_name,
+                DiagnosticVerdict::InsufficientData,
+                0.0,
+                input.theoretical_team_dps,
+                required_dps,
+                None,
+                &[],
+            ),
+        });
+    }
+
+    let timeline = build_timeline(
+        &confident_samples,
+        start_ts_ms,
+        input.total_boss_hp,
+        input.three_star_time_limit_secs,
+        required_dps,
+    );
+
+    let boss_hp_remaining_pct = timeline.last().map_or(100.0, |p| p.boss_hp_pct);
+    let observed_dps = match (input.total_boss_hp, timeline.is_empty()) {
+        (Some(hp), false) => (hp * (100.0 - boss_hp_remaining_pct) / 100.0) / duration_secs,
+        _ => 0.0,
+    };
+    let pace_delta_secs = timeline.last().and_then(|p| p.pace_delta_secs);
+
+    let execution_efficiency_pct = match (input.theoretical_team_dps, input.total_boss_hp) {
+        (Some(theo), Some(_)) if theo > 0.0 && !timeline.is_empty() => {
+            Some((observed_dps / theo) * 100.0)
+        }
+        _ => None,
+    };
+
+    let (field_segments, field_shares) = reconstruct_field_time(
+        &confident_samples,
+        &sorted_inputs,
+        start_ts_ms,
+        end_ts_ms,
+        &input.member_names,
+    );
+
+    let measured_avg_rotation_secs = estimate_avg_rotation_secs(&field_segments);
+    let cadence = analyze_input_cadence(&sorted_inputs, dodge_count);
+
+    let findings = collect_execution_findings(
+        input.target_rotation_secs,
+        duration_secs,
+        measured_avg_rotation_secs,
+        cadence,
+        &field_shares,
+    );
+
+    let within_time_limit = input
+        .three_star_time_limit_secs
+        .is_none_or(|limit| duration_secs <= f64::from(limit) + FLOAT_EPSILON);
+
+    let verdict = if !timeline.is_empty()
+        && boss_hp_remaining_pct <= BOSS_CLEARED_HP_PCT + FLOAT_EPSILON
+        && within_time_limit
+    {
+        DiagnosticVerdict::Cleared
+    } else if let (Some(req), Some(theo)) = (required_dps, input.theoretical_team_dps) {
+        if theo + FLOAT_EPSILON < req {
+            DiagnosticVerdict::BuildGap
+        } else if observed_dps + FLOAT_EPSILON < req {
+            DiagnosticVerdict::SkillIssueClearable
+        } else {
+            DiagnosticVerdict::Cleared
+        }
+    } else {
+        DiagnosticVerdict::InsufficientData
+    };
+
+    let summary_message = build_summary_message(
+        &input.floor_name,
+        verdict,
+        observed_dps,
+        input.theoretical_team_dps,
+        required_dps,
+        execution_efficiency_pct,
+        &findings,
+    );
+
+    Ok(RunDiagnosticReport {
+        mode: input.mode,
+        floor_name: input.floor_name.clone(),
+        duration_secs,
+        boss_hp_remaining_pct,
+        observed_dps,
+        theoretical_team_dps: input.theoretical_team_dps,
+        required_dps,
+        execution_efficiency_pct,
+        pace_delta_secs,
+        measured_avg_rotation_secs,
+        target_rotation_secs: input.target_rotation_secs,
+        downtime_secs: cadence.downtime_secs,
+        dodge_count,
+        total_inputs,
+        field_segments,
+        field_shares,
+        timeline,
+        findings,
+        verdict,
+        summary_message,
+    })
+}
+
+/// Stateful streaming reducer that converts real-time [`InputEvent`] and
+/// [`FrameTelemetrySample`] streams into [`LiveOverlaySnapshot`] HUD updates.
+#[derive(Debug, Clone)]
+pub struct LiveOverlayTracker {
+    config: LiveOverlayConfig,
+    outro_duration_ms: u64,
+    start_ts_ms: Option<u64>,
+    last_valid_ts_ms: Option<u64>,
+    rotation_start_ts_ms: Option<u64>,
+    active_slot: u8,
+    last_swap_input_ms: Option<u64>,
+    last_concerto_pct: Option<f64>,
+    outro_expires_at_ms: Option<u64>,
+    last_boss_hp_pct: Option<f64>,
+    rolling_window: VecDeque<(f64, f64)>,
+    last_rolling_dps: f64,
+    last_cumulative_dps: f64,
+    last_pace_delta_secs: Option<f64>,
+}
+
+impl LiveOverlayTracker {
+    /// Creates a new [`LiveOverlayTracker`] initialized with `config`.
+    ///
+    /// Non-finite or non-positive durations fall back to safe defaults (`25.0s` target
+    /// rotation and `14.0s` Outro buff duration).
+    #[must_use]
+    pub fn new(mut config: LiveOverlayConfig) -> Self {
+        if !config.target_rotation_secs.is_finite() || config.target_rotation_secs <= 0.0 {
+            config.target_rotation_secs = DEFAULT_TARGET_ROTATION_SECS;
+        }
+        if !config.outro_buff_duration_secs.is_finite() || config.outro_buff_duration_secs <= 0.0 {
+            config.outro_buff_duration_secs = DEFAULT_OUTRO_BUFF_SECS;
+        }
+        if let Some(hp) = config.total_boss_hp {
+            if !hp.is_finite() || hp <= 0.0 {
+                config.total_boss_hp = None;
+            }
+        }
+        if config.three_star_time_limit_secs == Some(0) {
+            config.three_star_time_limit_secs = None;
+        }
+
+        let outro_duration_ms = (config.outro_buff_duration_secs * 1000.0).round() as u64;
+
+        Self {
+            config,
+            outro_duration_ms,
+            start_ts_ms: None,
+            last_valid_ts_ms: None,
+            rotation_start_ts_ms: None,
+            active_slot: 1,
+            last_swap_input_ms: None,
+            last_concerto_pct: None,
+            outro_expires_at_ms: None,
+            last_boss_hp_pct: None,
+            rolling_window: VecDeque::new(),
+            last_rolling_dps: 0.0,
+            last_cumulative_dps: 0.0,
+            last_pace_delta_secs: None,
+        }
+    }
+
+    /// Processes a read-only combat input event.
+    ///
+    /// Valid `CombatAction::Swap(1..=3)` transitions update the active slot, trigger the
+    /// Outro buff countdown when Concerto was `>= 90%`, and reset the rotation timer on
+    /// returns to slot 1 after `>= 8.0s`.
+    pub fn ingest_input(&mut self, event: InputEvent) {
+        if let CombatAction::Swap(new_slot) = event.action {
+            if !is_valid_slot(new_slot) {
+                return;
+            }
+            self.last_swap_input_ms = Some(event.timestamp_ms);
+            if new_slot != self.active_slot {
+                self.apply_slot_transition(new_slot, event.timestamp_ms);
+            }
+        }
+    }
+
+    /// Processes a single captured [`FrameTelemetrySample`] and returns the updated
+    /// [`LiveOverlaySnapshot`].
+    ///
+    /// Frames with non-finite confidence or `confidence < 0.5` are ignored without mutating
+    /// DPS, HP, or buff state and return `status = "DEGRADED"`.
+    pub fn ingest_sample(&mut self, sample: FrameTelemetrySample) -> LiveOverlaySnapshot {
+        if !sample.confidence.is_finite() || sample.confidence < MIN_CONFIDENT_SAMPLE {
+            let safe_confidence = if sample.confidence.is_finite() {
+                sample.confidence.clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            let frozen_ts = self.last_valid_ts_ms.unwrap_or(0);
+            return LiveOverlaySnapshot {
+                status: "DEGRADED".to_string(),
+                elapsed_secs: self.elapsed_secs_at(frozen_ts),
+                boss_hp_pct: self.last_boss_hp_pct,
+                active_slot: self.active_slot,
+                rolling_dps: self.last_rolling_dps,
+                cumulative_dps: self.last_cumulative_dps,
+                pace_delta_secs: self.last_pace_delta_secs,
+                current_rotation_secs: self.current_rotation_secs_at(frozen_ts),
+                outro_buff_remaining_secs: self.outro_remaining_secs_at(frozen_ts),
+                confidence: safe_confidence,
+            };
+        }
+
+        let now_ms = sample.timestamp_ms;
+        let is_first_sample = self.start_ts_ms.is_none();
+        if is_first_sample {
+            self.start_ts_ms = Some(now_ms);
+            self.rotation_start_ts_ms = Some(now_ms);
+            if let Some(slot) = sample.active_slot.filter(|&s| is_valid_slot(s)) {
+                if self.last_swap_input_ms.is_none() {
+                    self.active_slot = slot;
+                }
+            }
+        }
+
+        let visual_suppressed = self
+            .last_swap_input_ms
+            .is_some_and(|swap_ts| now_ms.saturating_sub(swap_ts) <= SWAP_VISUAL_SETTLE_MS);
+
+        if !is_first_sample {
+            if let Some(slot) = sample.active_slot.filter(|&s| is_valid_slot(s)) {
+                if slot != self.active_slot && !visual_suppressed {
+                    self.apply_slot_transition(slot, now_ms);
+                }
+            }
+        }
+
+        if let Some(raw_concerto) = sample.concerto_pct.filter(|c| c.is_finite()) {
+            let clamped = raw_concerto.clamp(0.0, 100.0);
+            let stale_post_swap_frame = visual_suppressed
+                && sample
+                    .active_slot
+                    .is_some_and(|s| is_valid_slot(s) && s != self.active_slot);
+            if !stale_post_swap_frame {
+                self.last_concerto_pct = Some(clamped);
+            }
+        }
+
+        let effective_ts = self
+            .last_valid_ts_ms
+            .map_or(now_ms, |prev| prev.max(now_ms));
+        self.last_valid_ts_ms = Some(effective_ts);
+
+        let elapsed_secs = self.elapsed_secs_at(effective_ts);
+
+        if let Some(raw_hp) = sample.boss_hp_pct.filter(|hp| hp.is_finite()) {
+            let boss_hp_pct = raw_hp.clamp(0.0, 100.0);
+            self.last_boss_hp_pct = Some(boss_hp_pct);
+
+            let damage_dealt = self
+                .config
+                .total_boss_hp
+                .map_or(0.0, |hp| hp * (100.0 - boss_hp_pct) / 100.0);
+
+            self.last_cumulative_dps = if elapsed_secs > 0.0 {
+                damage_dealt / elapsed_secs
+            } else {
+                0.0
+            };
+
+            let should_push = self
+                .rolling_window
+                .back()
+                .is_none_or(|(last_t, _)| elapsed_secs >= *last_t);
+            if should_push {
+                self.rolling_window.push_back((elapsed_secs, damage_dealt));
+                let cutoff = elapsed_secs - ROLLING_WINDOW_SECS - FLOAT_EPSILON;
+                while self.rolling_window.len() > 2
+                    && self
+                        .rolling_window
+                        .front()
+                        .is_some_and(|(t, _)| *t < cutoff)
+                {
+                    let _ = self.rolling_window.pop_front();
+                }
+            }
+
+            self.last_rolling_dps = match (self.rolling_window.front(), self.rolling_window.back())
+            {
+                (Some(&(anchor_t, anchor_dmg)), Some(&(cur_t, cur_dmg))) => {
+                    let dt = cur_t - anchor_t;
+                    if dt > 0.0 {
+                        ((cur_dmg - anchor_dmg).max(0.0)) / dt
+                    } else {
+                        0.0
+                    }
+                }
+                _ => 0.0,
+            };
+
+            self.last_pace_delta_secs = compute_pace_delta_secs(
+                boss_hp_pct,
+                elapsed_secs,
+                self.config.total_boss_hp,
+                self.config.three_star_time_limit_secs,
+            );
+        }
+
+        LiveOverlaySnapshot {
+            status: "ACTIVE".to_string(),
+            elapsed_secs,
+            boss_hp_pct: self.last_boss_hp_pct,
+            active_slot: self.active_slot,
+            rolling_dps: self.last_rolling_dps,
+            cumulative_dps: self.last_cumulative_dps,
+            pace_delta_secs: self.last_pace_delta_secs,
+            current_rotation_secs: self.current_rotation_secs_at(effective_ts),
+            outro_buff_remaining_secs: self.outro_remaining_secs_at(effective_ts),
+            confidence: sample.confidence.clamp(0.0, 1.0),
+        }
+    }
+
+    fn apply_slot_transition(&mut self, new_slot: u8, ts_ms: u64) {
+        if self
+            .last_concerto_pct
+            .is_some_and(|c| c + FLOAT_EPSILON >= OUTRO_CONCERTO_THRESHOLD_PCT)
+        {
+            self.outro_expires_at_ms = Some(ts_ms.saturating_add(self.outro_duration_ms));
+            self.last_concerto_pct = Some(0.0);
+        }
+
+        if new_slot == 1 {
+            if let Some(rot_start) = self.rotation_start_ts_ms {
+                let elapsed_rot = ts_ms.saturating_sub(rot_start) as f64 / 1000.0;
+                if elapsed_rot + FLOAT_EPSILON >= MIN_ROTATION_RETURN_SECS {
+                    self.rotation_start_ts_ms = Some(ts_ms);
+                }
+            }
+        }
+
+        self.active_slot = new_slot;
+    }
+
+    fn elapsed_secs_at(&self, ts_ms: u64) -> f64 {
+        self.start_ts_ms
+            .map_or(0.0, |start| ts_ms.saturating_sub(start) as f64 / 1000.0)
+    }
+
+    fn current_rotation_secs_at(&self, ts_ms: u64) -> f64 {
+        self.rotation_start_ts_ms
+            .map_or(0.0, |start| ts_ms.saturating_sub(start) as f64 / 1000.0)
+    }
+
+    fn outro_remaining_secs_at(&self, ts_ms: u64) -> f64 {
+        self.outro_expires_at_ms
+            .map_or(0.0, |expires| expires.saturating_sub(ts_ms) as f64 / 1000.0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn default_members() -> [String; 3] {
+        [
+            "Camellya".to_string(),
+            "Sanhua".to_string(),
+            "Shorekeeper".to_string(),
+        ]
+    }
+
+    fn sample(
+        timestamp_ms: u64,
+        boss_hp_pct: Option<f64>,
+        active_slot: Option<u8>,
+        concerto_pct: Option<f64>,
+        confidence: f64,
+    ) -> FrameTelemetrySample {
+        FrameTelemetrySample {
+            timestamp_ms,
+            boss_hp_pct,
+            timer_remaining_secs: None,
+            active_slot,
+            concerto_pct,
+            whiwa_score: None,
+            confidence,
+        }
+    }
+
+    #[test]
+    fn skill_issue_clearable_verdict_with_long_rotations_and_downtime_findings() {
+        // Boss has 3,600,000 HP, 120s 3-star limit => required DPS = 30,000.
+        // Theoretical team DPS = 38,000 (clearly clearable!), but over 96s only 64% HP is dealt
+        // => observed DPS = 2,304,000 / 96 = 24,000 DPS (< 30,000).
+        let mut samples = Vec::new();
+        for sec in 0..=96u64 {
+            let hp = 100.0 - (sec as f64 / 96.0) * 64.0;
+            // Three slow 32s rotations (target 25s => 32 > 25 * 1.12 = 28s).
+            // Within each 32s cycle: slot 1 for 10s, slot 2 for 14s (~43.75% > 38%), slot 3 for 8s.
+            let phase = sec % 32;
+            let active_slot = if phase < 10 {
+                1
+            } else if phase < 24 {
+                2
+            } else {
+                3
+            };
+            samples.push(sample(sec * 1_000, Some(hp), Some(active_slot), Some(50.0), 0.95));
+        }
+
+        // Sparse offensive inputs with several 6s dead gaps => > 15% downtime (> 14.4s).
+        // Also 2 Liberation casts spaced 40s apart (> 25 * 1.35 = 33.75s) => PotentialErDeficit.
+        let mut inputs = vec![
+            InputEvent { timestamp_ms: 0, action: CombatAction::Liberation },
+            InputEvent { timestamp_ms: 1_000, action: CombatAction::BasicAttack },
+            InputEvent { timestamp_ms: 7_000, action: CombatAction::Skill }, // 6s gap
+            InputEvent { timestamp_ms: 8_000, action: CombatAction::BasicAttack },
+            InputEvent { timestamp_ms: 14_000, action: CombatAction::BasicAttack }, // 6s gap
+            InputEvent { timestamp_ms: 15_000, action: CombatAction::Echo },
+            InputEvent { timestamp_ms: 21_000, action: CombatAction::BasicAttack }, // 6s gap
+            InputEvent { timestamp_ms: 40_000, action: CombatAction::Liberation }, // 19s gap & 40s Lib gap
+        ];
+        // Add 6 dodges to trigger ExcessiveDodging (6 / 8 offensive = 75% > 25%).
+        for i in 0..6u64 {
+            inputs.push(InputEvent {
+                timestamp_ms: 2_000 + i * 500,
+                action: CombatAction::Dodge,
+            });
+        }
+
+        let input = RunAnalysisInput {
+            mode: EndgameMode::Toa,
+            floor_name: "Hazard Tower Floor 2".to_string(),
+            total_boss_hp: Some(3_600_000.0),
+            three_star_time_limit_secs: Some(120),
+            theoretical_team_dps: Some(38_000.0),
+            target_rotation_secs: 25.0,
+            member_names: default_members(),
+            samples,
+            inputs,
+        };
+
+        let report = analyze_combat_run(&input).expect("valid analysis");
+        assert_eq!(report.verdict, DiagnosticVerdict::SkillIssueClearable);
+        assert!((report.duration_secs - 96.0).abs() < 1e-6);
+        assert!((report.required_dps.expect("req dps") - 30_000.0).abs() < 1e-6);
+        assert!((report.observed_dps - 24_000.0).abs() < 1e-3);
+        assert!((report.execution_efficiency_pct.expect("eff") - (24_000.0 / 38_000.0 * 100.0)).abs() < 1e-3);
+        assert!(report.pace_delta_secs.expect("pace") < 0.0);
+        assert!((report.measured_avg_rotation_secs.expect("avg rot") - 32.0).abs() < 1e-6);
+        assert!(report.downtime_secs > 15.0);
+        assert_eq!(report.dodge_count, 6);
+
+        let kinds: Vec<ExecutionFindingKind> = report.findings.iter().map(|f| f.kind).collect();
+        assert!(kinds.contains(&ExecutionFindingKind::RotationTooLong));
+        assert!(kinds.contains(&ExecutionFindingKind::ExcessiveDowntime));
+        assert!(kinds.contains(&ExecutionFindingKind::ExcessiveDodging));
+        assert!(kinds.contains(&ExecutionFindingKind::SupportFieldTimeHigh));
+        assert!(kinds.contains(&ExecutionFindingKind::PotentialErDeficit));
+    }
+
+    #[test]
+    fn build_gap_verdict_when_theoretical_dps_below_required() {
+        // Boss 4,800,000 HP, 120s limit => 40,000 required DPS.
+        // Theoretical team DPS is only 31,000 => BuildGap even with near-perfect execution.
+        let samples = vec![
+            sample(0, Some(100.0), Some(1), Some(0.0), 0.98),
+            sample(30_000, Some(80.625), Some(1), Some(50.0), 0.98),
+            sample(60_000, Some(61.25), Some(2), Some(80.0), 0.98),
+            sample(120_000, Some(22.5), Some(1), Some(30.0), 0.98),
+        ];
+
+        let input = RunAnalysisInput {
+            mode: EndgameMode::Toa,
+            floor_name: "Overdrive Zone".to_string(),
+            total_boss_hp: Some(4_800_000.0),
+            three_star_time_limit_secs: Some(120),
+            theoretical_team_dps: Some(31_000.0),
+            target_rotation_secs: 25.0,
+            member_names: default_members(),
+            samples,
+            inputs: vec![],
+        };
+
+        let report = analyze_combat_run(&input).expect("valid analysis");
+        assert_eq!(report.verdict, DiagnosticVerdict::BuildGap);
+        assert!((report.observed_dps - 31_000.0).abs() < 1e-3);
+        assert!((report.required_dps.expect("req") - 40_000.0).abs() < 1e-6);
+        assert!(report.summary_message.contains("Build gap"));
+    }
+
+    #[test]
+    fn cleared_verdict_when_boss_hp_reaches_zero_within_time_limit() {
+        let mut samples = Vec::new();
+        for sec in 0..=90u64 {
+            let hp = 100.0 - (sec as f64 / 90.0) * 100.0;
+            samples.push(sample(sec * 1_000, Some(hp), Some(1), Some(40.0), 0.99));
+        }
+
+        let input = RunAnalysisInput {
+            mode: EndgameMode::Toa,
+            floor_name: "Echoing Tower Floor 4".to_string(),
+            total_boss_hp: Some(3_600_000.0),
+            three_star_time_limit_secs: Some(120),
+            theoretical_team_dps: Some(42_000.0),
+            target_rotation_secs: 25.0,
+            member_names: default_members(),
+            samples,
+            inputs: vec![],
+        };
+
+        let report = analyze_combat_run(&input).expect("valid analysis");
+        assert_eq!(report.verdict, DiagnosticVerdict::Cleared);
+        assert!((report.boss_hp_remaining_pct - 0.0).abs() < 1e-9);
+        assert!((report.observed_dps - 40_000.0).abs() < 1e-3);
+        // At 0% HP after 90s on a 120s limit => 30s ahead of 3-star pace!
+        assert!((report.pace_delta_secs.expect("pace") - 30.0).abs() < 1e-6);
+        assert!(report.findings.is_empty());
+    }
+
+    #[test]
+    fn degraded_low_confidence_frames_are_filtered_without_corrupting_dps() {
+        // True progression: 100% -> 80% over 10s on 1,000,000 HP boss => 20,000 DPS.
+        // Inject corrupt low-confidence and NaN-confidence frames with wild HP readings.
+        let samples = vec![
+            sample(0, Some(100.0), Some(1), Some(0.0), 0.95),
+            sample(2_000, Some(5.0), Some(3), Some(99.0), 0.20), // degraded!
+            sample(5_000, Some(90.0), Some(1), Some(45.0), 0.90),
+            sample(7_000, Some(0.0), Some(2), Some(100.0), f64::NAN), // NaN confidence!
+            sample(8_000, Some(0.0), Some(2), Some(100.0), 0.49), // just below 0.5!
+            sample(10_000, Some(80.0), Some(1), Some(80.0), 0.92),
+        ];
+
+        let input = RunAnalysisInput {
+            mode: EndgameMode::Toa,
+            floor_name: "Resonant Tower Floor 1".to_string(),
+            total_boss_hp: Some(1_000_000.0),
+            three_star_time_limit_secs: Some(60),
+            theoretical_team_dps: Some(25_000.0),
+            target_rotation_secs: 25.0,
+            member_names: default_members(),
+            samples,
+            inputs: vec![],
+        };
+
+        let report = analyze_combat_run(&input).expect("valid analysis");
+        assert_eq!(report.timeline.len(), 3);
+        assert!((report.boss_hp_remaining_pct - 80.0).abs() < 1e-9);
+        assert!((report.observed_dps - 20_000.0).abs() < 1e-6);
+        assert_eq!(report.field_segments.len(), 1);
+        assert_eq!(report.field_segments[0].slot, 1);
+        assert!((report.field_shares[0].share_pct - 100.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn insufficient_data_returned_cleanly_for_too_few_confident_samples() {
+        let input = RunAnalysisInput {
+            mode: EndgameMode::Toa,
+            floor_name: "Hazard Tower Floor 1".to_string(),
+            total_boss_hp: Some(2_000_000.0),
+            three_star_time_limit_secs: Some(120),
+            theoretical_team_dps: Some(30_000.0),
+            target_rotation_secs: 25.0,
+            member_names: default_members(),
+            samples: vec![
+                sample(0, Some(100.0), Some(1), None, 0.9),
+                sample(5_000, Some(90.0), Some(1), None, 0.3),
+            ],
+            inputs: vec![],
+        };
+
+        let report = analyze_combat_run(&input).expect("clean insufficient data");
+        assert_eq!(report.verdict, DiagnosticVerdict::InsufficientData);
+        assert_eq!(report.duration_secs, 0.0);
+        assert_eq!(report.observed_dps, 0.0);
+        assert!(report.timeline.is_empty());
+        assert_eq!(report.field_shares.len(), 3);
+    }
+
+    #[test]
+    fn invalid_run_parameters_return_domain_error() {
+        let mut input = RunAnalysisInput {
+            mode: EndgameMode::Toa,
+            floor_name: "Test".to_string(),
+            total_boss_hp: Some(1_000_000.0),
+            three_star_time_limit_secs: Some(120),
+            theoretical_team_dps: Some(25_000.0),
+            target_rotation_secs: 0.0,
+            member_names: default_members(),
+            samples: vec![],
+            inputs: vec![],
+        };
+        assert!(matches!(
+            analyze_combat_run(&input),
+            Err(DomainError::InvalidStat {
+                field: "target_rotation_secs",
+                ..
+            })
+        ));
+
+        input.target_rotation_secs = 25.0;
+        input.total_boss_hp = Some(-100.0);
+        assert!(matches!(
+            analyze_combat_run(&input),
+            Err(DomainError::InvalidStat {
+                field: "total_boss_hp",
+                ..
+            })
+        ));
+
+        input.total_boss_hp = Some(1_000_000.0);
+        input.theoretical_team_dps = Some(f64::NAN);
+        assert!(matches!(
+            analyze_combat_run(&input),
+            Err(DomainError::InvalidStat {
+                field: "theoretical_team_dps",
+                ..
+            })
+        ));
+
+        input.theoretical_team_dps = Some(25_000.0);
+        input.three_star_time_limit_secs = Some(0);
+        assert!(matches!(
+            analyze_combat_run(&input),
+            Err(DomainError::InvalidStat {
+                field: "three_star_time_limit_secs",
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn quickswap_micro_blips_under_eight_seconds_do_not_skew_rotation_estimate() {
+        // Slot 1 starts at 0s, quickswaps to slot 2 at 3s..5s and back to slot 1 at 5s (< 8s blip),
+        // then does full support cycle at 12s..26s and returns to slot 1 at 26s (26.0s rotation!).
+        let samples = vec![
+            sample(0, Some(100.0), Some(1), None, 0.95),
+            sample(30_000, Some(70.0), Some(1), None, 0.95),
+        ];
+        let inputs = vec![
+            InputEvent { timestamp_ms: 3_000, action: CombatAction::Swap(2) },
+            InputEvent { timestamp_ms: 5_000, action: CombatAction::Swap(1) },
+            InputEvent { timestamp_ms: 12_000, action: CombatAction::Swap(2) },
+            InputEvent { timestamp_ms: 19_000, action: CombatAction::Swap(3) },
+            InputEvent { timestamp_ms: 26_000, action: CombatAction::Swap(1) },
+        ];
+        let input = RunAnalysisInput {
+            mode: EndgameMode::Toa,
+            floor_name: "Quickswap Test".to_string(),
+            total_boss_hp: Some(1_000_000.0),
+            three_star_time_limit_secs: Some(120),
+            theoretical_team_dps: Some(30_000.0),
+            target_rotation_secs: 25.0,
+            member_names: default_members(),
+            samples,
+            inputs,
+        };
+
+        let report = analyze_combat_run(&input).expect("valid analysis");
+        assert!((report.measured_avg_rotation_secs.expect("avg rot") - 26.0).abs() < 1e-6);
+        assert!(report
+            .findings
+            .iter()
+            .all(|f| f.kind != ExecutionFindingKind::RotationTooLong));
+    }
+
+    #[test]
+    fn live_overlay_tracker_streams_dps_outro_countdown_and_handles_degraded_frames() {
+        let mut tracker = LiveOverlayTracker::new(LiveOverlayConfig {
+            total_boss_hp: Some(1_000_000.0),
+            three_star_time_limit_secs: Some(100),
+            target_rotation_secs: 25.0,
+            outro_buff_duration_secs: 14.0,
+        });
+
+        // Tick 0: fight start at 100% HP, slot 1, 20% Concerto.
+        let s0 = tracker.ingest_sample(sample(1_000, Some(100.0), Some(1), Some(20.0), 0.95));
+        assert_eq!(s0.status, "ACTIVE");
+        assert_eq!(s0.elapsed_secs, 0.0);
+        assert_eq!(s0.active_slot, 1);
+        assert_eq!(s0.outro_buff_remaining_secs, 0.0);
+
+        // Tick 1..5: steady 2% HP/sec (20,000 DPS), Concerto builds up to 95% at t = 6_000 (elapsed 5s).
+        for sec in 1..=5u64 {
+            let hp = 100.0 - (sec as f64) * 2.0;
+            let concerto = if sec == 5 { 95.0 } else { 30.0 };
+            let snap = tracker.ingest_sample(sample(
+                1_000 + sec * 1_000,
+                Some(hp),
+                Some(1),
+                Some(concerto),
+                0.96,
+            ));
+            assert_eq!(snap.status, "ACTIVE");
+            assert!((snap.cumulative_dps - 20_000.0).abs() < 1e-3);
+            assert!((snap.rolling_dps - 20_000.0).abs() < 1e-3);
+            // 2% HP/s on 100s limit => 2s expected per 1s elapsed => ahead of pace!
+            assert!((snap.pace_delta_secs.expect("pace") - sec as f64).abs() < 1e-6);
+        }
+
+        // High-Concerto swap to slot 2 at t = 6_000 triggers 14.0s Outro countdown!
+        tracker.ingest_input(InputEvent {
+            timestamp_ms: 6_000,
+            action: CombatAction::Swap(2),
+        });
+
+        // Degraded frame at t = 8_000 with corrupt 0% HP must be ignored and report DEGRADED.
+        let degraded = tracker.ingest_sample(sample(8_000, Some(0.0), Some(3), Some(0.0), 0.25));
+        assert_eq!(degraded.status, "DEGRADED");
+        assert_eq!(degraded.boss_hp_pct, Some(90.0));
+        assert_eq!(degraded.active_slot, 2);
+        assert!((degraded.rolling_dps - 20_000.0).abs() < 1e-3);
+        assert!((degraded.confidence - 0.25).abs() < 1e-6);
+
+        // Confident frame at t = 10_000 (4s after swap at 6_000 => 10.0s remaining on 14.0s Outro!).
+        // Burst phase: HP drops from 90% at 6_000 to 70% at 10_000 (200k dmg over 4s).
+        let s_burst = tracker.ingest_sample(sample(10_000, Some(70.0), Some(2), Some(15.0), 0.94));
+        assert_eq!(s_burst.status, "ACTIVE");
+        assert_eq!(s_burst.active_slot, 2);
+        assert!((s_burst.outro_buff_remaining_secs - 10.0).abs() < 1e-6);
+        assert!((s_burst.current_rotation_secs - 9.0).abs() < 1e-6);
+        // Rolling window [4s, 9s] => at elapsed 4s HP was 92% (80k dmg), at elapsed 9s HP is 70% (300k dmg)
+        // => 220k / 5s = 44,000 rolling DPS!
+        assert!((s_burst.rolling_dps - 44_000.0).abs() < 1e-3);
+
+        // Return to slot 1 at t = 21_000 (elapsed 20s >= 8s => rotation timer resets!).
+        // Outro expired at 20_000 => outro_buff_remaining_secs == 0.0.
+        tracker.ingest_input(InputEvent {
+            timestamp_ms: 21_000,
+            action: CombatAction::Swap(1),
+        });
+        let s_rot_reset =
+            tracker.ingest_sample(sample(22_000, Some(50.0), Some(1), Some(10.0), 0.97));
+        assert_eq!(s_rot_reset.status, "ACTIVE");
+        assert_eq!(s_rot_reset.active_slot, 1);
+        assert_eq!(s_rot_reset.outro_buff_remaining_secs, 0.0);
+        assert!((s_rot_reset.current_rotation_secs - 1.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn live_overlay_visual_swap_triggers_outro_once_and_consumes_concerto() {
+        let mut tracker = LiveOverlayTracker::new(LiveOverlayConfig::default());
+
+        let s0 = tracker.ingest_sample(sample(0, Some(100.0), Some(1), Some(92.0), 0.95));
+        assert_eq!(s0.outro_buff_remaining_secs, 0.0);
+
+        // Visual swap 1 -> 2 without input event triggers 14s Outro and consumes Concerto.
+        let s1 = tracker.ingest_sample(sample(2_000, Some(95.0), Some(2), None, 0.95));
+        assert_eq!(s1.active_slot, 2);
+        assert!((s1.outro_buff_remaining_secs - 14.0).abs() < 1e-6);
+
+        // Subsequent visual swap 2 -> 3 at t = 6_000 with `concerto_pct: None` must NOT
+        // re-trigger Outro back to 14s; it should continue counting down to 10s.
+        let s2 = tracker.ingest_sample(sample(6_000, Some(90.0), Some(3), None, 0.95));
+        assert_eq!(s2.active_slot, 3);
+        assert!((s2.outro_buff_remaining_secs - 10.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn slow_clear_past_three_star_limit_diagnoses_skill_issue_clearable() {
+        // Boss HP drops to 0%, but takes 150s vs 120s 3-star limit:
+        // required DPS = 30,000, theoretical = 36,000, observed = 24,000 => SkillIssueClearable.
+        let samples = vec![
+            sample(150_000, Some(0.0), Some(1), None, 0.95), // intentionally unsorted
+            sample(0, Some(100.0), Some(1), None, 0.95),
+        ];
+        let input = RunAnalysisInput {
+            mode: EndgameMode::Toa,
+            floor_name: "Hazard Tower Floor 2".to_string(),
+            total_boss_hp: Some(3_600_000.0),
+            three_star_time_limit_secs: Some(120),
+            theoretical_team_dps: Some(36_000.0),
+            target_rotation_secs: 25.0,
+            member_names: default_members(),
+            samples,
+            inputs: vec![],
+        };
+
+        let report = analyze_combat_run(&input).expect("valid analysis");
+        assert_eq!(report.verdict, DiagnosticVerdict::SkillIssueClearable);
+        assert!((report.observed_dps - 24_000.0).abs() < 1e-3);
+        assert!((report.pace_delta_secs.expect("pace") - (-30.0)).abs() < 1e-6);
+    }
+
+    #[test]
+    fn whiwa_run_without_boss_hp_benchmark_produces_clean_insufficient_data_without_nans() {
+        let samples = vec![
+            FrameTelemetrySample {
+                timestamp_ms: 0,
+                boss_hp_pct: None,
+                timer_remaining_secs: Some(120.0),
+                active_slot: Some(1),
+                concerto_pct: Some(0.0),
+                whiwa_score: Some(0),
+                confidence: 0.95,
+            },
+            FrameTelemetrySample {
+                timestamp_ms: 60_000,
+                boss_hp_pct: None,
+                timer_remaining_secs: Some(60.0),
+                active_slot: Some(2),
+                concerto_pct: Some(50.0),
+                whiwa_score: Some(2_400),
+                confidence: 0.95,
+            },
+        ];
+        let input = RunAnalysisInput {
+            mode: EndgameMode::WhiWa,
+            floor_name: "Infinite Torrents".to_string(),
+            total_boss_hp: None,
+            three_star_time_limit_secs: None,
+            theoretical_team_dps: None,
+            target_rotation_secs: 25.0,
+            member_names: default_members(),
+            samples,
+            inputs: vec![],
+        };
+
+        let report = analyze_combat_run(&input).expect("valid analysis");
+        assert_eq!(report.mode, EndgameMode::WhiWa);
+        assert_eq!(report.verdict, DiagnosticVerdict::InsufficientData);
+        assert!(report.observed_dps.is_finite());
+        assert_eq!(report.observed_dps, 0.0);
+        assert_eq!(report.duration_secs, 60.0);
+    }
+}
