@@ -1,3 +1,4 @@
+import { listen } from "@tauri-apps/api/event";
 import { useCallback, useEffect, useId, useState } from "react";
 import {
   type CombatRunRecord,
@@ -6,15 +7,22 @@ import {
   type ExecutionFinding,
   type ExecutionFindingKind,
   type IpcError,
+  type KeyboardLayout,
   type PlatformCapabilities,
   type RunDiagnosticReport,
   type StartLiveTelemetryRequest,
   type StaticCatalogResponse,
+  TELEMETRY_RUN_COMPLETED_EVENT,
+  TELEMETRY_STATUS_CHANGED_EVENT,
+  type TelemetryStatusChangedPayload,
   type ToaFloorDefinition,
   getCaptureCapabilities,
+  getKeyboardLayout,
+  isTauriRuntime,
   listCombatRuns,
   parseIpcError,
   runDemoTelemetrySimulation,
+  setKeyboardLayout,
   startLiveTelemetry,
   stopLiveTelemetry,
 } from "../../shared/ipc";
@@ -24,6 +32,8 @@ export interface TelemetryPageProps {
   catalog?: StaticCatalogResponse | null;
   initialReport?: RunDiagnosticReport | null;
   onGetCaptureCapabilities?: () => Promise<PlatformCapabilities>;
+  onGetKeyboardLayout?: () => Promise<KeyboardLayout>;
+  onSetKeyboardLayout?: (layout: KeyboardLayout) => Promise<KeyboardLayout>;
   onListCombatRuns?: (limit: number) => Promise<CombatRunRecord[]>;
   onRunDemoTelemetrySimulation?: (
     floorId?: string | null,
@@ -321,6 +331,8 @@ export function TelemetryPage({
   catalog = null,
   initialReport = null,
   onGetCaptureCapabilities = getCaptureCapabilities,
+  onGetKeyboardLayout = getKeyboardLayout,
+  onSetKeyboardLayout = setKeyboardLayout,
   onListCombatRuns = listCombatRuns,
   onRunDemoTelemetrySimulation = runDemoTelemetrySimulation,
   onStartLiveTelemetry = startLiveTelemetry,
@@ -344,6 +356,8 @@ export function TelemetryPage({
   const [member1, setMember1] = useState<string>("Jinhsi");
   const [member2, setMember2] = useState<string>("Zhezhi");
   const [member3, setMember3] = useState<string>("Shorekeeper");
+  const [keyboardLayout, setKeyboardLayoutState] = useState<KeyboardLayout>("Azerty");
+  const [autoMode, setAutoMode] = useState<boolean>(true);
 
   const [isLiveRunning, setIsLiveRunning] = useState<boolean>(false);
   const [isStartingLive, setIsStartingLive] = useState<boolean>(false);
@@ -402,12 +416,74 @@ export function TelemetryPage({
         );
       });
 
+    onGetKeyboardLayout()
+      .then((savedLayout) => {
+        if (active && (savedLayout === "Azerty" || savedLayout === "Qwerty")) {
+          setKeyboardLayoutState(savedLayout);
+        }
+      })
+      .catch(() => {
+        // Keep default "Azerty" outside Tauri or if reading layout fails.
+      });
+
     void refreshRuns();
 
     return () => {
       active = false;
     };
-  }, [onGetCaptureCapabilities, refreshRuns]);
+  }, [onGetCaptureCapabilities, onGetKeyboardLayout, refreshRuns]);
+
+  useEffect(() => {
+    if (!isTauriRuntime()) {
+      return;
+    }
+
+    let cancelled = false;
+    let unlistenStatus: (() => void) | null = null;
+    let unlistenCompleted: (() => void) | null = null;
+
+    void listen<TelemetryStatusChangedPayload>(TELEMETRY_STATUS_CHANGED_EVENT, (event) => {
+      if (!cancelled) {
+        setIsLiveRunning(event.payload.running);
+      }
+    })
+      .then((unlisten) => {
+        if (cancelled) {
+          unlisten();
+        } else {
+          unlistenStatus = unlisten;
+        }
+      })
+      .catch(() => {
+        // Ignore event subscription errors outside full Tauri runtime.
+      });
+
+    void listen<RunDiagnosticReport>(TELEMETRY_RUN_COMPLETED_EVENT, (event) => {
+      if (!cancelled) {
+        setReport(event.payload);
+        setStatusMessage(
+          `Run terminé (${event.payload.floor_name}) : rapport post-run mis à jour.`,
+        );
+        void refreshRuns();
+      }
+    })
+      .then((unlisten) => {
+        if (cancelled) {
+          unlisten();
+        } else {
+          unlistenCompleted = unlisten;
+        }
+      })
+      .catch(() => {
+        // Ignore event subscription errors outside full Tauri runtime.
+      });
+
+    return () => {
+      cancelled = true;
+      unlistenStatus?.();
+      unlistenCompleted?.();
+    };
+  }, [refreshRuns]);
 
   const handleFloorChange = (floorId: string) => {
     setSelectedFloorId(floorId);
@@ -415,6 +491,22 @@ export function TelemetryPage({
     if (matched) {
       setBossHpInput(String(matched.total_hp));
       setTimeLimitInput(String(matched.three_star_time_limit_secs));
+    }
+  };
+
+  const handleKeyboardLayoutChange = async (nextLayout: KeyboardLayout) => {
+    setKeyboardLayoutState(nextLayout);
+    setActionError(null);
+    try {
+      const saved = await onSetKeyboardLayout(nextLayout);
+      if (saved === "Azerty" || saved === "Qwerty") {
+        setKeyboardLayoutState(saved);
+      }
+    } catch (err) {
+      const parsed = parseIpcError(err);
+      if (parsed.code !== "TAURI_UNAVAILABLE") {
+        setActionError(parsed);
+      }
     }
   };
 
@@ -476,6 +568,8 @@ export function TelemetryPage({
         member2.trim() || "Slot 2",
         member3.trim() || "Slot 3",
       ],
+      auto_mode: autoMode,
+      keyboard_layout: keyboardLayout,
     };
 
     setIsStartingLive(true);
@@ -522,6 +616,7 @@ export function TelemetryPage({
     capabilities?.screen_capture_available && capabilities.input_polling_available,
   );
   const captureUnavailableOnPlatform = capabilities !== null && !isLiveReady;
+  const selectedFloor = toaFloors.find((floor) => floor.id === selectedFloorId);
 
   const verdictMeta = report ? VERDICT_META[report.verdict] : null;
 
@@ -557,7 +652,14 @@ export function TelemetryPage({
           </div>
         </div>
 
-        <div className="hotkey-cheat-sheet" aria-label="Raccourcis clavier globaux">
+        <div
+          className="hotkey-cheat-sheet"
+          aria-label="Raccourcis clavier globaux"
+          data-testid="telemetry-hotkey-bar"
+        >
+          <span className="hotkey-chip">
+            <kbd>F7</kbd> Démarrer / Arrêter Run
+          </span>
           <span className="hotkey-chip">
             <kbd>F8</kbd> Overlay
           </span>
@@ -673,6 +775,36 @@ export function TelemetryPage({
               onChange={(e) => setMember3(e.target.value)}
             />
           </div>
+
+          <div className="field field-span-2">
+            <label htmlFor="telemetry-keyboard-layout">Clavier</label>
+            <select
+              id="telemetry-keyboard-layout"
+              value={keyboardLayout}
+              onChange={(e) => void handleKeyboardLayoutChange(e.target.value as KeyboardLayout)}
+            >
+              <option value="Azerty">AZERTY (A = Écho, E = Skill, R = Ult)</option>
+              <option value="Qwerty">QWERTY (Q = Écho, E = Skill, R = Ult)</option>
+            </select>
+          </div>
+        </div>
+
+        {selectedFloor?.stage_buff_note && (
+          <div className="stage-buff-note" data-testid="stage-buff-note">
+            <strong>Buff d'étage :</strong> {selectedFloor.stage_buff_note}
+          </div>
+        )}
+
+        <div className="telemetry-auto-mode-row">
+          <label className="telemetry-checkbox-label" htmlFor="telemetry-auto-mode">
+            <input
+              id="telemetry-auto-mode"
+              type="checkbox"
+              checked={autoMode}
+              onChange={(e) => setAutoMode(e.target.checked)}
+            />
+            <span>Mode Automatique (Auto-Start / Auto-Pause / Auto-Reset / Auto-Stop)</span>
+          </label>
         </div>
 
         <div className="form-footer">

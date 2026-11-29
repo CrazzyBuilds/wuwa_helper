@@ -15,6 +15,7 @@ import {
   type EstimateRefarmRequest,
   type ImportEchoesSummary,
   type IpcError,
+  type KeyboardLayout,
   OVERLAY_LOCK_CHANGED_EVENT,
   type OptimizeEchoesRequest,
   type OptimizeEchoesResponse,
@@ -36,6 +37,7 @@ import {
   evaluateTeamRotation,
   exportInventoryJson,
   getCaptureCapabilities,
+  getKeyboardLayout,
   getOverlayState,
   getStaticCatalog,
   importEchoesJson,
@@ -48,6 +50,7 @@ import {
   runDemoTelemetrySimulation,
   scanImageBase64DiscordCard,
   scanScreenEchoOnce,
+  setKeyboardLayout,
   setOverlayLocked,
   startLiveTelemetry,
   startWatchAndScanEchoes,
@@ -95,6 +98,8 @@ export interface AppProps {
   onCompareWeaponsAb?: (request: CompareWeaponsRequest) => Promise<WeaponComparisonResult>;
   onEvaluateTeamRotation?: (input: TeamRotationInput) => Promise<RotationSummary>;
   onGetCaptureCapabilities?: () => Promise<PlatformCapabilities>;
+  onGetKeyboardLayout?: () => Promise<KeyboardLayout>;
+  onSetKeyboardLayout?: (layout: KeyboardLayout) => Promise<KeyboardLayout>;
   onListCombatRuns?: (limit: number) => Promise<CombatRunRecord[]>;
   onRunDemoTelemetrySimulation?: (
     floorId?: string | null,
@@ -127,6 +132,8 @@ export function App({
   onCompareWeaponsAb = compareWeaponsAb,
   onEvaluateTeamRotation = evaluateTeamRotation,
   onGetCaptureCapabilities = getCaptureCapabilities,
+  onGetKeyboardLayout = getKeyboardLayout,
+  onSetKeyboardLayout = setKeyboardLayout,
   onListCombatRuns = listCombatRuns,
   onRunDemoTelemetrySimulation = runDemoTelemetrySimulation,
   onStartLiveTelemetry = startLiveTelemetry,
@@ -272,7 +279,7 @@ export function App({
 
         <div className="dashboard-actions">
           <span className="hotkey-hint-bar" data-testid="header-hotkey-hint">
-            <kbd>F8</kbd> Overlay · <kbd>F9</kbd> Déplacer · <kbd>F10</kbd> Scan
+            <kbd>F7</kbd> Run · <kbd>F8</kbd> Overlay · <kbd>F9</kbd> Déplacer · <kbd>F10</kbd> Scan
           </span>
           <button
             type="button"
@@ -371,6 +378,8 @@ export function App({
           <TelemetryPage
             catalog={catalog}
             onGetCaptureCapabilities={onGetCaptureCapabilities}
+            onGetKeyboardLayout={onGetKeyboardLayout}
+            onSetKeyboardLayout={onSetKeyboardLayout}
             onListCombatRuns={onListCombatRuns}
             onRunDemoTelemetrySimulation={onRunDemoTelemetrySimulation}
             onStartLiveTelemetry={onStartLiveTelemetry}

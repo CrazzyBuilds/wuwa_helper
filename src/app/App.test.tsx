@@ -91,7 +91,7 @@ describe("App tabbed dashboard shell", () => {
     );
 
     expect(screen.getByTestId("header-hotkey-hint")).toHaveTextContent(
-      /F8.*Overlay.*F9.*Déplacer.*F10.*Scan/,
+      /F7.*Run.*F8.*Overlay.*F9.*Déplacer.*F10.*Scan/,
     );
 
     const unlockButton = screen.getByRole("button", { name: "Déverrouiller Overlay (F9)" });

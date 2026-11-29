@@ -53,7 +53,9 @@ describe("OverlayHud", () => {
     expect(outro).toHaveClass("overlay-outro-active");
 
     expect(screen.getByTestId("overlay-active-slot")).toHaveTextContent("P2");
-    expect(screen.getByTestId("overlay-status-pill")).toHaveTextContent("0-Touch");
+    const activePill = screen.getByTestId("overlay-status-pill");
+    expect(activePill).toHaveTextContent("0-Touch");
+    expect(activePill).toHaveClass("overlay-badge--ok");
   });
 
   it("renders behind pace in red and DEGRADED status pill when confidence drops", () => {
@@ -79,7 +81,39 @@ describe("OverlayHud", () => {
     expect(outro).not.toHaveClass("overlay-outro-active");
 
     expect(screen.getByTestId("overlay-active-slot")).toHaveTextContent("P3");
-    expect(screen.getByTestId("overlay-status-pill")).toHaveTextContent("DEGRADED");
+    const statusPill = screen.getByTestId("overlay-status-pill");
+    expect(statusPill).toHaveTextContent("DEGRADED");
+    expect(statusPill).toHaveClass("overlay-badge--degraded");
+  });
+
+  it("renders WAITING and PAUSED status pills with distinct badges", () => {
+    const { rerender } = render(
+      <OverlayHud
+        initialSnapshot={{
+          ...ACTIVE_SNAPSHOT,
+          status: "WAITING",
+          pace_delta_secs: null,
+          rolling_dps: 0,
+        }}
+      />,
+    );
+
+    const waitingPill = screen.getByTestId("overlay-status-pill");
+    expect(waitingPill).toHaveTextContent("EN ATTENTE");
+    expect(waitingPill).toHaveClass("overlay-badge--waiting");
+
+    rerender(
+      <OverlayHud
+        initialSnapshot={{
+          ...ACTIVE_SNAPSHOT,
+          status: "PAUSED",
+        }}
+      />,
+    );
+
+    const pausedPill = screen.getByTestId("overlay-status-pill");
+    expect(pausedPill).toHaveTextContent("PAUSE");
+    expect(pausedPill).toHaveClass("overlay-badge--paused");
   });
 
   it("enables drag region, shows banner, and saves overlay position on mouse up when unlocked", async () => {

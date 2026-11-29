@@ -49,6 +49,35 @@ function clampPct(value: number | null | undefined): number {
   return Math.max(0, Math.min(100, value));
 }
 
+function getOverlayStatusMeta(status: string | null | undefined): {
+  label: string;
+  className: string;
+} {
+  const normalized = status?.trim().toUpperCase() ?? "";
+  if (normalized.includes("DEGRADED")) {
+    return {
+      label: "DEGRADED",
+      className: "badge-warn overlay-badge--degraded",
+    };
+  }
+  if (normalized.includes("PAUSED")) {
+    return {
+      label: "PAUSE",
+      className: "overlay-badge--paused",
+    };
+  }
+  if (normalized.includes("WAITING")) {
+    return {
+      label: "EN ATTENTE",
+      className: "overlay-badge--waiting",
+    };
+  }
+  return {
+    label: "0-Touch",
+    className: "badge-zero-touch overlay-badge--ok",
+  };
+}
+
 export function OverlayHud({
   initialSnapshot = null,
   initialLocked,
@@ -205,7 +234,7 @@ export function OverlayHud({
   };
 
   const pace = formatPaceDelta(snapshot?.pace_delta_secs);
-  const isDegraded = Boolean(snapshot?.status.trim().toUpperCase().includes("DEGRADED"));
+  const statusMeta = getOverlayStatusMeta(snapshot?.status);
   const activeSlotLabel = snapshot ? `P${snapshot.active_slot}` : "P1";
   const rollingDps = snapshot ? `${formatNumber(snapshot.rolling_dps, 0)} DPS` : "0 DPS";
   const bossHpPct = snapshot?.boss_hp_pct ?? null;
@@ -239,11 +268,8 @@ export function OverlayHud({
             <span className="overlay-slot-badge" data-testid="overlay-active-slot">
               {activeSlotLabel}
             </span>
-            <span
-              className={isDegraded ? "badge-warn" : "badge-zero-touch"}
-              data-testid="overlay-status-pill"
-            >
-              {isDegraded ? "DEGRADED" : "0-Touch"}
+            <span className={statusMeta.className} data-testid="overlay-status-pill">
+              {statusMeta.label}
             </span>
           </div>
         </header>

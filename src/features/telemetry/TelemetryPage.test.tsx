@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import type {
   CombatRunRecord,
+  KeyboardLayout,
   PlatformCapabilities,
   RunDiagnosticReport,
   StartLiveTelemetryRequest,
@@ -26,6 +27,8 @@ const SAMPLE_CATALOG: StaticCatalogResponse = {
       total_hp: 3200000,
       three_star_time_limit_secs: 120,
       resistances: {},
+      stage_buff_note:
+        "Enemy Havoc RES +10% (40% total). All-Attribute DMG Bonus +20% for 12s after Intro.",
     },
     {
       id: "echoing-4",
@@ -37,6 +40,7 @@ const SAMPLE_CATALOG: StaticCatalogResponse = {
       total_hp: 2600000,
       three_star_time_limit_secs: 120,
       resistances: {},
+      stage_buff_note: null,
     },
   ],
 };
@@ -267,5 +271,94 @@ describe("TelemetryPage", () => {
 
     expect(await screen.findByTestId("capture-unavailable-badge")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Démarrer Capture Live" })).toBeDisabled();
+  });
+
+  it("wires AZERTY/QWERTY keyboard layout selector and sends auto_mode + keyboard_layout in startLiveTelemetry", async () => {
+    const user = userEvent.setup();
+    const mockCaps = vi
+      .fn<() => Promise<PlatformCapabilities>>()
+      .mockResolvedValue(WINDOWS_CAPABILITIES);
+    const mockRuns = vi.fn<(limit: number) => Promise<CombatRunRecord[]>>().mockResolvedValue([]);
+    const mockGetLayout = vi.fn<() => Promise<KeyboardLayout>>().mockResolvedValue("Azerty");
+    const mockSetLayout = vi
+      .fn<(layout: KeyboardLayout) => Promise<KeyboardLayout>>()
+      .mockImplementation(async (layout) => layout);
+    const mockStart = vi
+      .fn<(request: StartLiveTelemetryRequest) => Promise<boolean>>()
+      .mockResolvedValue(true);
+
+    render(
+      <TelemetryPage
+        catalog={SAMPLE_CATALOG}
+        onGetCaptureCapabilities={mockCaps}
+        onGetKeyboardLayout={mockGetLayout}
+        onSetKeyboardLayout={mockSetLayout}
+        onListCombatRuns={mockRuns}
+        onStartLiveTelemetry={mockStart}
+      />,
+    );
+
+    expect(await screen.findByTestId("platform-capabilities-badge")).toHaveTextContent(
+      /windows DXGI\/OCR\/Inputs Ready/,
+    );
+    expect(mockGetLayout).toHaveBeenCalledTimes(1);
+
+    const layoutSelect = screen.getByLabelText("Clavier");
+    expect(layoutSelect).toHaveValue("Azerty");
+
+    const autoModeCheckbox = screen.getByLabelText(
+      "Mode Automatique (Auto-Start / Auto-Pause / Auto-Reset / Auto-Stop)",
+    );
+    expect(autoModeCheckbox).toBeChecked();
+
+    await user.selectOptions(layoutSelect, "Qwerty");
+    await waitFor(() => {
+      expect(mockSetLayout).toHaveBeenCalledWith("Qwerty");
+    });
+    expect(layoutSelect).toHaveValue("Qwerty");
+
+    await user.click(autoModeCheckbox);
+    expect(autoModeCheckbox).not.toBeChecked();
+
+    await user.click(screen.getByRole("button", { name: "Démarrer Capture Live" }));
+
+    await waitFor(() => {
+      expect(mockStart).toHaveBeenCalledWith(
+        expect.objectContaining({
+          auto_mode: false,
+          keyboard_layout: "Qwerty",
+        }),
+      );
+    });
+  });
+
+  it("displays stage_buff_note for the selected ToA floor and shows F7 in the hotkey bar", async () => {
+    const user = userEvent.setup();
+    const mockCaps = vi
+      .fn<() => Promise<PlatformCapabilities>>()
+      .mockResolvedValue(LINUX_CAPABILITIES);
+    const mockRuns = vi.fn<(limit: number) => Promise<CombatRunRecord[]>>().mockResolvedValue([]);
+
+    render(
+      <TelemetryPage
+        catalog={SAMPLE_CATALOG}
+        onGetCaptureCapabilities={mockCaps}
+        onListCombatRuns={mockRuns}
+      />,
+    );
+
+    const hotkeyBar = await screen.findByTestId("telemetry-hotkey-bar");
+    expect(hotkeyBar).toHaveTextContent(/F7.*Démarrer \/ Arrêter Run/);
+    expect(hotkeyBar).toHaveTextContent(/F8.*Overlay/);
+    expect(hotkeyBar).toHaveTextContent(/F9.*Déplacer \/ Verrouiller/);
+    expect(hotkeyBar).toHaveTextContent(/F10.*Scanner Écho/);
+
+    const buffNote = screen.getByTestId("stage-buff-note");
+    expect(buffNote).toHaveTextContent(
+      /Enemy Havoc RES \+10% \(40% total\)\. All-Attribute DMG Bonus \+20% for 12s after Intro\./,
+    );
+
+    await user.selectOptions(screen.getByLabelText("Étage ToA (Benchmark)"), "echoing-4");
+    expect(screen.queryByTestId("stage-buff-note")).not.toBeInTheDocument();
   });
 });
