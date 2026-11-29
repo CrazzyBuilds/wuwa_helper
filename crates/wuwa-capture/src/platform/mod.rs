@@ -211,6 +211,10 @@ pub struct PlatformCapabilities {
     pub input_polling_available: bool,
     /// Whether native zero-DLL OS OCR is available on this platform.
     pub native_ocr_available: bool,
+    /// Whether the current process is running with elevated Administrator privileges
+    /// (`None` on non-Windows platforms or if the OS token query fails).
+    #[serde(default)]
+    pub is_elevated_admin: Option<bool>,
     /// Human-readable capability and roadmap notes.
     pub notes: String,
 }
@@ -285,6 +289,17 @@ mod tests {
         let decoded: PlatformCapabilities =
             serde_json::from_str(&json).expect("deserialize PlatformCapabilities");
         assert_eq!(decoded, caps);
+
+        let legacy_json = r#"{
+            "os": "windows",
+            "screen_capture_available": true,
+            "input_polling_available": true,
+            "native_ocr_available": true,
+            "notes": "legacy"
+        }"#;
+        let legacy: PlatformCapabilities =
+            serde_json::from_str(legacy_json).expect("legacy capabilities should deserialize");
+        assert_eq!(legacy.is_elevated_admin, None);
     }
 
     #[test]
@@ -353,6 +368,7 @@ mod tests {
         assert!(!caps.screen_capture_available);
         assert!(!caps.input_polling_available);
         assert!(!caps.native_ocr_available);
+        assert_eq!(caps.is_elevated_admin, None);
         assert!(caps.notes.contains("Phase 5"));
 
         assert!(matches!(

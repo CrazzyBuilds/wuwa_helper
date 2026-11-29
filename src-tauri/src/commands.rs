@@ -469,6 +469,18 @@ pub fn upsert_resonator_build(
     upsert_resonator_build_impl(state.inner(), &build)
 }
 
+/// Pure implementation for deleting a saved Resonator build by ID from SQLite.
+pub fn delete_resonator_build_impl(state: &AppState, id: &str) -> Result<bool, IpcError> {
+    let repo = state.lock_repo()?;
+    repo.delete_resonator_build(id).map_err(IpcError::from)
+}
+
+/// Tauri command wrapper for deleting a saved Resonator build by ID.
+#[tauri::command]
+pub fn delete_resonator_build(state: State<'_, AppState>, id: String) -> Result<bool, IpcError> {
+    delete_resonator_build_impl(state.inner(), &id)
+}
+
 /// Pure implementation for listing all saved team presets from SQLite.
 pub fn list_teams_impl(state: &AppState) -> Result<Vec<SavedTeam>, IpcError> {
     let repo = state.lock_repo()?;
@@ -491,6 +503,18 @@ pub fn upsert_team_impl(state: &AppState, team: &SavedTeam) -> Result<(), IpcErr
 #[tauri::command]
 pub fn upsert_team(state: State<'_, AppState>, team: SavedTeam) -> Result<(), IpcError> {
     upsert_team_impl(state.inner(), &team)
+}
+
+/// Pure implementation for deleting a saved team preset by ID from SQLite.
+pub fn delete_team_impl(state: &AppState, id: &str) -> Result<bool, IpcError> {
+    let repo = state.lock_repo()?;
+    repo.delete_team(id).map_err(IpcError::from)
+}
+
+/// Tauri command wrapper for deleting a saved team preset by ID.
+#[tauri::command]
+pub fn delete_team(state: State<'_, AppState>, id: String) -> Result<bool, IpcError> {
+    delete_team_impl(state.inner(), &id)
 }
 
 /// Pure implementation for evaluating a full multi-character team rotation.
@@ -2062,6 +2086,14 @@ mod tests {
         let builds = list_resonator_builds_impl(&state).expect("list builds");
         assert_eq!(builds, vec![build.clone()]);
 
+        assert!(delete_resonator_build_impl(&state, "build-jinhsi").expect("delete build"));
+        assert!(
+            !delete_resonator_build_impl(&state, "build-jinhsi").expect("delete missing build")
+        );
+        assert!(list_resonator_builds_impl(&state)
+            .expect("list builds after delete")
+            .is_empty());
+
         let invalid_build = SavedResonatorBuild {
             level: 0,
             ..build
@@ -2084,6 +2116,12 @@ mod tests {
 
         let teams = list_teams_impl(&state).expect("list teams");
         assert_eq!(teams, vec![team.clone()]);
+
+        assert!(delete_team_impl(&state, "team-spectro").expect("delete team"));
+        assert!(!delete_team_impl(&state, "team-spectro").expect("delete missing team"));
+        assert!(list_teams_impl(&state)
+            .expect("list teams after delete")
+            .is_empty());
 
         let invalid_team = SavedTeam {
             member_ids: Vec::new(),

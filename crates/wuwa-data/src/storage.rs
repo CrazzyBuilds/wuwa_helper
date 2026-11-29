@@ -379,6 +379,14 @@ impl SqliteRepository {
         Ok(builds)
     }
 
+    /// Deletes a saved Resonator build by ID. Returns `true` if a row was deleted, `false` otherwise.
+    pub fn delete_resonator_build(&self, id: &str) -> Result<bool, DataError> {
+        let affected = self
+            .conn
+            .execute("DELETE FROM resonator_builds WHERE id = ?1", [id])?;
+        Ok(affected > 0)
+    }
+
     /// Validates and inserts or updates a [`SavedTeam`].
     pub fn upsert_team(&self, team: &SavedTeam) -> Result<(), DataError> {
         validate_team(team)?;
@@ -446,6 +454,14 @@ impl SqliteRepository {
             });
         }
         Ok(teams)
+    }
+
+    /// Deletes a saved team preset by ID. Returns `true` if a row was deleted, `false` otherwise.
+    pub fn delete_team(&self, id: &str) -> Result<bool, DataError> {
+        let affected = self
+            .conn
+            .execute("DELETE FROM teams WHERE id = ?1", [id])?;
+        Ok(affected > 0)
     }
 
     /// Validates and inserts a new [`CombatRunRecord`].
@@ -982,7 +998,19 @@ mod tests {
             .expect("update jinhsi build");
 
         let builds = repo.list_resonator_builds().expect("list builds");
-        assert_eq!(builds, vec![jinhsi_build.clone(), shorekeeper_build]);
+        assert_eq!(builds, vec![jinhsi_build.clone(), shorekeeper_build.clone()]);
+
+        assert!(repo
+            .delete_resonator_build("build-jinhsi")
+            .expect("delete existing build"));
+        assert!(!repo
+            .delete_resonator_build("build-jinhsi")
+            .expect("delete already deleted build"));
+        assert_eq!(
+            repo.list_resonator_builds()
+                .expect("list builds after delete"),
+            vec![shorekeeper_build]
+        );
 
         // Reject invalid build invariants
         let mut invalid_build = jinhsi_build;
@@ -1010,6 +1038,14 @@ mod tests {
 
         let teams = repo.list_teams().expect("list teams");
         assert_eq!(teams, vec![team.clone()]);
+
+        assert!(repo
+            .delete_team("team-jinhsi-hyper")
+            .expect("delete existing team"));
+        assert!(!repo
+            .delete_team("team-jinhsi-hyper")
+            .expect("delete already deleted team"));
+        assert!(repo.list_teams().expect("list teams after delete").is_empty());
 
         // Reject invalid teams (4 members)
         let mut invalid_team = team;

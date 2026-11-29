@@ -358,5 +358,221 @@
       "scarlet_coda_heavy": 6.45,
       "waltz_of_forsaken_depths_liberation": 11.86
     }
+  },
+  {
+    "id": "rover_havoc",
+    "name": "Rover (Havoc)",
+    "element": "Havoc",
+    "rarity": 5,
+    "base_stats_lvl90": {
+      "id": "rover_havoc",
+      "name": "Rover (Havoc)",
+      "element": "Havoc",
+      "level": 90,
+      "base_atk": 412.5,
+      "base_hp": 10825.0,
+      "base_def": 1258.0,
+      "base_crit_rate": 0.05,
+      "base_crit_dmg": 1.5,
+      "base_energy_regen": 1.0
+    },
+    "skill_multipliers": {
+      "dark_surge_basic_chain": 5.124,
+      "deadening_abyss_liberation": 15.221,
+      "devastation_heavy": 4.682,
+      "lifetaker_enhanced_skill": 4.198
+    }
+  },
+  {
+    "id": "rover_spectro",
+    "name": "Rover (Spectro)",
+    "element": "Spectro",
+    "rarity": 5,
+    "base_stats_lvl90": {
+      "id": "rover_spectro",
+      "name": "Rover (Spectro)",
+      "element": "Spectro",
+      "level": 90,
+      "base_atk": 375.0,
+      "base_hp": 11400.0,
+      "base_def": 1368.0,
+      "base_crit_rate": 0.05,
+      "base_crit_dmg": 1.5,
+      "base_energy_regen": 1.0
+    },
+    "skill_multipliers": {
+      "echoing_orchestra_liberation": 9.452,
+      "resonant_spin_skill": 3.214,
+      "resonating_slanted_blade": 2.845,
+      "resonating_whirl_enhanced": 4.812
+    }
+  },
+  {
+    "id": "brant",
+    "name": "Brant",
+    "element": "Fusion",
+    "rarity": 5,
+    "base_stats_lvl90": {
+      "id": "brant",
+      "name": "Brant",
+      "element": "Fusion",
+      "level": 90,
+      "base_atk": 387.5,
+      "base_hp": 11675.0,
+      "base_def": 1307.0,
+      "base_crit_rate": 0.05,
+      "base_crit_dmg": 1.5,
+      "base_energy_regen": 1.0
+    },
+    "skill_multipliers": {
+      "anchorage_skill": 3.842,
+      "returned_from_ashes_forte": 10.946,
+      "rhapsodic_riff_midair": 4.628,
+      "to_the_horizon_liberation": 8.415
+    }
+  },
+  {
+    "id": "cantarella",
+    "name": "Cantarella",
+    "element": "Havoc",
+    "rarity": 5,
+    "base_stats_lvl90": {
+      "id": "cantarella",
+      "name": "Cantarella",
+      "element": "Havoc",
+      "level": 90,
+      "base_atk": 400.0,
+      "base_hp": 11600.0,
+      "base_def": 1099.0,
+      "base_crit_rate": 0.05,
+      "base_crit_dmg": 1.5,
+      "base_energy_regen": 1.0
+    },
+    "skill_multipliers": {
+      "beneath_the_sea_liberation": 9.624,
+      "graceful_step_skill": 3.418,
+      "perception_drain_forte": 11.245,
+      "phantom_sting_basic_chain": 4.386
+    }
+  },
+  {
+    "id": "roccia",
+    "name": "Roccia",
+    "element": "Havoc",
+    "rarity": 5,
+    "base_stats_lvl90": {
+      "id": "roccia",
+      "name": "Roccia",
+      "element": "Havoc",
+      "level": 90,
+      "base_atk": 375.0,
+      "base_hp": 12250.0,
+      "base_def": 1197.0,
+      "base_crit_rate": 0.05,
+      "base_crit_dmg": 1.5,
+      "base_energy_regen": 1.0
+    },
+    "skill_multipliers": {
+      "acrobatic_trick_skill": 3.264,
+      "commedia_improvviso_liberation": 8.912,
+      "real_fantasy_heavy": 4.865,
+      "tornado_plunge_forte": 5.42
+    }
+  },
+  {
+    "id": "zani",
+    "name": "Zani",
+    "element": "Spectro",
+    "rarity": 5,
+    "base_stats_lvl90": {
+      "id": "zani",
+      "name": "Zani",
+      "element": "Spectro",
+      "level": 90,
+      "base_atk": 437.5,
+      "base_hp": 10775.0,
+      "base_def": 1136.0,
+      "base_crit_rate": 0.05,
+      "base_crit_dmg": 1.5,
+      "base_energy_regen": 1.0
+    },
+    "skill_multipliers": {
+      "heavy_slash_nightfall": 12.648,
+      "inferno_mode_liberation": 10.842,
+      "rekindle_liberation_opener": 6.125,
+      "targeted_action_skill": 4.186
+    }
+  },
+  {
+    "id": "ciaccona",
+    "name": "Ciaccona",
+    "element": "Aero",
+    "rarity": 5,
+    "base_stats_lvl90": {
+      "id": "ciaccona",
+      "name": "Ciaccona",
+      "element": "Aero",
+      "level": 90,
+      "base_atk": 375.0,
+      "base_hp": 12237.5,
+      "base_def": 1197.0,
+      "base_crit_rate": 0.05,
+      "base_crit_dmg": 1.5,
+      "base_energy_regen": 1.0
+    },
+    "skill_multipliers": {
+      "harmonic_allegro_skill": 3.428,
+      "quadruple_downbeat_heavy": 5.184,
+      "singers_triple_cadenza_liberation": 9.246,
+      "solo_concert_tick": 1.365
+    }
+  },
+  {
+    "id": "cartethyia",
+    "name": "Cartethyia",
+    "element": "Aero",
+    "rarity": 5,
+    "base_stats_lvl90": {
+      "id": "cartethyia",
+      "name": "Cartethyia",
+      "element": "Aero",
+      "level": 90,
+      "base_atk": 312.5,
+      "base_hp": 14800.0,
+      "base_def": 611.0,
+      "base_crit_rate": 0.05,
+      "base_crit_dmg": 1.5,
+      "base_energy_regen": 1.0
+    },
+    "skill_multipliers": {
+      "blade_of_howling_squall_liberation": 14.82,
+      "fleurdelys_sword_combo": 7.645,
+      "may_tempest_break_the_tides_skill": 4.812,
+      "sword_to_answer_waves_forte": 6.948
+    }
+  },
+  {
+    "id": "calcharo",
+    "name": "Calcharo",
+    "element": "Electro",
+    "rarity": 5,
+    "base_stats_lvl90": {
+      "id": "calcharo",
+      "name": "Calcharo",
+      "element": "Electro",
+      "level": 90,
+      "base_atk": 437.5,
+      "base_hp": 10500.0,
+      "base_def": 1185.0,
+      "base_crit_rate": 0.05,
+      "base_crit_dmg": 1.5,
+      "base_energy_regen": 1.0
+    },
+    "skill_multipliers": {
+      "death_messenger_heavy": 6.482,
+      "extermination_order_skill": 4.316,
+      "mercy_heavy": 3.845,
+      "phantom_etching_liberation": 9.874
+    }
   }
 ]

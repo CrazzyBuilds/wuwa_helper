@@ -14,6 +14,8 @@ import {
   type TeamRotationInput,
   analyzeCombatRun,
   compareWeaponsAb,
+  deleteResonatorBuild,
+  deleteTeam,
   estimateRefarmGains,
   evaluateTeamRotation,
   exportInventoryJson,
@@ -88,16 +90,20 @@ describe("Phase 2 typed Tauri IPC client helpers", () => {
     await getStaticCatalog(invoker);
     await listResonatorBuilds(invoker);
     await upsertResonatorBuild(build, invoker);
+    await deleteResonatorBuild(build.id, invoker);
     await listTeams(invoker);
     await upsertTeam(team, invoker);
+    await deleteTeam(team.id, invoker);
     await exportInventoryJson(invoker);
 
     expect(calls).toEqual([
       { cmd: "get_static_catalog", args: undefined },
       { cmd: "list_resonator_builds", args: undefined },
       { cmd: "upsert_resonator_build", args: { build } },
+      { cmd: "delete_resonator_build", args: { id: "build-1" } },
       { cmd: "list_teams", args: undefined },
       { cmd: "upsert_team", args: { team } },
+      { cmd: "delete_team", args: { id: "team-1" } },
       { cmd: "export_inventory_json", args: undefined },
     ]);
   });

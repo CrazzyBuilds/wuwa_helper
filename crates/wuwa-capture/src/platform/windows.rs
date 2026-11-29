@@ -12,8 +12,12 @@ use std::time::Instant;
 use windows::Graphics::Imaging::{BitmapPixelFormat, SoftwareBitmap};
 use windows::Media::Ocr::OcrEngine as WinRtOcrEngine;
 use windows::Storage::Streams::DataWriter;
-use windows::Win32::Foundation::{RPC_E_CHANGED_MODE, S_FALSE, S_OK};
+use windows::Win32::Foundation::{CloseHandle, HANDLE, RPC_E_CHANGED_MODE, S_FALSE, S_OK};
+use windows::Win32::Security::{
+    GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY,
+};
 use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize};
+use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, VK_LBUTTON, VK_LSHIFT, VK_RBUTTON, VK_SPACE,
 };
@@ -363,6 +367,45 @@ pub fn default_ocr_engine() -> Result<Box<dyn OcrEngine>, CaptureError> {
     Ok(Box::new(WindowsOcrEngine::new()?))
 }
 
+/// Queries our own process access token to detect whether WuWa Helper is running elevated.
+///
+/// Strictly adheres to ADR-0001: inspects ONLY `GetCurrentProcess()` (zero interaction with
+/// Wuthering Waves or any external process) and returns `None` cleanly on any OS error.
+fn is_current_process_elevated() -> Option<bool> {
+    let mut token = HANDLE::default();
+    // SAFETY: `GetCurrentProcess()` returns a pseudo-handle to our own process (no close
+    // needed), and `OpenProcessToken` writes a valid token handle into `token` on `Ok(())`.
+    let opened = unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) };
+    if opened.is_err() || token.is_invalid() {
+        return None;
+    }
+
+    let mut elevation = TOKEN_ELEVATION::default();
+    let mut returned_len: u32 = 0;
+    let Ok(buf_size) = u32::try_from(std::mem::size_of::<TOKEN_ELEVATION>()) else {
+        // SAFETY: `token` was opened by `OpenProcessToken` above and is closed once here.
+        let _ = unsafe { CloseHandle(token) };
+        return None;
+    };
+
+    // SAFETY: `token` is a valid `TOKEN_QUERY` handle for our own process and `elevation`
+    // is a properly aligned `TOKEN_ELEVATION` buffer of size `buf_size`.
+    let query_result = unsafe {
+        GetTokenInformation(
+            token,
+            TokenElevation,
+            Some(std::ptr::from_mut(&mut elevation).cast::<core::ffi::c_void>()),
+            buf_size,
+            &mut returned_len,
+        )
+    };
+
+    // SAFETY: `token` was opened by `OpenProcessToken` above and is closed exactly once.
+    let _ = unsafe { CloseHandle(token) };
+
+    query_result.ok().map(|()| elevation.TokenIsElevated != 0)
+}
+
 /// Reports live 0-Touch Windows capture capabilities.
 #[must_use]
 pub fn platform_capture_capabilities() -> PlatformCapabilities {
@@ -371,6 +414,7 @@ pub fn platform_capture_capabilities() -> PlatformCapabilities {
         screen_capture_available: true,
         input_polling_available: true,
         native_ocr_available: true,
+        is_elevated_admin: is_current_process_elevated(),
         notes: "Windows 0-Touch adapters active (xcap passive screen capture, GetAsyncKeyState read-only polling, Windows.Media.Ocr).".to_string(),
     }
 }

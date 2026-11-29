@@ -874,5 +874,589 @@
         }
       }
     ]
+  },
+  {
+    "id": "lethean_elegy",
+    "name": "Lethean Elegy",
+    "weapon_type": "Rectifier",
+    "rarity": 5,
+    "ranks": [
+      {
+        "rank": 1,
+        "stats": {
+          "id": "lethean_elegy",
+          "name": "Lethean Elegy",
+          "base_atk": 587.5,
+          "atk_pct": 0.12,
+          "crit_rate": 0.243,
+          "crit_dmg": 0.0,
+          "energy_regen": 0.0,
+          "dmg_bonus": 0.32
+        }
+      },
+      {
+        "rank": 2,
+        "stats": {
+          "id": "lethean_elegy",
+          "name": "Lethean Elegy",
+          "base_atk": 587.5,
+          "atk_pct": 0.15,
+          "crit_rate": 0.243,
+          "crit_dmg": 0.0,
+          "energy_regen": 0.0,
+          "dmg_bonus": 0.4
+        }
+      },
+      {
+        "rank": 3,
+        "stats": {
+          "id": "lethean_elegy",
+          "name": "Lethean Elegy",
+          "base_atk": 587.5,
+          "atk_pct": 0.18,
+          "crit_rate": 0.243,
+          "crit_dmg": 0.0,
+          "energy_regen": 0.0,
+          "dmg_bonus": 0.48
+        }
+      },
+      {
+        "rank": 4,
+        "stats": {
+          "id": "lethean_elegy",
+          "name": "Lethean Elegy",
+          "base_atk": 587.5,
+          "atk_pct": 0.21,
+          "crit_rate": 0.243,
+          "crit_dmg": 0.0,
+          "energy_regen": 0.0,
+          "dmg_bonus": 0.56
+        }
+      },
+      {
+        "rank": 5,
+        "stats": {
+          "id": "lethean_elegy",
+          "name": "Lethean Elegy",
+          "base_atk": 587.5,
+          "atk_pct": 0.24,
+          "crit_rate": 0.243,
+          "crit_dmg": 0.0,
+          "energy_regen": 0.0,
+          "dmg_bonus": 0.64
+        }
+      }
+    ]
+  },
+  {
+    "id": "unflickering_valor",
+    "name": "Unflickering Valor",
+    "weapon_type": "Sword",
+    "rarity": 5,
+    "ranks": [
+      {
+        "rank": 1,
+        "stats": {
+          "id": "unflickering_valor",
+          "name": "Unflickering Valor",
+          "base_atk": 412.5,
+          "atk_pct": 0.0,
+          "crit_rate": 0.08,
+          "crit_dmg": 0.0,
+          "energy_regen": 0.77,
+          "dmg_bonus": 0.24
+        }
+      },
+      {
+        "rank": 2,
+        "stats": {
+          "id": "unflickering_valor",
+          "name": "Unflickering Valor",
+          "base_atk": 412.5,
+          "atk_pct": 0.0,
+          "crit_rate": 0.1,
+          "crit_dmg": 0.0,
+          "energy_regen": 0.77,
+          "dmg_bonus": 0.3
+        }
+      },
+      {
+        "rank": 3,
+        "stats": {
+          "id": "unflickering_valor",
+          "name": "Unflickering Valor",
+          "base_atk": 412.5,
+          "atk_pct": 0.0,
+          "crit_rate": 0.12,
+          "crit_dmg": 0.0,
+          "energy_regen": 0.77,
+          "dmg_bonus": 0.36
+        }
+      },
+      {
+        "rank": 4,
+        "stats": {
+          "id": "unflickering_valor",
+          "name": "Unflickering Valor",
+          "base_atk": 412.5,
+          "atk_pct": 0.0,
+          "crit_rate": 0.14,
+          "crit_dmg": 0.0,
+          "energy_regen": 0.77,
+          "dmg_bonus": 0.42
+        }
+      },
+      {
+        "rank": 5,
+        "stats": {
+          "id": "unflickering_valor",
+          "name": "Unflickering Valor",
+          "base_atk": 412.5,
+          "atk_pct": 0.0,
+          "crit_rate": 0.16,
+          "crit_dmg": 0.0,
+          "energy_regen": 0.77,
+          "dmg_bonus": 0.48
+        }
+      }
+    ]
+  },
+  {
+    "id": "whispers_of_sirens",
+    "name": "Whispers of Sirens",
+    "weapon_type": "Rectifier",
+    "rarity": 5,
+    "ranks": [
+      {
+        "rank": 1,
+        "stats": {
+          "id": "whispers_of_sirens",
+          "name": "Whispers of Sirens",
+          "base_atk": 500.0,
+          "atk_pct": 0.12,
+          "crit_rate": 0.0,
+          "crit_dmg": 0.72,
+          "energy_regen": 0.0,
+          "dmg_bonus": 0.4
+        }
+      },
+      {
+        "rank": 2,
+        "stats": {
+          "id": "whispers_of_sirens",
+          "name": "Whispers of Sirens",
+          "base_atk": 500.0,
+          "atk_pct": 0.15,
+          "crit_rate": 0.0,
+          "crit_dmg": 0.72,
+          "energy_regen": 0.0,
+          "dmg_bonus": 0.5
+        }
+      },
+      {
+        "rank": 3,
+        "stats": {
+          "id": "whispers_of_sirens",
+          "name": "Whispers of Sirens",
+          "base_atk": 500.0,
+          "atk_pct": 0.18,
+          "crit_rate": 0.0,
+          "crit_dmg": 0.72,
+          "energy_regen": 0.0,
+          "dmg_bonus": 0.6
+        }
+      },
+      {
+        "rank": 4,
+        "stats": {
+          "id": "whispers_of_sirens",
+          "name": "Whispers of Sirens",
+          "base_atk": 500.0,
+          "atk_pct": 0.21,
+          "crit_rate": 0.0,
+          "crit_dmg": 0.72,
+          "energy_regen": 0.0,
+          "dmg_bonus": 0.7
+        }
+      },
+      {
+        "rank": 5,
+        "stats": {
+          "id": "whispers_of_sirens",
+          "name": "Whispers of Sirens",
+          "base_atk": 500.0,
+          "atk_pct": 0.24,
+          "crit_rate": 0.0,
+          "crit_dmg": 0.72,
+          "energy_regen": 0.0,
+          "dmg_bonus": 0.8
+        }
+      }
+    ]
+  },
+  {
+    "id": "tragicomedy",
+    "name": "Tragicomedy",
+    "weapon_type": "Gauntlets",
+    "rarity": 5,
+    "ranks": [
+      {
+        "rank": 1,
+        "stats": {
+          "id": "tragicomedy",
+          "name": "Tragicomedy",
+          "base_atk": 587.5,
+          "atk_pct": 0.12,
+          "crit_rate": 0.243,
+          "crit_dmg": 0.0,
+          "energy_regen": 0.0,
+          "dmg_bonus": 0.48
+        }
+      },
+      {
+        "rank": 2,
+        "stats": {
+          "id": "tragicomedy",
+          "name": "Tragicomedy",
+          "base_atk": 587.5,
+          "atk_pct": 0.15,
+          "crit_rate": 0.243,
+          "crit_dmg": 0.0,
+          "energy_regen": 0.0,
+          "dmg_bonus": 0.6
+        }
+      },
+      {
+        "rank": 3,
+        "stats": {
+          "id": "tragicomedy",
+          "name": "Tragicomedy",
+          "base_atk": 587.5,
+          "atk_pct": 0.18,
+          "crit_rate": 0.243,
+          "crit_dmg": 0.0,
+          "energy_regen": 0.0,
+          "dmg_bonus": 0.72
+        }
+      },
+      {
+        "rank": 4,
+        "stats": {
+          "id": "tragicomedy",
+          "name": "Tragicomedy",
+          "base_atk": 587.5,
+          "atk_pct": 0.21,
+          "crit_rate": 0.243,
+          "crit_dmg": 0.0,
+          "energy_regen": 0.0,
+          "dmg_bonus": 0.84
+        }
+      },
+      {
+        "rank": 5,
+        "stats": {
+          "id": "tragicomedy",
+          "name": "Tragicomedy",
+          "base_atk": 587.5,
+          "atk_pct": 0.24,
+          "crit_rate": 0.243,
+          "crit_dmg": 0.0,
+          "energy_regen": 0.0,
+          "dmg_bonus": 0.96
+        }
+      }
+    ]
+  },
+  {
+    "id": "blazing_justice",
+    "name": "Blazing Justice",
+    "weapon_type": "Gauntlets",
+    "rarity": 5,
+    "ranks": [
+      {
+        "rank": 1,
+        "stats": {
+          "id": "blazing_justice",
+          "name": "Blazing Justice",
+          "base_atk": 587.5,
+          "atk_pct": 0.12,
+          "crit_rate": 0.0,
+          "crit_dmg": 0.486,
+          "energy_regen": 0.0,
+          "dmg_bonus": 0.5
+        }
+      },
+      {
+        "rank": 2,
+        "stats": {
+          "id": "blazing_justice",
+          "name": "Blazing Justice",
+          "base_atk": 587.5,
+          "atk_pct": 0.15,
+          "crit_rate": 0.0,
+          "crit_dmg": 0.486,
+          "energy_regen": 0.0,
+          "dmg_bonus": 0.625
+        }
+      },
+      {
+        "rank": 3,
+        "stats": {
+          "id": "blazing_justice",
+          "name": "Blazing Justice",
+          "base_atk": 587.5,
+          "atk_pct": 0.18,
+          "crit_rate": 0.0,
+          "crit_dmg": 0.486,
+          "energy_regen": 0.0,
+          "dmg_bonus": 0.75
+        }
+      },
+      {
+        "rank": 4,
+        "stats": {
+          "id": "blazing_justice",
+          "name": "Blazing Justice",
+          "base_atk": 587.5,
+          "atk_pct": 0.21,
+          "crit_rate": 0.0,
+          "crit_dmg": 0.486,
+          "energy_regen": 0.0,
+          "dmg_bonus": 0.875
+        }
+      },
+      {
+        "rank": 5,
+        "stats": {
+          "id": "blazing_justice",
+          "name": "Blazing Justice",
+          "base_atk": 587.5,
+          "atk_pct": 0.24,
+          "crit_rate": 0.0,
+          "crit_dmg": 0.486,
+          "energy_regen": 0.0,
+          "dmg_bonus": 1.0
+        }
+      }
+    ]
+  },
+  {
+    "id": "woodland_aria",
+    "name": "Woodland Aria",
+    "weapon_type": "Pistols",
+    "rarity": 5,
+    "ranks": [
+      {
+        "rank": 1,
+        "stats": {
+          "id": "woodland_aria",
+          "name": "Woodland Aria",
+          "base_atk": 500.0,
+          "atk_pct": 0.12,
+          "crit_rate": 0.36,
+          "crit_dmg": 0.0,
+          "energy_regen": 0.0,
+          "dmg_bonus": 0.24
+        }
+      },
+      {
+        "rank": 2,
+        "stats": {
+          "id": "woodland_aria",
+          "name": "Woodland Aria",
+          "base_atk": 500.0,
+          "atk_pct": 0.15,
+          "crit_rate": 0.36,
+          "crit_dmg": 0.0,
+          "energy_regen": 0.0,
+          "dmg_bonus": 0.3
+        }
+      },
+      {
+        "rank": 3,
+        "stats": {
+          "id": "woodland_aria",
+          "name": "Woodland Aria",
+          "base_atk": 500.0,
+          "atk_pct": 0.18,
+          "crit_rate": 0.36,
+          "crit_dmg": 0.0,
+          "energy_regen": 0.0,
+          "dmg_bonus": 0.36
+        }
+      },
+      {
+        "rank": 4,
+        "stats": {
+          "id": "woodland_aria",
+          "name": "Woodland Aria",
+          "base_atk": 500.0,
+          "atk_pct": 0.21,
+          "crit_rate": 0.36,
+          "crit_dmg": 0.0,
+          "energy_regen": 0.0,
+          "dmg_bonus": 0.42
+        }
+      },
+      {
+        "rank": 5,
+        "stats": {
+          "id": "woodland_aria",
+          "name": "Woodland Aria",
+          "base_atk": 500.0,
+          "atk_pct": 0.24,
+          "crit_rate": 0.36,
+          "crit_dmg": 0.0,
+          "energy_regen": 0.0,
+          "dmg_bonus": 0.48
+        }
+      }
+    ]
+  },
+  {
+    "id": "defiers_thorn",
+    "name": "Defier's Thorn",
+    "weapon_type": "Sword",
+    "rarity": 5,
+    "ranks": [
+      {
+        "rank": 1,
+        "stats": {
+          "id": "defiers_thorn",
+          "name": "Defier's Thorn",
+          "base_atk": 412.5,
+          "atk_pct": 0.0,
+          "crit_rate": 0.0,
+          "crit_dmg": 0.0,
+          "energy_regen": 0.0,
+          "dmg_bonus": 0.2
+        }
+      },
+      {
+        "rank": 2,
+        "stats": {
+          "id": "defiers_thorn",
+          "name": "Defier's Thorn",
+          "base_atk": 412.5,
+          "atk_pct": 0.0,
+          "crit_rate": 0.0,
+          "crit_dmg": 0.0,
+          "energy_regen": 0.0,
+          "dmg_bonus": 0.25
+        }
+      },
+      {
+        "rank": 3,
+        "stats": {
+          "id": "defiers_thorn",
+          "name": "Defier's Thorn",
+          "base_atk": 412.5,
+          "atk_pct": 0.0,
+          "crit_rate": 0.0,
+          "crit_dmg": 0.0,
+          "energy_regen": 0.0,
+          "dmg_bonus": 0.3
+        }
+      },
+      {
+        "rank": 4,
+        "stats": {
+          "id": "defiers_thorn",
+          "name": "Defier's Thorn",
+          "base_atk": 412.5,
+          "atk_pct": 0.0,
+          "crit_rate": 0.0,
+          "crit_dmg": 0.0,
+          "energy_regen": 0.0,
+          "dmg_bonus": 0.35
+        }
+      },
+      {
+        "rank": 5,
+        "stats": {
+          "id": "defiers_thorn",
+          "name": "Defier's Thorn",
+          "base_atk": 412.5,
+          "atk_pct": 0.0,
+          "crit_rate": 0.0,
+          "crit_dmg": 0.0,
+          "energy_regen": 0.0,
+          "dmg_bonus": 0.4
+        }
+      }
+    ]
+  },
+  {
+    "id": "luminous_hymn",
+    "name": "Luminous Hymn",
+    "weapon_type": "Rectifier",
+    "rarity": 5,
+    "ranks": [
+      {
+        "rank": 1,
+        "stats": {
+          "id": "luminous_hymn",
+          "name": "Luminous Hymn",
+          "base_atk": 500.0,
+          "atk_pct": 0.12,
+          "crit_rate": 0.36,
+          "crit_dmg": 0.0,
+          "energy_regen": 0.0,
+          "dmg_bonus": 0.28
+        }
+      },
+      {
+        "rank": 2,
+        "stats": {
+          "id": "luminous_hymn",
+          "name": "Luminous Hymn",
+          "base_atk": 500.0,
+          "atk_pct": 0.15,
+          "crit_rate": 0.36,
+          "crit_dmg": 0.0,
+          "energy_regen": 0.0,
+          "dmg_bonus": 0.35
+        }
+      },
+      {
+        "rank": 3,
+        "stats": {
+          "id": "luminous_hymn",
+          "name": "Luminous Hymn",
+          "base_atk": 500.0,
+          "atk_pct": 0.18,
+          "crit_rate": 0.36,
+          "crit_dmg": 0.0,
+          "energy_regen": 0.0,
+          "dmg_bonus": 0.42
+        }
+      },
+      {
+        "rank": 4,
+        "stats": {
+          "id": "luminous_hymn",
+          "name": "Luminous Hymn",
+          "base_atk": 500.0,
+          "atk_pct": 0.21,
+          "crit_rate": 0.36,
+          "crit_dmg": 0.0,
+          "energy_regen": 0.0,
+          "dmg_bonus": 0.49
+        }
+      },
+      {
+        "rank": 5,
+        "stats": {
+          "id": "luminous_hymn",
+          "name": "Luminous Hymn",
+          "base_atk": 500.0,
+          "atk_pct": 0.24,
+          "crit_rate": 0.36,
+          "crit_dmg": 0.0,
+          "energy_regen": 0.0,
+          "dmg_bonus": 0.56
+        }
+      }
+    ]
   }
 ]

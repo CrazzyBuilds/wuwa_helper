@@ -16,7 +16,11 @@
       "Spectro": 0.4,
       "Havoc": 0.1
     },
-    "stage_buff_note": "Enemy Spectro RES +10% (40% total). Resonance Skill DMG +20% and ATK +15% for 15s after triggering Outro Skill."
+    "stage_buff_note": "Enemy Spectro RES +10% (40% total). Resonance Skill DMG +20% and ATK +15% for 15s after triggering Outro Skill.",
+    "stage_buffs": {
+      "atk_pct": 0.15,
+      "skill_dmg_bonus": 0.2
+    }
   },
   {
     "id": "toa_v1_hazard_f2",
@@ -35,7 +39,11 @@
       "Spectro": 0.1,
       "Havoc": 0.1
     },
-    "stage_buff_note": "Enemy Glacio RES +10% (40% total). Coordinated Attack DMG +30%; Heavy Attack hits reduce enemy DEF by 10% for 8s."
+    "stage_buff_note": "Enemy Glacio RES +10% (40% total). Coordinated Attack DMG +30%; Heavy Attack hits reduce enemy DEF by 10% for 8s.",
+    "stage_buffs": {
+      "elemental_dmg_bonus": 0.3,
+      "def_ignore": 0.1
+    }
   },
   {
     "id": "toa_v1_hazard_f3",
@@ -54,7 +62,11 @@
       "Spectro": 0.1,
       "Havoc": 0.1
     },
-    "stage_buff_note": "Enemy Fusion RES +10% (40% total). Resonance Liberation DMG +25%; Electro and Havoc DMG Bonus +15%."
+    "stage_buff_note": "Enemy Fusion RES +10% (40% total). Resonance Liberation DMG +25%; Electro and Havoc DMG Bonus +15%.",
+    "stage_buffs": {
+      "elemental_dmg_bonus": 0.15,
+      "liberation_dmg_bonus": 0.25
+    }
   },
   {
     "id": "toa_v1_hazard_f4",
@@ -73,7 +85,10 @@
       "Spectro": 0.1,
       "Havoc": 0.4
     },
-    "stage_buff_note": "Enemy Havoc RES +10% (40% total). All-Attribute DMG Bonus +20% for 12s after casting Intro Skill."
+    "stage_buff_note": "Enemy Havoc RES +10% (40% total). All-Attribute DMG Bonus +20% for 12s after casting Intro Skill.",
+    "stage_buffs": {
+      "elemental_dmg_bonus": 0.2
+    }
   },
   {
     "id": "toa_v1_resonant_f4",
@@ -92,7 +107,11 @@
       "Spectro": 0.1,
       "Havoc": 0.1
     },
-    "stage_buff_note": "Glacio & Spectro DMG Bonus +30%. Basic Attack DMG +20% against enemies affected by Negative Statuses."
+    "stage_buff_note": "Glacio & Spectro DMG Bonus +30%. Basic Attack DMG +20% against enemies affected by Negative Statuses.",
+    "stage_buffs": {
+      "elemental_dmg_bonus": 0.3,
+      "basic_dmg_bonus": 0.2
+    }
   },
   {
     "id": "toa_v1_echoing_f4",
@@ -111,6 +130,10 @@
       "Spectro": 0.1,
       "Havoc": 0.4
     },
-    "stage_buff_note": "Aero & Electro DMG Bonus +30%. Resonance Skill casts restore 10 Concerto Energy (once every 6s)."
+    "stage_buff_note": "Aero & Electro DMG Bonus +30%. Resonance Skill casts restore 10 Concerto Energy (once every 6s).",
+    "stage_buffs": {
+      "elemental_dmg_bonus": 0.3,
+      "energy_regen": 0.1
+    }
   }
 ]

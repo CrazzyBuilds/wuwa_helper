@@ -8,6 +8,7 @@ use crate::model::{DamageKind, ResonatorStats, ScalingStat, WeaponStats};
 
 /// Temporary or team-wide combat buffs active during a rotation step.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct ActiveBuffs {
     /// Additive ATK% buff as a decimal (e.g., `0.20` for +20% ATK).
     pub atk_pct: f64,

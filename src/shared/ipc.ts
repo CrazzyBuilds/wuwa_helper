@@ -88,6 +88,7 @@ export interface ToaFloorDefinition {
   three_star_time_limit_secs: number;
   resistances: Partial<Record<Element, number>>;
   stage_buff_note?: string | null;
+  stage_buffs?: ActiveBuffs;
 }
 
 export interface OptimizerConstraints {
@@ -525,6 +526,7 @@ export interface PlatformCapabilities {
   screen_capture_available: boolean;
   input_polling_available: boolean;
   native_ocr_available: boolean;
+  is_elevated_admin?: boolean | null;
   notes: string;
 }
 
@@ -701,12 +703,20 @@ export function upsertResonatorBuild(
   return invokeCommand<void>("upsert_resonator_build", { build }, invoker);
 }
 
+export function deleteResonatorBuild(id: string, invoker?: CommandInvoker): Promise<boolean> {
+  return invokeCommand<boolean>("delete_resonator_build", { id }, invoker);
+}
+
 export function listTeams(invoker?: CommandInvoker): Promise<SavedTeam[]> {
   return invokeCommand<SavedTeam[]>("list_teams", undefined, invoker);
 }
 
 export function upsertTeam(team: SavedTeam, invoker?: CommandInvoker): Promise<void> {
   return invokeCommand<void>("upsert_team", { team }, invoker);
+}
+
+export function deleteTeam(id: string, invoker?: CommandInvoker): Promise<boolean> {
+  return invokeCommand<boolean>("delete_team", { id }, invoker);
 }
 
 export function evaluateTeamRotation(

@@ -9,6 +9,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use wuwa_domain::error::DomainError;
 use wuwa_domain::model::{Element, ResonatorStats, WeaponStats};
+use wuwa_domain::stats::ActiveBuffs;
 
 use crate::error::DataError;
 
@@ -108,6 +109,9 @@ pub struct ToaFloorDefinition {
     /// Optional patch/cycle stage buff note displayed in the Telemetry & ToA selector UI.
     #[serde(default)]
     pub stage_buff_note: Option<String>,
+    /// Optional numeric stage buffs applied by this ToA floor (defaults to zeroed buffs).
+    #[serde(default)]
+    pub stage_buffs: ActiveBuffs,
 }
 
 impl ToaFloorDefinition {
@@ -455,6 +459,7 @@ fn validate_toa_floors(floors: &[ToaFloorDefinition]) -> Result<(), DataError> {
         if let Some(ref note) = floor.stage_buff_note {
             validate_non_empty(&floor.id, "stage_buff_note", note)?;
         }
+        floor.stage_buffs.validate()?;
     }
     Ok(())
 }
@@ -520,15 +525,20 @@ mod tests {
             StaticDataset::load_from_dir(&real_v1_dir()).expect("real data/v1 should load cleanly");
 
         assert_eq!(dataset.schema_version, "v1");
-        assert!(dataset.sonata_sets.len() >= 6);
-        assert!(dataset.resonators.len() >= 4);
-        assert!(dataset.weapons.len() >= 4);
-        assert!(dataset.toa_floors.len() >= 2);
+        assert_eq!(dataset.sonata_sets.len(), 16);
+        assert_eq!(dataset.resonators.len(), 24);
+        assert_eq!(dataset.weapons.len(), 20);
+        assert_eq!(dataset.toa_floors.len(), 6);
 
         let jinhsi = dataset.resonator("jinhsi").expect("jinhsi exists");
         assert_eq!(jinhsi.element, Element::Spectro);
         assert_eq!(jinhsi.base_stats_lvl90.level, 90);
         assert!(jinhsi.skill_multipliers.contains_key("incarnation_epiphany_base"));
+
+        let cartethyia = dataset.resonator("cartethyia").expect("cartethyia exists");
+        assert_eq!(cartethyia.element, Element::Aero);
+        assert!(dataset.weapon("lethean_elegy").is_some());
+        assert!(dataset.sonata_set("tidebreaking_courage").is_some());
 
         let ages = dataset
             .weapon("ages_of_harvest")
@@ -550,6 +560,8 @@ mod tests {
         let expected_dps = hazard_f1.total_hp / f64::from(hazard_f1.three_star_time_limit_secs);
         assert!((hazard_f1.required_dps() - expected_dps).abs() < 1e-9);
         assert_eq!(hazard_f1.resistance_for(Element::Spectro), Some(0.4));
+        assert!((hazard_f1.stage_buffs.atk_pct - 0.15).abs() < 1e-9);
+        assert!((hazard_f1.stage_buffs.skill_dmg_bonus - 0.2).abs() < 1e-9);
 
         assert!(matches!(
             dataset.require_resonator("nonexistent"),
@@ -686,5 +698,62 @@ mod tests {
             StaticDataset::load_from_dir(temp_mult.path()),
             Err(DataError::Validation(msg)) if msg.contains("broken_skill")
         ));
+
+        // Negative stage_buffs.def_ignore rejected via ActiveBuffs::validate()
+        let temp_buffs = copy_v1_to_temp("bad_stage_buffs");
+        let mut floors: Vec<ToaFloorDefinition> = serde_json::from_str(
+            &fs::read_to_string(temp_buffs.path().join(TOA_FLOORS_FILE)).expect("read floors"),
+        )
+        .expect("parse floors");
+        floors[0].stage_buffs.def_ignore = -0.15;
+        fs::write(
+            temp_buffs.path().join(TOA_FLOORS_FILE),
+            serde_json::to_string_pretty(&floors).expect("serialize floors"),
+        )
+        .expect("write bad stage buffs");
+        assert!(matches!(
+            StaticDataset::load_from_dir(temp_buffs.path()),
+            Err(DataError::Domain(DomainError::InvalidStat {
+                field: "def_ignore",
+                ..
+            }))
+        ));
+    }
+
+    #[test]
+    fn toa_floor_deserializes_legacy_and_partial_stage_buffs_with_zero_defaults() {
+        let legacy_json = r#"{
+            "id": "toa_legacy",
+            "cycle_id": "2026-11-toa",
+            "tower": "Hazard Tower",
+            "floor": 1,
+            "boss_name": "Boss",
+            "enemy_level": 100,
+            "total_hp": 1000000.0,
+            "three_star_time_limit_secs": 120,
+            "resistances": { "Spectro": 0.1 }
+        }"#;
+        let legacy: ToaFloorDefinition =
+            serde_json::from_str(legacy_json).expect("legacy floor json");
+        assert_eq!(legacy.stage_buffs, ActiveBuffs::default());
+
+        let partial_json = r#"{
+            "id": "toa_partial",
+            "cycle_id": "2026-11-toa",
+            "tower": "Hazard Tower",
+            "floor": 2,
+            "boss_name": "Boss",
+            "enemy_level": 100,
+            "total_hp": 1000000.0,
+            "three_star_time_limit_secs": 120,
+            "resistances": { "Glacio": 0.4 },
+            "stage_buffs": { "elemental_dmg_bonus": 0.3, "def_ignore": 0.1 }
+        }"#;
+        let partial: ToaFloorDefinition =
+            serde_json::from_str(partial_json).expect("partial floor json");
+        assert!((partial.stage_buffs.elemental_dmg_bonus - 0.3).abs() < 1e-9);
+        assert!((partial.stage_buffs.def_ignore - 0.1).abs() < 1e-9);
+        assert_eq!(partial.stage_buffs.atk_pct, 0.0);
+        assert_eq!(partial.stage_buffs.res_shred, 0.0);
     }
 }

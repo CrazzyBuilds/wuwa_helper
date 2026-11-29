@@ -48,6 +48,7 @@ pub fn platform_capture_capabilities() -> PlatformCapabilities {
         screen_capture_available: false,
         input_polling_available: false,
         native_ocr_available: false,
+        is_elevated_admin: None,
         notes: "Windows v1 target; Linux Wayland/PipeWire capture & OCR planned in Phase 5 (ADR-0003). Replay and synthetic telemetry work on all platforms.".to_string(),
     }
 }

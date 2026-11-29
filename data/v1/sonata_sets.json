@@ -82,5 +82,33 @@
     "two_piece_effect": "3-Piece Set (no 2-piece bonus).",
     "five_piece_effect": "3-Piece Set: Holding 0 Resonance Energy increases Crit. Rate by 20% and grants 35% Echo Skill DMG Bonus.",
     "element_bonus": null
+  },
+  {
+    "id": "tidebreaking_courage",
+    "name": "Tidebreaking Courage",
+    "two_piece_effect": "Energy Regen +10%.",
+    "five_piece_effect": "Increases the Resonator's ATK by 15%. Reaching 250% Energy Regen increases all Attribute DMG by 30% for the Resonator.",
+    "element_bonus": null
+  },
+  {
+    "id": "midnight_veil",
+    "name": "Midnight Veil",
+    "two_piece_effect": "Havoc DMG +10%.",
+    "five_piece_effect": "Triggering Outro Skill deals an additional 480% Havoc DMG to surrounding enemies (considered Outro Skill DMG) and grants the incoming Resonator 15% Havoc DMG Bonus for 15s.",
+    "element_bonus": "Havoc"
+  },
+  {
+    "id": "gusts_of_welkin",
+    "name": "Gusts of Welkin",
+    "two_piece_effect": "Aero DMG +10%.",
+    "five_piece_effect": "Inflicting Aero Erosion upon enemies increases Aero DMG for all Resonators in the team by 15%, and for the Resonator triggering this effect by an additional 15%, lasting for 20s.",
+    "element_bonus": "Aero"
+  },
+  {
+    "id": "windward_pilgrimage",
+    "name": "Windward Pilgrimage",
+    "two_piece_effect": "Aero DMG +10%.",
+    "five_piece_effect": "Hitting a target with Aero Erosion increases Crit. Rate by 10% and grants 30% Aero DMG Bonus, lasting for 10s.",
+    "element_bonus": "Aero"
   }
 ]

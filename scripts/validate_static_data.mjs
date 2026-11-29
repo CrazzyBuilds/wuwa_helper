@@ -9,6 +9,25 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const VALID_ELEMENTS = new Set(["Glacio", "Fusion", "Electro", "Aero", "Spectro", "Havoc"]);
+const VALID_STAGE_BUFF_FIELDS = new Set([
+  "atk_pct",
+  "flat_atk",
+  "hp_pct",
+  "flat_hp",
+  "def_pct",
+  "flat_def",
+  "crit_rate",
+  "crit_dmg",
+  "energy_regen",
+  "elemental_dmg_bonus",
+  "basic_dmg_bonus",
+  "heavy_dmg_bonus",
+  "skill_dmg_bonus",
+  "liberation_dmg_bonus",
+  "amplification_bonus",
+  "def_ignore",
+  "res_shred",
+]);
 
 const scriptDir = dirname(fileURLToPath(import.meta.url));
 const dataDir = process.argv[2] ? resolve(process.argv[2]) : resolve(scriptDir, "../data/v1");
@@ -292,6 +311,34 @@ function validateToaFloors(floors) {
             file,
             `${id}: resistance for '${element}' must be finite and in -1.0..=1.0 (got ${resistance})`,
           );
+        }
+      }
+    }
+
+    if (
+      floor.stage_buff_note !== undefined &&
+      floor.stage_buff_note !== null &&
+      !isNonEmptyString(floor.stage_buff_note)
+    ) {
+      addError(file, `${id}: 'stage_buff_note' must be a non-empty string when present`);
+    }
+
+    if (floor.stage_buffs !== undefined) {
+      if (!isPlainObject(floor.stage_buffs)) {
+        addError(file, `${id}: 'stage_buffs' must be an object when present`);
+      } else {
+        for (const [field, value] of Object.entries(floor.stage_buffs)) {
+          if (!VALID_STAGE_BUFF_FIELDS.has(field)) {
+            addError(file, `${id}: unknown stage_buffs field '${field}'`);
+            continue;
+          }
+          if (!isFiniteNumber(value)) {
+            addError(file, `${id}: stage_buffs.${field} must be a finite number (got ${value})`);
+            continue;
+          }
+          if (field === "def_ignore" && value < 0) {
+            addError(file, `${id}: stage_buffs.def_ignore must be >= 0 (got ${value})`);
+          }
         }
       }
     }
