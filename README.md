@@ -17,11 +17,16 @@ A **0-Touch** desktop companion, Echo/build optimizer, and combat rotation telem
   - Searches your real inventory under `Cost ≤ 12`, Sonata Set piece count (enforcing distinct Echo species names), minimum Energy Regen threshold, and locked Resonator constraints (`4-3-3-1-1` and `4-4-1-1-1`).
   - **Weak-Link Analyzer:** ranks equipped pieces by Roll Value upgrade headroom.
   - **Expected Re-Farm DPS Gain:** simulates replacing each slot with median (50%) and strong (75%) substat rolls.
+- **Roster & 3-Member Team Simulator (`Roster & Équipes`)**
+  - Save your personal Resonator builds (level, Sequence `S0–S6`, weapon `R1–R5`, automatic count of locked Echoes) and 3-member teams locally in SQLite.
+  - Simulate full 3-character team rotations with **editable ToA/WhiWa stage buffs** (`ATK%`, `Elemental DMG%`, `Skill/Lib DMG%`, `Amplification%`, `DEF Ignore%`, `RES Shred%`), per-member DPS share %, ER deficit alerts, and 3★ Clearability verdict.
+  - **1-Click Telemetry Link:** send any simulated team's exact theoretical DPS, target rotation duration, floor, and 3 member names straight into `Télémétrie & Runs`.
 - **Fair A/B Weapon Comparator & ToA Clearability (`Comparateur A/B & ToA`)**
-  - Expanded v1 static catalog: **14 Resonators**, **12 Weapons (R1–R5)**, **11 Sonata Sets**, **6 Tower of Adversity Floors**.
+  - Expanded v1 static catalog: **24 Resonators**, **20 Weapons (R1–R5)**, **16 Sonata Sets**, **6 Tower of Adversity Floors** (with numeric `stage_buffs` pre-filled & editable per patch).
   - Independently **re-optimizes your Echoes** for Weapon A and Weapon B (e.g. automatically flipping Cost-4 Crit Rate vs. Crit DMG and balancing ER).
   - Evaluates full team/solo rotations (including Amplification/Deepen, DEF Ignore, RES Shred, Negative Statuses) and checks **Tower of Adversity 3★ Clearability** against known floor HP pools.
 - **0-Touch Combat Telemetry & Movable Live Overlay (`Télémétrie & Runs` + Overlay HUD)**
+  - **Automatic Windows Admin (UIPI) Detection:** warns clearly if WuWa Helper is not running elevated when capturing an Admin game.
   - **Global Hotkeys (Windows Admin when WuWa runs elevated):** `F7` Start/Stop Live Run · `F8` Toggle Overlay · `F9` Unlock/Lock Overlay Dragging (saves `(x, y)` position automatically) · `F10` Scan Current Screen Echo.
   - **Auto-Run Mode (ToA & WhiWa):** automatic start when the `MM:SS:CC` stage countdown begins decrementing, instant Auto-Pause on the white Leave/Exit pause modal (excising pause time from DPS/downtime), Auto-Reset on Restart, and Auto-Stop on clear/end — plus selectable **AZERTY (`A` = Echo)** / **QWERTY (`Q` = Echo)** keyboard layout.
   - **Live Overlay HUD:** real-time 3★ Pace delta, Rolling DPS, Boss HP %, Rotation timer, Outro Buff countdown, Active Slot (`P1–P3`), and `EN ATTENTE` / `PAUSE` / `DEGRADED` status badges.
