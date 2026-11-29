@@ -1260,6 +1260,15 @@ kbd {
   color: var(--text-primary);
 }
 
+.telemetry-live-metric-sub {
+  font-size: 0.72rem;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .telemetry-verdict-banner {
   padding: 16px 18px;
   border-radius: 10px;

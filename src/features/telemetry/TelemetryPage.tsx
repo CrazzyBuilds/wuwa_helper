@@ -690,6 +690,8 @@ export function TelemetryPage({
       : "--";
   const liveInputCount = liveSnapshot?.input_count ?? 0;
   const liveTimerLabel = formatStageTimer(liveSnapshot?.timer_remaining_secs);
+  const rawTimerOcrTrimmed = liveSnapshot?.raw_timer_ocr?.trim() ?? "";
+  const liveRawTimerOcrDisplay = rawTimerOcrTrimmed ? `"${rawTimerOcrTrimmed}"` : "vide";
 
   return (
     <div className="page-stack">
@@ -941,6 +943,9 @@ export function TelemetryPage({
                 <strong className="telemetry-live-metric-value" data-testid="live-timer-read">
                   {liveTimerLabel}
                 </strong>
+                <span className="telemetry-live-metric-sub" data-testid="live-raw-timer-ocr">
+                  OCR Timer: {liveRawTimerOcrDisplay}
+                </span>
               </div>
               <div className="telemetry-live-metric">
                 <span className="telemetry-live-metric-label">Écoulé</span>

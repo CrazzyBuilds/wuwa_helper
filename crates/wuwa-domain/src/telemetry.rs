@@ -652,6 +652,9 @@ pub struct LiveOverlaySnapshot {
     /// Latest stage countdown timer reading in seconds, when OCR succeeded.
     #[serde(default)]
     pub timer_remaining_secs: Option<f64>,
+    /// Raw trimmed OCR text read from the stage timer ROI, for live debugging.
+    #[serde(default)]
+    pub raw_timer_ocr: Option<String>,
 }
 
 /// Validates numeric parameters of a [`RunAnalysisInput`].
@@ -1565,6 +1568,7 @@ impl LiveOverlayTracker {
                 confidence: safe_confidence,
                 input_count: self.input_count,
                 timer_remaining_secs,
+                raw_timer_ocr: None,
             };
         }
 
@@ -1682,6 +1686,7 @@ impl LiveOverlayTracker {
             confidence: sample.confidence.clamp(0.0, 1.0),
             input_count: self.input_count,
             timer_remaining_secs,
+            raw_timer_ocr: None,
         }
     }
 

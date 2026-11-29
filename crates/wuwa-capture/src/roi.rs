@@ -151,7 +151,7 @@ impl HudCalibrationProfile {
             echo_details_panel: NormalizedRect {
                 x: 0.67,
                 y: 0.10,
-                w: 0.315,
+                w: 0.33,
                 h: 0.81,
             },
             pause_modal: NormalizedRect {
@@ -270,6 +270,71 @@ pub fn crop_roi_rgba(
     }
 
     Ok((w, h, out))
+}
+
+/// Converts an RGBA8 ROI buffer into a high-contrast black-on-white padded [`Frame`]
+/// optimized for WinRT/native OCR of bright HUD digits.
+///
+/// Pixels with Rec.709 luminance `0.2126 * r + 0.7152 * g + 0.0722 * b >= luma_threshold`
+/// become pure black `(0, 0, 0, 255)` on a pure white `(255, 255, 255, 255)` canvas with
+/// `border` pixels of white padding on every side.
+pub fn threshold_bright_text_to_bw_padded(
+    width: u32,
+    height: u32,
+    rgba: &[u8],
+    luma_threshold: u8,
+    border: u32,
+    timestamp_ms: u64,
+) -> Result<Frame, CaptureError> {
+    let invalid = || CaptureError::InvalidFrame { width, height };
+    if width == 0 || height == 0 {
+        return Err(invalid());
+    }
+
+    let src_w = usize::try_from(width).map_err(|_| invalid())?;
+    let src_h = usize::try_from(height).map_err(|_| invalid())?;
+    let expected_len = src_w
+        .checked_mul(src_h)
+        .and_then(|px| px.checked_mul(4))
+        .ok_or_else(invalid)?;
+    if rgba.len() != expected_len {
+        return Err(invalid());
+    }
+
+    let pad_total = border.checked_mul(2).ok_or_else(invalid)?;
+    let out_w_u32 = width.checked_add(pad_total).ok_or_else(invalid)?;
+    let out_h_u32 = height.checked_add(pad_total).ok_or_else(invalid)?;
+    let out_w = usize::try_from(out_w_u32).map_err(|_| invalid())?;
+    let out_h = usize::try_from(out_h_u32).map_err(|_| invalid())?;
+    let border_us = usize::try_from(border).map_err(|_| invalid())?;
+    let out_len = out_w
+        .checked_mul(out_h)
+        .and_then(|px| px.checked_mul(4))
+        .ok_or_else(invalid)?;
+
+    let mut out = vec![255u8; out_len];
+    let threshold = f64::from(luma_threshold);
+
+    for y in 0..src_h {
+        let src_row = y * src_w;
+        let dst_row = (y + border_us) * out_w + border_us;
+        for x in 0..src_w {
+            let src_idx = (src_row + x) * 4;
+            let r = f64::from(rgba[src_idx]);
+            let g = f64::from(rgba[src_idx + 1]);
+            let b = f64::from(rgba[src_idx + 2]);
+            let luma = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+            if luma >= threshold {
+                let dst_idx = (dst_row + x) * 4;
+                out[dst_idx] = 0;
+                out[dst_idx + 1] = 0;
+                out[dst_idx + 2] = 0;
+                out[dst_idx + 3] = 255;
+            }
+        }
+    }
+
+    Frame::try_new(timestamp_ms, out_w_u32, out_h_u32, out)
 }
 
 /// Classification of a single vertical slice inside the boss HP bar ROI.
@@ -717,7 +782,7 @@ pub fn parse_timer_text(ocr_text: &str) -> Option<f64> {
             }
             let cs_len = cs_end - cs_start;
             if cs_len > 0 {
-                if cs_len != 2 {
+                if !(1..=2).contains(&cs_len) {
                     continue;
                 }
                 let centis: u32 = chars[cs_start..cs_end]
@@ -728,13 +793,54 @@ pub fn parse_timer_text(ocr_text: &str) -> Option<f64> {
                 if centis >= 100 {
                     continue;
                 }
-                return Some(f64::from(mins * 60 + secs) + f64::from(centis) / 100.0);
+                let frac = if cs_len == 1 {
+                    f64::from(centis) / 10.0
+                } else {
+                    f64::from(centis) / 100.0
+                };
+                return Some(f64::from(mins * 60 + secs) + frac);
             }
         }
 
         // Only accept 2-part `MM:SS` timers with ':' so decimal numbers (e.g. `12.34`) are ignored.
         if sep1 == ':' {
             return Some(f64::from(mins * 60 + secs));
+        }
+    }
+
+    // Fallback: accept 3-group space-separated `MM SS CC` (e.g. `"04 52 03"` or `"04 52 3"`)
+    // when WinRT OCR drops colons between countdown groups.
+    let tokens: Vec<&str> = normalized.split_whitespace().collect();
+    for window in tokens.windows(3) {
+        let (min_tok, sec_tok, cs_tok) = (window[0], window[1], window[2]);
+        if !(1..=2).contains(&min_tok.len())
+            || sec_tok.len() != 2
+            || !(1..=2).contains(&cs_tok.len())
+        {
+            continue;
+        }
+        if !min_tok.bytes().all(|b| b.is_ascii_digit())
+            || !sec_tok.bytes().all(|b| b.is_ascii_digit())
+            || !cs_tok.bytes().all(|b| b.is_ascii_digit())
+        {
+            continue;
+        }
+        let Ok(mins) = min_tok.parse::<u32>() else {
+            continue;
+        };
+        let Ok(secs) = sec_tok.parse::<u32>() else {
+            continue;
+        };
+        let Ok(centis) = cs_tok.parse::<u32>() else {
+            continue;
+        };
+        if mins <= 10 && secs < 60 && centis < 100 {
+            let frac = if cs_tok.len() == 1 {
+                f64::from(centis) / 10.0
+            } else {
+                f64::from(centis) / 100.0
+            };
+            return Some(f64::from(mins * 60 + secs) + frac);
         }
     }
 
@@ -791,22 +897,49 @@ pub fn parse_whiwa_score(ocr_text: &str) -> Option<u32> {
 }
 
 /// Runs all normalized ROI analyzers (and optional OCR on `stage_timer` and `whiwa_score`)
-/// to produce a ready-to-ingest [`FrameTelemetrySample`].
+/// to produce a ready-to-ingest [`FrameTelemetrySample`] along with the trimmed raw timer
+/// OCR text for live diagnostics.
 #[must_use]
-pub fn extract_telemetry_sample(
+pub fn extract_telemetry_sample_with_debug(
     frame: &Frame,
     profile: &HudCalibrationProfile,
     ocr: Option<&dyn OcrEngine>,
-) -> FrameTelemetrySample {
+) -> (FrameTelemetrySample, Option<String>) {
     let (boss_hp_pct, hp_conf) = measure_boss_hp_pct(frame, profile.boss_hp_bar);
     let (active_slot, slot_conf) = detect_active_slot(frame, profile);
 
-    let (timer_remaining_secs, whiwa_score) = if let Some(engine) = ocr {
-        let timer = crop_roi_rgba(frame, profile.stage_timer)
-            .ok()
-            .and_then(|(w, h, rgba)| Frame::try_new(frame.timestamp_ms, w, h, rgba).ok())
-            .and_then(|crop| engine.read_text(&crop).ok())
-            .and_then(|text| parse_timer_text(&text));
+    let (timer_remaining_secs, raw_timer_ocr, whiwa_score) = if let Some(engine) = ocr {
+        let (timer, raw_timer) = if let Ok((w, h, rgba)) = crop_roi_rgba(frame, profile.stage_timer)
+        {
+            let bw_text = threshold_bright_text_to_bw_padded(w, h, &rgba, 170, 24, frame.timestamp_ms)
+                .ok()
+                .and_then(|bw_frame| engine.read_text(&bw_frame).ok());
+            let bw_trimmed = bw_text
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
+
+            if let Some(parsed) = bw_text.as_deref().and_then(parse_timer_text) {
+                (Some(parsed), bw_trimmed)
+            } else {
+                let raw_text = Frame::try_new(frame.timestamp_ms, w, h, rgba)
+                    .ok()
+                    .and_then(|crop| engine.read_text(&crop).ok());
+                let raw_trimmed = raw_text
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string);
+                if let Some(parsed) = raw_text.as_deref().and_then(parse_timer_text) {
+                    (Some(parsed), raw_trimmed)
+                } else {
+                    (None, bw_trimmed.or(raw_trimmed))
+                }
+            }
+        } else {
+            (None, None)
+        };
 
         let score = crop_roi_rgba(frame, profile.whiwa_score)
             .ok()
@@ -814,9 +947,9 @@ pub fn extract_telemetry_sample(
             .and_then(|crop| engine.read_text(&crop).ok())
             .and_then(|text| parse_whiwa_score(&text));
 
-        (timer, score)
+        (timer, raw_timer, score)
     } else {
-        (None, None)
+        (None, None, None)
     };
 
     let base_confidence = match (boss_hp_pct, active_slot) {
@@ -835,15 +968,29 @@ pub fn extract_telemetry_sample(
     }
     .clamp(0.0, 1.0);
 
-    FrameTelemetrySample {
-        timestamp_ms: frame.timestamp_ms,
-        boss_hp_pct,
-        timer_remaining_secs,
-        active_slot,
-        concerto_pct: None,
-        whiwa_score,
-        confidence,
-    }
+    (
+        FrameTelemetrySample {
+            timestamp_ms: frame.timestamp_ms,
+            boss_hp_pct,
+            timer_remaining_secs,
+            active_slot,
+            concerto_pct: None,
+            whiwa_score,
+            confidence,
+        },
+        raw_timer_ocr,
+    )
+}
+
+/// Runs all normalized ROI analyzers (and optional OCR on `stage_timer` and `whiwa_score`)
+/// to produce a ready-to-ingest [`FrameTelemetrySample`].
+#[must_use]
+pub fn extract_telemetry_sample(
+    frame: &Frame,
+    profile: &HudCalibrationProfile,
+    ocr: Option<&dyn OcrEngine>,
+) -> FrameTelemetrySample {
+    extract_telemetry_sample_with_debug(frame, profile, ocr).0
 }
 
 #[cfg(test)]
@@ -1273,5 +1420,114 @@ mod tests {
             "timer-only frame must have confidence >= 0.75, got {}",
             sample.confidence
         );
+    }
+
+    #[test]
+    fn threshold_bright_text_to_bw_padded_isolates_bright_digits_and_adds_white_border() {
+        // 3x2 RGBA image:
+        // (0,0) dark pill background [30, 32, 38, 255] -> luma ~32 < 170 -> white
+        // (1,0) bright white digit   [245, 248, 250, 255] -> luma ~248 >= 170 -> black
+        // (2,0) pink damage number   [255, 80, 150, 255] -> luma ~122 < 170 -> white
+        // (0,1) bright cyan digit    [140, 235, 255, 255] -> luma ~216 >= 170 -> black
+        // (1,1) mid-gray noise       [120, 120, 120, 255] -> luma 120 < 170 -> white
+        // (2,1) pure white           [255, 255, 255, 255] -> luma 255 >= 170 -> black
+        let rgba: Vec<u8> = vec![
+            30, 32, 38, 255, 245, 248, 250, 255, 255, 80, 150, 255, // row 0
+            140, 235, 255, 255, 120, 120, 120, 255, 255, 255, 255, 255, // row 1
+        ];
+
+        let border = 4;
+        let out = threshold_bright_text_to_bw_padded(3, 2, &rgba, 170, border, 1_234)
+            .expect("bw padded frame");
+        assert_eq!(out.timestamp_ms, 1_234);
+        assert_eq!(out.width(), 3 + 2 * border);
+        assert_eq!(out.height(), 2 + 2 * border);
+
+        let pixel_at = |x: u32, y: u32| -> [u8; 4] {
+            let idx = (y as usize * out.width() as usize + x as usize) * 4;
+            [
+                out.rgba()[idx],
+                out.rgba()[idx + 1],
+                out.rgba()[idx + 2],
+                out.rgba()[idx + 3],
+            ]
+        };
+
+        // Border corners must be pure white.
+        assert_eq!(pixel_at(0, 0), [255, 255, 255, 255]);
+        assert_eq!(pixel_at(out.width() - 1, out.height() - 1), [255, 255, 255, 255]);
+
+        // Inner pixels offset by border.
+        assert_eq!(pixel_at(border, border), [255, 255, 255, 255]); // dark pill -> white
+        assert_eq!(pixel_at(border + 1, border), [0, 0, 0, 255]); // white digit -> black
+        assert_eq!(pixel_at(border + 2, border), [255, 255, 255, 255]); // pink dmg -> white
+        assert_eq!(pixel_at(border, border + 1), [0, 0, 0, 255]); // cyan digit -> black
+        assert_eq!(pixel_at(border + 1, border + 1), [255, 255, 255, 255]); // mid-gray -> white
+        assert_eq!(pixel_at(border + 2, border + 1), [0, 0, 0, 255]); // pure white -> black
+
+        // Invalid dimensions/buffer length rejected cleanly.
+        assert!(threshold_bright_text_to_bw_padded(0, 2, &[], 170, 4, 0).is_err());
+        assert!(threshold_bright_text_to_bw_padded(3, 2, &[0; 8], 170, 4, 0).is_err());
+    }
+
+    #[test]
+    fn parse_timer_text_supports_single_centisecond_digit_and_space_separated_mm_ss_cc() {
+        assert!(
+            parse_timer_text("04:52:3").is_some_and(|v| (v - 292.3).abs() < 1e-9),
+            "expected 292.3 for 04:52:3, got {:?}",
+            parse_timer_text("04:52:3")
+        );
+        assert!(
+            parse_timer_text("04:52:03").is_some_and(|v| (v - 292.03).abs() < 1e-9),
+            "expected 292.03 for 04:52:03, got {:?}",
+            parse_timer_text("04:52:03")
+        );
+        assert!(
+            parse_timer_text("04 52 03").is_some_and(|v| (v - 292.03).abs() < 1e-9),
+            "expected 292.03 for 04 52 03, got {:?}",
+            parse_timer_text("04 52 03")
+        );
+        assert!(
+            parse_timer_text("04 52 3").is_some_and(|v| (v - 292.3).abs() < 1e-9),
+            "expected 292.3 for 04 52 3, got {:?}",
+            parse_timer_text("04 52 3")
+        );
+        assert!(
+            parse_timer_text("Time 10 05 99").is_some_and(|v| (v - 605.99).abs() < 1e-9),
+            "expected 605.99 for Time 10 05 99"
+        );
+        // Reject out-of-range space-separated groups (mins > 10, secs >= 60, centis >= 100).
+        assert_eq!(parse_timer_text("11 52 03"), None);
+        assert_eq!(parse_timer_text("04 60 03"), None);
+        assert_eq!(parse_timer_text("04 52 100"), None);
+    }
+
+    #[test]
+    fn extract_telemetry_sample_with_debug_uses_bw_padded_crop_first_and_returns_raw_timer_ocr() {
+        let profile = HudCalibrationProfile::default_16_9();
+        let frame = SyntheticHudBuilder::new(1280, 720, profile.clone())
+            .timestamp_ms(7_500)
+            .build()
+            .expect("frame");
+
+        let (_, _, timer_w, timer_h) = profile
+            .stage_timer
+            .to_pixel_bounds(1280, 720)
+            .expect("timer bounds");
+
+        // Stub only returns a timer when given the B&W padded frame (width + 48, height + 48).
+        let ocr = StubOcrEngine::with_fn(move |crop| {
+            if crop.width() == timer_w + 48 && crop.height() == timer_h + 48 {
+                Ok("  04 52 03 \n".to_string())
+            } else {
+                Ok(String::new())
+            }
+        });
+
+        let (sample, raw_ocr) = extract_telemetry_sample_with_debug(&frame, &profile, Some(&ocr));
+        assert!(sample
+            .timer_remaining_secs
+            .is_some_and(|v| (v - 292.03).abs() < 1e-9));
+        assert_eq!(raw_ocr.as_deref(), Some("04 52 03"));
     }
 }

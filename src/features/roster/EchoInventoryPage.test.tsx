@@ -381,7 +381,7 @@ describe("EchoInventoryPage", () => {
     });
   });
 
-  it("triggers one-shot F10 screen scan and toggles passive Watch & Scan mode", async () => {
+  it("triggers one-shot F10 screen scan with auto-import enabled by default and toggles passive Watch & Scan mode", async () => {
     const user = userEvent.setup();
     const screenEcho: Echo = {
       id: "screen-echo-1",
@@ -393,7 +393,11 @@ describe("EchoInventoryPage", () => {
       substats: [{ kind: "CritDmg", value: 0.186 }],
       locked_by_resonator: null,
     };
-    const mockList = vi.fn<() => Promise<Echo[]>>().mockResolvedValue([]);
+    const mockList = vi
+      .fn<() => Promise<Echo[]>>()
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([screenEcho]);
+    const mockUpsert = vi.fn<(echo: Echo) => Promise<void>>().mockResolvedValue(undefined);
     const mockScanScreen = vi.fn<() => Promise<ParsedDiscordCard>>().mockResolvedValue({
       resonator_name: null,
       resonator_level: null,
@@ -409,16 +413,29 @@ describe("EchoInventoryPage", () => {
       <EchoInventoryPage
         catalog={SAMPLE_CATALOG}
         onListEchoes={mockList}
+        onUpsertEcho={mockUpsert}
         onScanScreenEchoOnce={mockScanScreen}
         onStartWatchAndScanEchoes={mockStartWatch}
         onStopWatchAndScanEchoes={mockStopWatch}
       />,
     );
 
+    const autoImportCheckbox = screen.getByLabelText(
+      "Import auto vers l'inventaire (F10 / Watch & Scan)",
+    );
+    expect(autoImportCheckbox).toBeChecked();
+
     await user.click(screen.getByRole("button", { name: "Scanner l'écran maintenant (F10)" }));
     const preview = await screen.findByTestId("discord-ocr-preview");
     expect(preview).toHaveTextContent("Crownless");
+    expect(preview).toHaveTextContent("CD 18.6%");
     expect(mockScanScreen).toHaveBeenCalledTimes(1);
+    await waitFor(() => {
+      expect(mockUpsert).toHaveBeenCalledWith(screenEcho);
+    });
+    expect(screen.getByText("1 écho scanné et ajouté à l'inventaire !")).toBeInTheDocument();
+    const inventoryList = await screen.findByTestId("echo-inventory-list");
+    expect(within(inventoryList).getByText("Crownless")).toBeInTheDocument();
 
     await user.click(screen.getByRole("button", { name: "Watch & Scan Passif" }));
     expect(mockStartWatch).toHaveBeenCalledTimes(1);
@@ -499,7 +516,7 @@ describe("EchoInventoryPage", () => {
     expect(afterDuplicate.echoes[1]?.id).toMatch(/^scan-[0-9a-f]{8}$/);
     expect(afterDuplicate.echoes[0]?.id).not.toBe(afterDuplicate.echoes[1]?.id);
 
-    // Also verify end-to-end via repeated F10 clicks + 1-click import into SQLite
+    // Also verify end-to-end via repeated F10 clicks + 1-click import into SQLite when auto-import is unchecked
     const user = userEvent.setup();
     const mockList = vi.fn<() => Promise<Echo[]>>().mockResolvedValue([]);
     const mockScanScreen = vi
@@ -517,9 +534,12 @@ describe("EchoInventoryPage", () => {
       />,
     );
 
+    await user.click(screen.getByLabelText("Import auto vers l'inventaire (F10 / Watch & Scan)"));
+
     const scanBtn = screen.getByRole("button", { name: "Scanner l'écran maintenant (F10)" });
     await user.click(scanBtn);
     await user.click(scanBtn);
+    expect(mockUpsert).not.toHaveBeenCalled();
 
     const preview = await screen.findByTestId("discord-ocr-preview");
     expect(preview).toHaveTextContent("Jue");
@@ -589,5 +609,58 @@ describe("EchoInventoryPage", () => {
     expect(screen.getByTestId("discord-ocr-preview")).toHaveTextContent(
       "No echo cost header found",
     );
+  });
+
+  it("displays parsed substats in OCR preview and auto-imports scanned Fenrico echo into inventory", async () => {
+    const user = userEvent.setup();
+    const fenricoEcho: Echo = {
+      id: "discord-echo-1",
+      name: "Reminiscence: Fenrico",
+      cost: "Cost4",
+      sonata_set: "Dream of the Lost",
+      main_stat_kind: "CritDmg",
+      main_stat_value: 0.44,
+      substats: [
+        { kind: "SkillDmgPct", value: 0.094 },
+        { kind: "BasicDmgPct", value: 0.109 },
+        { kind: "EnergyRegen", value: 0.092 },
+        { kind: "FlatHp", value: 320 },
+      ],
+      locked_by_resonator: "Phrolova",
+    };
+
+    const persisted: Echo[] = [];
+    const mockList = vi.fn<() => Promise<Echo[]>>().mockImplementation(async () => [...persisted]);
+    const mockUpsert = vi.fn<(echo: Echo) => Promise<void>>().mockImplementation(async (echo) => {
+      persisted.push(echo);
+    });
+    const mockScanScreen = vi.fn<() => Promise<ParsedDiscordCard>>().mockResolvedValue({
+      resonator_name: null,
+      resonator_level: null,
+      weapon_name: null,
+      weapon_rank: null,
+      echoes: [fenricoEcho],
+      warnings: [],
+    });
+
+    render(
+      <EchoInventoryPage
+        catalog={SAMPLE_CATALOG}
+        onListEchoes={mockList}
+        onUpsertEcho={mockUpsert}
+        onScanScreenEchoOnce={mockScanScreen}
+      />,
+    );
+
+    await user.click(screen.getByRole("button", { name: "Scanner l'écran maintenant (F10)" }));
+
+    const preview = await screen.findByTestId("discord-ocr-preview");
+    expect(preview).toHaveTextContent("CritDMG 44.0% · Skill 9.4%, Basic 10.9%, ER 9.2%, HP 320");
+    expect(screen.getByText("1 écho scanné et ajouté à l'inventaire !")).toBeInTheDocument();
+
+    const inventoryList = await screen.findByTestId("echo-inventory-list");
+    expect(within(inventoryList).getByText("Reminiscence: Fenrico")).toBeInTheDocument();
+    expect(mockUpsert).toHaveBeenCalledTimes(1);
+    expect(mockUpsert.mock.calls[0]?.[0]?.id).toMatch(/^scan-[0-9a-f]{8}$/);
   });
 });

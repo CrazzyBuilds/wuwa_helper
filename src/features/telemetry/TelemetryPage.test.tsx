@@ -382,6 +382,7 @@ describe("TelemetryPage", () => {
       confidence: 0.78,
       input_count: 27,
       timer_remaining_secs: 292.03,
+      raw_timer_ocr: "04:52:03",
     };
 
     const { rerender } = render(
@@ -397,6 +398,9 @@ describe("TelemetryPage", () => {
     expect(within(strip).getByText("Statut Capture Live")).toBeInTheDocument();
     expect(within(strip).getByTestId("live-phase-badge")).toHaveTextContent("ENREGISTREMENT ACTIF");
     expect(within(strip).getByTestId("live-timer-read")).toHaveTextContent("04:52.0");
+    expect(within(strip).getByTestId("live-raw-timer-ocr")).toHaveTextContent(
+      'OCR Timer: "04:52:03"',
+    );
     expect(within(strip).getByTestId("live-elapsed-secs")).toHaveTextContent("18.4s");
     expect(within(strip).getByTestId("live-input-count")).toHaveTextContent("27");
     expect(within(strip).getByTestId("live-active-slot")).toHaveTextContent("P2");
@@ -414,6 +418,7 @@ describe("TelemetryPage", () => {
           active_slot: 1,
           input_count: 0,
           timer_remaining_secs: 300.0,
+          raw_timer_ocr: null,
         }}
         onGetCaptureCapabilities={mockCaps}
         onListCombatRuns={mockRuns}
@@ -422,6 +427,7 @@ describe("TelemetryPage", () => {
 
     expect(await screen.findByTestId("live-phase-badge")).toHaveTextContent("EN ATTENTE DU TIMER");
     expect(screen.getByTestId("live-timer-read")).toHaveTextContent("05:00.0");
+    expect(screen.getByTestId("live-raw-timer-ocr")).toHaveTextContent("OCR Timer: vide");
     expect(screen.getByTestId("live-input-count")).toHaveTextContent("0");
     expect(screen.getByTestId("live-boss-hp")).toHaveTextContent("100.0%");
   });

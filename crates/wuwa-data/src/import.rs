@@ -983,7 +983,10 @@ fn parse_substat_from_label(
         | "dgtdeliberationderesonance"
         | "degatsdeliberationresonatrice"
         | "degatsdeliberationderesonance" => SubstatKind::LiberationDmgPct,
-        _ => return Err(format!("unknown substat label '{label}'")),
+        _ => match fuzzy_match_substat_key(&key) {
+            Some(matched) => matched,
+            None => return Err(format!("unknown substat label '{label}'")),
+        },
     };
 
     let value = if is_flat_substat(kind) {
@@ -993,6 +996,79 @@ fn parse_substat_from_label(
     };
 
     Ok(SubstatRoll { kind, value })
+}
+
+/// Computes the Levenshtein edit distance between two ASCII-normalized strings.
+fn levenshtein_distance(a: &str, b: &str) -> usize {
+    let a_bytes = a.as_bytes();
+    let b_bytes = b.as_bytes();
+    let a_len = a_bytes.len();
+    let b_len = b_bytes.len();
+
+    if a_len == 0 {
+        return b_len;
+    }
+    if b_len == 0 {
+        return a_len;
+    }
+
+    let mut prev: Vec<usize> = (0..=b_len).collect();
+    let mut curr = vec![0usize; b_len + 1];
+
+    for (i, &a_ch) in a_bytes.iter().enumerate() {
+        curr[0] = i + 1;
+        for (j, &b_ch) in b_bytes.iter().enumerate() {
+            let cost = usize::from(a_ch != b_ch);
+            curr[j + 1] = (prev[j + 1] + 1)
+                .min(curr[j] + 1)
+                .min(prev[j] + cost);
+        }
+        std::mem::swap(&mut prev, &mut curr);
+    }
+
+    prev[b_len]
+}
+
+/// Bounded fuzzy fallback (`levenshtein <= 1` for keys of length `>= 6`) recovering
+/// single-character Windows OCR typos such as `"Resonance Skitl DMG Bonus"`.
+fn fuzzy_match_substat_key(key: &str) -> Option<SubstatKind> {
+    if key.len() < 6 {
+        return None;
+    }
+
+    const CANONICAL_KEYS: &[(&str, SubstatKind)] = &[
+        ("resonanceskilldmgbonus", SubstatKind::SkillDmgPct),
+        ("resonanceskilldmg", SubstatKind::SkillDmgPct),
+        ("resonanceliberationdmgbonus", SubstatKind::LiberationDmgPct),
+        ("resonanceliberationdmg", SubstatKind::LiberationDmgPct),
+        ("basicattackdmgbonus", SubstatKind::BasicDmgPct),
+        ("basicattackdmg", SubstatKind::BasicDmgPct),
+        ("heavyattackdmgbonus", SubstatKind::HeavyDmgPct),
+        ("heavyattackdmg", SubstatKind::HeavyDmgPct),
+        ("energyregen", SubstatKind::EnergyRegen),
+        ("energyregeneration", SubstatKind::EnergyRegen),
+        ("energyrecharge", SubstatKind::EnergyRegen),
+        ("critrate", SubstatKind::CritRate),
+        ("critdmg", SubstatKind::CritDmg),
+        ("critdamage", SubstatKind::CritDmg),
+        ("tauxcrit", SubstatKind::CritRate),
+        ("tauxcritique", SubstatKind::CritRate),
+        ("degatscrit", SubstatKind::CritDmg),
+        ("degatscritiques", SubstatKind::CritDmg),
+        ("regenerationdenergie", SubstatKind::EnergyRegen),
+        ("bonusdedgtdattaquenormale", SubstatKind::BasicDmgPct),
+        ("bonusdedgtdattaquelourde", SubstatKind::HeavyDmgPct),
+        ("bonusdedgtdecompetenceresonatrice", SubstatKind::SkillDmgPct),
+        ("bonusdedgtdeliberationresonatrice", SubstatKind::LiberationDmgPct),
+    ];
+
+    for &(canonical, kind) in CANONICAL_KEYS {
+        if key.len().abs_diff(canonical.len()) <= 1 && levenshtein_distance(key, canonical) <= 1 {
+            return Some(kind);
+        }
+    }
+
+    None
 }
 
 // ============================================================================
@@ -1216,16 +1292,28 @@ fn is_bare_stat_value(line: &str) -> bool {
     parse_numeric_str(trimmed).is_ok()
 }
 
+fn strip_trailing_echo_icons(text: &str) -> &str {
+    text.trim()
+        .trim_end_matches(|c: char| c.is_whitespace() || is_sonata_icon_noise_char(c))
+        .trim_end()
+}
+
 fn strip_trailing_enhancement_badge(text: &str) -> &str {
-    let trimmed = text.trim();
-    if let Some((head, tail)) = trimmed.rsplit_once(char::is_whitespace) {
+    let without_trailing_icons = strip_trailing_echo_icons(text);
+    let without_level = if let Some((head, tail)) = without_trailing_icons.rsplit_once(char::is_whitespace) {
         if let Some(digits) = tail.strip_prefix('+') {
             if (1..=2).contains(&digits.len()) && digits.bytes().all(|b| b.is_ascii_digit()) {
-                return head.trim_end();
+                head.trim_end()
+            } else {
+                without_trailing_icons
             }
+        } else {
+            without_trailing_icons
         }
-    }
-    trimmed
+    } else {
+        without_trailing_icons
+    };
+    strip_trailing_echo_icons(without_level)
 }
 
 fn is_ui_noise_line(line: &str) -> bool {
@@ -1690,6 +1778,38 @@ fn is_sonata_icon_noise_char(c: char) -> bool {
     )
 }
 
+fn is_sonata_piece_fraction(token: &str) -> bool {
+    let compact: String = token.chars().filter(|c| !c.is_whitespace()).collect();
+    let Some((left, right)) = compact.split_once('/') else {
+        return false;
+    };
+    let (Ok(num), Ok(den)) = (left.parse::<u8>(), right.parse::<u8>()) else {
+        return false;
+    };
+    (2..=5).contains(&den) && num <= den
+}
+
+fn extract_inline_sonata_with_count(text: &str) -> Option<String> {
+    let trimmed = text.trim();
+    let without_close = trimmed.strip_suffix(')')?;
+    let open_idx = without_close.rfind('(')?;
+    if !is_sonata_piece_fraction(&without_close[open_idx + 1..]) {
+        return None;
+    }
+    let cleaned = strip_sonata_count_suffix(trimmed);
+    let alpha_count = cleaned.chars().filter(|c| c.is_alphabetic()).count();
+    let word_count = cleaned.split_whitespace().count();
+    if alpha_count >= 3
+        && !cleaned.contains('.')
+        && cleaned.len() <= 60
+        && (1..=6).contains(&word_count)
+    {
+        Some(cleaned)
+    } else {
+        None
+    }
+}
+
 fn strip_sonata_count_suffix(text: &str) -> String {
     let mut current = text.trim();
 
@@ -1868,6 +1988,15 @@ fn process_discord_echo_line(
         return;
     }
 
+    // Inline Sonata line with trailing piece count (e.g., `Dream of the Lost @ (3/3)`) when the
+    // `Sonata Effect` header line was dropped by OCR.
+    if draft.sonata_set.is_none() {
+        if let Some(sonata) = extract_inline_sonata_with_count(stripped) {
+            draft.sonata_set = Some(sonata);
+            return;
+        }
+    }
+
     // Section header: `Echo Skill` — stop parsing substats so flavor text never corrupts stats or emits warnings
     if stripped_no_colon.eq_ignore_ascii_case("echo skill")
         || stripped_no_colon.eq_ignore_ascii_case("compétence d'écho")
@@ -1902,6 +2031,29 @@ fn process_discord_echo_line(
         };
 
     let Some((label, number, had_percent)) = split_stat_label_and_value(stat_text) else {
+        // Recover bare Flat HP integer substats (300..=600, disjoint from Flat ATK/DEF 30..=70)
+        // when Windows OCR misses the tiny "HP" icon/label next to the value (e.g. `320`).
+        if !explicit_main
+            && draft.main_stat.is_some()
+            && draft.skipped_secondary_main
+            && !stat_text.trim_start().starts_with('+')
+        {
+            if let Ok((value, false)) = parse_numeric_str(stat_text) {
+                if (300.0..=600.0).contains(&value)
+                    && (value - value.round()).abs() < 1e-9
+                    && !draft
+                        .substats
+                        .iter()
+                        .any(|roll| roll.kind == SubstatKind::FlatHp)
+                {
+                    draft.substats.push(SubstatRoll {
+                        kind: SubstatKind::FlatHp,
+                        value,
+                    });
+                    return;
+                }
+            }
+        }
         warnings.push(format!(
             "echo block {}: unrecognized line '{}'",
             draft.block_index, line
@@ -3005,5 +3157,53 @@ x ATK 150
         assert!((c4.main_stat_value - 0.33).abs() < 1e-9);
         assert_eq!(c4.substats.len(), 1);
         assert!((c4.substats[0].value - 0.22).abs() < 1e-9);
+    }
+
+    #[test]
+    fn parses_real_windows_ocr_reminiscence_fenrico_with_skitl_typo_and_bare_hp() {
+        let ocr = r#"
+Reminiscence: Fenrico +25 @
+COST 4
+crit DMG 4400/0
+X ATK 150
++ ATK
+Resonance Skitl DMG Bonus 9.40/0
+Basic Attack DMG Bonus 10.9%
+Energy Regen 9.2%
+320
+Dream of the Lost @ (3/3)
+(Ç) Equipped by Phrolova
+"#;
+
+        let parsed = parse_discord_card_ocr(ocr).expect("parse real Windows OCR Reminiscence: Fenrico");
+        assert_eq!(parsed.echoes.len(), 1);
+
+        let echo = &parsed.echoes[0];
+        assert_eq!(echo.name, "Reminiscence: Fenrico");
+        assert_eq!(echo.cost, EchoCost::Cost4);
+        assert_eq!(echo.sonata_set, "Dream of the Lost");
+        assert_eq!(echo.locked_by_resonator.as_deref(), Some("Phrolova"));
+        assert_eq!(echo.main_stat_kind, MainStatKind::CritDmg);
+        assert!((echo.main_stat_value - 0.44).abs() < 1e-9);
+
+        let expected = [
+            (SubstatKind::SkillDmgPct, 0.094),
+            (SubstatKind::BasicDmgPct, 0.109),
+            (SubstatKind::EnergyRegen, 0.092),
+            (SubstatKind::FlatHp, 320.0),
+        ];
+        assert_eq!(echo.substats.len(), expected.len());
+        for (exp_kind, exp_val) in expected {
+            let found = echo
+                .substats
+                .iter()
+                .find(|roll| roll.kind == exp_kind)
+                .unwrap_or_else(|| panic!("expected substat {exp_kind:?} in {:?}", echo.substats));
+            assert!(
+                (found.value - exp_val).abs() < 1e-9,
+                "expected {exp_kind:?} = {exp_val}, got {}",
+                found.value
+            );
+        }
     }
 }

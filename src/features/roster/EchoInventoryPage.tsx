@@ -1,5 +1,5 @@
 import { listen } from "@tauri-apps/api/event";
-import { type ChangeEvent, type FormEvent, useCallback, useEffect, useState } from "react";
+import { type ChangeEvent, type FormEvent, useCallback, useEffect, useRef, useState } from "react";
 import {
   type Echo,
   type EchoCost,
@@ -150,13 +150,38 @@ export function buildEchoSignature(echo: Echo): string {
   ].join("|");
 }
 
-export function mergeParsedCards(
+const PREVIEW_SUBSTAT_LABELS: Record<SubstatRoll["kind"], string> = {
+  CritRate: "CR",
+  CritDmg: "CD",
+  AtkPct: "ATK%",
+  HpPct: "HP%",
+  DefPct: "DEF%",
+  FlatAtk: "ATK",
+  FlatHp: "HP",
+  FlatDef: "DEF",
+  EnergyRegen: "ER",
+  BasicDmgPct: "Basic",
+  HeavyDmgPct: "Heavy",
+  SkillDmgPct: "Skill",
+  LiberationDmgPct: "Lib",
+};
+
+function formatPreviewSubstat(roll: SubstatRoll): string {
+  const label = PREVIEW_SUBSTAT_LABELS[roll.kind];
+  if (roll.kind === "FlatAtk" || roll.kind === "FlatHp" || roll.kind === "FlatDef") {
+    return `${label} ${Math.round(roll.value)}`;
+  }
+  return `${label} ${(roll.value * 100).toFixed(1)}%`;
+}
+
+function mergeParsedCardsWithDelta(
   existing: ParsedDiscordCard | null,
   incoming: ParsedDiscordCard,
   options?: { normalizeScannedIds?: boolean },
-): ParsedDiscordCard {
+): { merged: ParsedDiscordCard; addedEchoes: Echo[] } {
   const normalizeScannedIds = options?.normalizeScannedIds ?? true;
   const mergedEchoes: Echo[] = [...(existing?.echoes ?? [])];
+  const addedEchoes: Echo[] = [];
   const seenSignatures = new Set(mergedEchoes.map(buildEchoSignature));
   const usedIds = new Set(mergedEchoes.map((echo) => echo.id));
 
@@ -181,18 +206,31 @@ export function mergeParsedCards(
     }
 
     usedIds.add(finalId);
-    mergedEchoes.push(finalId === echo.id ? echo : { ...echo, id: finalId });
+    const normalizedEcho = finalId === echo.id ? echo : { ...echo, id: finalId };
+    mergedEchoes.push(normalizedEcho);
+    addedEchoes.push(normalizedEcho);
   }
 
   return {
-    resonator_name: incoming.resonator_name ?? existing?.resonator_name ?? null,
-    resonator_level: incoming.resonator_level ?? existing?.resonator_level ?? null,
-    weapon_name: incoming.weapon_name ?? existing?.weapon_name ?? null,
-    weapon_rank: incoming.weapon_rank ?? existing?.weapon_rank ?? null,
-    echoes: mergedEchoes,
-    warnings: [...(existing?.warnings ?? []), ...incoming.warnings],
-    raw_ocr_text: incoming.raw_ocr_text ?? existing?.raw_ocr_text ?? null,
+    merged: {
+      resonator_name: incoming.resonator_name ?? existing?.resonator_name ?? null,
+      resonator_level: incoming.resonator_level ?? existing?.resonator_level ?? null,
+      weapon_name: incoming.weapon_name ?? existing?.weapon_name ?? null,
+      weapon_rank: incoming.weapon_rank ?? existing?.weapon_rank ?? null,
+      echoes: mergedEchoes,
+      warnings: [...(existing?.warnings ?? []), ...incoming.warnings],
+      raw_ocr_text: incoming.raw_ocr_text ?? existing?.raw_ocr_text ?? null,
+    },
+    addedEchoes,
   };
+}
+
+export function mergeParsedCards(
+  existing: ParsedDiscordCard | null,
+  incoming: ParsedDiscordCard,
+  options?: { normalizeScannedIds?: boolean },
+): ParsedDiscordCard {
+  return mergeParsedCardsWithDelta(existing, incoming, options).merged;
 }
 
 export function EchoInventoryPage({
@@ -230,9 +268,19 @@ export function EchoInventoryPage({
   const [isScanningScreen, setIsScanningScreen] = useState(false);
   const [isWatchScanning, setIsWatchScanning] = useState(false);
   const [isTogglingWatchScan, setIsTogglingWatchScan] = useState(false);
+  const [autoImportScanned, setAutoImportScanned] = useState(true);
   const [isImportingOcr, setIsImportingOcr] = useState(false);
   const [parsedCard, setParsedCard] = useState<ParsedDiscordCard | null>(null);
   const [ocrError, setOcrError] = useState<IpcError | null>(null);
+
+  const parsedCardRef = useRef<ParsedDiscordCard | null>(null);
+  const autoImportRef = useRef(autoImportScanned);
+  autoImportRef.current = autoImportScanned;
+
+  const updateParsedCard = useCallback((next: ParsedDiscordCard | null) => {
+    parsedCardRef.current = next;
+    setParsedCard(next);
+  }, []);
 
   const [exportedJson, setExportedJson] = useState<string | null>(null);
   const [isExporting, setIsExporting] = useState(false);
@@ -251,6 +299,63 @@ export function EchoInventoryPage({
     }
   }, [onEchoesChanged, onListEchoes]);
 
+  const ingestScannedCard = useCallback(
+    async (incoming: ParsedDiscordCard, source: "manual_f10" | "passive_event") => {
+      const { merged, addedEchoes } = mergeParsedCardsWithDelta(parsedCardRef.current, incoming);
+      updateParsedCard(merged);
+
+      if (incoming.echoes.length === 0) {
+        setStatusMessage(
+          "Scan F10 : aucun Écho détecté dans la zone capturée — vérifiez les avertissements ou le texte OCR brut ci-dessous.",
+        );
+        return;
+      }
+
+      if (autoImportRef.current) {
+        if (addedEchoes.length === 0) {
+          setStatusMessage("Écho déjà présent dans l'aperçu (doublon ignoré).");
+          return;
+        }
+
+        let importedCount = 0;
+        try {
+          for (const echo of addedEchoes) {
+            await onUpsertEcho(echo);
+            importedCount += 1;
+          }
+          setStatusMessage(
+            importedCount === 1
+              ? "1 écho scanné et ajouté à l'inventaire !"
+              : `${importedCount} échos scannés et ajoutés à l'inventaire !`,
+          );
+        } catch (err) {
+          setOcrError(parseIpcError(err));
+          if (importedCount > 0) {
+            setStatusMessage(
+              `Import auto partiel : ${importedCount}/${addedEchoes.length} écho(s) ajouté(s) avant l'erreur.`,
+            );
+          }
+        } finally {
+          if (importedCount > 0) {
+            await refreshEchoes();
+          }
+        }
+        return;
+      }
+
+      if (source === "manual_f10") {
+        setStatusMessage(
+          `Scan écran F10 terminé (${incoming.echoes.length} écho(s) détecté(s)) — vérifiez l'aperçu ci-dessous.`,
+        );
+      } else {
+        setStatusMessage(
+          `Scanner passif : ${incoming.echoes.length} nouvel(s) écho(s) détecté(s) — cliquez sur « Importer ces échos ».`,
+        );
+      }
+    },
+    [onUpsertEcho, refreshEchoes, updateParsedCard],
+  );
+
   useEffect(() => {
     void refreshEchoes();
   }, [refreshEchoes]);
@@ -267,17 +372,7 @@ export function EchoInventoryPage({
       if (cancelled) {
         return;
       }
-      const incoming = event.payload;
-      setParsedCard((prev) => mergeParsedCards(prev, incoming));
-      if (incoming.echoes.length > 0) {
-        setStatusMessage(
-          `Scanner passif : ${incoming.echoes.length} nouvel(s) écho(s) détecté(s) — cliquez sur « Importer ces échos ».`,
-        );
-      } else {
-        setStatusMessage(
-          "Scan F10 : aucun Écho détecté dans la zone capturée — vérifiez les avertissements ou le texte OCR brut ci-dessous.",
-        );
-      }
+      void ingestScannedCard(event.payload, "passive_event");
     })
       .then((unlisten) => {
         if (cancelled) {
@@ -294,7 +389,7 @@ export function EchoInventoryPage({
       cancelled = true;
       unlistenDetected?.();
     };
-  }, []);
+  }, [ingestScannedCard]);
 
   const handleManualCostChange = (cost: EchoCost) => {
     const defaults = defaultMainStatForCost(cost);
@@ -463,7 +558,7 @@ export function EchoInventoryPage({
   const handleParseDiscordCard = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     setOcrError(null);
-    setParsedCard(null);
+    updateParsedCard(null);
     setStatusMessage(null);
 
     if (!discordText.trim()) {
@@ -477,7 +572,7 @@ export function EchoInventoryPage({
     setIsParsingOcr(true);
     try {
       const parsed = await onParseDiscordCardOcr(discordText);
-      setParsedCard(parsed);
+      updateParsedCard(parsed);
     } catch (err) {
       setOcrError(parseIpcError(err));
     } finally {
@@ -498,7 +593,7 @@ export function EchoInventoryPage({
     try {
       const base64 = await readFileAsBase64(file);
       const parsed = await onScanImageBase64DiscordCard(base64);
-      setParsedCard(parsed);
+      updateParsedCard(parsed);
       setStatusMessage(
         `Image « ${file.name} » analysée par OCR (${parsed.echoes.length} écho(s) détecté(s)).`,
       );
@@ -516,10 +611,7 @@ export function EchoInventoryPage({
     setIsScanningScreen(true);
     try {
       const parsed = await onScanScreenEchoOnce();
-      setParsedCard((prev) => mergeParsedCards(prev, parsed));
-      setStatusMessage(
-        `Scan écran F10 terminé (${parsed.echoes.length} écho(s) détecté(s)) — vérifiez l'aperçu ci-dessous.`,
-      );
+      await ingestScannedCard(parsed, "manual_f10");
     } catch (err) {
       setOcrError(parseIpcError(err));
     } finally {
@@ -1019,6 +1111,15 @@ export function EchoInventoryPage({
                       : "Watch & Scan Passif"}
                 </button>
               </div>
+              <label className="telemetry-checkbox-label" htmlFor="passive-scanner-auto-import">
+                <input
+                  id="passive-scanner-auto-import"
+                  type="checkbox"
+                  checked={autoImportScanned}
+                  onChange={(e) => setAutoImportScanned(e.target.checked)}
+                />
+                <span>Import auto vers l'inventaire (F10 / Watch &amp; Scan)</span>
+              </label>
             </div>
 
             <div className="field field-spaced">
@@ -1094,7 +1195,11 @@ export function EchoInventoryPage({
                       <li key={echo.id}>
                         <strong>{echo.name}</strong> ({formatEchoCost(echo.cost)} ·{" "}
                         {echo.sonata_set} ·{" "}
-                        {formatMainStat(echo.main_stat_kind, echo.main_stat_value)})
+                        {formatMainStat(echo.main_stat_kind, echo.main_stat_value)}
+                        {echo.substats.length > 0
+                          ? ` · ${echo.substats.map(formatPreviewSubstat).join(", ")}`
+                          : ""}
+                        )
                       </li>
                     ))}
                   </ul>

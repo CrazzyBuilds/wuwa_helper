@@ -18,7 +18,7 @@ use wuwa_capture::ports::{CaptureError, Frame, FrameSource, OcrEngine};
 use wuwa_capture::replay::{StubOcrEngine, SyntheticHudBuilder};
 use wuwa_capture::roi::{
     crop_roi_rgba, detect_frame_change, detect_pause_modal, extract_telemetry_sample,
-    HudCalibrationProfile,
+    extract_telemetry_sample_with_debug, HudCalibrationProfile,
 };
 use wuwa_data::import::{
     export_inventory_snapshot, import_echoes_from_json, parse_discord_card_ocr, ImportItemIssue,
@@ -906,6 +906,7 @@ fn run_demo_telemetry_simulation_with_snapshot(
         confidence: 0.0,
         input_count: 0,
         timer_remaining_secs: None,
+        raw_timer_ocr: None,
     };
 
     for sample in &samples {
@@ -979,6 +980,7 @@ fn waiting_overlay_snapshot(
     confidence: f64,
     input_count: u32,
     timer_remaining_secs: Option<f64>,
+    raw_timer_ocr: Option<String>,
 ) -> LiveOverlaySnapshot {
     LiveOverlaySnapshot {
         status: "WAITING".to_string(),
@@ -993,6 +995,7 @@ fn waiting_overlay_snapshot(
         confidence,
         input_count,
         timer_remaining_secs,
+        raw_timer_ocr,
     }
 }
 
@@ -1001,6 +1004,7 @@ fn paused_overlay_snapshot(
     confidence: f64,
     input_count: u32,
     timer_remaining_secs: Option<f64>,
+    raw_timer_ocr: Option<String>,
 ) -> LiveOverlaySnapshot {
     if let Some(last) = last_snapshot {
         let mut paused = last.clone();
@@ -1010,6 +1014,7 @@ fn paused_overlay_snapshot(
         if timer_remaining_secs.is_some() {
             paused.timer_remaining_secs = timer_remaining_secs;
         }
+        paused.raw_timer_ocr = raw_timer_ocr;
         paused
     } else {
         LiveOverlaySnapshot {
@@ -1025,6 +1030,7 @@ fn paused_overlay_snapshot(
             confidence,
             input_count,
             timer_remaining_secs,
+            raw_timer_ocr,
         }
     }
 }
@@ -1154,7 +1160,7 @@ impl LiveTelemetryProcessor {
         ocr: Option<&dyn OcrEngine>,
     ) -> LiveFrameStepOutput {
         let pause_modal_visible = detect_pause_modal(frame, profile.pause_modal);
-        let mut sample = extract_telemetry_sample(frame, profile, ocr);
+        let (mut sample, raw_timer_ocr) = extract_telemetry_sample_with_debug(frame, profile, ocr);
         let safe_conf = if sample.confidence.is_finite() {
             sample.confidence.clamp(0.0, 1.0)
         } else {
@@ -1187,7 +1193,12 @@ impl LiveTelemetryProcessor {
                     self.tracker = LiveOverlayTracker::new(self.overlay_config.clone());
                     self.last_snapshot = None;
                     LiveFrameStepOutput {
-                        snapshot: waiting_overlay_snapshot(safe_conf, 0, sanitized_timer),
+                        snapshot: waiting_overlay_snapshot(
+                            safe_conf,
+                            0,
+                            sanitized_timer,
+                            raw_timer_ocr,
+                        ),
                         completed_attempt,
                     }
                 }
@@ -1197,6 +1208,7 @@ impl LiveTelemetryProcessor {
                         safe_conf,
                         self.tracker.input_count(),
                         sanitized_timer,
+                        raw_timer_ocr,
                     ),
                     completed_attempt: None,
                 },
@@ -1204,7 +1216,12 @@ impl LiveTelemetryProcessor {
                 | AutoRunTransition::Resumed
                 | AutoRunTransition::None => match self.auto_controller.phase() {
                     AutoRunPhase::Waiting => LiveFrameStepOutput {
-                        snapshot: waiting_overlay_snapshot(safe_conf, 0, sanitized_timer),
+                        snapshot: waiting_overlay_snapshot(
+                            safe_conf,
+                            0,
+                            sanitized_timer,
+                            raw_timer_ocr,
+                        ),
                         completed_attempt: None,
                     },
                     AutoRunPhase::Paused => LiveFrameStepOutput {
@@ -1213,13 +1230,15 @@ impl LiveTelemetryProcessor {
                             safe_conf,
                             self.tracker.input_count(),
                             sanitized_timer,
+                            raw_timer_ocr,
                         ),
                         completed_attempt: None,
                     },
                     AutoRunPhase::Running => {
                         sample.timestamp_ms =
                             self.auto_controller.active_timestamp_ms(sample.timestamp_ms);
-                        let snapshot = self.tracker.ingest_sample(sample.clone());
+                        let mut snapshot = self.tracker.ingest_sample(sample.clone());
+                        snapshot.raw_timer_ocr = raw_timer_ocr;
                         self.samples.push(sample);
                         self.last_snapshot = Some(snapshot.clone());
                         LiveFrameStepOutput {
@@ -1240,6 +1259,7 @@ impl LiveTelemetryProcessor {
                     safe_conf,
                     self.tracker.input_count(),
                     sanitized_timer,
+                    raw_timer_ocr,
                 ),
                 completed_attempt: None,
             }
@@ -1260,7 +1280,8 @@ impl LiveTelemetryProcessor {
             sample.timestamp_ms = sample
                 .timestamp_ms
                 .saturating_sub(self.manual_accumulated_pause_ms);
-            let snapshot = self.tracker.ingest_sample(sample.clone());
+            let mut snapshot = self.tracker.ingest_sample(sample.clone());
+            snapshot.raw_timer_ocr = raw_timer_ocr;
             self.samples.push(sample);
             self.last_snapshot = Some(snapshot.clone());
             LiveFrameStepOutput {
@@ -2715,6 +2736,7 @@ ATK% +9.4%
             .expect("f0");
         let s0 = proc.ingest_frame(&f0, &profile, Some(&StubOcrEngine::fixed("05:00:00")));
         assert_eq!(s0.snapshot.status, "WAITING");
+        assert_eq!(s0.snapshot.raw_timer_ocr.as_deref(), Some("05:00:00"));
         assert!(s0.completed_attempt.is_none());
         assert!(proc.samples.is_empty());
         assert!(proc.inputs.is_empty());
@@ -2952,5 +2974,6 @@ ATK% +9.4%
             serde_json::from_str(legacy_json).expect("legacy snapshot should deserialize");
         assert_eq!(snap.input_count, 0);
         assert_eq!(snap.timer_remaining_secs, None);
+        assert_eq!(snap.raw_timer_ocr, None);
     }
 }

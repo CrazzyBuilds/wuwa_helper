@@ -517,6 +517,7 @@ export interface LiveOverlaySnapshot {
   confidence: number;
   input_count?: number;
   timer_remaining_secs?: number | null;
+  raw_timer_ocr?: string | null;
 }
 
 export interface PlatformCapabilities {
