@@ -2,6 +2,9 @@ import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import type {
+  ActiveBuffs,
+  DpsOptimizeEchoesRequest,
+  DpsOptimizeEchoesResult,
   Echo,
   EstimateRefarmRequest,
   IpcError,
@@ -12,6 +15,26 @@ import type {
 } from "../../shared/ipc";
 import { EchoOptimizerPage } from "./EchoOptimizerPage";
 
+const EMPTY_BUFFS: ActiveBuffs = {
+  atk_pct: 0,
+  flat_atk: 0,
+  hp_pct: 0,
+  flat_hp: 0,
+  def_pct: 0,
+  flat_def: 0,
+  crit_rate: 0,
+  crit_dmg: 0,
+  energy_regen: 0,
+  elemental_dmg_bonus: 0,
+  basic_dmg_bonus: 0,
+  heavy_dmg_bonus: 0,
+  skill_dmg_bonus: 0,
+  liberation_dmg_bonus: 0,
+  amplification_bonus: 0,
+  def_ignore: 0,
+  res_shred: 0,
+};
+
 const SAMPLE_CATALOG: StaticCatalogResponse = {
   schema_version: "v1",
   sonata_sets: [
@@ -21,6 +44,13 @@ const SAMPLE_CATALOG: StaticCatalogResponse = {
       two_piece_effect: "Spectro DMG +10%.",
       five_piece_effect: "Spectro DMG +30%.",
       element_bonus: "Spectro",
+    },
+    {
+      id: "windward_pilgrimage",
+      name: "Windward Pilgrimage",
+      two_piece_effect: "Aero DMG +10%.",
+      five_piece_effect: "Aero DMG +30%, Crit Rate +10%.",
+      element_bonus: "Aero",
     },
   ],
   resonators: [
@@ -45,6 +75,33 @@ const SAMPLE_CATALOG: StaticCatalogResponse = {
         incarnation_epiphany_base: 3.48,
         resonance_liberation_purge_of_light: 11.5,
       },
+      scaling_stat: "Atk",
+      primary_damage_kind: "Skill",
+    },
+    {
+      id: "cartethyia",
+      name: "Cartethyia",
+      element: "Aero",
+      rarity: 5,
+      base_stats_lvl90: {
+        id: "cartethyia",
+        name: "Cartethyia",
+        element: "Aero",
+        level: 90,
+        base_atk: 312.5,
+        base_hp: 14800,
+        base_def: 1120,
+        base_crit_rate: 0.05,
+        base_crit_dmg: 1.5,
+        base_energy_regen: 1.0,
+      },
+      skill_multipliers: {
+        basic_attack_chain: 4.5,
+      },
+      scaling_stat: "Hp",
+      primary_damage_kind: "Basic",
+      recommended_sonata_id: "windward_pilgrimage",
+      recommended_substats: ["CritRate", "CritDmg", "HpPct", "BasicDmgPct"],
     },
   ],
   weapons: [
@@ -67,6 +124,19 @@ const SAMPLE_CATALOG: StaticCatalogResponse = {
             dmg_bonus: 0.12,
           },
         },
+        {
+          rank: 2,
+          stats: {
+            id: "ages_of_harvest",
+            name: "Ages of Harvest",
+            base_atk: 587.5,
+            atk_pct: 0,
+            crit_rate: 0.243,
+            crit_dmg: 0,
+            energy_regen: 0,
+            dmg_bonus: 0.15,
+          },
+        },
       ],
     },
   ],
@@ -81,7 +151,10 @@ const SAMPLE_ECHOES: Echo[] = [
     sonata_set: "Celestial Light",
     main_stat_kind: "CritRate",
     main_stat_value: 0.22,
-    substats: [],
+    substats: [
+      { kind: "CritRate", value: 0.084 },
+      { kind: "CritDmg", value: 0.168 },
+    ],
     locked_by_resonator: null,
   },
   {
@@ -91,13 +164,272 @@ const SAMPLE_ECHOES: Echo[] = [
     sonata_set: "Celestial Light",
     main_stat_kind: { ElementalDmg: "Spectro" },
     main_stat_value: 0.3,
-    substats: [],
+    substats: [{ kind: "AtkPct", value: 0.075 }],
     locked_by_resonator: null,
   },
 ];
 
 describe("EchoOptimizerPage", () => {
-  it("runs optimizer with constraints and displays top loadouts, weak-link ranking, and refarm gains", async () => {
+  it("runs DPS Réel optimization by default and renders stat sheet, active passives, crit warning, and substat sensitivity", async () => {
+    const user = userEvent.setup();
+    const mockDpsOptimize = vi
+      .fn<(req: DpsOptimizeEchoesRequest) => Promise<DpsOptimizeEchoesResult>>()
+      .mockResolvedValue({
+        loadouts: [
+          {
+            echo_ids: ["e1", "e3"],
+            total_cost: 12,
+            total_er_bonus: 0.24,
+            total_roll_value: 11.4,
+            expected_damage: 4820.5,
+            relative_to_best_pct: 100.0,
+            aggregated_stats: {
+              atk: 2315,
+              hp: 15200,
+              def: 1320,
+              crit_rate: 0.784,
+              crit_dmg_multiplier: 2.68,
+              energy_regen: 1.24,
+              elemental_dmg_bonus: 0.82,
+              basic_dmg_bonus: 0.08,
+              heavy_dmg_bonus: 0,
+              skill_dmg_bonus: 0.34,
+              liberation_dmg_bonus: 0,
+              amplification_bonus: 0,
+              def_ignore: 0,
+              res_shred: 0,
+            },
+            active_passives: {
+              sonata_bonuses: [
+                {
+                  set_name: "Celestial Light",
+                  pieces_equipped: 5,
+                  tier_activated: 5,
+                  description: "5p: +40% Spectro DMG (+10% 2p + 30% Intro)",
+                  buffs: { ...EMPTY_BUFFS, elemental_dmg_bonus: 0.4 },
+                },
+              ],
+              main_slot_passive: {
+                echo_name: "Jue",
+                description: "+16% Skill DMG",
+                buffs: { ...EMPTY_BUFFS, skill_dmg_bonus: 0.16 },
+              },
+              combined_buffs: {
+                ...EMPTY_BUFFS,
+                elemental_dmg_bonus: 0.4,
+                skill_dmg_bonus: 0.16,
+              },
+            },
+            crit_ratio_warning: null,
+          },
+          {
+            echo_ids: ["e3"],
+            total_cost: 12,
+            total_er_bonus: 0.12,
+            total_roll_value: 10.2,
+            expected_damage: 4647.0,
+            relative_to_best_pct: 96.4,
+            aggregated_stats: {
+              atk: 2210,
+              hp: 15000,
+              def: 1300,
+              crit_rate: 1.042,
+              crit_dmg_multiplier: 2.32,
+              energy_regen: 1.12,
+              elemental_dmg_bonus: 0.7,
+              basic_dmg_bonus: 0,
+              heavy_dmg_bonus: 0,
+              skill_dmg_bonus: 0.16,
+              liberation_dmg_bonus: 0,
+              amplification_bonus: 0,
+              def_ignore: 0,
+              res_shred: 0,
+            },
+            active_passives: null,
+            crit_ratio_warning:
+              "Sur-cap Crit Rate (104.2% > 100%) — un Cost-4 Crit DMG éviterait de gaspiller du Crit Rate",
+          },
+        ],
+        top_substat_sensitivity: [
+          { substat: "CritRate", median_roll_value: 0.084, dps_gain_pct: 4.65 },
+          { substat: "CritDmg", median_roll_value: 0.168, dps_gain_pct: 3.12 },
+          { substat: "AtkPct", median_roll_value: 0.09, dps_gain_pct: 2.1 },
+          { substat: "SkillDmgPct", median_roll_value: 0.09, dps_gain_pct: 1.85 },
+          { substat: "FlatAtk", median_roll_value: 55, dps_gain_pct: 1.04 },
+        ],
+      });
+
+    const mockEquip = vi
+      .fn<(resonatorId: string, echoIds: string[]) => Promise<number>>()
+      .mockResolvedValue(2);
+    const mockList = vi.fn<() => Promise<Echo[]>>().mockResolvedValue(SAMPLE_ECHOES);
+    const mockRefarm = vi
+      .fn<(req: EstimateRefarmRequest) => Promise<RefarmSlotEstimate[]>>()
+      .mockResolvedValue([
+        {
+          slot_index: 1,
+          echo_id: "e3",
+          echo_name: "Rocksteady Guardian",
+          current_dps: 52000,
+          median_replacement_dps: 54600,
+          strong_replacement_dps: 57200,
+          expected_median_gain_pct: 5.0,
+          expected_strong_gain_pct: 10.0,
+        },
+      ]);
+
+    render(
+      <EchoOptimizerPage
+        catalog={SAMPLE_CATALOG}
+        echoes={SAMPLE_ECHOES}
+        onListEchoes={mockList}
+        onOptimizeEchoesDps={mockDpsOptimize}
+        onEquipEchoLoadout={mockEquip}
+        onEstimateRefarmGains={mockRefarm}
+      />,
+    );
+
+    // Default mode is DPS Réel (Recommandé) with weapon, rank, and passives checkbox visible
+    expect(screen.getByRole("button", { name: "DPS Réel (Recommandé)" })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    expect(screen.getByLabelText("Arme")).toHaveValue("ages_of_harvest");
+    expect(screen.getByLabelText("Appliquer auto. bonus Sonata & Écho principal")).toBeChecked();
+
+    await user.selectOptions(screen.getByLabelText("Rang Arme (R1–R5)"), "2");
+    await user.selectOptions(
+      screen.getByLabelText("Set Sonata requis (optionnel)"),
+      "Celestial Light",
+    );
+    await user.click(screen.getByRole("button", { name: "Optimiser les Échos (DPS Réel)" }));
+
+    await waitFor(() => {
+      expect(mockDpsOptimize).toHaveBeenCalledTimes(1);
+    });
+
+    expect(mockDpsOptimize).toHaveBeenCalledWith({
+      resonator_id: "jinhsi",
+      weapon_id: "ages_of_harvest",
+      weapon_rank: 2,
+      constraints: {
+        max_cost: 12,
+        max_slots: 5,
+        required_sonata: ["Celestial Light", 5],
+        min_energy_regen_bonus: 0,
+        resonator_id: "jinhsi",
+        top_n: 3,
+      },
+      apply_loadout_passives: true,
+      top_n: 3,
+    });
+
+    const dpsLoadouts = await screen.findByTestId("optimizer-dps-loadouts");
+    expect(dpsLoadouts).toHaveTextContent("100.0% du #1");
+    expect(dpsLoadouts).toHaveTextContent("96.4% du #1");
+    expect(dpsLoadouts).toHaveTextContent("4,820.5");
+
+    const statSheet0 = screen.getByTestId("dps-stat-sheet-0");
+    expect(statSheet0).toHaveTextContent("ATK");
+    expect(statSheet0).toHaveTextContent("2,315");
+    expect(statSheet0).toHaveTextContent("78.4% / 268.0%");
+    expect(statSheet0).toHaveTextContent("124.0%");
+    expect(statSheet0).toHaveTextContent("+82.0%");
+    expect(statSheet0).toHaveTextContent("Skill DMG");
+    expect(statSheet0).toHaveTextContent("+34.0%");
+
+    const passives0 = screen.getByTestId("dps-active-passives-0");
+    expect(passives0).toHaveTextContent("5p Celestial Light");
+    expect(passives0).toHaveTextContent("Slot 1 : Jue");
+
+    const critWarn1 = screen.getByTestId("crit-ratio-warning-1");
+    expect(critWarn1).toHaveTextContent("Sur-cap Crit Rate (104.2% > 100%)");
+
+    const sensitivityPanel = screen.getByTestId("substat-sensitivity-panel");
+    expect(sensitivityPanel).toHaveTextContent("Crit Rate (+8.4%)");
+    expect(sensitivityPanel).toHaveTextContent("+4.65% DPS");
+    expect(sensitivityPanel).toHaveTextContent("Crit DMG (+16.8%)");
+    expect(sensitivityPanel).toHaveTextContent("+3.12% DPS");
+    expect(sensitivityPanel).toHaveTextContent("ATK% (+9.0%)");
+    expect(sensitivityPanel).toHaveTextContent("+2.10% DPS");
+    expect(sensitivityPanel).toHaveTextContent("Flat ATK (+55)");
+
+    // Weak-links and equip + refarm actions still work seamlessly on the #1 DPS loadout
+    expect(screen.getByTestId("optimizer-weak-links")).toHaveTextContent(
+      "Slot #2 — Rocksteady Guardian",
+    );
+
+    const equipButtons = screen.getAllByRole("button", {
+      name: "Équiper ce loadout sur Jinhsi",
+    });
+    await user.click(equipButtons[0]);
+    await waitFor(() => {
+      expect(mockEquip).toHaveBeenCalledWith("jinhsi", ["e1", "e3"]);
+    });
+
+    await user.click(screen.getByRole("button", { name: "Estimer le gain DPS au re-farm" }));
+    expect(await screen.findByTestId("refarm-estimates")).toHaveTextContent("Médian : +5.0%");
+  });
+
+  it("highlights HP scaling and Basic DMG in the DPS stat sheet for Cartethyia", async () => {
+    const user = userEvent.setup();
+    const mockDpsOptimize = vi
+      .fn<(req: DpsOptimizeEchoesRequest) => Promise<DpsOptimizeEchoesResult>>()
+      .mockResolvedValue({
+        loadouts: [
+          {
+            echo_ids: ["e1"],
+            total_cost: 12,
+            total_er_bonus: 0.15,
+            total_roll_value: 9.8,
+            expected_damage: 3910.2,
+            relative_to_best_pct: 100.0,
+            aggregated_stats: {
+              atk: 1120,
+              hp: 46850,
+              def: 1200,
+              crit_rate: 0.72,
+              crit_dmg_multiplier: 2.55,
+              energy_regen: 1.15,
+              elemental_dmg_bonus: 0.7,
+              basic_dmg_bonus: 0.24,
+              heavy_dmg_bonus: 0,
+              skill_dmg_bonus: 0,
+              liberation_dmg_bonus: 0,
+              amplification_bonus: 0,
+              def_ignore: 0,
+              res_shred: 0,
+            },
+            active_passives: null,
+            crit_ratio_warning: null,
+          },
+        ],
+        top_substat_sensitivity: [
+          { substat: "CritRate", median_roll_value: 0.084, dps_gain_pct: 4.1 },
+          { substat: "HpPct", median_roll_value: 0.09, dps_gain_pct: 2.65 },
+        ],
+      });
+
+    render(
+      <EchoOptimizerPage
+        catalog={SAMPLE_CATALOG}
+        echoes={SAMPLE_ECHOES}
+        onOptimizeEchoesDps={mockDpsOptimize}
+      />,
+    );
+
+    await user.selectOptions(screen.getByLabelText("Résonateur cible"), "cartethyia");
+    await user.click(screen.getByRole("button", { name: "Optimiser les Échos (DPS Réel)" }));
+
+    const statSheet = await screen.findByTestId("dps-stat-sheet-0");
+    expect(statSheet).toHaveTextContent("HP");
+    expect(statSheet).toHaveTextContent("46,850");
+    expect(statSheet).toHaveTextContent("Basic DMG");
+    expect(statSheet).toHaveTextContent("+24.0%");
+    expect(screen.getByTestId("substat-sensitivity-panel")).toHaveTextContent("HP% (+9.0%)");
+  });
+
+  it("runs Roll Value optimizer with constraints and displays top loadouts, weak-link ranking, and refarm gains", async () => {
     const user = userEvent.setup();
     const mockOptimize = vi
       .fn<(req: OptimizeEchoesRequest) => Promise<OptimizeEchoesResponse>>()
@@ -151,6 +483,8 @@ describe("EchoOptimizerPage", () => {
         onEstimateRefarmGains={mockRefarm}
       />,
     );
+
+    await user.click(screen.getByRole("button", { name: "Roll Value (RV)" }));
 
     await user.selectOptions(
       screen.getByLabelText("Set Sonata requis (optionnel)"),
@@ -214,19 +548,19 @@ describe("EchoOptimizerPage", () => {
       code: "NO_VALID_LOADOUT",
       message: "no valid echo loadout satisfies the requested constraints",
     };
-    const mockOptimize = vi
-      .fn<(req: OptimizeEchoesRequest) => Promise<OptimizeEchoesResponse>>()
+    const mockDpsOptimize = vi
+      .fn<(req: DpsOptimizeEchoesRequest) => Promise<DpsOptimizeEchoesResult>>()
       .mockRejectedValue(ipcError);
 
     render(
       <EchoOptimizerPage
         catalog={SAMPLE_CATALOG}
         echoes={SAMPLE_ECHOES}
-        onOptimizeEchoLoadout={mockOptimize}
+        onOptimizeEchoesDps={mockDpsOptimize}
       />,
     );
 
-    await user.click(screen.getByRole("button", { name: "Optimiser les Échos" }));
+    await user.click(screen.getByRole("button", { name: "Optimiser les Échos (DPS Réel)" }));
 
     const alert = await screen.findByRole("alert");
     expect(alert).toHaveTextContent("NO_VALID_LOADOUT");
@@ -261,6 +595,8 @@ describe("EchoOptimizerPage", () => {
         onOptimizeEchoLoadout={mockOptimize}
       />,
     );
+
+    await user.click(screen.getByRole("button", { name: "Roll Value (RV)" }));
 
     await user.selectOptions(
       screen.getByLabelText("Set Sonata requis (optionnel)"),
@@ -359,6 +695,8 @@ describe("EchoOptimizerPage", () => {
       />,
     );
 
+    await user.click(screen.getByRole("button", { name: "Roll Value (RV)" }));
+
     const guide = screen.getByTestId("meta-build-guide");
     expect(guide).toHaveTextContent("Guide Build Méta — Phrolova");
     expect(guide).toHaveTextContent("3p Dream of the Lost + 2p Sun-sinking Eclipse");
@@ -391,7 +729,9 @@ describe("EchoOptimizerPage", () => {
       desired_substats: ["CritRate", "CritDmg", "AtkPct", "SkillDmgPct"],
     });
 
-    await user.click(await screen.findByRole("button", { name: "Équiper ce loadout" }));
+    await user.click(
+      await screen.findByRole("button", { name: "Équiper ce loadout sur Phrolova" }),
+    );
     await waitFor(() => {
       expect(mockEquip).toHaveBeenCalledWith("phrolova", ["e1", "e3"]);
     });

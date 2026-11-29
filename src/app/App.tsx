@@ -15,6 +15,8 @@ import {
   DEFAULT_HOTKEY_CONFIG,
   type DamageResult,
   type DirectHitInput,
+  type DpsOptimizeEchoesRequest,
+  type DpsOptimizeEchoesResult,
   type Echo,
   type EstimateRefarmRequest,
   type FullProfileImportSummary,
@@ -65,6 +67,7 @@ import {
   listResonatorBuilds,
   listTeams,
   optimizeEchoLoadout,
+  optimizeEchoesDps,
   parseDiscordCardOcr,
   parseIpcError,
   runDemoTelemetrySimulation,
@@ -135,6 +138,7 @@ export interface AppProps {
   onStartWatchAndScanEchoes?: () => Promise<boolean>;
   onStopWatchAndScanEchoes?: () => Promise<boolean>;
   onOptimizeEchoLoadout?: (request: OptimizeEchoesRequest) => Promise<OptimizeEchoesResponse>;
+  onOptimizeEchoesDps?: (request: DpsOptimizeEchoesRequest) => Promise<DpsOptimizeEchoesResult>;
   onEstimateRefarmGains?: (request: EstimateRefarmRequest) => Promise<RefarmSlotEstimate[]>;
   onCompareWeaponsAb?: (request: CompareWeaponsRequest) => Promise<WeaponComparisonResult>;
   onEvaluateTeamRotation?: (input: TeamRotationInput) => Promise<RotationSummary>;
@@ -183,6 +187,7 @@ export function App({
   onStartWatchAndScanEchoes = startWatchAndScanEchoes,
   onStopWatchAndScanEchoes = stopWatchAndScanEchoes,
   onOptimizeEchoLoadout = optimizeEchoLoadout,
+  onOptimizeEchoesDps = optimizeEchoesDps,
   onEstimateRefarmGains = estimateRefarmGains,
   onCompareWeaponsAb = compareWeaponsAb,
   onEvaluateTeamRotation = evaluateTeamRotation,
@@ -499,6 +504,7 @@ export function App({
             echoes={sharedEchoes}
             onListEchoes={onListEchoes}
             onOptimizeEchoLoadout={onOptimizeEchoLoadout}
+            onOptimizeEchoesDps={onOptimizeEchoesDps}
             onEstimateRefarmGains={onEstimateRefarmGains}
             onEquipEchoLoadout={onEquipEchoLoadout}
             onEchoesChanged={setSharedEchoes}

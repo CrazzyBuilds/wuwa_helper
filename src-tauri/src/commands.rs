@@ -40,9 +40,11 @@ use wuwa_domain::echo::{
 use wuwa_domain::model::{EnemyProfile, ResonatorStats, WeaponStats};
 use wuwa_domain::rotation::{
     compare_weapon_options_with_passives, estimate_refarm_gains, evaluate_team_rotation,
-    RefarmSlotEstimate, RotationStep, RotationSummary, TeamMemberBuild, TeamRotationInput,
-    ToaClearTarget, WeaponComparisonResult, WeaponOption,
+    optimize_echoes_for_dps, DpsOptimizeEchoesInput, DpsOptimizeEchoesResult, RefarmSlotEstimate,
+    RotationStep, RotationSummary, TeamMemberBuild, TeamRotationInput, ToaClearTarget,
+    WeaponComparisonResult, WeaponOption,
 };
+use wuwa_domain::stats::ActiveBuffs;
 use wuwa_domain::telemetry::{
     analyze_combat_run, AutoRunController, AutoRunPhase, AutoRunTransition, CombatAction,
     DiagnosticVerdict, EndgameMode, ExecutionFinding, FrameTelemetrySample, InputEvent,
@@ -160,6 +162,32 @@ pub struct OptimizeEchoesResponse {
 
 fn default_true() -> bool {
     true
+}
+
+fn default_top_n() -> usize {
+    5
+}
+
+/// Request payload for real expected-DPS Echo optimization over the stored inventory.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct OptimizeEchoesDpsRequest {
+    /// Static catalog ID of the target Resonator (e.g., `"jinhsi"`, `"cartethyia"`).
+    pub resonator_id: String,
+    /// Static catalog ID of the equipped Weapon (e.g., `"ages_of_harvest"`).
+    pub weapon_id: String,
+    /// Weapon Syntonization rank (`1..=5`).
+    pub weapon_rank: u8,
+    /// Hard optimizer constraints (cost budget, slots, Sonata sets, ER floor, locks).
+    pub constraints: OptimizerConstraints,
+    /// Optional additional active buffs (defaults to zeroed buffs).
+    #[serde(default)]
+    pub active_buffs: ActiveBuffs,
+    /// Automatically evaluate & apply Sonata set bonuses and Main-Slot Echo passives (defaults to `true`).
+    #[serde(default = "default_true")]
+    pub apply_loadout_passives: bool,
+    /// Number of highest-DPS loadouts to return (defaults to `5`).
+    #[serde(default = "default_top_n")]
+    pub top_n: usize,
 }
 
 /// IPC request payload for evaluating a multi-character team rotation.
@@ -379,6 +407,59 @@ pub fn optimize_echo_loadout(
     request: OptimizeEchoesRequest,
 ) -> Result<OptimizeEchoesResponse, IpcError> {
     optimize_echo_loadout_impl(state.inner(), &request)
+}
+
+/// Pure implementation for real expected-DPS Echo optimization using the Resonator's static
+/// scaling stat and primary damage kind, returning full stat sheets and substat sensitivity.
+pub fn optimize_echoes_dps_impl(
+    state: &AppState,
+    request: &OptimizeEchoesDpsRequest,
+) -> Result<DpsOptimizeEchoesResult, IpcError> {
+    if !(1..=5).contains(&request.weapon_rank) {
+        return Err(IpcError::invalid_input(format!(
+            "weapon_rank must be in 1..=5 (got {})",
+            request.weapon_rank
+        )));
+    }
+
+    let dataset = state.dataset();
+    let resonator_def = dataset.require_resonator(request.resonator_id.trim())?;
+    let weapon_def = dataset.require_weapon(request.weapon_id.trim())?;
+    let weapon_stats = weapon_def
+        .stats_for_rank(request.weapon_rank)
+        .ok_or_else(|| {
+            IpcError::invalid_input(format!(
+                "weapon '{}' has no stats for rank {}",
+                weapon_def.id, request.weapon_rank
+            ))
+        })?;
+
+    let inventory = {
+        let repo = state.lock_repo()?;
+        repo.list_echoes()?
+    };
+
+    let domain_input = DpsOptimizeEchoesInput {
+        resonator: resonator_def.base_stats_lvl90.clone(),
+        weapon: weapon_stats.clone(),
+        scaling_stat: resonator_def.scaling_stat,
+        primary_damage_kind: resonator_def.primary_damage_kind,
+        active_buffs: request.active_buffs.clone(),
+        constraints: request.constraints.clone(),
+        apply_loadout_passives: request.apply_loadout_passives,
+        top_n: request.top_n,
+    };
+
+    optimize_echoes_for_dps(&inventory, &domain_input).map_err(IpcError::from)
+}
+
+/// Tauri command wrapper for real expected-DPS Echo optimization.
+#[tauri::command]
+pub fn optimize_echoes_dps(
+    state: State<'_, AppState>,
+    request: OptimizeEchoesDpsRequest,
+) -> Result<DpsOptimizeEchoesResult, IpcError> {
+    optimize_echoes_dps_impl(state.inner(), &request)
 }
 
 /// Toggles the transparent overlay HUD window visibility while respecting its current lock mode.
@@ -4724,5 +4805,161 @@ ATK% +9.4%
                 .map(|p| p.echo_name.as_str()),
             Some("Jue")
         );
+    }
+
+    #[test]
+    fn optimize_echoes_dps_uses_static_resonator_scaling_defaults_and_validates_inputs() {
+        let state = test_state();
+
+        let echoes = vec![
+            Echo {
+                id: "c4_fleur".to_string(),
+                name: "Reminiscence: Fleurdelys".to_string(),
+                cost: EchoCost::Cost4,
+                sonata_set: "Windward Pilgrimage".to_string(),
+                main_stat_kind: MainStatKind::CritRate,
+                main_stat_value: 0.22,
+                substats: vec![
+                    SubstatRoll {
+                        kind: SubstatKind::CritRate,
+                        value: 0.084,
+                    },
+                    SubstatRoll {
+                        kind: SubstatKind::CritDmg,
+                        value: 0.168,
+                    },
+                ],
+                locked_by_resonator: None,
+            },
+            Echo {
+                id: "c3_aero1".to_string(),
+                name: "Cyan-Feathered Heron".to_string(),
+                cost: EchoCost::Cost3,
+                sonata_set: "Windward Pilgrimage".to_string(),
+                main_stat_kind: MainStatKind::ElementalDmg(Element::Aero),
+                main_stat_value: 0.30,
+                substats: vec![SubstatRoll {
+                    kind: SubstatKind::HpPct,
+                    value: 0.09,
+                }],
+                locked_by_resonator: None,
+            },
+            Echo {
+                id: "c3_aero2".to_string(),
+                name: "Hoochief".to_string(),
+                cost: EchoCost::Cost3,
+                sonata_set: "Windward Pilgrimage".to_string(),
+                main_stat_kind: MainStatKind::ElementalDmg(Element::Aero),
+                main_stat_value: 0.30,
+                substats: vec![SubstatRoll {
+                    kind: SubstatKind::CritDmg,
+                    value: 0.168,
+                }],
+                locked_by_resonator: None,
+            },
+            Echo {
+                id: "c1_hp".to_string(),
+                name: "Whiff Whaff".to_string(),
+                cost: EchoCost::Cost1,
+                sonata_set: "Windward Pilgrimage".to_string(),
+                main_stat_kind: MainStatKind::HpPct,
+                main_stat_value: 0.228,
+                substats: vec![SubstatRoll {
+                    kind: SubstatKind::HpPct,
+                    value: 0.09,
+                }],
+                locked_by_resonator: None,
+            },
+            Echo {
+                id: "c1_atk".to_string(),
+                name: "Whiff Whaff".to_string(),
+                cost: EchoCost::Cost1,
+                sonata_set: "Windward Pilgrimage".to_string(),
+                main_stat_kind: MainStatKind::AtkPct,
+                main_stat_value: 0.18,
+                substats: vec![SubstatRoll {
+                    kind: SubstatKind::AtkPct,
+                    value: 0.116,
+                }],
+                locked_by_resonator: None,
+            },
+            Echo {
+                id: "c1_hp2".to_string(),
+                name: "Chirpuff".to_string(),
+                cost: EchoCost::Cost1,
+                sonata_set: "Windward Pilgrimage".to_string(),
+                main_stat_kind: MainStatKind::HpPct,
+                main_stat_value: 0.228,
+                substats: vec![SubstatRoll {
+                    kind: SubstatKind::CritRate,
+                    value: 0.084,
+                }],
+                locked_by_resonator: None,
+            },
+        ];
+        for echo in &echoes {
+            upsert_echo_impl(&state, echo).expect("seed echo");
+        }
+
+        // Verify serde defaults: apply_loadout_passives = true, top_n = 5, active_buffs = default
+        let req_json = serde_json::json!({
+            "resonator_id": "cartethyia",
+            "weapon_id": "emerald_of_genesis",
+            "weapon_rank": 1,
+            "constraints": {
+                "max_cost": 12,
+                "max_slots": 5,
+                "required_sonata": ["Windward Pilgrimage", 5],
+                "min_energy_regen_bonus": 0.0,
+                "resonator_id": "cartethyia",
+                "top_n": 3
+            }
+        });
+        let request: OptimizeEchoesDpsRequest =
+            serde_json::from_value(req_json).expect("deserialize OptimizeEchoesDpsRequest");
+        assert!(request.apply_loadout_passives);
+        assert_eq!(request.top_n, 5);
+        assert!(request.active_buffs.is_zero());
+
+        let result = optimize_echoes_dps_impl(&state, &request).expect("dps optimize cartethyia");
+        assert!(!result.loadouts.is_empty());
+        let top = &result.loadouts[0];
+        assert!(top.echo_ids.iter().any(|id| id == "c1_hp"));
+        assert!((top.relative_to_best_pct - 100.0).abs() < 1e-9);
+        assert!(top.expected_damage > 0.0);
+        let passives = top.active_passives.as_ref().expect("passives populated");
+        assert_eq!(passives.sonata_bonuses[0].set_name, "Windward Pilgrimage");
+        assert_eq!(
+            passives
+                .main_slot_passive
+                .as_ref()
+                .map(|p| p.echo_name.as_str()),
+            Some("Reminiscence: Fleurdelys")
+        );
+        // Cartethyia scales on HP + Basic DMG
+        assert!(result
+            .top_substat_sensitivity
+            .iter()
+            .any(|g| g.substat == SubstatKind::HpPct));
+        assert!(result
+            .top_substat_sensitivity
+            .iter()
+            .any(|g| g.substat == SubstatKind::BasicDmgPct));
+
+        // Reject invalid weapon rank
+        let bad_rank = OptimizeEchoesDpsRequest {
+            weapon_rank: 6,
+            ..request.clone()
+        };
+        let rank_err = optimize_echoes_dps_impl(&state, &bad_rank).expect_err("reject rank 6");
+        assert_eq!(rank_err.code, "INVALID_INPUT");
+
+        // Reject unknown resonator ID
+        let bad_res = OptimizeEchoesDpsRequest {
+            resonator_id: "nonexistent".to_string(),
+            ..request
+        };
+        let res_err = optimize_echoes_dps_impl(&state, &bad_res).expect_err("reject unknown res");
+        assert_eq!(res_err.code, "NOT_FOUND");
     }
 }

@@ -14,7 +14,8 @@ use crate::echo::{
 use crate::error::DomainError;
 use crate::model::{DamageKind, EnemyProfile, ResonatorStats, ScalingStat, WeaponStats};
 use crate::stats::{
-    evaluate_echo_loadout_passives, ActiveBuffs, EchoLoadoutPassiveBreakdown, UnbuffedStatTotals,
+    evaluate_echo_loadout_passives, ActiveBuffs, AggregatedStats, EchoLoadoutPassiveBreakdown,
+    UnbuffedStatTotals,
 };
 
 /// Floating-point tolerance for ER threshold and ToA clearability checks.
@@ -29,6 +30,15 @@ const WEAPON_TIE_EPSILON: f64 = 1e-6;
 
 /// Maximum number of substat lines on a synthetic replacement Echo.
 const MAX_REPLACEMENT_SUBSTATS: usize = 5;
+
+/// Reference target enemy level for single-hit expected DPS Echo optimization.
+const DPS_OPT_REFERENCE_ENEMY_LEVEL: u8 = 90;
+
+/// Reference target enemy elemental resistance (10%) for expected DPS Echo optimization.
+const DPS_OPT_REFERENCE_ENEMY_RES: f64 = 0.10;
+
+/// Crit Rate threshold above which a Crit Rate overcap warning is surfaced (`100.5%`).
+const CRIT_OVERCAP_WARNING_THRESHOLD: f64 = 1.005;
 
 /// Configuration for a Negative Status tick within a [`RotationStep`].
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -269,6 +279,77 @@ pub struct RefarmSlotEstimate {
     pub expected_median_gain_pct: f64,
     /// Expected percentage DPS gain for a 75th-percentile (strong) replacement.
     pub expected_strong_gain_pct: f64,
+}
+
+/// Marginal expected-DPS gain from adding one median Lv25 roll of a substat on the #1 loadout.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SubstatMarginalGain {
+    /// Substat evaluated.
+    pub substat: SubstatKind,
+    /// Median Lv25 roll value added (decimal for percentages, flat value for flat stats).
+    pub median_roll_value: f64,
+    /// Expected percentage damage gain (e.g., `4.82` for `+4.82%`).
+    pub dps_gain_pct: f64,
+}
+
+/// Echo loadout ranked by true expected damage, with full final stat sheet and active passives.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DpsEchoLoadout {
+    /// Ordered IDs of the selected Echoes.
+    pub echo_ids: Vec<String>,
+    /// Sum of Echo costs in this loadout.
+    pub total_cost: u8,
+    /// Effective Energy Regen bonus above 100% (`aggregated_stats.energy_regen - 1.0`),
+    /// including weapon, echoes, active buffs, and automatic Sonata/Main-Slot ER passives.
+    pub total_er_bonus: f64,
+    /// Total Roll Value (RV) summed across relevant offensive substats for this Resonator.
+    pub total_roll_value: f64,
+    /// Exact expected damage for a reference 100% multiplier hit of `primary_damage_kind`
+    /// against a Lv90 / 10% RES target via [`calculate_direct_hit`].
+    pub expected_damage: f64,
+    /// Expected damage percentage relative to rank #1 (`100.0` for rank #1).
+    pub relative_to_best_pct: f64,
+    /// Final aggregated combat statistics (ATK, HP, DEF, Crit, ER, Elemental & Skill-type DMG%).
+    pub aggregated_stats: AggregatedStats,
+    /// Automatically evaluated Sonata set bonuses & Main-Slot Echo passive when enabled.
+    #[serde(default)]
+    pub active_passives: Option<EchoLoadoutPassiveBreakdown>,
+    /// Optional advisory warning when Crit Rate overcaps (`> 100.5%`) or Crit ratio is skewed.
+    #[serde(default)]
+    pub crit_ratio_warning: Option<String>,
+}
+
+/// Full input specification for real expected-DPS Echo optimization.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DpsOptimizeEchoesInput {
+    /// Base Resonator statistics.
+    pub resonator: ResonatorStats,
+    /// Equipped Weapon statistics.
+    pub weapon: WeaponStats,
+    /// Primary stat scaling this Resonator's kit (`Atk`, `Hp`, or `Def`).
+    pub scaling_stat: ScalingStat,
+    /// Primary damage classification (`Basic`, `Heavy`, `Skill`, `Liberation`, etc.).
+    pub primary_damage_kind: DamageKind,
+    /// Additional active combat buffs (team Outro, stage buffs, etc.) included during scoring.
+    #[serde(default)]
+    pub active_buffs: ActiveBuffs,
+    /// Hard optimizer constraints (cost budget, slots, Sonata sets, ER floor, locks).
+    pub constraints: OptimizerConstraints,
+    /// When `true`, automatically evaluates Sonata set bonuses (2p/3p/5p) and Main-Slot passives.
+    #[serde(default)]
+    pub apply_loadout_passives: bool,
+    /// Number of highest-DPS loadouts to return.
+    pub top_n: usize,
+}
+
+/// Result of real expected-DPS Echo optimization with top loadouts and #1 substat sensitivity.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DpsOptimizeEchoesResult {
+    /// Ranked valid loadouts sorted descending by `expected_damage`.
+    pub loadouts: Vec<DpsEchoLoadout>,
+    /// Marginal DPS gain (`+1` median Lv25 roll) for relevant substats on the #1 loadout,
+    /// sorted descending by `dps_gain_pct`.
+    pub top_substat_sensitivity: Vec<SubstatMarginalGain>,
 }
 
 /// Evaluates a full multi-character team rotation, computing per-step damage, member shares,
@@ -660,6 +741,355 @@ pub fn estimate_refarm_gains(
     });
 
     Ok(estimates)
+}
+
+/// Optimizes Echo loadouts by true expected damage against a reference Lv90 / 10% RES target,
+/// returning full final stat sheets, active Sonata & Main-Slot passives, Crit ratio advisories,
+/// and marginal `+1` median-roll substat sensitivity for the #1 loadout.
+pub fn optimize_echoes_for_dps(
+    inventory: &[Echo],
+    input: &DpsOptimizeEchoesInput,
+) -> Result<DpsOptimizeEchoesResult, DomainError> {
+    // Upfront validation of resonator, weapon, active buffs, and constraints.
+    let base_totals = UnbuffedStatTotals::from_loadout(&input.resonator, &input.weapon, &[])?;
+    let base_stats = base_totals.try_with_buffs(&input.active_buffs)?;
+    if !input.constraints.min_energy_regen_bonus.is_finite()
+        || input.constraints.min_energy_regen_bonus < 0.0
+    {
+        return Err(DomainError::InvalidStat {
+            field: "min_energy_regen_bonus",
+            value: input.constraints.min_energy_regen_bonus,
+        });
+    }
+    if !base_stats.crit_dmg_multiplier.is_finite() || base_stats.crit_dmg_multiplier < 1.0 {
+        return Err(DomainError::InvalidStat {
+            field: "crit_dmg_multiplier",
+            value: base_stats.crit_dmg_multiplier,
+        });
+    }
+    if input.top_n == 0 {
+        return Err(DomainError::NoValidLoadout);
+    }
+
+    let mut inner_constraints = input.constraints.clone();
+    inner_constraints.top_n = input.top_n;
+
+    // Relax the echo-only ER floor inside the inner DFS by weapon ER + active buff ER +
+    // max possible Sonata/Main-Slot ER passives so valid loadouts relying on weapon or passive ER
+    // are never pruned prematurely, then enforce the exact post-passive ER floor inside the scorer.
+    let passive_er_headroom = if input.apply_loadout_passives {
+        MAX_LOADOUT_PASSIVE_ER_BONUS
+    } else {
+        0.0
+    };
+    let non_echo_er_headroom = input.weapon.energy_regen.max(0.0)
+        + input.active_buffs.energy_regen.max(0.0)
+        + (input.resonator.base_energy_regen - 1.0).max(0.0)
+        + passive_er_headroom;
+    inner_constraints.min_energy_regen_bonus =
+        (input.constraints.min_energy_regen_bonus - non_echo_er_headroom).max(0.0);
+
+    let required_er_bonus = input.constraints.min_energy_regen_bonus;
+    let score_fn = |echoes: &[&Echo]| -> f64 {
+        let totals =
+            UnbuffedStatTotals::from_loadout_unchecked(&input.resonator, &input.weapon, echoes);
+        let stats = if input.apply_loadout_passives {
+            let breakdown = evaluate_echo_loadout_passives(
+                echoes,
+                input.resonator.element,
+                totals.energy_regen + input.active_buffs.energy_regen,
+                Some(&input.resonator.id),
+            );
+            let mut merged = input.active_buffs.clone();
+            merged.merge_add(&breakdown.combined_buffs);
+            totals.with_buffs(&merged)
+        } else {
+            totals.with_buffs(&input.active_buffs)
+        };
+
+        let effective_er_bonus = stats.energy_regen - 1.0;
+        if effective_er_bonus + THRESHOLD_EPSILON < required_er_bonus {
+            return f64::NEG_INFINITY;
+        }
+
+        reference_direct_hit_damage(
+            input.resonator.level,
+            &stats,
+            input.scaling_stat,
+            input.primary_damage_kind,
+        )
+        .unwrap_or(f64::NEG_INFINITY)
+    };
+
+    let scored_loadouts = optimize_echoes(inventory, &inner_constraints, score_fn)?;
+
+    let echo_by_id: HashMap<&str, &Echo> = inventory
+        .iter()
+        .map(|echo| (echo.id.as_str(), echo))
+        .collect();
+    let rv_substats = relevant_roll_value_substats(input.scaling_stat, input.primary_damage_kind);
+
+    let mut loadouts: Vec<DpsEchoLoadout> = Vec::with_capacity(scored_loadouts.len());
+    let mut top_sensitivity_context: Option<(UnbuffedStatTotals, ActiveBuffs, f64)> = None;
+
+    for scored in scored_loadouts {
+        if !scored.score.is_finite() {
+            continue;
+        }
+        let selected_echoes: Vec<&Echo> = scored
+            .echo_ids
+            .iter()
+            .filter_map(|id| echo_by_id.get(id.as_str()).copied())
+            .collect();
+
+        let totals = UnbuffedStatTotals::from_loadout_unchecked(
+            &input.resonator,
+            &input.weapon,
+            &selected_echoes,
+        );
+        let active_passives = if input.apply_loadout_passives {
+            Some(evaluate_echo_loadout_passives(
+                &selected_echoes,
+                input.resonator.element,
+                totals.energy_regen + input.active_buffs.energy_regen,
+                Some(&input.resonator.id),
+            ))
+        } else {
+            None
+        };
+
+        let mut merged_buffs = input.active_buffs.clone();
+        if let Some(ref breakdown) = active_passives {
+            merged_buffs.merge_add(&breakdown.combined_buffs);
+        }
+        let aggregated_stats = totals.with_buffs(&merged_buffs);
+        let total_er_bonus = aggregated_stats.energy_regen - 1.0;
+        if total_er_bonus + THRESHOLD_EPSILON < required_er_bonus {
+            continue;
+        }
+
+        let expected_damage = reference_direct_hit_damage(
+            input.resonator.level,
+            &aggregated_stats,
+            input.scaling_stat,
+            input.primary_damage_kind,
+        )?;
+
+        let total_roll_value: f64 = selected_echoes
+            .iter()
+            .map(|echo| echo.roll_value_score(&rv_substats))
+            .sum();
+        let crit_ratio_warning = evaluate_crit_ratio_warning(&aggregated_stats);
+
+        if top_sensitivity_context.is_none() {
+            top_sensitivity_context = Some((totals, merged_buffs, expected_damage));
+        }
+
+        loadouts.push(DpsEchoLoadout {
+            echo_ids: scored.echo_ids,
+            total_cost: scored.total_cost,
+            total_er_bonus,
+            total_roll_value,
+            expected_damage,
+            relative_to_best_pct: 100.0,
+            aggregated_stats,
+            active_passives,
+            crit_ratio_warning,
+        });
+    }
+
+    if loadouts.is_empty() {
+        return Err(DomainError::NoValidLoadout);
+    }
+
+    let best_damage = loadouts[0].expected_damage;
+    for (idx, loadout) in loadouts.iter_mut().enumerate() {
+        loadout.relative_to_best_pct = if idx == 0 {
+            100.0
+        } else if best_damage > 0.0 {
+            (loadout.expected_damage / best_damage) * 100.0
+        } else {
+            0.0
+        };
+    }
+
+    let top_substat_sensitivity =
+        if let Some((top_totals, top_buffs, base_dmg)) = top_sensitivity_context {
+            compute_substat_sensitivity(
+                input.resonator.level,
+                &top_totals,
+                &top_buffs,
+                input.scaling_stat,
+                input.primary_damage_kind,
+                base_dmg,
+            )?
+        } else {
+            Vec::new()
+        };
+
+    Ok(DpsOptimizeEchoesResult {
+        loadouts,
+        top_substat_sensitivity,
+    })
+}
+
+fn reference_direct_hit_damage(
+    attacker_level: u8,
+    stats: &AggregatedStats,
+    scaling_stat: ScalingStat,
+    primary_damage_kind: DamageKind,
+) -> Result<f64, DomainError> {
+    let mut enemy = EnemyProfile::standard(DPS_OPT_REFERENCE_ENEMY_LEVEL, DPS_OPT_REFERENCE_ENEMY_RES);
+    enemy.def_ignore += stats.def_ignore;
+    enemy.resistance_shred += stats.res_shred;
+
+    let direct_input = DirectHitInput {
+        attacker_level,
+        total_scaling_stat: stats.scaling_stat_value(scaling_stat),
+        skill_multiplier: 1.0,
+        flat_damage_bonus: 0.0,
+        elemental_dmg_bonus: stats.elemental_dmg_bonus,
+        skill_type_dmg_bonus: stats.skill_type_dmg_bonus(primary_damage_kind),
+        amplification_bonus: stats.amplification_bonus,
+        crit_rate: stats.crit_rate,
+        crit_dmg_multiplier: stats.crit_dmg_multiplier,
+        enemy,
+    };
+    calculate_direct_hit(&direct_input).map(|res| res.average)
+}
+
+fn scaling_pct_substat(scaling_stat: ScalingStat) -> SubstatKind {
+    match scaling_stat {
+        ScalingStat::Atk => SubstatKind::AtkPct,
+        ScalingStat::Hp => SubstatKind::HpPct,
+        ScalingStat::Def => SubstatKind::DefPct,
+    }
+}
+
+fn scaling_flat_substat(scaling_stat: ScalingStat) -> SubstatKind {
+    match scaling_stat {
+        ScalingStat::Atk => SubstatKind::FlatAtk,
+        ScalingStat::Hp => SubstatKind::FlatHp,
+        ScalingStat::Def => SubstatKind::FlatDef,
+    }
+}
+
+fn matching_skill_dmg_substat(damage_kind: DamageKind) -> Option<SubstatKind> {
+    match damage_kind {
+        DamageKind::Basic => Some(SubstatKind::BasicDmgPct),
+        DamageKind::Heavy => Some(SubstatKind::HeavyDmgPct),
+        DamageKind::Skill => Some(SubstatKind::SkillDmgPct),
+        DamageKind::Liberation => Some(SubstatKind::LiberationDmgPct),
+        DamageKind::Intro | DamageKind::Outro | DamageKind::Echo | DamageKind::Coordinated => None,
+    }
+}
+
+fn relevant_roll_value_substats(
+    scaling_stat: ScalingStat,
+    primary_damage_kind: DamageKind,
+) -> Vec<SubstatKind> {
+    let mut substats = vec![
+        SubstatKind::CritRate,
+        SubstatKind::CritDmg,
+        scaling_pct_substat(scaling_stat),
+        SubstatKind::EnergyRegen,
+    ];
+    if let Some(skill_substat) = matching_skill_dmg_substat(primary_damage_kind) {
+        substats.push(skill_substat);
+    }
+    substats
+}
+
+fn apply_substat_delta_to_buffs(buffs: &mut ActiveBuffs, substat: SubstatKind, delta: f64) {
+    match substat {
+        SubstatKind::CritRate => buffs.crit_rate += delta,
+        SubstatKind::CritDmg => buffs.crit_dmg += delta,
+        SubstatKind::AtkPct => buffs.atk_pct += delta,
+        SubstatKind::HpPct => buffs.hp_pct += delta,
+        SubstatKind::DefPct => buffs.def_pct += delta,
+        SubstatKind::FlatAtk => buffs.flat_atk += delta,
+        SubstatKind::FlatHp => buffs.flat_hp += delta,
+        SubstatKind::FlatDef => buffs.flat_def += delta,
+        SubstatKind::EnergyRegen => buffs.energy_regen += delta,
+        SubstatKind::BasicDmgPct => buffs.basic_dmg_bonus += delta,
+        SubstatKind::HeavyDmgPct => buffs.heavy_dmg_bonus += delta,
+        SubstatKind::SkillDmgPct => buffs.skill_dmg_bonus += delta,
+        SubstatKind::LiberationDmgPct => buffs.liberation_dmg_bonus += delta,
+    }
+}
+
+fn evaluate_crit_ratio_warning(stats: &AggregatedStats) -> Option<String> {
+    if stats.crit_rate > CRIT_OVERCAP_WARNING_THRESHOLD {
+        Some(format!(
+            "Sur-cap Crit Rate ({:.1}% > 100%) — un Cost-4 Crit DMG éviterait de gaspiller du Crit Rate",
+            stats.crit_rate * 100.0
+        ))
+    } else if stats.crit_rate < 0.55 && stats.crit_dmg_multiplier > 2.60 {
+        Some(format!(
+            "Ratio Crit déséquilibré ({:.1}% CR / {:.1}% CD) — un Cost-4 Crit Rate augmenterait le DPS moyen",
+            stats.crit_rate * 100.0,
+            stats.crit_dmg_multiplier * 100.0
+        ))
+    } else if stats.crit_rate > 0.85 && stats.crit_dmg_multiplier < 2.00 {
+        Some(format!(
+            "Crit DMG faible ({:.1}% CR / {:.1}% CD) — un Cost-4 Crit DMG équilibrerait mieux le build",
+            stats.crit_rate * 100.0,
+            stats.crit_dmg_multiplier * 100.0
+        ))
+    } else {
+        None
+    }
+}
+
+fn compute_substat_sensitivity(
+    attacker_level: u8,
+    top_totals: &UnbuffedStatTotals,
+    top_buffs: &ActiveBuffs,
+    scaling_stat: ScalingStat,
+    primary_damage_kind: DamageKind,
+    base_damage: f64,
+) -> Result<Vec<SubstatMarginalGain>, DomainError> {
+    let mut candidates = vec![
+        SubstatKind::CritRate,
+        SubstatKind::CritDmg,
+        scaling_pct_substat(scaling_stat),
+        scaling_flat_substat(scaling_stat),
+    ];
+    if let Some(skill_substat) = matching_skill_dmg_substat(primary_damage_kind) {
+        candidates.push(skill_substat);
+    }
+
+    let mut gains = Vec::with_capacity(candidates.len());
+    for substat in candidates {
+        let median_roll_value = substat.roll_bounds().median;
+        let mut perturbed_buffs = top_buffs.clone();
+        apply_substat_delta_to_buffs(&mut perturbed_buffs, substat, median_roll_value);
+        let perturbed_stats = top_totals.with_buffs(&perturbed_buffs);
+        let new_damage = reference_direct_hit_damage(
+            attacker_level,
+            &perturbed_stats,
+            scaling_stat,
+            primary_damage_kind,
+        )?;
+        let dps_gain_pct = if base_damage > 0.0 {
+            ((new_damage - base_damage) / base_damage) * 100.0
+        } else {
+            0.0
+        };
+        gains.push(SubstatMarginalGain {
+            substat,
+            median_roll_value,
+            dps_gain_pct,
+        });
+    }
+
+    gains.sort_by(|a, b| {
+        b.dps_gain_pct
+            .total_cmp(&a.dps_gain_pct)
+            .then_with(|| a.substat.to_string().cmp(&b.substat.to_string()))
+    });
+
+    Ok(gains)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2303,5 +2733,470 @@ mod tests {
             0.12, // +12% Lorelei Basic DMG
             1e-9
         ));
+    }
+
+    #[test]
+    fn optimize_echoes_for_dps_picks_crit_rate_cost4_over_higher_rv_crit_dmg_when_weapon_gives_high_cd(
+    ) {
+        let res = jinhsi();
+        // High Crit DMG signature weapon (+72% CD, 0% CR)
+        let high_cd_weapon = WeaponStats {
+            id: "high_cd_blade".to_string(),
+            name: "High CD Blade".to_string(),
+            base_atk: 588.0,
+            atk_pct: 0.12,
+            crit_rate: 0.0,
+            crit_dmg: 0.72,
+            energy_regen: 0.0,
+            dmg_bonus: 0.12,
+        };
+
+        // Cost-4 Crit Rate with moderate substats (lower RV)
+        let c4_cr = make_echo(
+            "c4_cr",
+            "Jue",
+            EchoCost::Cost4,
+            "Celestial Light",
+            MainStatKind::CritRate,
+            0.22,
+            vec![
+                (SubstatKind::CritRate, 0.075),
+                (SubstatKind::CritDmg, 0.150),
+            ],
+        );
+
+        // Cost-4 Crit DMG with higher raw substat RV, but leaves total CR very low while CD balloons
+        let c4_cd = make_echo(
+            "c4_cd",
+            "Jue",
+            EchoCost::Cost4,
+            "Celestial Light",
+            MainStatKind::CritDmg,
+            0.44,
+            vec![
+                (SubstatKind::CritRate, 0.084),
+                (SubstatKind::CritDmg, 0.180),
+                (SubstatKind::AtkPct, 0.090),
+            ],
+        );
+
+        let c3_a = make_echo(
+            "c3_a",
+            "Lightcrusher",
+            EchoCost::Cost3,
+            "Celestial Light",
+            MainStatKind::ElementalDmg(Element::Spectro),
+            0.30,
+            vec![(SubstatKind::CritRate, 0.075), (SubstatKind::CritDmg, 0.150)],
+        );
+        let c3_b = make_echo(
+            "c3_b",
+            "Rocksteady Guardian",
+            EchoCost::Cost3,
+            "Celestial Light",
+            MainStatKind::ElementalDmg(Element::Spectro),
+            0.30,
+            vec![(SubstatKind::CritRate, 0.075), (SubstatKind::CritDmg, 0.150)],
+        );
+        let c1_a = make_echo(
+            "c1_a",
+            "Clang Bang",
+            EchoCost::Cost1,
+            "Celestial Light",
+            MainStatKind::AtkPct,
+            0.18,
+            vec![(SubstatKind::CritRate, 0.075), (SubstatKind::CritDmg, 0.150)],
+        );
+        let c1_b = make_echo(
+            "c1_b",
+            "Cruisewing",
+            EchoCost::Cost1,
+            "Celestial Light",
+            MainStatKind::AtkPct,
+            0.18,
+            vec![(SubstatKind::CritRate, 0.075), (SubstatKind::CritDmg, 0.150)],
+        );
+
+        let rv_substats = [
+            SubstatKind::CritRate,
+            SubstatKind::CritDmg,
+            SubstatKind::AtkPct,
+            SubstatKind::EnergyRegen,
+            SubstatKind::SkillDmgPct,
+        ];
+        assert!(
+            c4_cd.roll_value_score(&rv_substats) > c4_cr.roll_value_score(&rv_substats),
+            "Crit DMG Cost-4 must have strictly higher raw RV than Crit Rate Cost-4"
+        );
+
+        let inventory = vec![c4_cr, c4_cd, c3_a, c3_b, c1_a, c1_b];
+        let input = DpsOptimizeEchoesInput {
+            resonator: res,
+            weapon: high_cd_weapon,
+            scaling_stat: ScalingStat::Atk,
+            primary_damage_kind: DamageKind::Skill,
+            active_buffs: ActiveBuffs::default(),
+            constraints: OptimizerConstraints {
+                max_cost: 12,
+                max_slots: 5,
+                required_sonata: Some(("Celestial Light".to_string(), 5)),
+                min_energy_regen_bonus: 0.0,
+                resonator_id: None,
+                top_n: 3,
+                ..OptimizerConstraints::default()
+            },
+            apply_loadout_passives: true,
+            top_n: 3,
+        };
+
+        let result = optimize_echoes_for_dps(&inventory, &input).expect("valid dps optimization");
+        assert!(result.loadouts.len() >= 2);
+        let best = &result.loadouts[0];
+        let second = &result.loadouts[1];
+
+        assert!(
+            best.echo_ids.iter().any(|id| id == "c4_cr"),
+            "Expected Crit Rate Cost-4 to beat higher-RV Crit DMG Cost-4, got {:?}",
+            best.echo_ids
+        );
+        assert!(best.expected_damage > second.expected_damage);
+        assert!(approx_eq(best.relative_to_best_pct, 100.0, 1e-9));
+        assert!(second.relative_to_best_pct < 100.0 && second.relative_to_best_pct > 0.0);
+
+        let passives = best.active_passives.as_ref().expect("passives populated");
+        assert_eq!(passives.sonata_bonuses[0].set_name, "Celestial Light");
+        assert_eq!(passives.sonata_bonuses[0].tier_activated, 5);
+        assert_eq!(
+            passives
+                .main_slot_passive
+                .as_ref()
+                .map(|p| p.echo_name.as_str()),
+            Some("Jue")
+        );
+        assert!(best.aggregated_stats.skill_dmg_bonus >= 0.16 - 1e-9);
+    }
+
+    #[test]
+    fn optimize_echoes_for_dps_respects_hp_scaling_for_cartethyia() {
+        let cartethyia = ResonatorStats {
+            id: "cartethyia".to_string(),
+            name: "Cartethyia".to_string(),
+            element: Element::Aero,
+            level: 90,
+            base_atk: 312.0,
+            base_hp: 14800.0,
+            base_def: 1120.0,
+            base_crit_rate: 0.05,
+            base_crit_dmg: 1.50,
+            base_energy_regen: 1.00,
+        };
+        let weapon = WeaponStats {
+            id: "defiers_thorn".to_string(),
+            name: "Defier's Thorn".to_string(),
+            base_atk: 412.5,
+            atk_pct: 0.0,
+            crit_rate: 0.0,
+            crit_dmg: 0.0,
+            energy_regen: 0.0,
+            dmg_bonus: 0.20,
+        };
+
+        let c4 = make_echo(
+            "c4_fleur",
+            "Reminiscence: Fleurdelys",
+            EchoCost::Cost4,
+            "Windward Pilgrimage",
+            MainStatKind::CritRate,
+            0.22,
+            vec![(SubstatKind::CritRate, 0.084), (SubstatKind::CritDmg, 0.168)],
+        );
+        let c3_a = make_echo(
+            "c3_aero1",
+            "Cyan-Feathered Heron",
+            EchoCost::Cost3,
+            "Windward Pilgrimage",
+            MainStatKind::ElementalDmg(Element::Aero),
+            0.30,
+            vec![(SubstatKind::CritRate, 0.084)],
+        );
+        let c3_b = make_echo(
+            "c3_aero2",
+            "Hoochief",
+            EchoCost::Cost3,
+            "Windward Pilgrimage",
+            MainStatKind::ElementalDmg(Element::Aero),
+            0.30,
+            vec![(SubstatKind::CritDmg, 0.168)],
+        );
+        let c1_hp_a = make_echo(
+            "c1_hp_a",
+            "Whiff Whaff",
+            EchoCost::Cost1,
+            "Windward Pilgrimage",
+            MainStatKind::HpPct,
+            0.228,
+            vec![(SubstatKind::HpPct, 0.090), (SubstatKind::FlatHp, 450.0)],
+        );
+        let c1_hp_b = make_echo(
+            "c1_hp_b",
+            "Chirpuff",
+            EchoCost::Cost1,
+            "Windward Pilgrimage",
+            MainStatKind::HpPct,
+            0.228,
+            vec![(SubstatKind::HpPct, 0.090)],
+        );
+        // Same species as c1_hp_a/b, with massive ATK% instead of HP%
+        let c1_atk_a = make_echo(
+            "c1_atk_a",
+            "Whiff Whaff",
+            EchoCost::Cost1,
+            "Windward Pilgrimage",
+            MainStatKind::AtkPct,
+            0.18,
+            vec![(SubstatKind::AtkPct, 0.116), (SubstatKind::FlatAtk, 70.0)],
+        );
+        let c1_atk_b = make_echo(
+            "c1_atk_b",
+            "Chirpuff",
+            EchoCost::Cost1,
+            "Windward Pilgrimage",
+            MainStatKind::AtkPct,
+            0.18,
+            vec![(SubstatKind::AtkPct, 0.116), (SubstatKind::FlatAtk, 70.0)],
+        );
+
+        let inventory = vec![c4, c3_a, c3_b, c1_hp_a, c1_hp_b, c1_atk_a, c1_atk_b];
+        let input = DpsOptimizeEchoesInput {
+            resonator: cartethyia,
+            weapon,
+            scaling_stat: ScalingStat::Hp,
+            primary_damage_kind: DamageKind::Basic,
+            active_buffs: ActiveBuffs::default(),
+            constraints: OptimizerConstraints {
+                max_cost: 12,
+                max_slots: 5,
+                required_sonata: Some(("Windward Pilgrimage".to_string(), 5)),
+                min_energy_regen_bonus: 0.0,
+                resonator_id: None,
+                top_n: 3,
+                ..OptimizerConstraints::default()
+            },
+            apply_loadout_passives: true,
+            top_n: 3,
+        };
+
+        let result = optimize_echoes_for_dps(&inventory, &input).expect("cartethyia optimization");
+        let best = &result.loadouts[0];
+        assert!(best.echo_ids.iter().any(|id| id == "c1_hp_a"));
+        assert!(best.echo_ids.iter().any(|id| id == "c1_hp_b"));
+        assert!(best.aggregated_stats.hp > 26000.0);
+
+        // Sensitivity must evaluate HpPct, FlatHp, BasicDmgPct (NOT AtkPct/FlatAtk)
+        let substats: Vec<SubstatKind> = result
+            .top_substat_sensitivity
+            .iter()
+            .map(|s| s.substat)
+            .collect();
+        assert!(substats.contains(&SubstatKind::HpPct));
+        assert!(substats.contains(&SubstatKind::FlatHp));
+        assert!(substats.contains(&SubstatKind::BasicDmgPct));
+        assert!(!substats.contains(&SubstatKind::AtkPct));
+    }
+
+    #[test]
+    fn optimize_echoes_for_dps_substat_sensitivity_and_crit_warnings_and_passive_er() {
+        let res = jinhsi();
+        // Low CR (~40%), very high CD (~280%) setup -> CritRate sensitivity must beat CritDmg
+        // AND crit_ratio_warning must fire for skewed crit ratio
+        let low_cr_high_cd_weapon = WeaponStats {
+            id: "cd_stick".to_string(),
+            name: "CD Stick".to_string(),
+            base_atk: 500.0,
+            atk_pct: 0.0,
+            crit_rate: 0.0,
+            crit_dmg: 0.86,
+            energy_regen: 0.0,
+            dmg_bonus: 0.0,
+        };
+        let echoes_low_cr = vec![
+            make_echo(
+                "e1",
+                "Jue",
+                EchoCost::Cost4,
+                "Celestial Light",
+                MainStatKind::CritDmg,
+                0.44,
+                vec![(SubstatKind::CritRate, 0.105)],
+            ),
+            make_echo(
+                "e2",
+                "Lightcrusher",
+                EchoCost::Cost3,
+                "Moonlit Clouds",
+                MainStatKind::ElementalDmg(Element::Spectro),
+                0.30,
+                vec![
+                    (SubstatKind::CritRate, 0.105),
+                    (SubstatKind::EnergyRegen, 0.10),
+                ],
+            ),
+            make_echo(
+                "e3",
+                "Rocksteady Guardian",
+                EchoCost::Cost3,
+                "Moonlit Clouds",
+                MainStatKind::ElementalDmg(Element::Spectro),
+                0.30,
+                vec![(SubstatKind::CritRate, 0.105)],
+            ),
+        ];
+
+        // Require +20% ER bonus: echoes only provide +10%, Moonlit Clouds 2p provides +10% ER!
+        let input_low_cr = DpsOptimizeEchoesInput {
+            resonator: res.clone(),
+            weapon: low_cr_high_cd_weapon,
+            scaling_stat: ScalingStat::Atk,
+            primary_damage_kind: DamageKind::Skill,
+            active_buffs: ActiveBuffs::default(),
+            constraints: OptimizerConstraints {
+                max_cost: 12,
+                max_slots: 5,
+                required_sonata: None,
+                min_energy_regen_bonus: 0.20,
+                resonator_id: None,
+                top_n: 3,
+                ..OptimizerConstraints::default()
+            },
+            apply_loadout_passives: true,
+            top_n: 3,
+        };
+
+        let result_low =
+            optimize_echoes_for_dps(&echoes_low_cr, &input_low_cr).expect("valid with passive ER");
+        let top_low = &result_low.loadouts[0];
+        assert!(top_low.total_er_bonus >= 0.20 - 1e-9);
+        assert!(
+            top_low.aggregated_stats.crit_rate < 0.55
+                && top_low.aggregated_stats.crit_dmg_multiplier > 2.60
+        );
+        assert!(
+            top_low.crit_ratio_warning.is_some(),
+            "Expected skewed crit ratio warning"
+        );
+
+        let cr_gain = result_low
+            .top_substat_sensitivity
+            .iter()
+            .find(|g| g.substat == SubstatKind::CritRate)
+            .expect("CritRate sensitivity present");
+        let cd_gain = result_low
+            .top_substat_sensitivity
+            .iter()
+            .find(|g| g.substat == SubstatKind::CritDmg)
+            .expect("CritDmg sensitivity present");
+        assert!(
+            cr_gain.dps_gain_pct > cd_gain.dps_gain_pct,
+            "At low CR / high CD, CritRate gain ({}) must exceed CritDmg gain ({})",
+            cr_gain.dps_gain_pct,
+            cd_gain.dps_gain_pct
+        );
+        // Sorted descending
+        for pair in result_low.top_substat_sensitivity.windows(2) {
+            assert!(pair[0].dps_gain_pct >= pair[1].dps_gain_pct);
+        }
+
+        // Now test CR > 100% overcap warning (5% base + 40% weapon + 22% C4 + 20% Eternal Radiance + 20% subs = 107%)
+        let overcap_weapon = WeaponStats {
+            id: "cr_stick".to_string(),
+            name: "CR Stick".to_string(),
+            base_atk: 500.0,
+            atk_pct: 0.0,
+            crit_rate: 0.40,
+            crit_dmg: 0.0,
+            energy_regen: 0.0,
+            dmg_bonus: 0.0,
+        };
+        let echoes_overcap = vec![
+            make_echo(
+                "o1",
+                "Nightmare: Mourning Aix",
+                EchoCost::Cost4,
+                "Eternal Radiance",
+                MainStatKind::CritRate,
+                0.22,
+                vec![(SubstatKind::CritRate, 0.105)],
+            ),
+            make_echo(
+                "o2",
+                "Capitaneus",
+                EchoCost::Cost3,
+                "Eternal Radiance",
+                MainStatKind::ElementalDmg(Element::Spectro),
+                0.30,
+                vec![(SubstatKind::CritRate, 0.105)],
+            ),
+            make_echo(
+                "o3",
+                "Lightcrusher",
+                EchoCost::Cost3,
+                "Eternal Radiance",
+                MainStatKind::ElementalDmg(Element::Spectro),
+                0.30,
+                vec![],
+            ),
+            make_echo(
+                "o4",
+                "Clang Bang",
+                EchoCost::Cost1,
+                "Eternal Radiance",
+                MainStatKind::AtkPct,
+                0.18,
+                vec![],
+            ),
+            make_echo(
+                "o5",
+                "Cruisewing",
+                EchoCost::Cost1,
+                "Eternal Radiance",
+                MainStatKind::AtkPct,
+                0.18,
+                vec![],
+            ),
+        ];
+        let input_overcap = DpsOptimizeEchoesInput {
+            resonator: res,
+            weapon: overcap_weapon,
+            scaling_stat: ScalingStat::Atk,
+            primary_damage_kind: DamageKind::Skill,
+            active_buffs: ActiveBuffs::default(),
+            constraints: OptimizerConstraints {
+                max_cost: 12,
+                max_slots: 5,
+                required_sonata: Some(("Eternal Radiance".to_string(), 5)),
+                min_energy_regen_bonus: 0.0,
+                resonator_id: None,
+                top_n: 1,
+                ..OptimizerConstraints::default()
+            },
+            apply_loadout_passives: true,
+            top_n: 1,
+        };
+        let result_overcap =
+            optimize_echoes_for_dps(&echoes_overcap, &input_overcap).expect("overcap opt");
+        let top_overcap = &result_overcap.loadouts[0];
+        assert!(top_overcap.aggregated_stats.crit_rate > 1.005);
+        let warning = top_overcap
+            .crit_ratio_warning
+            .as_deref()
+            .expect("overcap warning must be populated");
+        assert!(warning.contains("Sur-cap Crit Rate"));
+        // At >100% CR, adding more CritRate yields 0% DPS gain!
+        let overcap_cr_gain = result_overcap
+            .top_substat_sensitivity
+            .iter()
+            .find(|g| g.substat == SubstatKind::CritRate)
+            .expect("CritRate entry present");
+        assert!(approx_eq(overcap_cr_gain.dps_gain_pct, 0.0, 1e-9));
     }
 }

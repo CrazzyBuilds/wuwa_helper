@@ -1,18 +1,26 @@
 import { type FormEvent, useEffect, useMemo, useState } from "react";
 import {
+  type AggregatedStats,
+  type DamageKind,
+  type DpsOptimizeEchoesRequest,
+  type DpsOptimizeEchoesResult,
   type Echo,
+  type EchoLoadoutPassiveBreakdown,
   type EstimateRefarmRequest,
   type IpcError,
   type OptimizeEchoesRequest,
   type OptimizeEchoesResponse,
   type RefarmSlotEstimate,
   type ResonatorDefinition,
+  type ScalingStat,
   type StaticCatalogResponse,
   type SubstatKind,
+  type WeakLinkReport,
   equipEchoLoadout,
   estimateRefarmGains,
   listEchoes,
   optimizeEchoLoadout,
+  optimizeEchoesDps,
   parseIpcError,
 } from "../../shared/ipc";
 import {
@@ -27,13 +35,17 @@ import {
   formatSignedPercent,
   getWeaponStatsForRank,
   indexEchoesById,
+  isFlatSubstat,
 } from "../../shared/wuwaHelpers";
+
+export type OptimizerMode = "dps" | "rv";
 
 export interface EchoOptimizerPageProps {
   catalog?: StaticCatalogResponse | null;
   echoes?: Echo[];
   onListEchoes?: () => Promise<Echo[]>;
   onOptimizeEchoLoadout?: (request: OptimizeEchoesRequest) => Promise<OptimizeEchoesResponse>;
+  onOptimizeEchoesDps?: (request: DpsOptimizeEchoesRequest) => Promise<DpsOptimizeEchoesResult>;
   onEstimateRefarmGains?: (request: EstimateRefarmRequest) => Promise<RefarmSlotEstimate[]>;
   onEquipEchoLoadout?: (resonatorId: string, echoIds: string[]) => Promise<number>;
   onEchoesChanged?: (echoes: Echo[]) => void;
@@ -41,9 +53,153 @@ export interface EchoOptimizerPageProps {
 
 const RANKS = [1, 2, 3, 4, 5] as const;
 
+const SUBSTAT_MAX_ROLL: Record<SubstatKind, number> = {
+  CritRate: 0.105,
+  CritDmg: 0.21,
+  AtkPct: 0.116,
+  HpPct: 0.116,
+  DefPct: 0.147,
+  FlatAtk: 70,
+  FlatHp: 580,
+  FlatDef: 70,
+  EnergyRegen: 0.149,
+  BasicDmgPct: 0.124,
+  HeavyDmgPct: 0.116,
+  SkillDmgPct: 0.116,
+  LiberationDmgPct: 0.116,
+};
+
 interface OptimizationSnapshot {
+  mode: OptimizerMode;
   resonator: ResonatorDefinition | null;
   desiredSubstats: SubstatKind[];
+  scalingStat: ScalingStat;
+  primaryDamageKind: DamageKind;
+}
+
+function defaultSubstatsForResonator(resonator: ResonatorDefinition | null): SubstatKind[] {
+  if (resonator?.recommended_substats && resonator.recommended_substats.length > 0) {
+    return [...resonator.recommended_substats];
+  }
+  const scaling: ScalingStat = resonator?.scaling_stat ?? "Atk";
+  const scalingSubstat: SubstatKind =
+    scaling === "Hp" ? "HpPct" : scaling === "Def" ? "DefPct" : "AtkPct";
+  const base: SubstatKind[] = ["CritRate", "CritDmg", scalingSubstat, "EnergyRegen"];
+  const kind = resonator?.primary_damage_kind;
+  if (kind === "Basic") base.push("BasicDmgPct");
+  else if (kind === "Heavy") base.push("HeavyDmgPct");
+  else if (kind === "Skill") base.push("SkillDmgPct");
+  else if (kind === "Liberation") base.push("LiberationDmgPct");
+  return base;
+}
+
+function computeClientWeakLinks(
+  echoIds: string[],
+  echoById: Map<string, Echo>,
+  desired: SubstatKind[],
+): WeakLinkReport[] {
+  const uniqueDesired = Array.from(new Set(desired));
+  const maxPossibleRv = Math.min(uniqueDesired.length, 5);
+  const desiredSet = new Set(uniqueDesired);
+
+  const reports: WeakLinkReport[] = [];
+  echoIds.forEach((id, slotIndex) => {
+    const echo = echoById.get(id);
+    if (!echo) {
+      return;
+    }
+    let currentRv = 0;
+    for (const roll of echo.substats) {
+      if (desiredSet.has(roll.kind)) {
+        const maxVal = SUBSTAT_MAX_ROLL[roll.kind];
+        if (Number.isFinite(roll.value) && maxVal > 0) {
+          currentRv += Math.max(0, roll.value / maxVal);
+        }
+      }
+    }
+    reports.push({
+      echo_id: echo.id,
+      slot_index: slotIndex,
+      current_rv: currentRv,
+      max_possible_rv: maxPossibleRv,
+      upgrade_headroom: Math.max(0, maxPossibleRv - currentRv),
+    });
+  });
+
+  return reports.sort(
+    (a, b) => b.upgrade_headroom - a.upgrade_headroom || a.slot_index - b.slot_index,
+  );
+}
+
+function getSkillTypeDmgInfo(
+  stats: AggregatedStats,
+  damageKind: DamageKind,
+): { label: string; value: number } {
+  switch (damageKind) {
+    case "Basic":
+      return { label: "Basic DMG", value: stats.basic_dmg_bonus };
+    case "Heavy":
+      return { label: "Heavy DMG", value: stats.heavy_dmg_bonus };
+    case "Skill":
+      return { label: "Skill DMG", value: stats.skill_dmg_bonus };
+    case "Liberation":
+      return { label: "Lib. DMG", value: stats.liberation_dmg_bonus };
+    default:
+      return { label: `${damageKind} DMG`, value: 0 };
+  }
+}
+
+function formatMedianRollValue(kind: SubstatKind, value: number): string {
+  if (isFlatSubstat(kind)) {
+    return `+${Math.round(value)}`;
+  }
+  return `+${(value * 100).toFixed(1)}%`;
+}
+
+function renderActivePassivesBadges(
+  passives: EchoLoadoutPassiveBreakdown | null | undefined,
+  testId: string,
+) {
+  if (!passives) {
+    return null;
+  }
+  const hasSonata = passives.sonata_bonuses.length > 0;
+  const hasMainSlot = passives.main_slot_passive !== null;
+  if (!hasSonata && !hasMainSlot) {
+    return null;
+  }
+
+  return (
+    <div className="passive-badges-box" data-testid={testId}>
+      <div className="passive-badges-title">Bonus Sonata &amp; Écho Principal actifs</div>
+      <div className="passive-badges-list">
+        {passives.sonata_bonuses.map((bonus) => {
+          const isUnmetThreshold = bonus.description.toLowerCase().includes("non atteint");
+          return (
+            <span
+              key={`${bonus.set_name}-${bonus.tier_activated}`}
+              className={`passive-pill ${isUnmetThreshold ? "passive-pill--warn" : "passive-pill--sonata"}`}
+              title={bonus.description}
+            >
+              <strong>
+                {bonus.tier_activated}p {bonus.set_name}
+              </strong>
+              <span>{bonus.description}</span>
+            </span>
+          );
+        })}
+        {passives.main_slot_passive && (
+          <span
+            className="passive-pill passive-pill--main-slot"
+            title={passives.main_slot_passive.description}
+          >
+            <strong>Slot 1 : {passives.main_slot_passive.echo_name}</strong>
+            <span>{passives.main_slot_passive.description}</span>
+          </span>
+        )}
+      </div>
+    </div>
+  );
 }
 
 export function EchoOptimizerPage({
@@ -51,6 +207,7 @@ export function EchoOptimizerPage({
   echoes: externalEchoes,
   onListEchoes = listEchoes,
   onOptimizeEchoLoadout = optimizeEchoLoadout,
+  onOptimizeEchoesDps = optimizeEchoesDps,
   onEstimateRefarmGains = estimateRefarmGains,
   onEquipEchoLoadout = equipEchoLoadout,
   onEchoesChanged,
@@ -59,10 +216,14 @@ export function EchoOptimizerPage({
   const sonataSets = catalog?.sonata_sets ?? [];
   const weapons = catalog?.weapons ?? [];
 
+  const [mode, setMode] = useState<OptimizerMode>("dps");
   const [loadedEchoes, setLoadedEchoes] = useState<Echo[]>(externalEchoes ?? []);
   const [selectedResonatorId, setSelectedResonatorId] = useState<string>(
     () => resonators[0]?.id ?? "",
   );
+  const [selectedWeaponId, setSelectedWeaponId] = useState<string>(() => weapons[0]?.id ?? "");
+  const [selectedWeaponRank, setSelectedWeaponRank] = useState<number>(1);
+  const [applyLoadoutPassives, setApplyLoadoutPassives] = useState<boolean>(true);
   const [selectedSonata, setSelectedSonata] = useState<string>("");
   const [sonataPieces, setSonataPieces] = useState<"2" | "3" | "5">("5");
   const [secondarySonata, setSecondarySonata] = useState<string>("");
@@ -73,15 +234,14 @@ export function EchoOptimizerPage({
   ]);
 
   const [isOptimizing, setIsOptimizing] = useState(false);
-  const [result, setResult] = useState<OptimizeEchoesResponse | null>(null);
+  const [rvResult, setRvResult] = useState<OptimizeEchoesResponse | null>(null);
+  const [dpsResult, setDpsResult] = useState<DpsOptimizeEchoesResult | null>(null);
   const [lastOptSnapshot, setLastOptSnapshot] = useState<OptimizationSnapshot | null>(null);
   const [error, setError] = useState<IpcError | null>(null);
   const [equippingIdx, setEquippingIdx] = useState<number | null>(null);
   const [equipStatus, setEquipStatus] = useState<string | null>(null);
   const [equipError, setEquipError] = useState<IpcError | null>(null);
 
-  const [selectedWeaponId, setSelectedWeaponId] = useState<string>(() => weapons[0]?.id ?? "");
-  const [selectedWeaponRank, setSelectedWeaponRank] = useState<number>(1);
   const [isEstimatingRefarm, setIsEstimatingRefarm] = useState(false);
   const [refarmEstimates, setRefarmEstimates] = useState<RefarmSlotEstimate[] | null>(null);
   const [refarmError, setRefarmError] = useState<IpcError | null>(null);
@@ -194,14 +354,6 @@ export function EchoOptimizerPage({
     setRefarmEstimates(null);
     setRefarmError(null);
 
-    if (desiredSubstats.length === 0) {
-      setError({
-        code: "INVALID_INPUT",
-        message: "Sélectionnez au moins une substat désirée pour scorer les Échos.",
-      });
-      return;
-    }
-
     const erBonusPct = Number(minErBonusPct);
     const parsedTopN = Number(topN);
     if (!Number.isFinite(erBonusPct) || erBonusPct < 0) {
@@ -220,37 +372,95 @@ export function EchoOptimizerPage({
     }
 
     const snapshotResonator = selectedResonator;
-    const snapshotSubstats = [...desiredSubstats];
     const effectiveSecondary = showSecondarySonata && secondarySonata ? secondarySonata : null;
+    const constraints = {
+      max_cost: 12,
+      max_slots: 5,
+      required_sonata: selectedSonata
+        ? ([selectedSonata, Number(sonataPieces)] as [string, number])
+        : null,
+      ...(effectiveSecondary
+        ? {
+            secondary_sonata_set: effectiveSecondary,
+            secondary_sonata_pieces: 2,
+          }
+        : {}),
+      min_energy_regen_bonus: erBonusPct / 100,
+      resonator_id: snapshotResonator ? snapshotResonator.id : null,
+      top_n: parsedTopN,
+    };
 
-    const request: OptimizeEchoesRequest = {
-      constraints: {
-        max_cost: 12,
-        max_slots: 5,
-        required_sonata: selectedSonata ? [selectedSonata, Number(sonataPieces)] : null,
-        ...(effectiveSecondary
-          ? {
-              secondary_sonata_set: effectiveSecondary,
-              secondary_sonata_pieces: 2,
-            }
-          : {}),
-        min_energy_regen_bonus: erBonusPct / 100,
-        resonator_id: snapshotResonator ? snapshotResonator.id : null,
+    if (mode === "dps") {
+      if (!snapshotResonator || !selectedWeapon) {
+        setError({
+          code: "INVALID_INPUT",
+          message: "Sélectionnez un Résonateur et une Arme pour lancer l'optimisation DPS Réel.",
+        });
+        return;
+      }
+
+      const snapshotSubstats = defaultSubstatsForResonator(snapshotResonator);
+      const dpsRequest: DpsOptimizeEchoesRequest = {
+        resonator_id: snapshotResonator.id,
+        weapon_id: selectedWeapon.id,
+        weapon_rank: selectedWeaponRank,
+        constraints,
+        apply_loadout_passives: applyLoadoutPassives,
         top_n: parsedTopN,
-      },
+      };
+
+      setIsOptimizing(true);
+      try {
+        const response = await onOptimizeEchoesDps(dpsRequest);
+        setDpsResult(response);
+        setRvResult(null);
+        setLastOptSnapshot({
+          mode: "dps",
+          resonator: snapshotResonator,
+          desiredSubstats: snapshotSubstats,
+          scalingStat: snapshotResonator.scaling_stat ?? "Atk",
+          primaryDamageKind: snapshotResonator.primary_damage_kind ?? "Skill",
+        });
+      } catch (err) {
+        setDpsResult(null);
+        setRvResult(null);
+        setLastOptSnapshot(null);
+        setError(parseIpcError(err));
+      } finally {
+        setIsOptimizing(false);
+      }
+      return;
+    }
+
+    if (desiredSubstats.length === 0) {
+      setError({
+        code: "INVALID_INPUT",
+        message: "Sélectionnez au moins une substat désirée pour scorer les Échos.",
+      });
+      return;
+    }
+
+    const snapshotSubstats = [...desiredSubstats];
+    const request: OptimizeEchoesRequest = {
+      constraints,
       desired_substats: snapshotSubstats,
     };
 
     setIsOptimizing(true);
     try {
       const response = await onOptimizeEchoLoadout(request);
-      setResult(response);
+      setRvResult(response);
+      setDpsResult(null);
       setLastOptSnapshot({
+        mode: "rv",
         resonator: snapshotResonator,
         desiredSubstats: snapshotSubstats,
+        scalingStat: snapshotResonator?.scaling_stat ?? "Atk",
+        primaryDamageKind: snapshotResonator?.primary_damage_kind ?? "Skill",
       });
     } catch (err) {
-      setResult(null);
+      setRvResult(null);
+      setDpsResult(null);
       setLastOptSnapshot(null);
       setError(parseIpcError(err));
     } finally {
@@ -289,12 +499,33 @@ export function EchoOptimizerPage({
     }
   };
 
+  const topLoadoutEchoIds = useMemo(() => {
+    if (dpsResult && dpsResult.loadouts.length > 0) {
+      return dpsResult.loadouts[0].echo_ids;
+    }
+    if (rvResult && rvResult.loadouts.length > 0) {
+      return rvResult.loadouts[0].echo_ids;
+    }
+    return null;
+  }, [dpsResult, rvResult]);
+
+  const activeWeakLinks = useMemo<WeakLinkReport[]>(() => {
+    if (rvResult) {
+      return rvResult.weak_links;
+    }
+    if (dpsResult && dpsResult.loadouts.length > 0) {
+      const substats =
+        lastOptSnapshot?.desiredSubstats ?? defaultSubstatsForResonator(selectedResonator);
+      return computeClientWeakLinks(dpsResult.loadouts[0].echo_ids, echoById, substats);
+    }
+    return [];
+  }, [dpsResult, echoById, lastOptSnapshot, rvResult, selectedResonator]);
+
   const handleEstimateRefarm = async () => {
     setRefarmError(null);
-    const topLoadout = result?.loadouts[0];
     const snapshotResonator = lastOptSnapshot?.resonator ?? null;
     const snapshotSubstats = lastOptSnapshot?.desiredSubstats ?? [];
-    if (!topLoadout || !snapshotResonator || !selectedWeapon) {
+    if (!topLoadoutEchoIds || !snapshotResonator || !selectedWeapon) {
       setRefarmError({
         code: "INVALID_INPUT",
         message: "Optimisez d'abord un loadout avec un Résonateur et une Arme sélectionnés.",
@@ -314,7 +545,7 @@ export function EchoOptimizerPage({
     const request: EstimateRefarmRequest = {
       resonator: snapshotResonator.base_stats_lvl90,
       weapon: weaponStats,
-      echo_ids: topLoadout.echo_ids,
+      echo_ids: topLoadoutEchoIds,
       desired_substats: snapshotSubstats,
       steps: buildRotationStepsForResonator(snapshotResonator),
       duration_secs: 25,
@@ -339,16 +570,63 @@ export function EchoOptimizerPage({
     }
   };
 
+  const hasResults = Boolean(dpsResult || rvResult);
+  const equipTargetName = (lastOptSnapshot?.resonator ?? selectedResonator)?.name ?? null;
+  const activeScalingStat: ScalingStat =
+    lastOptSnapshot?.scalingStat ?? selectedResonator?.scaling_stat ?? "Atk";
+  const activePrimaryKind: DamageKind =
+    lastOptSnapshot?.primaryDamageKind ?? selectedResonator?.primary_damage_kind ?? "Skill";
+
+  const maxSensitivityPct = useMemo(() => {
+    if (!dpsResult || dpsResult.top_substat_sensitivity.length === 0) {
+      return 1;
+    }
+    return Math.max(
+      0.01,
+      ...dpsResult.top_substat_sensitivity.map((item) => Math.max(0, item.dps_gain_pct)),
+    );
+  }, [dpsResult]);
+
   return (
     <div className="page-stack">
       <section className="card card-wide" aria-labelledby="echo-optimizer-heading">
         <h2 id="echo-optimizer-heading" className="card-title">
-          Optimiseur combinatoire d'Échos (12-Cost &amp; Roll Value)
+          Optimiseur combinatoire d'Échos (DPS Réel &amp; 12-Cost)
         </h2>
         <p className="card-description">
           Explore votre inventaire SQLite sous contraintes (budget 12-Cost, set Sonata, plancher ER)
-          et identifie le maillon faible à re-farm en priorité.
+          pour maximiser vos dégâts attendus réels (Crit, Scaling ATK/HP/DEF, Sonata &amp; Slot 1)
+          ou votre Roll Value.
         </p>
+
+        <fieldset
+          className="optimizer-mode-bar"
+          aria-label="Mode d'optimisation des Échos"
+          data-testid="optimizer-mode-selector"
+        >
+          <button
+            type="button"
+            className={`optimizer-mode-btn ${mode === "dps" ? "optimizer-mode-btn--active" : ""}`}
+            aria-pressed={mode === "dps"}
+            onClick={() => {
+              setMode("dps");
+              setError(null);
+            }}
+          >
+            DPS Réel (Recommandé)
+          </button>
+          <button
+            type="button"
+            className={`optimizer-mode-btn ${mode === "rv" ? "optimizer-mode-btn--active" : ""}`}
+            aria-pressed={mode === "rv"}
+            onClick={() => {
+              setMode("rv");
+              setError(null);
+            }}
+          >
+            Roll Value (RV)
+          </button>
+        </fieldset>
 
         <form onSubmit={handleOptimize}>
           <div className="form-grid">
@@ -370,6 +648,44 @@ export function EchoOptimizerPage({
                 )}
               </select>
             </div>
+
+            {mode === "dps" && (
+              <>
+                <div className="field">
+                  <label htmlFor="opt-dps-weapon">Arme</label>
+                  <select
+                    id="opt-dps-weapon"
+                    value={selectedWeaponId}
+                    onChange={(e) => setSelectedWeaponId(e.target.value)}
+                  >
+                    {weapons.length === 0 ? (
+                      <option value="">Aucune arme chargée</option>
+                    ) : (
+                      weapons.map((weapon) => (
+                        <option key={weapon.id} value={weapon.id}>
+                          {weapon.name} ({weapon.weapon_type})
+                        </option>
+                      ))
+                    )}
+                  </select>
+                </div>
+
+                <div className="field">
+                  <label htmlFor="opt-dps-weapon-rank">Rang Arme (R1–R5)</label>
+                  <select
+                    id="opt-dps-weapon-rank"
+                    value={selectedWeaponRank}
+                    onChange={(e) => setSelectedWeaponRank(Number(e.target.value))}
+                  >
+                    {RANKS.map((rank) => (
+                      <option key={rank} value={rank}>
+                        R{rank}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </>
+            )}
 
             <div className="field">
               <label htmlFor="opt-sonata">Set Sonata requis (optionnel)</label>
@@ -459,6 +775,20 @@ export function EchoOptimizerPage({
             </div>
           </div>
 
+          {mode === "dps" && (
+            <div className="loadout-passives-toggle">
+              <label className="telemetry-checkbox-label" htmlFor="opt-dps-apply-passives">
+                <input
+                  id="opt-dps-apply-passives"
+                  type="checkbox"
+                  checked={applyLoadoutPassives}
+                  onChange={(e) => setApplyLoadoutPassives(e.target.checked)}
+                />
+                <span>Appliquer auto. bonus Sonata &amp; Écho principal</span>
+              </label>
+            </div>
+          )}
+
           {selectedResonator && (
             <div className="meta-guide-card" data-testid="meta-build-guide">
               <div className="meta-guide-header">
@@ -508,29 +838,31 @@ export function EchoOptimizerPage({
             </div>
           )}
 
-          <fieldset className="substat-fieldset">
-            <legend>Substats désirées (Roll Value)</legend>
-            <div className="pill-checkbox-grid">
-              {ALL_SUBSTATS.map((kind) => {
-                const checked = desiredSubstats.includes(kind);
-                return (
-                  <label
-                    key={kind}
-                    htmlFor={`substat-opt-${kind}`}
-                    className={`pill-checkbox ${checked ? "pill-checkbox-active" : ""}`}
-                  >
-                    <input
-                      id={`substat-opt-${kind}`}
-                      type="checkbox"
-                      checked={checked}
-                      onChange={() => toggleSubstat(kind)}
-                    />
-                    <span>{SUBSTAT_LABELS[kind]}</span>
-                  </label>
-                );
-              })}
-            </div>
-          </fieldset>
+          {mode === "rv" && (
+            <fieldset className="substat-fieldset">
+              <legend>Substats désirées (Roll Value)</legend>
+              <div className="pill-checkbox-grid">
+                {ALL_SUBSTATS.map((kind) => {
+                  const checked = desiredSubstats.includes(kind);
+                  return (
+                    <label
+                      key={kind}
+                      htmlFor={`substat-opt-${kind}`}
+                      className={`pill-checkbox ${checked ? "pill-checkbox-active" : ""}`}
+                    >
+                      <input
+                        id={`substat-opt-${kind}`}
+                        type="checkbox"
+                        checked={checked}
+                        onChange={() => toggleSubstat(kind)}
+                      />
+                      <span>{SUBSTAT_LABELS[kind]}</span>
+                    </label>
+                  );
+                })}
+              </div>
+            </fieldset>
+          )}
 
           {error && (
             <div className="error-banner" role="alert">
@@ -541,20 +873,27 @@ export function EchoOptimizerPage({
 
           <div className="form-footer">
             <button type="submit" className="btn btn-primary" disabled={isOptimizing}>
-              {isOptimizing ? "Optimisation..." : "Optimiser les Échos"}
+              {isOptimizing
+                ? "Optimisation..."
+                : mode === "dps"
+                  ? "Optimiser les Échos (DPS Réel)"
+                  : "Optimiser les Échos"}
             </button>
           </div>
         </form>
       </section>
 
-      {result && (
+      {hasResults && (
         <div className="two-col-grid">
           <section className="card" aria-labelledby="top-loadouts-heading">
             <h3 id="top-loadouts-heading" className="card-title">
-              Meilleurs Loadouts ({result.loadouts.length})
+              Meilleurs Loadouts (
+              {dpsResult ? dpsResult.loadouts.length : rvResult?.loadouts.length})
             </h3>
             <p className="card-description">
-              Classés par Roll Value (RV) total décroissant dans le budget 12-Cost.
+              {dpsResult
+                ? "Classés par dégâts moyens attendus décroissants (cible Niv. 90 · 10% RES) avec fiche de stats finale."
+                : "Classés par Roll Value (RV) total décroissant dans le budget 12-Cost."}
             </p>
 
             {equipStatus && (
@@ -570,214 +909,414 @@ export function EchoOptimizerPage({
               </div>
             )}
 
-            <div className="loadout-list" data-testid="optimizer-loadouts">
-              {result.loadouts.map((loadout, idx) => (
-                <article
-                  key={`${loadout.echo_ids.join("-")}-${idx}`}
-                  className={`loadout-card ${idx === 0 ? "loadout-card-top" : ""}`}
-                >
-                  <div className="loadout-header">
-                    <span className="rank-pill">#{idx + 1}</span>
-                    <div className="loadout-metrics">
-                      <span>
-                        Score RV : <strong>{formatNumber(loadout.score, 2)}</strong>
-                      </span>
-                      <span>
-                        Coût : <strong>{loadout.total_cost} / 12</strong>
-                      </span>
-                      <span>
-                        Bonus ER :{" "}
-                        <strong>
-                          +{formatPercentFromDecimal(loadout.total_energy_regen_bonus)}
-                        </strong>
-                      </span>
-                    </div>
-                  </div>
-
-                  <ul className="compact-list">
-                    {loadout.echo_ids.map((id) => {
-                      const found = echoById.get(id);
-                      return (
-                        <li key={id}>
-                          {found ? (
-                            <>
-                              <strong>{found.name}</strong>{" "}
-                              <span className="text-muted">
-                                ({formatEchoCost(found.cost)} ·{" "}
-                                {formatMainStat(found.main_stat_kind, found.main_stat_value)} · {id}
-                                )
-                              </span>
-                            </>
-                          ) : (
-                            <code>{id}</code>
-                          )}
-                        </li>
-                      );
-                    })}
-                  </ul>
-
-                  <div className="loadout-card-footer">
-                    <button
-                      type="button"
-                      className="btn btn-sm btn-primary"
-                      onClick={() => void handleEquipLoadout(idx, loadout.echo_ids)}
-                      disabled={
-                        equippingIdx !== null || !(lastOptSnapshot?.resonator ?? selectedResonator)
-                      }
-                    >
-                      {equippingIdx === idx ? "Équipement..." : "Équiper ce loadout"}
-                    </button>
-                  </div>
-                </article>
-              ))}
-            </div>
-          </section>
-
-          <section className="card" aria-labelledby="weak-links-heading">
-            <h3 id="weak-links-heading" className="card-title">
-              Maillon faible / Priorité de farm
-            </h3>
-            <p className="card-description">
-              Analyse du potentiel d'amélioration (Upgrade Headroom) sur le loadout #1. La pièce en
-              tête offre le meilleur retour sur vos Waveplates.
-            </p>
-
-            {result.weak_links.length === 0 ? (
-              <p className="empty-state">Aucun diagnostic disponible pour ce loadout.</p>
-            ) : (
-              <div className="weak-link-list" data-testid="optimizer-weak-links">
-                {result.weak_links.map((item, idx) => {
-                  const found = echoById.get(item.echo_id);
-                  const fillPct =
-                    item.max_possible_rv > 0
-                      ? Math.min(100, Math.max(0, (item.current_rv / item.max_possible_rv) * 100))
-                      : 0;
+            {dpsResult && (
+              <div className="loadout-list" data-testid="optimizer-dps-loadouts">
+                {dpsResult.loadouts.map((loadout, idx) => {
+                  const stats = loadout.aggregated_stats;
+                  const skillTypeInfo = getSkillTypeDmgInfo(stats, activePrimaryKind);
+                  const primaryStatLabel =
+                    activeScalingStat === "Hp" ? "HP" : activeScalingStat === "Def" ? "DEF" : "ATK";
+                  const primaryStatValue =
+                    activeScalingStat === "Hp"
+                      ? stats.hp
+                      : activeScalingStat === "Def"
+                        ? stats.def
+                        : stats.atk;
                   return (
                     <article
-                      key={`${item.echo_id}-${item.slot_index}`}
-                      className={`weak-link-item ${idx === 0 ? "weak-link-priority" : ""}`}
+                      key={`${loadout.echo_ids.join("-")}-${idx}`}
+                      className={`loadout-card ${idx === 0 ? "loadout-card-top" : ""}`}
                     >
-                      <div className="weak-link-header">
-                        <div>
-                          <strong>
-                            Slot #{item.slot_index + 1} — {found ? found.name : item.echo_id}
-                          </strong>
-                          {found && <span className="echo-card-id"> ({item.echo_id})</span>}
+                      <div className="loadout-header">
+                        <div className="dps-rank-group">
+                          <span className="rank-pill">#{idx + 1}</span>
+                          <span
+                            className={`dps-relative-pill ${idx === 0 ? "dps-relative-pill--best" : ""}`}
+                          >
+                            {loadout.relative_to_best_pct.toFixed(1)}% du #1
+                          </span>
                         </div>
-                        <span className={idx === 0 ? "badge-warn" : "badge-sonata"}>
-                          {idx === 0 ? "Priorité #1 à re-farm" : `Priorité #${idx + 1}`}
-                        </span>
+                        <div className="loadout-metrics">
+                          <span>
+                            Indice Dégâts Attendus :{" "}
+                            <strong>{formatNumber(loadout.expected_damage, 1)}</strong>
+                          </span>
+                          <span>
+                            Coût : <strong>{loadout.total_cost} / 12</strong>
+                          </span>
+                          <span>
+                            Bonus ER :{" "}
+                            <strong>+{formatPercentFromDecimal(loadout.total_er_bonus)}</strong>
+                          </span>
+                          <span>
+                            RV : <strong>{formatNumber(loadout.total_roll_value, 2)}</strong>
+                          </span>
+                        </div>
                       </div>
 
-                      <div className="weak-link-stats">
-                        <span>
-                          RV actuel : <strong>{formatNumber(item.current_rv, 2)}</strong>
-                        </span>
-                        <span>
-                          RV max : <strong>{formatNumber(item.max_possible_rv, 2)}</strong>
-                        </span>
-                        <span>
-                          Marge : <strong>+{formatNumber(item.upgrade_headroom, 2)} RV</strong>
-                        </span>
+                      <div
+                        className="final-stat-sheet"
+                        aria-label={`Fiche de stats finale du loadout #${idx + 1}`}
+                        data-testid={`dps-stat-sheet-${idx}`}
+                      >
+                        <div className="stat-sheet-chip stat-sheet-chip--primary">
+                          <span className="stat-sheet-label">{primaryStatLabel}</span>
+                          <strong className="stat-sheet-value">
+                            {formatNumber(primaryStatValue, 0)}
+                          </strong>
+                        </div>
+                        <div className="stat-sheet-chip">
+                          <span className="stat-sheet-label">CR / CD</span>
+                          <strong className="stat-sheet-value">
+                            {formatPercentFromDecimal(stats.crit_rate)} /{" "}
+                            {formatPercentFromDecimal(stats.crit_dmg_multiplier)}
+                          </strong>
+                        </div>
+                        <div className="stat-sheet-chip">
+                          <span className="stat-sheet-label">ER</span>
+                          <strong className="stat-sheet-value">
+                            {formatPercentFromDecimal(stats.energy_regen)}
+                          </strong>
+                        </div>
+                        <div className="stat-sheet-chip">
+                          <span className="stat-sheet-label">Bonus Élém</span>
+                          <strong className="stat-sheet-value">
+                            +{formatPercentFromDecimal(stats.elemental_dmg_bonus)}
+                          </strong>
+                        </div>
+                        <div className="stat-sheet-chip">
+                          <span className="stat-sheet-label">{skillTypeInfo.label}</span>
+                          <strong className="stat-sheet-value">
+                            +{formatPercentFromDecimal(skillTypeInfo.value)}
+                          </strong>
+                        </div>
                       </div>
 
-                      <progress
-                        className="progress-track"
-                        aria-label={`Qualité RV de ${item.echo_id}`}
-                        value={Math.round(fillPct)}
-                        max={100}
-                      />
+                      {loadout.crit_ratio_warning && (
+                        <output
+                          className="crit-warning-pill"
+                          data-testid={`crit-ratio-warning-${idx}`}
+                        >
+                          ⚠ {loadout.crit_ratio_warning}
+                        </output>
+                      )}
+
+                      {renderActivePassivesBadges(
+                        loadout.active_passives,
+                        `dps-active-passives-${idx}`,
+                      )}
+
+                      <ul className="compact-list">
+                        {loadout.echo_ids.map((id) => {
+                          const found = echoById.get(id);
+                          return (
+                            <li key={id}>
+                              {found ? (
+                                <>
+                                  <strong>{found.name}</strong>{" "}
+                                  <span className="text-muted">
+                                    ({formatEchoCost(found.cost)} ·{" "}
+                                    {formatMainStat(found.main_stat_kind, found.main_stat_value)} ·{" "}
+                                    {id})
+                                  </span>
+                                </>
+                              ) : (
+                                <code>{id}</code>
+                              )}
+                            </li>
+                          );
+                        })}
+                      </ul>
+
+                      <div className="loadout-card-footer">
+                        <button
+                          type="button"
+                          className="btn btn-sm btn-primary"
+                          onClick={() => void handleEquipLoadout(idx, loadout.echo_ids)}
+                          disabled={equippingIdx !== null || !equipTargetName}
+                        >
+                          {equippingIdx === idx
+                            ? "Équipement..."
+                            : equipTargetName
+                              ? `Équiper ce loadout sur ${equipTargetName}`
+                              : "Équiper ce loadout"}
+                        </button>
+                      </div>
                     </article>
                   );
                 })}
               </div>
             )}
 
-            <div className="refarm-box">
-              <h4 className="subsection-title">Estimation du gain DPS au re-farm</h4>
-              <div className="form-grid">
-                <div className="field">
-                  <label htmlFor="refarm-weapon">Arme pour simulation DPS</label>
-                  <select
-                    id="refarm-weapon"
-                    value={selectedWeaponId}
-                    onChange={(e) => setSelectedWeaponId(e.target.value)}
+            {rvResult && (
+              <div className="loadout-list" data-testid="optimizer-loadouts">
+                {rvResult.loadouts.map((loadout, idx) => (
+                  <article
+                    key={`${loadout.echo_ids.join("-")}-${idx}`}
+                    className={`loadout-card ${idx === 0 ? "loadout-card-top" : ""}`}
                   >
-                    {weapons.length === 0 ? (
-                      <option value="">Aucune arme chargée</option>
-                    ) : (
-                      weapons.map((weapon) => (
-                        <option key={weapon.id} value={weapon.id}>
-                          {weapon.name} ({weapon.weapon_type})
-                        </option>
-                      ))
-                    )}
-                  </select>
-                </div>
-
-                <div className="field">
-                  <label htmlFor="refarm-rank">Rang Syntonisation</label>
-                  <select
-                    id="refarm-rank"
-                    value={selectedWeaponRank}
-                    onChange={(e) => setSelectedWeaponRank(Number(e.target.value))}
-                  >
-                    {RANKS.map((rank) => (
-                      <option key={rank} value={rank}>
-                        R{rank}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              </div>
-
-              <div className="form-footer">
-                <button
-                  type="button"
-                  className="btn"
-                  onClick={() => void handleEstimateRefarm()}
-                  disabled={
-                    isEstimatingRefarm ||
-                    result.loadouts.length === 0 ||
-                    !lastOptSnapshot?.resonator ||
-                    !selectedWeapon
-                  }
-                >
-                  {isEstimatingRefarm ? "Simulation en cours..." : "Estimer le gain DPS au re-farm"}
-                </button>
-              </div>
-
-              {refarmError && (
-                <div className="error-banner" role="alert">
-                  <span className="error-code">{refarmError.code}</span>
-                  <span>{refarmError.message}</span>
-                </div>
-              )}
-
-              {refarmEstimates && (
-                <div className="refarm-results" data-testid="refarm-estimates">
-                  {refarmEstimates.map((estimate) => (
-                    <div key={`${estimate.echo_id}-${estimate.slot_index}`} className="refarm-row">
-                      <div>
-                        <strong>
-                          Slot #{estimate.slot_index + 1} · {estimate.echo_name}
-                        </strong>
-                        <div className="echo-card-id">{estimate.echo_id}</div>
-                      </div>
-                      <div className="refarm-gains">
-                        <span className="gain-pill">
-                          Médian : {formatSignedPercent(estimate.expected_median_gain_pct)}
+                    <div className="loadout-header">
+                      <span className="rank-pill">#{idx + 1}</span>
+                      <div className="loadout-metrics">
+                        <span>
+                          Score RV : <strong>{formatNumber(loadout.score, 2)}</strong>
                         </span>
-                        <span className="gain-pill gain-pill-strong">
-                          75e pct : {formatSignedPercent(estimate.expected_strong_gain_pct)}
+                        <span>
+                          Coût : <strong>{loadout.total_cost} / 12</strong>
+                        </span>
+                        <span>
+                          Bonus ER :{" "}
+                          <strong>
+                            +{formatPercentFromDecimal(loadout.total_energy_regen_bonus)}
+                          </strong>
                         </span>
                       </div>
                     </div>
-                  ))}
+
+                    <ul className="compact-list">
+                      {loadout.echo_ids.map((id) => {
+                        const found = echoById.get(id);
+                        return (
+                          <li key={id}>
+                            {found ? (
+                              <>
+                                <strong>{found.name}</strong>{" "}
+                                <span className="text-muted">
+                                  ({formatEchoCost(found.cost)} ·{" "}
+                                  {formatMainStat(found.main_stat_kind, found.main_stat_value)} ·{" "}
+                                  {id})
+                                </span>
+                              </>
+                            ) : (
+                              <code>{id}</code>
+                            )}
+                          </li>
+                        );
+                      })}
+                    </ul>
+
+                    <div className="loadout-card-footer">
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-primary"
+                        onClick={() => void handleEquipLoadout(idx, loadout.echo_ids)}
+                        disabled={equippingIdx !== null || !equipTargetName}
+                      >
+                        {equippingIdx === idx
+                          ? "Équipement..."
+                          : equipTargetName
+                            ? `Équiper ce loadout sur ${equipTargetName}`
+                            : "Équiper ce loadout"}
+                      </button>
+                    </div>
+                  </article>
+                ))}
+              </div>
+            )}
+          </section>
+
+          <div className="page-stack">
+            {dpsResult && dpsResult.top_substat_sensitivity.length > 0 && (
+              <section
+                className="card"
+                aria-labelledby="substat-sensitivity-heading"
+                data-testid="substat-sensitivity-panel"
+              >
+                <h3 id="substat-sensitivity-heading" className="card-title">
+                  Sensibilité des Substats (+1 roll médian sur le Loadout #1)
+                </h3>
+                <p className="card-description">
+                  Impact exact en pourcentage de DPS d'un roll médian Lv25 supplémentaire sur votre
+                  meilleur loadout.
+                </p>
+
+                <div className="sensitivity-list">
+                  {dpsResult.top_substat_sensitivity.map((item, idx) => {
+                    const widthPct = Math.min(
+                      100,
+                      Math.max(0, (Math.max(0, item.dps_gain_pct) / maxSensitivityPct) * 100),
+                    );
+                    return (
+                      <div key={item.substat} className="sensitivity-row">
+                        <div className="sensitivity-row-header">
+                          <span className="sensitivity-label">
+                            <strong>{SUBSTAT_LABELS[item.substat]}</strong>{" "}
+                            <span className="text-muted">
+                              ({formatMedianRollValue(item.substat, item.median_roll_value)})
+                            </span>
+                          </span>
+                          <span
+                            className={`sensitivity-gain ${idx === 0 ? "sensitivity-gain--top" : ""}`}
+                          >
+                            +{item.dps_gain_pct.toFixed(2)}% DPS
+                          </span>
+                        </div>
+                        <div className="sensitivity-bar-track" aria-hidden="true">
+                          <div
+                            className={`sensitivity-bar-fill ${idx === 0 ? "sensitivity-bar-fill--top" : ""}`}
+                            style={{ width: `${widthPct.toFixed(1)}%` }}
+                          />
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </section>
+            )}
+
+            <section className="card" aria-labelledby="weak-links-heading">
+              <h3 id="weak-links-heading" className="card-title">
+                Maillon faible / Priorité de farm
+              </h3>
+              <p className="card-description">
+                Analyse du potentiel d'amélioration (Upgrade Headroom) sur le loadout #1. La pièce
+                en tête offre le meilleur retour sur vos Waveplates.
+              </p>
+
+              {activeWeakLinks.length === 0 ? (
+                <p className="empty-state">Aucun diagnostic disponible pour ce loadout.</p>
+              ) : (
+                <div className="weak-link-list" data-testid="optimizer-weak-links">
+                  {activeWeakLinks.map((item, idx) => {
+                    const found = echoById.get(item.echo_id);
+                    const fillPct =
+                      item.max_possible_rv > 0
+                        ? Math.min(100, Math.max(0, (item.current_rv / item.max_possible_rv) * 100))
+                        : 0;
+                    return (
+                      <article
+                        key={`${item.echo_id}-${item.slot_index}`}
+                        className={`weak-link-item ${idx === 0 ? "weak-link-priority" : ""}`}
+                      >
+                        <div className="weak-link-header">
+                          <div>
+                            <strong>
+                              Slot #{item.slot_index + 1} — {found ? found.name : item.echo_id}
+                            </strong>
+                            {found && <span className="echo-card-id"> ({item.echo_id})</span>}
+                          </div>
+                          <span className={idx === 0 ? "badge-warn" : "badge-sonata"}>
+                            {idx === 0 ? "Priorité #1 à re-farm" : `Priorité #${idx + 1}`}
+                          </span>
+                        </div>
+
+                        <div className="weak-link-stats">
+                          <span>
+                            RV actuel : <strong>{formatNumber(item.current_rv, 2)}</strong>
+                          </span>
+                          <span>
+                            RV max : <strong>{formatNumber(item.max_possible_rv, 2)}</strong>
+                          </span>
+                          <span>
+                            Marge : <strong>+{formatNumber(item.upgrade_headroom, 2)} RV</strong>
+                          </span>
+                        </div>
+
+                        <progress
+                          className="progress-track"
+                          aria-label={`Qualité RV de ${item.echo_id}`}
+                          value={Math.round(fillPct)}
+                          max={100}
+                        />
+                      </article>
+                    );
+                  })}
                 </div>
               )}
-            </div>
-          </section>
+
+              <div className="refarm-box">
+                <h4 className="subsection-title">Estimation du gain DPS au re-farm</h4>
+                {mode === "rv" && (
+                  <div className="form-grid">
+                    <div className="field">
+                      <label htmlFor="refarm-weapon">Arme pour simulation DPS</label>
+                      <select
+                        id="refarm-weapon"
+                        value={selectedWeaponId}
+                        onChange={(e) => setSelectedWeaponId(e.target.value)}
+                      >
+                        {weapons.length === 0 ? (
+                          <option value="">Aucune arme chargée</option>
+                        ) : (
+                          weapons.map((weapon) => (
+                            <option key={weapon.id} value={weapon.id}>
+                              {weapon.name} ({weapon.weapon_type})
+                            </option>
+                          ))
+                        )}
+                      </select>
+                    </div>
+
+                    <div className="field">
+                      <label htmlFor="refarm-rank">Rang Syntonisation</label>
+                      <select
+                        id="refarm-rank"
+                        value={selectedWeaponRank}
+                        onChange={(e) => setSelectedWeaponRank(Number(e.target.value))}
+                      >
+                        {RANKS.map((rank) => (
+                          <option key={rank} value={rank}>
+                            R{rank}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+                )}
+
+                <div className="form-footer">
+                  <button
+                    type="button"
+                    className="btn"
+                    onClick={() => void handleEstimateRefarm()}
+                    disabled={
+                      isEstimatingRefarm ||
+                      !topLoadoutEchoIds ||
+                      !lastOptSnapshot?.resonator ||
+                      !selectedWeapon
+                    }
+                  >
+                    {isEstimatingRefarm
+                      ? "Simulation en cours..."
+                      : "Estimer le gain DPS au re-farm"}
+                  </button>
+                </div>
+
+                {refarmError && (
+                  <div className="error-banner" role="alert">
+                    <span className="error-code">{refarmError.code}</span>
+                    <span>{refarmError.message}</span>
+                  </div>
+                )}
+
+                {refarmEstimates && (
+                  <div className="refarm-results" data-testid="refarm-estimates">
+                    {refarmEstimates.map((estimate) => (
+                      <div
+                        key={`${estimate.echo_id}-${estimate.slot_index}`}
+                        className="refarm-row"
+                      >
+                        <div>
+                          <strong>
+                            Slot #{estimate.slot_index + 1} · {estimate.echo_name}
+                          </strong>
+                          <div className="echo-card-id">{estimate.echo_id}</div>
+                        </div>
+                        <div className="refarm-gains">
+                          <span className="gain-pill">
+                            Médian : {formatSignedPercent(estimate.expected_median_gain_pct)}
+                          </span>
+                          <span className="gain-pill gain-pill-strong">
+                            75e pct : {formatSignedPercent(estimate.expected_strong_gain_pct)}
+                          </span>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </section>
+          </div>
         </div>
       )}
     </div>

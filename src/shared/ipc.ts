@@ -127,6 +127,56 @@ export interface OptimizeEchoesResponse {
   weak_links: WeakLinkReport[];
 }
 
+export interface AggregatedStats {
+  atk: number;
+  hp: number;
+  def: number;
+  crit_rate: number;
+  crit_dmg_multiplier: number;
+  energy_regen: number;
+  elemental_dmg_bonus: number;
+  basic_dmg_bonus: number;
+  heavy_dmg_bonus: number;
+  skill_dmg_bonus: number;
+  liberation_dmg_bonus: number;
+  amplification_bonus: number;
+  def_ignore: number;
+  res_shred: number;
+}
+
+export interface SubstatMarginalGain {
+  substat: SubstatKind;
+  median_roll_value: number;
+  dps_gain_pct: number;
+}
+
+export interface DpsEchoLoadout {
+  echo_ids: string[];
+  total_cost: number;
+  total_er_bonus: number;
+  total_roll_value: number;
+  expected_damage: number;
+  relative_to_best_pct: number;
+  aggregated_stats: AggregatedStats;
+  active_passives?: EchoLoadoutPassiveBreakdown | null;
+  crit_ratio_warning?: string | null;
+}
+
+export interface DpsOptimizeEchoesRequest {
+  resonator_id: string;
+  weapon_id: string;
+  weapon_rank: number;
+  constraints: OptimizerConstraints;
+  active_buffs?: ActiveBuffs;
+  apply_loadout_passives?: boolean;
+  top_n?: number;
+}
+
+export interface DpsOptimizeEchoesResult {
+  loadouts: DpsEchoLoadout[];
+  top_substat_sensitivity: SubstatMarginalGain[];
+}
+
 export interface ResonatorStats {
   id: string;
   name: string;
@@ -826,6 +876,13 @@ export function optimizeEchoLoadout(
   invoker?: CommandInvoker,
 ): Promise<OptimizeEchoesResponse> {
   return invokeCommand<OptimizeEchoesResponse>("optimize_echo_loadout", { request }, invoker);
+}
+
+export function optimizeEchoesDps(
+  request: DpsOptimizeEchoesRequest,
+  invoker?: CommandInvoker,
+): Promise<DpsOptimizeEchoesResult> {
+  return invokeCommand<DpsOptimizeEchoesResult>("optimize_echoes_dps", { request }, invoker);
 }
 
 export function toggleOverlayWindow(invoker?: CommandInvoker): Promise<boolean> {

@@ -4,6 +4,7 @@ import {
   type CaptureSettings,
   type CommandInvoker,
   type CompareWeaponsRequest,
+  type DpsOptimizeEchoesRequest,
   type EstimateRefarmRequest,
   type KeyboardLayout,
   type OverlaySettings,
@@ -42,6 +43,7 @@ import {
   listCustomStageBuffs,
   listResonatorBuilds,
   listTeams,
+  optimizeEchoesDps,
   parseDiscordCardOcr,
   runDemoTelemetrySimulation,
   saveOverlayPosition,
@@ -432,5 +434,34 @@ describe("Phase 2 typed Tauri IPC client helpers", () => {
       { cmd: "delete_custom_stage_buff", args: { preset_id: "preset-whiwa-seal" } },
       { cmd: "start_live_telemetry", args: { request: whiwaReq } },
     ]);
+  });
+
+  it("dispatches Lot 8.1 optimizeEchoesDps command with exact command name and request payload", async () => {
+    const calls: Array<{ cmd: string; args?: Record<string, unknown> }> = [];
+    const invoker: CommandInvoker = async <T>(cmd: string, args?: Record<string, unknown>) => {
+      calls.push({ cmd, args });
+      return {} as T;
+    };
+
+    const dpsReq: DpsOptimizeEchoesRequest = {
+      resonator_id: "jinhsi",
+      weapon_id: "ages_of_harvest",
+      weapon_rank: 1,
+      constraints: {
+        max_cost: 12,
+        max_slots: 5,
+        required_sonata: ["Celestial Light", 5],
+        min_energy_regen_bonus: 0.2,
+        resonator_id: "jinhsi",
+        top_n: 3,
+      },
+      active_buffs: EMPTY_BUFFS,
+      apply_loadout_passives: true,
+      top_n: 3,
+    };
+
+    await optimizeEchoesDps(dpsReq, invoker);
+
+    expect(calls).toEqual([{ cmd: "optimize_echoes_dps", args: { request: dpsReq } }]);
   });
 });
