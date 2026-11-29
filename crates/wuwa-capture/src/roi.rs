@@ -146,10 +146,10 @@ impl HudCalibrationProfile {
                 h: 0.055,
             },
             echo_details_panel: NormalizedRect {
-                x: 0.66,
-                y: 0.14,
-                w: 0.30,
-                h: 0.72,
+                x: 0.67,
+                y: 0.10,
+                w: 0.315,
+                h: 0.81,
             },
         }
     }

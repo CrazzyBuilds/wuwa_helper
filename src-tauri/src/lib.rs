@@ -85,12 +85,19 @@ fn register_global_hotkeys(app: &tauri::App) {
                 let _ = std::thread::Builder::new()
                     .name("wuwa-hotkey-f10-scan".to_string())
                     .spawn(move || {
-                        if let Ok(card) = commands::scan_screen_echo_once_impl() {
-                            if !card.echoes.is_empty() {
-                                let _ =
-                                    handle.emit_to("dashboard", "scanner://echo-detected", &card);
-                            }
-                        }
+                        let payload = match commands::scan_screen_echo_once_impl() {
+                            Ok(card) => card,
+                            Err(err) => wuwa_data::import::ParsedDiscordCard {
+                                resonator_name: None,
+                                resonator_level: None,
+                                weapon_name: None,
+                                weapon_rank: None,
+                                echoes: Vec::new(),
+                                warnings: vec![format!("{}: {}", err.code, err.message)],
+                                raw_ocr_text: None,
+                            },
+                        };
+                        let _ = handle.emit_to("dashboard", "scanner://echo-detected", &payload);
                     });
             }
         })

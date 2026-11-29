@@ -232,4 +232,49 @@ describe("EchoOptimizerPage", () => {
     expect(alert).toHaveTextContent("NO_VALID_LOADOUT");
     expect(alert).toHaveTextContent("no valid echo loadout satisfies the requested constraints");
   });
+
+  it("supports selecting 3-piece Sonata constraint for 2.x sets like Dream of the Lost", async () => {
+    const user = userEvent.setup();
+    const mockOptimize = vi
+      .fn<(req: OptimizeEchoesRequest) => Promise<OptimizeEchoesResponse>>()
+      .mockResolvedValue({ loadouts: [], weak_links: [] });
+
+    const catalogWith3p: StaticCatalogResponse = {
+      ...SAMPLE_CATALOG,
+      sonata_sets: [
+        ...SAMPLE_CATALOG.sonata_sets,
+        {
+          id: "dream_of_the_lost",
+          name: "Dream of the Lost",
+          two_piece_effect: "3-Piece Set (no 2-piece bonus).",
+          five_piece_effect:
+            "3-Piece Set: Holding 0 Resonance Energy increases Crit. Rate by 20% and grants 35% Echo Skill DMG Bonus.",
+          element_bonus: null,
+        },
+      ],
+    };
+
+    render(
+      <EchoOptimizerPage
+        catalog={catalogWith3p}
+        echoes={SAMPLE_ECHOES}
+        onOptimizeEchoLoadout={mockOptimize}
+      />,
+    );
+
+    await user.selectOptions(
+      screen.getByLabelText("Set Sonata requis (optionnel)"),
+      "Dream of the Lost",
+    );
+    await user.selectOptions(screen.getByLabelText("Nombre de pièces Sonata"), "3");
+    await user.click(screen.getByRole("button", { name: "Optimiser les Échos" }));
+
+    await waitFor(() => {
+      expect(mockOptimize).toHaveBeenCalledTimes(1);
+    });
+    expect(mockOptimize.mock.calls[0]?.[0]?.constraints.required_sonata).toEqual([
+      "Dream of the Lost",
+      3,
+    ]);
+  });
 });

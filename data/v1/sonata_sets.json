@@ -75,5 +75,12 @@
     "two_piece_effect": "Energy Regen +10%.",
     "five_piece_effect": "Increases the Resonator's Coordinated Attack DMG by 80%. Upon a critical hit of Coordinated Attack, increases the active Resonator's ATK by 20% for 4s.",
     "element_bonus": null
+  },
+  {
+    "id": "dream_of_the_lost",
+    "name": "Dream of the Lost",
+    "two_piece_effect": "3-Piece Set (no 2-piece bonus).",
+    "five_piece_effect": "3-Piece Set: Holding 0 Resonance Energy increases Crit. Rate by 20% and grants 35% Echo Skill DMG Bonus.",
+    "element_bonus": null
   }
 ]

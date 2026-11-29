@@ -191,6 +191,7 @@ export function mergeParsedCards(
     weapon_rank: incoming.weapon_rank ?? existing?.weapon_rank ?? null,
     echoes: mergedEchoes,
     warnings: [...(existing?.warnings ?? []), ...incoming.warnings],
+    raw_ocr_text: incoming.raw_ocr_text ?? existing?.raw_ocr_text ?? null,
   };
 }
 
@@ -271,6 +272,10 @@ export function EchoInventoryPage({
       if (incoming.echoes.length > 0) {
         setStatusMessage(
           `Scanner passif : ${incoming.echoes.length} nouvel(s) écho(s) détecté(s) — cliquez sur « Importer ces échos ».`,
+        );
+      } else {
+        setStatusMessage(
+          "Scan F10 : aucun Écho détecté dans la zone capturée — vérifiez les avertissements ou le texte OCR brut ci-dessous.",
         );
       }
     })
@@ -1104,6 +1109,13 @@ export function EchoInventoryPage({
                       ))}
                     </ul>
                   </div>
+                )}
+
+                {parsedCard.raw_ocr_text && (
+                  <details className="ocr-debug-details" data-testid="ocr-raw-text-details">
+                    <summary>Texte OCR brut lu par Windows</summary>
+                    <pre>{parsedCard.raw_ocr_text}</pre>
+                  </details>
                 )}
 
                 <div className="form-footer">

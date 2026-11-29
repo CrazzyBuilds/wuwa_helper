@@ -397,6 +397,7 @@ export interface ParsedDiscordCard {
   weapon_rank: number | null;
   echoes: Echo[];
   warnings: string[];
+  raw_ocr_text?: string | null;
 }
 
 export type CombatAction =

@@ -49,7 +49,8 @@ pub struct ImportEchoesResult {
     pub skipped: Vec<ImportItemIssue>,
 }
 
-/// Result of parsing OCR text extracted from an official WuWa Discord Bot (`/create`) build card.
+/// Result of parsing OCR text extracted from an official WuWa Discord Bot (`/create`) build card
+/// or an in-game Wuthering Waves Echo details panel.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ParsedDiscordCard {
     /// Extracted Resonator display name, if present.
@@ -60,10 +61,13 @@ pub struct ParsedDiscordCard {
     pub weapon_name: Option<String>,
     /// Extracted Weapon Syntonization rank (`1..=5`), if present.
     pub weapon_rank: Option<u8>,
-    /// Successfully parsed and validated Echoes from the build card.
+    /// Successfully parsed and validated Echoes from the build card or Echo panel.
     pub echoes: Vec<Echo>,
     /// Non-fatal parsing or validation warnings encountered on individual lines or Echo blocks.
     pub warnings: Vec<String>,
+    /// Original raw OCR text passed to the parser, useful for diagnostics and UI inspection.
+    #[serde(default)]
+    pub raw_ocr_text: Option<String>,
 }
 
 /// Serializes Echoes and saved Resonator builds into a pretty-printed native [`InventorySnapshot`] JSON string.
@@ -192,10 +196,12 @@ pub fn import_echoes_from_json(raw: &str) -> Result<ImportEchoesResult, DataErro
     }
 }
 
-/// Parses OCR text extracted from an official WuWa Discord Bot (`/create`) build card.
+/// Parses OCR text extracted from an official WuWa Discord Bot (`/create`) build card
+/// or a real in-game Wuthering Waves Echo details panel (Backpack or Character Echo screen).
 ///
 /// Tolerates English and French stat labels, European comma decimals (`10,5%`), optional spacing before `%`,
-/// and malformed Echo blocks (recorded in [`ParsedDiscordCard::warnings`]).
+/// multi-line wrapped stat labels, fixed secondary main stats, UI hotkey noise, and malformed Echo blocks
+/// (recorded in [`ParsedDiscordCard::warnings`]).
 /// Returns [`DataError::Validation`] only when `raw_text` is empty or whitespace-only.
 pub fn parse_discord_card_ocr(raw_text: &str) -> Result<ParsedDiscordCard, DataError> {
     if raw_text.trim().is_empty() {
@@ -211,21 +217,38 @@ pub fn parse_discord_card_ocr(raw_text: &str) -> Result<ParsedDiscordCard, DataE
         weapon_rank: None,
         echoes: Vec::new(),
         warnings: Vec::new(),
+        raw_ocr_text: Some(raw_text.to_string()),
     };
 
+    let lines = pre_join_ocr_lines(raw_text);
     let mut current_block: Option<DiscordEchoDraft> = None;
     let mut block_counter: usize = 0;
+    let mut pending_echo_name: Option<String> = None;
+    let mut resonator_name_from_fallback = false;
 
-    for raw_line in raw_text.lines() {
+    for raw_line in &lines {
         let line = raw_line.trim();
         if line.is_empty() || is_decorative_separator(line) {
             continue;
         }
 
-        if let Some(header) = parse_discord_echo_header(line) {
+        if let Some(mut header) = parse_discord_echo_header(line) {
             if let Some(draft) = current_block.take() {
                 finalize_discord_echo_draft(draft, &mut card);
             }
+            if header.name.is_empty() {
+                if let Some(recovered_name) = pending_echo_name.take() {
+                    if resonator_name_from_fallback
+                        && card.resonator_name.as_deref() == Some(recovered_name.as_str())
+                    {
+                        card.resonator_name = None;
+                    }
+                    header.name = recovered_name;
+                }
+            }
+            pending_echo_name = None;
+            resonator_name_from_fallback = false;
+
             block_counter += 1;
             current_block = Some(DiscordEchoDraft {
                 block_index: block_counter,
@@ -234,6 +257,10 @@ pub fn parse_discord_card_ocr(raw_text: &str) -> Result<ParsedDiscordCard, DataE
                 sonata_set: header.sonata_set,
                 main_stat: None,
                 substats: Vec::new(),
+                locked_by_resonator: None,
+                skipped_secondary_main: false,
+                in_echo_skill_section: false,
+                expecting_sonata_name: false,
                 invalid_reason: header.invalid_reason,
             });
             continue;
@@ -242,7 +269,23 @@ pub fn parse_discord_card_ocr(raw_text: &str) -> Result<ParsedDiscordCard, DataE
         if let Some(draft) = current_block.as_mut() {
             process_discord_echo_line(line, draft, &mut card.warnings);
         } else {
-            process_discord_header_line(line, &mut card);
+            if is_echo_metadata_line(line) || is_ui_noise_line(line) {
+                continue;
+            }
+            match process_discord_header_line(line, &mut card) {
+                HeaderLineOutcome::Metadata => {
+                    pending_echo_name = None;
+                }
+                HeaderLineOutcome::StandaloneCandidate {
+                    name,
+                    populated_resonator_fallback,
+                } => {
+                    pending_echo_name = Some(name);
+                    if populated_resonator_fallback {
+                        resonator_name_from_fallback = true;
+                    }
+                }
+            }
         }
     }
 
@@ -875,7 +918,7 @@ fn parse_substat_from_label(
 }
 
 // ============================================================================
-// Official Discord Bot Build-Card OCR Text Parser Helpers
+// Official Discord Bot Build-Card & In-Game Echo Panel OCR Text Parser Helpers
 // ============================================================================
 
 struct DiscordEchoHeader {
@@ -892,7 +935,19 @@ struct DiscordEchoDraft {
     sonata_set: Option<String>,
     main_stat: Option<(MainStatKind, f64)>,
     substats: Vec<SubstatRoll>,
+    locked_by_resonator: Option<String>,
+    skipped_secondary_main: bool,
+    in_echo_skill_section: bool,
+    expecting_sonata_name: bool,
     invalid_reason: Option<String>,
+}
+
+enum HeaderLineOutcome {
+    Metadata,
+    StandaloneCandidate {
+        name: String,
+        populated_resonator_fallback: bool,
+    },
 }
 
 fn is_decorative_separator(line: &str) -> bool {
@@ -900,13 +955,170 @@ fn is_decorative_separator(line: &str) -> bool {
         .all(|c| matches!(c, '-' | '=' | '_' | '*' | '─' | '━' | '•' | ' '))
 }
 
-fn process_discord_header_line(line: &str, card: &mut ParsedDiscordCard) {
+/// Pre-joins multi-line wrapped stat labels (e.g. `"Resonance Liberation"` + `"DMG Bonus 8.6%"`)
+/// and split label/value pairs (e.g. `"Havoc DMG Bonus"` + `"30.0%"`) before line-by-line parsing.
+fn pre_join_ocr_lines(raw_text: &str) -> Vec<String> {
+    let raw_lines: Vec<&str> = raw_text
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !is_decorative_separator(line))
+        .collect();
+
+    let mut joined = Vec::with_capacity(raw_lines.len());
+    let mut i = 0;
+    while i < raw_lines.len() {
+        let mut current = raw_lines[i].to_string();
+
+        // 1. Join a partial stat prefix (e.g. `"Resonance Liberation"`) with a following `"DMG..."` line.
+        if i + 1 < raw_lines.len() {
+            let current_stripped = strip_bullet_prefix(&current);
+            let next_trimmed = raw_lines[i + 1];
+            if split_stat_label_and_value(current_stripped).is_none()
+                && is_partial_stat_prefix(current_stripped)
+                && starts_with_ci(next_trimmed, "dmg")
+            {
+                current.push(' ');
+                current.push_str(next_trimmed);
+                i += 1;
+            }
+        }
+
+        // 2. Join a standalone known stat label (e.g. `"Havoc DMG Bonus"` or `"ATK"`) with a bare numeric value on the next line.
+        if i + 1 < raw_lines.len() {
+            let current_stripped = strip_bullet_prefix(&current);
+            let next_trimmed = raw_lines[i + 1];
+            if split_stat_label_and_value(current_stripped).is_none()
+                && is_known_stat_label(current_stripped)
+                && is_bare_stat_value(next_trimmed)
+            {
+                current.push(' ');
+                current.push_str(next_trimmed);
+                i += 1;
+            }
+        }
+
+        joined.push(current);
+        i += 1;
+    }
+
+    joined
+}
+
+fn is_partial_stat_prefix(label: &str) -> bool {
+    let key = normalize_stat_key(label);
+    matches!(
+        key.as_str(),
+        "resonanceliberation"
+            | "resonanceskill"
+            | "heavyattack"
+            | "basicattack"
+            | "havoc"
+            | "spectro"
+            | "aero"
+            | "glacio"
+            | "fusion"
+            | "electro"
+    )
+}
+
+fn is_known_stat_label(label: &str) -> bool {
+    let trimmed = label.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    parse_main_stat_label(trimmed).is_ok()
+        || parse_substat_from_label(trimmed, 10.0, true).is_ok()
+}
+
+fn is_bare_stat_value(line: &str) -> bool {
+    let trimmed = line.trim();
+    if trimmed.is_empty() || is_echo_metadata_line(trimmed) {
+        return false;
+    }
+    // Reject bare `+25` style enhancement levels without `%`.
+    if trimmed.starts_with('+') && !trimmed.contains('%') {
+        return false;
+    }
+    parse_numeric_str(trimmed).is_ok()
+}
+
+fn strip_trailing_enhancement_badge(text: &str) -> &str {
+    let trimmed = text.trim();
+    if let Some((head, tail)) = trimmed.rsplit_once(char::is_whitespace) {
+        if let Some(digits) = tail.strip_prefix('+') {
+            if (1..=2).contains(&digits.len()) && digits.bytes().all(|b| b.is_ascii_digit()) {
+                return head.trim_end();
+            }
+        }
+    }
+    trimmed
+}
+
+fn is_ui_noise_line(line: &str) -> bool {
+    let trimmed = line.trim();
+    if trimmed.is_empty() {
+        return true;
+    }
+
+    // Pure symbol / star rating lines (e.g., `★★★★★`, `5★`, `4★`, `✦`)
+    if !trimmed.chars().any(|c| c.is_ascii_alphanumeric()) {
+        return true;
+    }
+    if (trimmed.contains('★') || trimmed.contains('☆'))
+        && trimmed
+            .chars()
+            .all(|c| c.is_whitespace() || c.is_ascii_digit() || matches!(c, '★' | '☆'))
+    {
+        return true;
+    }
+
+    // Single-character UI hotkey overlays (e.g., `W`, `C`, `W C`, `F C`)
+    let tokens: Vec<&str> = trimmed.split_whitespace().collect();
+    if (1..=3).contains(&tokens.len())
+        && tokens.iter().all(|tok| {
+            let mut chars = tok.chars();
+            match (chars.next(), chars.next()) {
+                (Some(ch), None) => !ch.is_ascii_digit(),
+                _ => false,
+            }
+        })
+    {
+        return true;
+    }
+
+    let lower = trimmed.to_ascii_lowercase();
+    matches!(
+        lower.as_str(),
+        "outline"
+            | "remove"
+            | "upgrade"
+            | "replace"
+            | "equip"
+            | "unequip"
+            | "discard"
+            | "lock"
+            | "unlock"
+            | "tune"
+            | "enhance"
+            | "details"
+            | "info"
+            | "stats"
+            | "echo"
+            | "echoes"
+            | "switch"
+            | "compare"
+            | "lock echo"
+            | "discard echo"
+    )
+}
+
+fn process_discord_header_line(line: &str, card: &mut ParsedDiscordCard) -> HeaderLineOutcome {
     let lower = line.to_ascii_lowercase();
 
     // Explicit weapon prefix (`Weapon:` / `Arme:`)
     if let Some(rest) = strip_prefix_ci(line, &["weapon:", "arme:"]) {
         parse_weapon_text(rest, card);
-        return;
+        return HeaderLineOutcome::Metadata;
     }
 
     // Explicit resonator prefix (`Resonator:` / `Résonateur:` / `Character:` / `Personnage:`)
@@ -921,31 +1133,42 @@ fn process_discord_header_line(line: &str, card: &mut ParsedDiscordCard) {
         ],
     ) {
         parse_resonator_text(rest, card);
-        return;
+        return HeaderLineOutcome::Metadata;
     }
 
     // Any line containing a weapon rank token (`R1..R5`, `Rank 1..5`, `Rang 1..5`) is treated as a weapon line.
     if find_weapon_rank_token(line).is_some() {
         parse_weapon_text(line, card);
-        return;
+        return HeaderLineOutcome::Metadata;
     }
 
     // Any line containing a level token (`Lv. 90`, `Lvl 90`, `Niv. 90`) sets resonator level/name.
     if find_level_token(line).is_some() {
         parse_resonator_text(line, card);
-        return;
+        return HeaderLineOutcome::Metadata;
     }
 
-    // Fallback: first standalone name line before any echo block is assumed to be the Resonator name.
-    if card.resonator_name.is_none()
-        && !lower.starts_with("echo")
-        && !lower.starts_with("sonata")
-        && !lower.starts_with("uid")
+    // Fallback: standalone name line before any echo block. Could be a Resonator name on Discord cards
+    // or an Echo name positioned above `COST N` on real in-game Echo panels.
+    let without_badge = strip_trailing_enhancement_badge(line);
+    let cleaned = clean_header_fragment(without_badge);
+    if cleaned.is_empty()
+        || lower.starts_with("sonata")
+        || lower.starts_with("uid")
+        || lower.starts_with("echo skill")
     {
-        let cleaned = clean_header_fragment(line);
-        if !cleaned.is_empty() {
-            card.resonator_name = Some(cleaned);
-        }
+        return HeaderLineOutcome::Metadata;
+    }
+
+    let mut populated_resonator_fallback = false;
+    if card.resonator_name.is_none() && !lower.starts_with("echo") {
+        card.resonator_name = Some(cleaned.clone());
+        populated_resonator_fallback = true;
+    }
+
+    HeaderLineOutcome::StandaloneCandidate {
+        name: cleaned,
+        populated_resonator_fallback,
     }
 }
 
@@ -1113,8 +1336,13 @@ fn parse_discord_echo_header(line: &str) -> Option<DiscordEchoHeader> {
 
     let mut remaining = remove_span(line, start, end);
     remaining = strip_echo_index_prefix(&remaining);
-    let cleaned = clean_header_fragment(&remaining);
-    let (name, sonata_set) = split_echo_name_and_sonata(&cleaned);
+    let without_badge = strip_trailing_enhancement_badge(&remaining);
+    let cleaned = clean_header_fragment(without_badge);
+    let (name, sonata_set) = if cleaned.is_empty() || is_ui_noise_line(&cleaned) {
+        (String::new(), None)
+    } else {
+        split_echo_name_and_sonata(&cleaned)
+    };
 
     Some(DiscordEchoHeader {
         cost,
@@ -1270,17 +1498,102 @@ fn split_echo_name_and_sonata(cleaned: &str) -> (String, Option<String>) {
     (cleaned.to_string(), None)
 }
 
+fn is_fraction_count(token: &str) -> bool {
+    let compact: String = token.chars().filter(|c| !c.is_whitespace()).collect();
+    let Some((left, right)) = compact.split_once('/') else {
+        return false;
+    };
+    (1..=2).contains(&left.len())
+        && (1..=2).contains(&right.len())
+        && left.bytes().all(|b| b.is_ascii_digit())
+        && right.bytes().all(|b| b.is_ascii_digit())
+}
+
+fn strip_sonata_count_suffix(text: &str) -> String {
+    let mut current = text.trim();
+
+    // Strip trailing parenthesized count such as `(3/3)`, `(2/5)`, `(5/5)`.
+    if let Some(without_close) = current.strip_suffix(')') {
+        if let Some(open_idx) = without_close.rfind('(') {
+            if is_fraction_count(&without_close[open_idx + 1..]) {
+                current = without_close[..open_idx].trim_end();
+            }
+        }
+    }
+
+    // Strip bare trailing fraction count such as `Dream of the Lost 3/3`.
+    if let Some((head, tail)) = current.rsplit_once(char::is_whitespace) {
+        if is_fraction_count(tail) {
+            current = head.trim_end();
+        }
+    }
+
+    clean_header_fragment(current)
+}
+
+fn is_fixed_secondary_main_stat(
+    cost: Option<EchoCost>,
+    kind: SubstatKind,
+    value: f64,
+    had_percent: bool,
+) -> bool {
+    if had_percent {
+        return false;
+    }
+    match (cost, kind) {
+        (Some(EchoCost::Cost4), SubstatKind::FlatAtk) => (10.0..=200.0).contains(&value),
+        (Some(EchoCost::Cost3), SubstatKind::FlatAtk) => (10.0..=150.0).contains(&value),
+        (Some(EchoCost::Cost1), SubstatKind::FlatHp) => (200.0..=2500.0).contains(&value),
+        _ => false,
+    }
+}
+
+fn has_substat_bullet_marker(line: &str) -> bool {
+    line.trim_start()
+        .chars()
+        .next()
+        .is_some_and(|c| matches!(c, '+' | '-' | '•' | '*' | '·' | '>' | '✦' | '✧' | '◇' | '◆'))
+}
+
 fn process_discord_echo_line(
     line: &str,
     draft: &mut DiscordEchoDraft,
     warnings: &mut Vec<String>,
 ) {
-    let stripped = strip_bullet_prefix(line);
-    if stripped.is_empty() {
+    let trimmed = line.trim();
+    if trimmed.is_empty() || is_echo_metadata_line(trimmed) || is_ui_noise_line(trimmed) {
         return;
     }
 
-    // Explicit Sonata set line
+    let has_leading_substat_marker = has_substat_bullet_marker(trimmed);
+    let stripped = strip_bullet_prefix(trimmed);
+    if stripped.is_empty() || is_echo_metadata_line(stripped) || is_ui_noise_line(stripped) {
+        return;
+    }
+
+    // `Equipped by <Resonator>` (recognized anywhere in the Echo panel, including after Echo Skill / Sonata Effect)
+    if let Some(rest) = strip_prefix_ci(stripped, &["equipped by", "équipé par", "equipe par"]) {
+        let name = clean_header_fragment(rest.trim_start_matches(':'));
+        if !name.is_empty() {
+            draft.locked_by_resonator = Some(name);
+        }
+        draft.expecting_sonata_name = false;
+        return;
+    }
+
+    // Section header: `Sonata Effect` (the Sonata set name appears on the immediately following line)
+    let stripped_no_colon = stripped.trim_end_matches(':').trim();
+    if stripped_no_colon.eq_ignore_ascii_case("sonata effect")
+        || stripped_no_colon.eq_ignore_ascii_case("sonata effects")
+        || stripped_no_colon.eq_ignore_ascii_case("effet sonata")
+        || stripped_no_colon.eq_ignore_ascii_case("effets sonata")
+    {
+        draft.in_echo_skill_section = true;
+        draft.expecting_sonata_name = true;
+        return;
+    }
+
+    // Explicit inline Sonata set line (e.g., `Sonata: Rejuvenating Glow`)
     if let Some(sonata) = strip_prefix_ci(
         stripped,
         &[
@@ -1291,15 +1604,34 @@ fn process_discord_echo_line(
             "effet sonata:",
         ],
     ) {
-        let cleaned = sonata.trim();
+        let cleaned = strip_sonata_count_suffix(sonata);
         if !cleaned.is_empty() {
-            draft.sonata_set = Some(cleaned.to_string());
+            draft.sonata_set = Some(cleaned);
         }
+        draft.expecting_sonata_name = false;
         return;
     }
 
-    // Ignore pure enhancement / rarity lines like `+25`, `Lv. 25`, `5★`
-    if is_echo_metadata_line(stripped) {
+    // Next non-empty line after a `Sonata Effect` header carries the Sonata set name (e.g., `Dream of the Lost (3/3)`)
+    if draft.expecting_sonata_name {
+        let cleaned = strip_sonata_count_suffix(stripped);
+        if !cleaned.is_empty() {
+            draft.sonata_set = Some(cleaned);
+        }
+        draft.expecting_sonata_name = false;
+        return;
+    }
+
+    // Section header: `Echo Skill` — stop parsing substats so flavor text never corrupts stats or emits warnings
+    if stripped_no_colon.eq_ignore_ascii_case("echo skill")
+        || stripped_no_colon.eq_ignore_ascii_case("compétence d'écho")
+        || stripped_no_colon.eq_ignore_ascii_case("competence d'echo")
+    {
+        draft.in_echo_skill_section = true;
+        return;
+    }
+
+    if draft.in_echo_skill_section {
         return;
     }
 
@@ -1345,7 +1677,19 @@ fn process_discord_echo_line(
         }
     } else {
         match parse_substat_from_label(&label, number, had_percent) {
-            Ok(roll) => draft.substats.push(roll),
+            Ok(roll) => {
+                let is_pct_label = had_percent || label.contains('%');
+                if !explicit_sub
+                    && !has_leading_substat_marker
+                    && draft.substats.is_empty()
+                    && !draft.skipped_secondary_main
+                    && is_fixed_secondary_main_stat(draft.cost, roll.kind, roll.value, is_pct_label)
+                {
+                    draft.skipped_secondary_main = true;
+                    return;
+                }
+                draft.substats.push(roll);
+            }
             Err(err) => {
                 warnings.push(format!(
                     "echo block {}: invalid substat '{}' ({err})",
@@ -1395,7 +1739,7 @@ fn finalize_discord_echo_draft(draft: DiscordEchoDraft, card: &mut ParsedDiscord
         main_stat_kind,
         main_stat_value,
         substats: draft.substats,
-        locked_by_resonator: None,
+        locked_by_resonator: draft.locked_by_resonator,
     };
 
     match echo.validate() {
@@ -1491,7 +1835,7 @@ fn split_stat_label_and_value(line: &str) -> Option<(String, f64, bool)> {
 
 fn strip_bullet_prefix(line: &str) -> &str {
     line.trim_start_matches(|c: char| {
-        c.is_whitespace() || matches!(c, '-' | '•' | '*' | '·' | '>')
+        c.is_whitespace() || matches!(c, '+' | '-' | '•' | '*' | '·' | '>' | '✦' | '✧' | '◇' | '◆')
     })
     .trim()
 }
@@ -2089,5 +2433,160 @@ Energy Regen 10,0%
         assert_eq!(arr_res.imported[0].id, "arr-valid");
         assert_eq!(arr_res.skipped.len(), 1);
         assert_eq!(arr_res.skipped[0].echo_id.as_deref(), Some("arr-blank-name"));
+    }
+
+    #[test]
+    fn parses_real_ingame_backpack_echo_havoc_dreadmane() {
+        let ocr = r#"
+Havoc Dreadmane
++25
+COST 3
+W C
+Havoc DMG Bonus 30.0%
+ATK 100
+ATK 8.6%
+Crit. DMG 19.8%
+Heavy Attack DMG Bonus 10.1%
+ATK 50
+Resonance Liberation
+DMG Bonus 8.6%
+Echo Skill
+Equipped by Phrolova
+"#;
+
+        let parsed = parse_discord_card_ocr(ocr).expect("parse backpack echo panel");
+        assert_eq!(parsed.resonator_name, None);
+        assert_eq!(parsed.raw_ocr_text.as_deref(), Some(ocr));
+        assert!(
+            parsed.warnings.is_empty(),
+            "expected zero warnings, got {:?}",
+            parsed.warnings
+        );
+        assert_eq!(parsed.echoes.len(), 1);
+
+        let echo = &parsed.echoes[0];
+        assert_eq!(echo.name, "Havoc Dreadmane");
+        assert_eq!(echo.cost, EchoCost::Cost3);
+        assert_eq!(
+            echo.main_stat_kind,
+            MainStatKind::ElementalDmg(Element::Havoc)
+        );
+        assert!((echo.main_stat_value - 0.30).abs() < 1e-9);
+        assert_eq!(echo.locked_by_resonator.as_deref(), Some("Phrolova"));
+        assert_eq!(echo.substats.len(), 5);
+
+        let expected = [
+            (SubstatKind::AtkPct, 0.086),
+            (SubstatKind::CritDmg, 0.198),
+            (SubstatKind::HeavyDmgPct, 0.101),
+            (SubstatKind::FlatAtk, 50.0),
+            (SubstatKind::LiberationDmgPct, 0.086),
+        ];
+        for (actual, (exp_kind, exp_val)) in echo.substats.iter().zip(expected) {
+            assert_eq!(actual.kind, exp_kind);
+            assert!(
+                (actual.value - exp_val).abs() < 1e-9,
+                "expected {exp_kind:?} = {exp_val}, got {}",
+                actual.value
+            );
+        }
+    }
+
+    #[test]
+    fn parses_real_ingame_character_echo_reminiscence_fenrico() {
+        let ocr = r#"
+Reminiscence: Fenrico +25
+COST 4
+W C
+Crit. DMG 44.0%
+ATK 150
++ ATK 7.9%
++ Resonance Skill DMG Bonus 9.4%
++ Basic Attack DMG Bonus 10.9%
++ Energy Regen 9.2%
++ HP 320
+Echo Skill
+Summon the Talons of Decree to deal Aero DMG to nearby enemies.
+The Resonator with this Echo equipped in the main slot gains Aero and Heavy Attack DMG Bonus.
+Sonata Effect
+Dream of the Lost (3/3)
+Holding 0 Resonance Energy increases Crit. Rate and grants Echo Skill DMG Bonus.
+Equipped by Phrolova
+"#;
+
+        let parsed = parse_discord_card_ocr(ocr).expect("parse character echo panel");
+        assert_eq!(parsed.resonator_name, None);
+        assert_eq!(parsed.raw_ocr_text.as_deref(), Some(ocr));
+        assert!(
+            parsed.warnings.is_empty(),
+            "expected zero warnings, got {:?}",
+            parsed.warnings
+        );
+        assert_eq!(parsed.echoes.len(), 1);
+
+        let echo = &parsed.echoes[0];
+        assert_eq!(echo.name, "Reminiscence: Fenrico");
+        assert_eq!(echo.cost, EchoCost::Cost4);
+        assert_eq!(echo.sonata_set, "Dream of the Lost");
+        assert_eq!(echo.main_stat_kind, MainStatKind::CritDmg);
+        assert!((echo.main_stat_value - 0.44).abs() < 1e-9);
+        assert_eq!(echo.locked_by_resonator.as_deref(), Some("Phrolova"));
+        assert_eq!(echo.substats.len(), 5);
+
+        let expected = [
+            (SubstatKind::AtkPct, 0.079),
+            (SubstatKind::SkillDmgPct, 0.094),
+            (SubstatKind::BasicDmgPct, 0.109),
+            (SubstatKind::EnergyRegen, 0.092),
+            (SubstatKind::FlatHp, 320.0),
+        ];
+        for (actual, (exp_kind, exp_val)) in echo.substats.iter().zip(expected) {
+            assert_eq!(actual.kind, exp_kind);
+            assert!(
+                (actual.value - exp_val).abs() < 1e-9,
+                "expected {exp_kind:?} = {exp_val}, got {}",
+                actual.value
+            );
+        }
+    }
+
+    #[test]
+    fn parses_split_label_value_lines_inline_cost_hotkeys_and_cost1_secondary_hp() {
+        let ocr = r#"
+Whisperin Core +25
+COST 1 W C
+ATK
+18.0%
+HP
+2280
+✦ Crit. Rate
+8.4%
+✦ HP 390
+Outline
+Upgrade
+Sonata Effect
+Dream of the Lost 3/3
+"#;
+
+        let parsed = parse_discord_card_ocr(ocr).expect("parse split label/value echo panel");
+        assert!(
+            parsed.warnings.is_empty(),
+            "expected zero warnings, got {:?}",
+            parsed.warnings
+        );
+        assert_eq!(parsed.resonator_name, None);
+        assert_eq!(parsed.echoes.len(), 1);
+
+        let echo = &parsed.echoes[0];
+        assert_eq!(echo.name, "Whisperin Core");
+        assert_eq!(echo.cost, EchoCost::Cost1);
+        assert_eq!(echo.sonata_set, "Dream of the Lost");
+        assert_eq!(echo.main_stat_kind, MainStatKind::AtkPct);
+        assert!((echo.main_stat_value - 0.18).abs() < 1e-9);
+        assert_eq!(echo.substats.len(), 2);
+        assert_eq!(echo.substats[0].kind, SubstatKind::CritRate);
+        assert!((echo.substats[0].value - 0.084).abs() < 1e-9);
+        assert_eq!(echo.substats[1].kind, SubstatKind::FlatHp);
+        assert!((echo.substats[1].value - 390.0).abs() < 1e-9);
     }
 }

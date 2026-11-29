@@ -560,4 +560,34 @@ describe("EchoInventoryPage", () => {
       expect(mockStopWatch).toHaveBeenCalledTimes(1);
     });
   });
+
+  it("renders collapsible raw Windows OCR text in preview even when 0 echoes are detected", async () => {
+    const user = userEvent.setup();
+    const mockList = vi.fn<() => Promise<Echo[]>>().mockResolvedValue([]);
+    const mockScanScreen = vi.fn<() => Promise<ParsedDiscordCard>>().mockResolvedValue({
+      resonator_name: null,
+      resonator_level: null,
+      weapon_name: null,
+      weapon_rank: null,
+      echoes: [],
+      warnings: ["No echo cost header found"],
+      raw_ocr_text: "Havoc Dreadmane\n+25\nCOST 3\nHavoc DMG Bonus 30.0%",
+    });
+
+    render(
+      <EchoInventoryPage
+        catalog={SAMPLE_CATALOG}
+        onListEchoes={mockList}
+        onScanScreenEchoOnce={mockScanScreen}
+      />,
+    );
+
+    await user.click(screen.getByRole("button", { name: "Scanner l'écran maintenant (F10)" }));
+    const details = await screen.findByTestId("ocr-raw-text-details");
+    expect(details).toHaveTextContent("Texte OCR brut lu par Windows");
+    expect(details).toHaveTextContent("Havoc Dreadmane");
+    expect(screen.getByTestId("discord-ocr-preview")).toHaveTextContent(
+      "No echo cost header found",
+    );
+  });
 });

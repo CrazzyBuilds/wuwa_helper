@@ -59,7 +59,7 @@ export function EchoOptimizerPage({
     () => resonators[0]?.id ?? "",
   );
   const [selectedSonata, setSelectedSonata] = useState<string>("");
-  const [sonataPieces, setSonataPieces] = useState<"2" | "5">("5");
+  const [sonataPieces, setSonataPieces] = useState<"2" | "3" | "5">("5");
   const [minErBonusPct, setMinErBonusPct] = useState<string>("0");
   const [topN, setTopN] = useState<string>("3");
   const [desiredSubstats, setDesiredSubstats] = useState<SubstatKind[]>([
@@ -294,10 +294,11 @@ export function EchoOptimizerPage({
               <select
                 id="opt-sonata-pieces"
                 value={sonataPieces}
-                onChange={(e) => setSonataPieces(e.target.value as "2" | "5")}
+                onChange={(e) => setSonataPieces(e.target.value as "2" | "3" | "5")}
                 disabled={!selectedSonata}
               >
                 <option value="5">5 pièces</option>
+                <option value="3">3 pièces</option>
                 <option value="2">2 pièces</option>
               </select>
             </div>

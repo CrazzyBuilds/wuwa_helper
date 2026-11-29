@@ -334,5 +334,29 @@
       "cosmos_rampage_skill": 4.376,
       "flaming_woolies_skill": 3.512
     }
+  },
+  {
+    "id": "phrolova",
+    "name": "Phrolova",
+    "element": "Havoc",
+    "rarity": 5,
+    "base_stats_lvl90": {
+      "id": "phrolova",
+      "name": "Phrolova",
+      "element": "Havoc",
+      "level": 90,
+      "base_atk": 437.5,
+      "base_hp": 10775.0,
+      "base_def": 1136.0,
+      "base_crit_rate": 0.05,
+      "base_crit_dmg": 1.5,
+      "base_energy_regen": 1.0
+    },
+    "skill_multipliers": {
+      "hecate_enhanced_echo": 5.94,
+      "movement_of_fate_skill": 3.82,
+      "scarlet_coda_heavy": 6.45,
+      "waltz_of_forsaken_depths_liberation": 11.86
+    }
   }
 ]
