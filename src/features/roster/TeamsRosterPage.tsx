@@ -2,12 +2,9 @@ import { type FormEvent, useCallback, useEffect, useMemo, useRef, useState } fro
 import {
   type ActiveBuffs,
   type Echo,
-  type EchoLoadoutPassiveBreakdown,
-  type Element,
   type EnemyProfile,
   type IpcError,
   type OptimizeTeamEchoesRequest,
-  type OptimizerConstraints,
   type ResonatorDefinition,
   type RotationSummary,
   type SavedResonatorBuild,
@@ -15,19 +12,13 @@ import {
   type SavedTeam,
   type StageBuffPresetMode,
   type StaticCatalogResponse,
-  type TeamEchoAllocateMemberRequest,
   type TeamEchoAllocationResult,
   type TeamEquipAssignment,
   type TeamMemberBuild,
   type TeamRotationInput,
-  type ToaFloorAssignment,
   type ToaFloorDefinition,
-  type ToaResistanceConflict,
-  type ToaVigorEvaluation,
-  type ToaVigorFloorSlot,
   type ToaVigorPlan,
   type ToaVigorPlanResponse,
-  type ToaWing,
   type WeaponStats,
   deleteCustomStageBuff,
   deleteResonatorBuild,
@@ -50,17 +41,16 @@ import {
   type TelemetryTeamPreset,
   buildRotationStepsForResonator,
   decimalToPct,
-  formatEchoCost,
-  formatMainStatKind,
   formatNumber,
   formatPercentFromDecimal,
   formatSequenceSummary,
   formatSignedPercent,
   getLockedEchoesForResonator,
   getWeaponStatsForRank,
-  indexEchoesById,
   mergeActiveBuffs,
 } from "../../shared/wuwaHelpers";
+import { TeamEchoAllocatorSection, renderMemberActivePassives } from "./TeamEchoAllocatorSection";
+import { ToaVigorPlannerSection } from "./ToaVigorPlannerSection";
 
 export interface TeamsRosterPageProps {
   catalog?: StaticCatalogResponse | null;
@@ -86,20 +76,6 @@ export interface TeamsRosterPageProps {
 
 const SEQUENCE_NODES = [0, 1, 2, 3, 4, 5, 6] as const;
 const WEAPON_RANKS = [1, 2, 3, 4, 5] as const;
-const MAX_RESONATOR_VIGOR = 10;
-
-const TEAM_PRIORITY_ORDERS: ReadonlyArray<{
-  key: string;
-  indices: readonly [number, number, number];
-  shortLabel: string;
-}> = [
-  { key: "0,1,2", indices: [0, 1, 2], shortLabel: "Slot 1 → Slot 2 → Slot 3" },
-  { key: "1,0,2", indices: [1, 0, 2], shortLabel: "Slot 2 → Slot 1 → Slot 3" },
-  { key: "0,2,1", indices: [0, 2, 1], shortLabel: "Slot 1 → Slot 3 → Slot 2" },
-  { key: "2,0,1", indices: [2, 0, 1], shortLabel: "Slot 3 → Slot 1 → Slot 2" },
-  { key: "1,2,0", indices: [1, 2, 0], shortLabel: "Slot 2 → Slot 3 → Slot 1" },
-  { key: "2,1,0", indices: [2, 1, 0], shortLabel: "Slot 3 → Slot 2 → Slot 1" },
-];
 
 interface MetaTeamTemplate {
   id: string;
@@ -168,158 +144,6 @@ const META_TEAM_TEMPLATES: readonly MetaTeamTemplate[] = [
   },
 ];
 
-const TOA_WINGS_META: ReadonlyArray<{ wing: ToaWing; title: string; subtitle: string }> = [
-  { wing: "Resonant", title: "Resonant Tower", subtitle: "F1–F4 · 1V à 4V (12★)" },
-  { wing: "Echoing", title: "Echoing Tower", subtitle: "F1–F4 · 1V à 4V (12★)" },
-  { wing: "Hazard", title: "Hazard Tower", subtitle: "5V par étage (6★ / 12★)" },
-];
-
-const EMPTY_TOA_PLAN: ToaVigorPlan = {
-  include_extended_hazard: false,
-  assignments: [],
-};
-
-function buildFallbackToaSlots(
-  includeExtendedHazard: boolean,
-  toaFloors: ToaFloorDefinition[],
-): ToaVigorFloorSlot[] {
-  const resistanceBySlot = new Map<string, Element[]>();
-  for (const floorDef of toaFloors) {
-    const lower = floorDef.tower.toLowerCase();
-    const prefix = lower.includes("resonant")
-      ? "resonant"
-      : lower.includes("echoing")
-        ? "echoing"
-        : lower.includes("hazard")
-          ? "hazard"
-          : null;
-    if (!prefix || floorDef.floor < 1 || floorDef.floor > 4) {
-      continue;
-    }
-    const highElements = (Object.entries(floorDef.resistances) as Array<[Element, number]>)
-      .filter(([, value]) => typeof value === "number" && Number.isFinite(value) && value >= 0.35)
-      .map(([el]) => el);
-    if (highElements.length > 0) {
-      resistanceBySlot.set(`${prefix}_f${floorDef.floor}`, highElements);
-    }
-  }
-
-  const slots: ToaVigorFloorSlot[] = [];
-  for (let floor = 1; floor <= 4; floor += 1) {
-    const slotId = `resonant_f${floor}`;
-    slots.push({
-      slot_id: slotId,
-      wing: "Resonant",
-      floor,
-      label: `Resonant Tower — Floor ${floor}`,
-      vigor_cost: floor,
-      max_crests: 3,
-      resistant_elements: resistanceBySlot.get(slotId) ?? [],
-    });
-  }
-  for (let floor = 1; floor <= 4; floor += 1) {
-    const slotId = `echoing_f${floor}`;
-    slots.push({
-      slot_id: slotId,
-      wing: "Echoing",
-      floor,
-      label: `Echoing Tower — Floor ${floor}`,
-      vigor_cost: floor,
-      max_crests: 3,
-      resistant_elements: resistanceBySlot.get(slotId) ?? [],
-    });
-  }
-  const hazardMax = includeExtendedHazard ? 4 : 2;
-  for (let floor = 1; floor <= hazardMax; floor += 1) {
-    const slotId = `hazard_f${floor}`;
-    slots.push({
-      slot_id: slotId,
-      wing: "Hazard",
-      floor,
-      label: `Hazard Tower — Floor ${floor}`,
-      vigor_cost: 5,
-      max_crests: 3,
-      resistant_elements: resistanceBySlot.get(slotId) ?? [],
-    });
-  }
-  return slots;
-}
-
-function evaluateToaPlanLocally(
-  plan: ToaVigorPlan,
-  resonatorById: Map<string, ResonatorDefinition>,
-  toaFloors: ToaFloorDefinition[],
-): ToaVigorEvaluation {
-  const slots = buildFallbackToaSlots(plan.include_extended_hazard, toaFloors);
-  const assignmentMap = new Map<string, ToaFloorAssignment>();
-  for (const assignment of plan.assignments) {
-    if (assignment.slot_id.trim()) {
-      assignmentMap.set(assignment.slot_id.trim(), assignment);
-    }
-  }
-
-  const usageMap = new Map<string, { vigorUsed: number; assignedSlots: string[] }>();
-  const resistanceConflicts: ToaResistanceConflict[] = [];
-  let totalExpectedCrests = 0;
-
-  for (const slot of slots) {
-    const assigned = assignmentMap.get(slot.slot_id);
-    if (!assigned) {
-      continue;
-    }
-    const distinctIds = Array.from(
-      new Set(assigned.resonator_ids.map((id) => id.trim()).filter(Boolean)),
-    ).slice(0, 3);
-    if (distinctIds.length === 0) {
-      continue;
-    }
-    totalExpectedCrests += Math.min(assigned.expected_crests, slot.max_crests);
-    distinctIds.forEach((resId, idx) => {
-      const prev = usageMap.get(resId) ?? { vigorUsed: 0, assignedSlots: [] };
-      prev.vigorUsed += slot.vigor_cost;
-      prev.assignedSlots.push(slot.slot_id);
-      usageMap.set(resId, prev);
-
-      const element = resonatorById.get(resId)?.element;
-      if (element && slot.resistant_elements.includes(element)) {
-        resistanceConflicts.push({
-          slot_id: slot.slot_id,
-          resonator_id: resId,
-          element,
-          message:
-            idx === 0
-              ? `${resId} (${element}, Main DPS) faces high ${element} resistance on ${slot.label}`
-              : `${resId} (${element}) faces high ${element} resistance on ${slot.label}`,
-        });
-      }
-    });
-  }
-
-  const resonatorUsage = Array.from(usageMap.entries())
-    .map(([resonator_id, entry]) => ({
-      resonator_id,
-      vigor_used: entry.vigorUsed,
-      vigor_remaining: MAX_RESONATOR_VIGOR - entry.vigorUsed,
-      over_budget: entry.vigorUsed > MAX_RESONATOR_VIGOR,
-      assigned_slots: entry.assignedSlots,
-    }))
-    .sort((a, b) => b.vigor_used - a.vigor_used || a.resonator_id.localeCompare(b.resonator_id));
-
-  const overBudgetResonators = resonatorUsage
-    .filter((u) => u.over_budget)
-    .map((u) => u.resonator_id);
-
-  return {
-    slots,
-    resonator_usage: resonatorUsage,
-    over_budget_resonators: overBudgetResonators,
-    resistance_conflicts: resistanceConflicts,
-    total_expected_crests: totalExpectedCrests,
-    max_possible_crests: slots.reduce((acc, s) => acc + s.max_crests, 0),
-    is_valid: overBudgetResonators.length === 0,
-  };
-}
-
 const FALLBACK_WEAPON_STATS: WeaponStats = {
   id: "fallback-weapon",
   name: "Arme par défaut (Lv.90)",
@@ -346,52 +170,6 @@ function slugifyTeamName(name: string): string {
     .replace(/[^a-z0-9]+/g, "-")
     .replace(/^-+|-+$/g, "");
   return normalized || "custom";
-}
-
-function renderMemberActivePassives(
-  passives: EchoLoadoutPassiveBreakdown | null | undefined,
-  resonatorId: string,
-) {
-  if (!passives) {
-    return null;
-  }
-  const hasSonata = passives.sonata_bonuses.length > 0;
-  const hasMainSlot = passives.main_slot_passive !== null;
-  if (!hasSonata && !hasMainSlot) {
-    return null;
-  }
-
-  return (
-    <div className="passive-badges-box" data-testid={`member-active-passives-${resonatorId}`}>
-      <div className="passive-badges-title">Bonus Sonata &amp; Écho Principal actifs</div>
-      <div className="passive-badges-list">
-        {passives.sonata_bonuses.map((bonus) => {
-          const isUnmetThreshold = bonus.description.toLowerCase().includes("non atteint");
-          return (
-            <span
-              key={`${bonus.set_name}-${bonus.tier_activated}`}
-              className={`passive-pill ${isUnmetThreshold ? "passive-pill--warn" : "passive-pill--sonata"}`}
-              title={bonus.description}
-            >
-              <strong>
-                {bonus.tier_activated}p {bonus.set_name}
-              </strong>
-              <span>{bonus.description}</span>
-            </span>
-          );
-        })}
-        {passives.main_slot_passive && (
-          <span
-            className="passive-pill passive-pill--main-slot"
-            title={passives.main_slot_passive.description}
-          >
-            <strong>Slot 1 : {passives.main_slot_passive.echo_name}</strong>
-            <span>{passives.main_slot_passive.description}</span>
-          </span>
-        )}
-      </div>
-    </div>
-  );
 }
 
 function extractFloorBuffDefaults(floor: ToaFloorDefinition | null | undefined) {
@@ -494,27 +272,6 @@ export function TeamsRosterPage({
   const [simulationContext, setSimulationContext] = useState<SimulationContext | null>(null);
   const [simulationError, setSimulationError] = useState<IpcError | null>(null);
 
-  // Conflict-free Team Echo Allocator (Lot 10.3)
-  const [enforceMetaSonatas, setEnforceMetaSonatas] = useState<boolean>(false);
-  const [ignoreTeamLocks, setIgnoreTeamLocks] = useState<boolean>(true);
-  const [priorityOrderKey, setPriorityOrderKey] = useState<string>("0,1,2");
-  const [isAllocatingTeam, setIsAllocatingTeam] = useState<boolean>(false);
-  const [teamAllocationResult, setTeamAllocationResult] = useState<TeamEchoAllocationResult | null>(
-    null,
-  );
-  const [teamAllocationWeapons, setTeamAllocationWeapons] = useState<Record<string, string>>({});
-  const [teamAllocationError, setTeamAllocationError] = useState<IpcError | null>(null);
-  const [isEquippingTeam, setIsEquippingTeam] = useState<boolean>(false);
-  const [teamEquipStatus, setTeamEquipStatus] = useState<string | null>(null);
-  const [teamEquipError, setTeamEquipError] = useState<IpcError | null>(null);
-
-  // Section C — Tower of Adversity (ToA) Vigor Planner (30★ / 36★)
-  const [toaPlan, setToaPlan] = useState<ToaVigorPlan>(EMPTY_TOA_PLAN);
-  const [toaEvaluation, setToaEvaluation] = useState<ToaVigorEvaluation | null>(null);
-  const [isSavingToaPlan, setIsSavingToaPlan] = useState<boolean>(false);
-  const [toaPlanStatus, setToaPlanStatus] = useState<string | null>(null);
-  const [toaPlanError, setToaPlanError] = useState<IpcError | null>(null);
-
   // Track whether user manually changed team slots so hydration doesn't clobber edits
   const userTouchedSlotsRef = useRef(false);
 
@@ -523,8 +280,6 @@ export function TeamsRosterPage({
     [resonators],
   );
   const weaponById = useMemo(() => new Map(weapons.map((w) => [w.id, w])), [weapons]);
-  const sonataById = useMemo(() => new Map(sonataSets.map((set) => [set.id, set])), [sonataSets]);
-  const echoById = useMemo(() => indexEchoesById(loadedEchoes), [loadedEchoes]);
   const buildByResonatorId = useMemo(
     () => new Map(builds.map((b) => [b.resonator_id, b])),
     [builds],
@@ -698,106 +453,6 @@ export function TeamsRosterPage({
     }
   }, [onListCustomStageBuffs]);
 
-  const refreshToaVigorPlan = useCallback(async () => {
-    try {
-      const response = await onGetToaVigorPlan();
-      setToaPlan(response.plan);
-      setToaEvaluation(response.evaluation);
-    } catch (err) {
-      const parsed = parseIpcError(err);
-      if (parsed.code !== "TAURI_UNAVAILABLE") {
-        setToaPlanError(parsed);
-      }
-    }
-  }, [onGetToaVigorPlan]);
-
-  const activeToaEvaluation = useMemo(
-    () => toaEvaluation ?? evaluateToaPlanLocally(toaPlan, resonatorById, toaFloors),
-    [resonatorById, toaEvaluation, toaFloors, toaPlan],
-  );
-
-  const toaAssignmentBySlotId = useMemo(
-    () => new Map(toaPlan.assignments.map((item) => [item.slot_id, item])),
-    [toaPlan.assignments],
-  );
-
-  const persistToaPlan = useCallback(
-    async (nextPlan: ToaVigorPlan, statusMessage?: string) => {
-      setToaPlan(nextPlan);
-      setToaPlanError(null);
-      setIsSavingToaPlan(true);
-      try {
-        const response = await onSaveToaVigorPlan(nextPlan);
-        setToaPlan(response.plan);
-        setToaEvaluation(response.evaluation);
-        setToaPlanStatus(
-          statusMessage ??
-            `Plan ToA enregistré (${response.evaluation.total_expected_crests} / ${response.evaluation.max_possible_crests}★).`,
-        );
-      } catch (err) {
-        const parsed = parseIpcError(err);
-        if (parsed.code === "TAURI_UNAVAILABLE") {
-          setToaEvaluation(evaluateToaPlanLocally(nextPlan, resonatorById, toaFloors));
-          setToaPlanStatus(statusMessage ?? "Plan ToA évalué localement (hors runtime Tauri).");
-        } else {
-          setToaPlanError(parsed);
-        }
-      } finally {
-        setIsSavingToaPlan(false);
-      }
-    },
-    [onSaveToaVigorPlan, resonatorById, toaFloors],
-  );
-
-  const handleToggleToaMode = (includeExtendedHazard: boolean) => {
-    if (toaPlan.include_extended_hazard === includeExtendedHazard) {
-      return;
-    }
-    const nextPlan: ToaVigorPlan = {
-      ...toaPlan,
-      include_extended_hazard: includeExtendedHazard,
-    };
-    void persistToaPlan(
-      nextPlan,
-      includeExtendedHazard ? "Mode 36★ (Hazard F3–F4) activé." : "Mode 30★ (Classique) activé.",
-    );
-  };
-
-  const handleAssignTeamToToaFloor = (slotId: string, selectedTeamId: string) => {
-    const filtered = toaPlan.assignments.filter((item) => item.slot_id !== slotId);
-    if (!selectedTeamId) {
-      const nextPlan: ToaVigorPlan = {
-        ...toaPlan,
-        assignments: filtered,
-      };
-      void persistToaPlan(nextPlan);
-      return;
-    }
-    const matchedTeam = teams.find((team) => team.id === selectedTeamId);
-    if (!matchedTeam) {
-      return;
-    }
-    const nextAssignment: ToaFloorAssignment = {
-      slot_id: slotId,
-      team_id: matchedTeam.id,
-      resonator_ids: matchedTeam.member_ids.slice(0, 3),
-      expected_crests: 3,
-    };
-    const nextPlan: ToaVigorPlan = {
-      ...toaPlan,
-      assignments: [...filtered, nextAssignment],
-    };
-    void persistToaPlan(nextPlan);
-  };
-
-  const handleResetToaPlan = () => {
-    const nextPlan: ToaVigorPlan = {
-      include_extended_hazard: toaPlan.include_extended_hazard,
-      assignments: [],
-    };
-    void persistToaPlan(nextPlan, "Plan ToA réinitialisé.");
-  };
-
   const handleApplyMetaTemplate = () => {
     const template = META_TEAM_TEMPLATES.find((tpl) => tpl.id === selectedTemplateId);
     if (!template) {
@@ -855,8 +510,7 @@ export function TeamsRosterPage({
     void refreshBuilds();
     void refreshTeams();
     void refreshStagePresets();
-    void refreshToaVigorPlan();
-  }, [refreshBuilds, refreshStagePresets, refreshTeams, refreshToaVigorPlan]);
+  }, [refreshBuilds, refreshStagePresets, refreshTeams]);
 
   // Hydrate catalog defaults when catalog arrives asynchronously
   useEffect(() => {
@@ -1262,194 +916,15 @@ export function TeamsRosterPage({
     });
   };
 
-  const resolveWeaponIdAndRank = (
-    resonatorId: string,
-  ): { weaponId: string; weaponRank: number; label: string } | null => {
-    const savedBuild = buildByResonatorId.get(resonatorId);
-    if (savedBuild?.weapon_id) {
-      const matchedWeapon = weaponById.get(savedBuild.weapon_id);
-      if (matchedWeapon) {
-        const rank = Math.min(5, Math.max(1, savedBuild.weapon_rank || 1));
-        return {
-          weaponId: matchedWeapon.id,
-          weaponRank: rank,
-          label: `${matchedWeapon.name} R${rank}`,
-        };
-      }
-    }
-    const fallbackWeapon = weapons[0];
-    if (fallbackWeapon) {
-      return {
-        weaponId: fallbackWeapon.id,
-        weaponRank: 1,
-        label: `${fallbackWeapon.name} R1`,
-      };
-    }
-    return null;
-  };
-
-  const buildMetaConstraintsForMember = (
-    res: ResonatorDefinition,
-    applyMetaSets: boolean,
-  ): OptimizerConstraints => {
-    const base: OptimizerConstraints = {
-      max_cost: 12,
-      max_slots: 5,
-      required_sonata: null,
-      min_energy_regen_bonus: 0,
-      resonator_id: res.id,
-      top_n: 1,
-    };
-
-    if (!applyMetaSets) {
-      return base;
-    }
-
-    const primarySonata = res.recommended_sonata_id
-      ? sonataById.get(res.recommended_sonata_id)
-      : undefined;
-    const pieces =
-      res.recommended_sonata_pieces === 3 ? 3 : res.recommended_sonata_pieces === 2 ? 2 : 5;
-    const secondarySonata =
-      primarySonata && (pieces === 2 || pieces === 3) && res.recommended_secondary_sonata_id
-        ? sonataById.get(res.recommended_secondary_sonata_id)
-        : undefined;
-
-    const erBonus = Math.max(0, Math.round((res.recommended_er_pct ?? 100) - 100)) / 100;
-
-    return {
-      ...base,
-      required_sonata: primarySonata ? [primarySonata.name, pieces] : null,
-      ...(secondarySonata &&
-      primarySonata &&
-      secondarySonata.name.trim().toLowerCase() !== primarySonata.name.trim().toLowerCase()
-        ? {
-            secondary_sonata_set: secondarySonata.name,
-            secondary_sonata_pieces: 2,
-          }
-        : {}),
-      min_energy_regen_bonus: erBonus,
-    };
-  };
-
-  const handleOptimizeTeamEchoes = async () => {
-    setTeamAllocationError(null);
-    setTeamEquipError(null);
-    setTeamEquipStatus(null);
-
-    const slotIds = [slot1Id, slot2Id, slot3Id] as const;
-    const orderEntry =
-      TEAM_PRIORITY_ORDERS.find((item) => item.key === priorityOrderKey) ?? TEAM_PRIORITY_ORDERS[0];
-
-    const orderedMembers: ResonatorDefinition[] = [];
-    const seenIds = new Set<string>();
-    for (const slotIndex of orderEntry.indices) {
-      const id = slotIds[slotIndex];
-      if (!id) {
-        continue;
-      }
-      if (seenIds.has(id)) {
-        setTeamAllocationError({
-          code: "INVALID_INPUT",
-          message:
-            "Impossible d'optimiser : un même Résonateur est présent dans plusieurs slots d'équipe.",
-        });
-        return;
-      }
-      const resDef = resonatorById.get(id);
-      if (resDef) {
-        seenIds.add(id);
-        orderedMembers.push(resDef);
-      }
-    }
-
-    if (orderedMembers.length === 0) {
-      setTeamAllocationError({
-        code: "INVALID_INPUT",
-        message: "Sélectionnez au moins un Résonateur dans l'équipe avant d'optimiser les Échos.",
-      });
-      return;
-    }
-
-    const memberRequests: TeamEchoAllocateMemberRequest[] = [];
-    const weaponLabels: Record<string, string> = {};
-
-    for (const res of orderedMembers) {
-      const resolvedWeapon = resolveWeaponIdAndRank(res.id);
-      if (!resolvedWeapon) {
-        setTeamAllocationError({
-          code: "INVALID_INPUT",
-          message: "Aucune arme disponible dans le catalogue pour optimiser les Échos de l'équipe.",
-        });
-        return;
-      }
-      weaponLabels[res.id] = resolvedWeapon.label;
-      memberRequests.push({
-        resonator_id: res.id,
-        weapon_id: resolvedWeapon.weaponId,
-        weapon_rank: resolvedWeapon.weaponRank,
-        constraints: buildMetaConstraintsForMember(res, enforceMetaSonatas),
-      });
-    }
-
-    setIsAllocatingTeam(true);
+  const handleRefreshEchoesAfterTeamEquip = useCallback(async () => {
     try {
-      const result = await onOptimizeTeamEchoes({
-        members: memberRequests,
-        apply_loadout_passives: applyLoadoutPassives,
-        ignore_existing_team_locks: ignoreTeamLocks,
-      });
-      setTeamAllocationResult(result);
-      setTeamAllocationWeapons(weaponLabels);
-    } catch (err) {
-      setTeamAllocationResult(null);
-      setTeamAllocationError(parseIpcError(err));
-    } finally {
-      setIsAllocatingTeam(false);
+      const refreshed = await onListEchoes();
+      setLoadedEchoes(refreshed);
+      onEchoesChanged?.(refreshed);
+    } catch {
+      // Non-blocking refresh outside desktop runtime.
     }
-  };
-
-  const handleEquipTeamEchoLoadouts = async () => {
-    if (!teamAllocationResult) {
-      return;
-    }
-    setTeamEquipError(null);
-    setTeamEquipStatus(null);
-
-    const assignments: TeamEquipAssignment[] = teamAllocationResult.allocations
-      .filter((alloc) => alloc.loadout !== null && alloc.loadout.echo_ids.length > 0)
-      .map((alloc) => ({
-        resonator_id: alloc.resonator_id,
-        echo_ids: alloc.loadout?.echo_ids ?? [],
-      }));
-
-    if (assignments.length === 0) {
-      setTeamEquipError({
-        code: "INVALID_INPUT",
-        message: "Aucun loadout valide à équiper dans ce résultat d'allocation.",
-      });
-      return;
-    }
-
-    setIsEquippingTeam(true);
-    try {
-      const equippedCount = await onEquipTeamEchoLoadouts(assignments);
-      setTeamEquipStatus(
-        `Équipe équipée : ${equippedCount} Écho(s) verrouillé(s) sur ${assignments.length} membre(s) sans conflit !`,
-      );
-      try {
-        const refreshed = await onListEchoes();
-        setLoadedEchoes(refreshed);
-        onEchoesChanged?.(refreshed);
-      } catch {
-        // Non-blocking refresh outside desktop runtime.
-      }
-    } catch (err) {
-      setTeamEquipError(parseIpcError(err));
-    } finally {
-      setIsEquippingTeam(false);
-    }
-  };
+  }, [onEchoesChanged, onListEchoes]);
 
   return (
     <div className="page-stack">
@@ -2207,240 +1682,19 @@ export function TeamsRosterPage({
         </div>
 
         {/* Conflict-free Multi-Character Team Echo Allocator (Lot 10.3) */}
-        <div className="team-allocator-panel" data-testid="team-echo-allocator-panel">
-          <div className="section-header-row">
-            <div>
-              <h3 className="subsection-title">Optimiseur d'Échos d'Équipe (Sans conflit)</h3>
-              <p className="text-muted">
-                Alloue automatiquement les meilleurs Échos de l'inventaire à chaque membre de
-                l'équipe active sans jamais assigner deux fois la même pièce.
-              </p>
-            </div>
-            {teamAllocationResult && (
-              <span
-                className={
-                  teamAllocationResult.all_members_satisfied ? "badge-zero-touch" : "badge-warn"
-                }
-                data-testid="team-alloc-summary-badge"
-              >
-                {teamAllocationResult.total_echoes_assigned} Écho(s) assigné(s) · 0 conflit
-              </span>
-            )}
-          </div>
-
-          <div className="team-allocator-controls">
-            <div className="field team-allocator-priority-field">
-              <label htmlFor="team-alloc-priority">Ordre de priorité d'allocation</label>
-              <select
-                id="team-alloc-priority"
-                value={priorityOrderKey}
-                onChange={(e) => setPriorityOrderKey(e.target.value)}
-              >
-                {TEAM_PRIORITY_ORDERS.map((order) => {
-                  const slotNames = [slot1Id, slot2Id, slot3Id].map((id, idx) =>
-                    id ? (resonatorById.get(id)?.name ?? id) : `Slot ${idx + 1}`,
-                  );
-                  const preview = order.indices.map((idx) => slotNames[idx]).join(" → ");
-                  return (
-                    <option key={order.key} value={order.key}>
-                      {order.shortLabel} ({preview})
-                    </option>
-                  );
-                })}
-              </select>
-            </div>
-
-            <div className="team-allocator-checkboxes">
-              <label className="telemetry-checkbox-label" htmlFor="team-alloc-enforce-meta">
-                <input
-                  id="team-alloc-enforce-meta"
-                  type="checkbox"
-                  checked={enforceMetaSonatas}
-                  onChange={(e) => setEnforceMetaSonatas(e.target.checked)}
-                />
-                <span>Respecter les sets Sonata méta de chaque perso</span>
-              </label>
-
-              <label className="telemetry-checkbox-label" htmlFor="team-alloc-ignore-locks">
-                <input
-                  id="team-alloc-ignore-locks"
-                  type="checkbox"
-                  checked={ignoreTeamLocks}
-                  onChange={(e) => setIgnoreTeamLocks(e.target.checked)}
-                />
-                <span>Ré-allouer librement les échos de l'équipe</span>
-              </label>
-            </div>
-          </div>
-
-          {teamAllocationError && (
-            <div className="error-banner" role="alert" data-testid="team-alloc-error">
-              <span className="error-code">{teamAllocationError.code}</span>
-              <span>{teamAllocationError.message}</span>
-            </div>
-          )}
-
-          {teamEquipStatus && (
-            <div className="success-banner" aria-live="polite" data-testid="team-equip-status">
-              {teamEquipStatus}
-            </div>
-          )}
-
-          {teamEquipError && (
-            <div className="error-banner" role="alert" data-testid="team-equip-error">
-              <span className="error-code">{teamEquipError.code}</span>
-              <span>{teamEquipError.message}</span>
-            </div>
-          )}
-
-          <div className="team-allocator-actions">
-            <button
-              type="button"
-              className="btn btn-primary"
-              onClick={() => void handleOptimizeTeamEchoes()}
-              disabled={isAllocatingTeam}
-            >
-              {isAllocatingTeam ? "Optimisation d'équipe..." : "Optimiser les Échos de l'équipe"}
-            </button>
-
-            {teamAllocationResult && teamAllocationResult.total_echoes_assigned > 0 && (
-              <button
-                type="button"
-                className="btn btn-equip-team"
-                onClick={() => void handleEquipTeamEchoLoadouts()}
-                disabled={isEquippingTeam}
-              >
-                {isEquippingTeam
-                  ? "Verrouillage en cours..."
-                  : "Équiper toute l'équipe (Verrouiller les Échos)"}
-              </button>
-            )}
-          </div>
-
-          {teamAllocationResult && (
-            <div className="team-alloc-grid" data-testid="team-alloc-results-grid">
-              {teamAllocationResult.allocations.map((alloc) => {
-                const resDef = resonatorById.get(alloc.resonator_id);
-                const scalingStat = resDef?.scaling_stat ?? "Atk";
-                const weaponLabel = teamAllocationWeapons[alloc.resonator_id] ?? null;
-                const loadout = alloc.loadout;
-
-                return (
-                  <article
-                    key={alloc.resonator_id}
-                    className={`team-alloc-card ${loadout ? "" : "team-alloc-card--warn"}`}
-                    data-testid={`team-alloc-card-${alloc.resonator_id}`}
-                  >
-                    <div className="team-alloc-card-header">
-                      <div>
-                        <div className="badge-row">
-                          <span className="badge-cost">Priorité #{alloc.priority_rank}</span>
-                          {resDef && <span className="badge-sonata">{resDef.element}</span>}
-                        </div>
-                        <h4 className="echo-card-title">{alloc.resonator_name}</h4>
-                        {weaponLabel && <span className="text-muted">{weaponLabel}</span>}
-                      </div>
-                      {loadout && (
-                        <span className="badge-zero-touch">
-                          {loadout.echo_ids.length} Écho(s) · {loadout.total_cost}/12
-                        </span>
-                      )}
-                    </div>
-
-                    {loadout ? (
-                      <>
-                        <div
-                          className="team-alloc-stat-sheet"
-                          data-testid={`team-alloc-stats-${alloc.resonator_id}`}
-                        >
-                          <div
-                            className={`stat-sheet-chip ${
-                              scalingStat === "Atk" ? "stat-sheet-chip--primary" : ""
-                            }`}
-                          >
-                            <span className="stat-sheet-label">
-                              {scalingStat === "Hp" ? "HP" : scalingStat === "Def" ? "DEF" : "ATK"}
-                            </span>
-                            <span className="stat-sheet-value">
-                              {formatNumber(
-                                scalingStat === "Hp"
-                                  ? loadout.aggregated_stats.hp
-                                  : scalingStat === "Def"
-                                    ? loadout.aggregated_stats.def
-                                    : loadout.aggregated_stats.atk,
-                                0,
-                              )}
-                            </span>
-                          </div>
-                          <div className="stat-sheet-chip">
-                            <span className="stat-sheet-label">CR / CD</span>
-                            <span className="stat-sheet-value">
-                              {formatPercentFromDecimal(loadout.aggregated_stats.crit_rate, 1)} /{" "}
-                              {formatPercentFromDecimal(
-                                loadout.aggregated_stats.crit_dmg_multiplier,
-                                1,
-                              )}
-                            </span>
-                          </div>
-                          <div className="stat-sheet-chip">
-                            <span className="stat-sheet-label">ER</span>
-                            <span className="stat-sheet-value">
-                              {formatPercentFromDecimal(loadout.aggregated_stats.energy_regen, 1)}
-                            </span>
-                          </div>
-                        </div>
-
-                        <ul
-                          className="team-alloc-echo-list"
-                          data-testid={`team-alloc-echoes-${alloc.resonator_id}`}
-                        >
-                          {loadout.echo_ids.map((echoId, echoIdx) => {
-                            const echo = echoById.get(echoId);
-                            return (
-                              <li key={echoId} className="team-alloc-echo-item">
-                                <div className="team-alloc-echo-main">
-                                  {echoIdx === 0 && (
-                                    <span className="team-alloc-slot1-tag">Slot 1</span>
-                                  )}
-                                  <strong>{echo ? echo.name : echoId}</strong>
-                                </div>
-                                {echo && (
-                                  <div className="team-alloc-echo-meta">
-                                    <span>{formatEchoCost(echo.cost)}</span>
-                                    <span>· {echo.sonata_set}</span>
-                                    <span>· {formatMainStatKind(echo.main_stat_kind)}</span>
-                                  </div>
-                                )}
-                              </li>
-                            );
-                          })}
-                        </ul>
-
-                        {renderMemberActivePassives(
-                          loadout.active_passives,
-                          `alloc-${alloc.resonator_id}`,
-                        )}
-
-                        {loadout.crit_ratio_warning && (
-                          <div className="crit-warning-pill">{loadout.crit_ratio_warning}</div>
-                        )}
-                      </>
-                    ) : (
-                      <div
-                        className="warning-banner"
-                        role="alert"
-                        data-testid={`team-alloc-warning-${alloc.resonator_id}`}
-                      >
-                        {alloc.warning ??
-                          "Aucun loadout compatible trouvé avec les Échos disponibles restants."}
-                      </div>
-                    )}
-                  </article>
-                );
-              })}
-            </div>
-          )}
-        </div>
+        <TeamEchoAllocatorSection
+          slotIds={[slot1Id, slot2Id, slot3Id]}
+          applyLoadoutPassives={applyLoadoutPassives}
+          weapons={weapons}
+          sonataSets={sonataSets}
+          echoes={loadedEchoes}
+          resonatorById={resonatorById}
+          weaponById={weaponById}
+          buildByResonatorId={buildByResonatorId}
+          onOptimizeTeamEchoes={onOptimizeTeamEchoes}
+          onEquipTeamEchoLoadouts={onEquipTeamEchoLoadouts}
+          onRefreshEchoes={handleRefreshEchoesAfterTeamEquip}
+        />
       </section>
 
       {/* Simulation Results */}
@@ -2570,282 +1824,13 @@ export function TeamsRosterPage({
       )}
 
       {/* Section C — Collapsible ToA Vigor Planner (30★ / 36★) */}
-      <section
-        className="card card-wide"
-        aria-labelledby="toa-vigor-planner-heading"
-        data-testid="toa-vigor-planner-section"
-      >
-        <details className="toa-vigor-details" open>
-          <summary className="toa-vigor-summary">
-            <div className="toa-vigor-summary-title">
-              <h2 id="toa-vigor-planner-heading" className="card-title">
-                Planificateur de Vigor ToA (30★ / 36★)
-              </h2>
-              <p className="card-description">
-                Planifiez vos équipes sur Resonant, Echoing et Hazard Tower (plafond de 10 Vigor par
-                Résonateur) avec alertes de dépassement et de résistances élémentaires.
-              </p>
-            </div>
-            <div className="toa-vigor-summary-pills">
-              <span className="badge-sonata" data-testid="toa-vigor-crests-pill">
-                {activeToaEvaluation.total_expected_crests} /{" "}
-                {activeToaEvaluation.max_possible_crests}★
-              </span>
-              <span
-                className={activeToaEvaluation.is_valid ? "badge-zero-touch" : "badge-danger"}
-                data-testid="toa-vigor-validity-pill"
-              >
-                {activeToaEvaluation.is_valid
-                  ? "Vigor OK"
-                  : `⚠️ ${activeToaEvaluation.over_budget_resonators.length} dépassement(s)`}
-              </span>
-            </div>
-          </summary>
-
-          <div className="toa-vigor-body">
-            <div className="toa-vigor-toolbar">
-              <fieldset className="optimizer-mode-bar toa-mode-toggle" aria-label="Mode ToA">
-                <button
-                  type="button"
-                  className={`optimizer-mode-btn ${
-                    !toaPlan.include_extended_hazard ? "optimizer-mode-btn--active" : ""
-                  }`}
-                  aria-pressed={!toaPlan.include_extended_hazard}
-                  onClick={() => handleToggleToaMode(false)}
-                  disabled={isSavingToaPlan}
-                >
-                  Mode 30★ (Classique)
-                </button>
-                <button
-                  type="button"
-                  className={`optimizer-mode-btn ${
-                    toaPlan.include_extended_hazard ? "optimizer-mode-btn--active" : ""
-                  }`}
-                  aria-pressed={toaPlan.include_extended_hazard}
-                  onClick={() => handleToggleToaMode(true)}
-                  disabled={isSavingToaPlan}
-                >
-                  Mode 36★ (Hazard F3–F4)
-                </button>
-              </fieldset>
-
-              <div className="toa-vigor-toolbar-actions">
-                <button
-                  type="button"
-                  className="btn btn-sm"
-                  onClick={handleResetToaPlan}
-                  disabled={isSavingToaPlan}
-                >
-                  Réinitialiser
-                </button>
-                <button
-                  type="button"
-                  className="btn btn-sm btn-primary"
-                  onClick={() => void persistToaPlan(toaPlan)}
-                  disabled={isSavingToaPlan}
-                >
-                  {isSavingToaPlan ? "Enregistrement..." : "Enregistrer le plan ToA"}
-                </button>
-              </div>
-            </div>
-
-            {toaPlanStatus && (
-              <div className="success-banner" aria-live="polite" data-testid="toa-vigor-status">
-                {toaPlanStatus}
-              </div>
-            )}
-
-            {toaPlanError && (
-              <div className="error-banner" role="alert" data-testid="toa-vigor-error">
-                <span className="error-code">{toaPlanError.code}</span>
-                <span>{toaPlanError.message}</span>
-              </div>
-            )}
-
-            <div className="toa-wings-grid" data-testid="toa-wings-grid">
-              {TOA_WINGS_META.map(({ wing, title, subtitle }) => {
-                const wingSlots = activeToaEvaluation.slots.filter((slot) => slot.wing === wing);
-                return (
-                  <div
-                    key={wing}
-                    className="toa-wing-column"
-                    data-testid={`toa-wing-${wing.toLowerCase()}`}
-                  >
-                    <div className="toa-wing-header">
-                      <h3 className="subsection-title">{title}</h3>
-                      <span className="text-muted">{subtitle}</span>
-                    </div>
-
-                    <div className="toa-wing-slots">
-                      {wingSlots.map((slot) => {
-                        const assigned = toaAssignmentBySlotId.get(slot.slot_id);
-                        const matchingSavedTeam = assigned?.team_id
-                          ? teams.find((team) => team.id === assigned.team_id)
-                          : undefined;
-                        const hasCustomAssignment =
-                          Boolean(assigned) &&
-                          assigned !== undefined &&
-                          assigned.resonator_ids.length > 0 &&
-                          !matchingSavedTeam;
-                        const selectValue = matchingSavedTeam
-                          ? matchingSavedTeam.id
-                          : hasCustomAssignment
-                            ? "__custom__"
-                            : "";
-                        const customLabel = hasCustomAssignment
-                          ? assigned.resonator_ids
-                              .map((id) => resonatorById.get(id)?.name ?? id)
-                              .join(" · ")
-                          : "";
-                        const slotHasConflict = activeToaEvaluation.resistance_conflicts.some(
-                          (conflict) => conflict.slot_id === slot.slot_id,
-                        );
-
-                        return (
-                          <div
-                            key={slot.slot_id}
-                            className={`toa-slot-card ${
-                              slotHasConflict ? "toa-slot-card--warn" : ""
-                            }`}
-                            data-testid={`toa-slot-${slot.slot_id}`}
-                          >
-                            <div className="toa-slot-top">
-                              <span className="toa-slot-label">Floor {slot.floor}</span>
-                              <div className="toa-slot-badges">
-                                <span className="badge-cost">{slot.vigor_cost}V</span>
-                                <span className="badge-sonata">{slot.max_crests}★</span>
-                                {slot.resistant_elements.map((element) => (
-                                  <span
-                                    key={`${slot.slot_id}-res-${element}`}
-                                    className="toa-res-pill"
-                                    title={`Haute résistance ${element} sur cet étage`}
-                                  >
-                                    RES {element}
-                                  </span>
-                                ))}
-                              </div>
-                            </div>
-
-                            <select
-                              aria-label={`Équipe pour ${slot.label}`}
-                              data-testid={`toa-slot-select-${slot.slot_id}`}
-                              value={selectValue}
-                              onChange={(e) =>
-                                handleAssignTeamToToaFloor(slot.slot_id, e.target.value)
-                              }
-                            >
-                              <option value="">Aucune</option>
-                              {hasCustomAssignment && (
-                                <option value="__custom__" disabled>
-                                  Perso : {customLabel}
-                                </option>
-                              )}
-                              {teams.map((team) => {
-                                const memberNames = team.member_ids
-                                  .map((id) => resonatorById.get(id)?.name ?? id)
-                                  .join(" · ");
-                                return (
-                                  <option key={team.id} value={team.id}>
-                                    {team.name} ({memberNames})
-                                  </option>
-                                );
-                              })}
-                            </select>
-                          </div>
-                        );
-                      })}
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-
-            {activeToaEvaluation.resistance_conflicts.length > 0 && (
-              <div className="warning-banner" role="alert" data-testid="toa-resistance-warnings">
-                <strong>⚠️ Alertes de Résistance Élémentaire ToA :</strong>
-                <ul className="toa-resistance-list">
-                  {activeToaEvaluation.resistance_conflicts.map((conflict) => {
-                    const resName =
-                      resonatorById.get(conflict.resonator_id)?.name ?? conflict.resonator_id;
-                    return (
-                      <li key={`${conflict.slot_id}-${conflict.resonator_id}-${conflict.element}`}>
-                        <strong>{resName}</strong> ({conflict.element}) — {conflict.message}
-                      </li>
-                    );
-                  })}
-                </ul>
-              </div>
-            )}
-
-            <div className="toa-vigor-usage-section" data-testid="toa-vigor-usage-section">
-              <h3 className="subsection-title">
-                Compteur de Vigor par Résonateur (Plafond : {MAX_RESONATOR_VIGOR} Vigor)
-              </h3>
-              {activeToaEvaluation.resonator_usage.length === 0 ? (
-                <p className="empty-state">
-                  Assignez une équipe sauvegardée à un étage ToA pour suivre la consommation de
-                  Vigor par Résonateur.
-                </p>
-              ) : (
-                <div className="toa-vigor-usage-grid" data-testid="toa-vigor-usage-list">
-                  {activeToaEvaluation.resonator_usage.map((usage) => {
-                    const resDef = resonatorById.get(usage.resonator_id);
-                    const resName = resDef?.name ?? usage.resonator_id;
-                    const fillPct = Math.min(100, (usage.vigor_used / MAX_RESONATOR_VIGOR) * 100);
-                    return (
-                      <div
-                        key={usage.resonator_id}
-                        className={`toa-vigor-usage-card ${
-                          usage.over_budget ? "toa-vigor-usage-card--over" : ""
-                        }`}
-                        data-testid={`toa-vigor-usage-${usage.resonator_id}`}
-                      >
-                        <div className="toa-vigor-usage-top">
-                          <div>
-                            <strong>{resName}</strong>
-                            {resDef && <span className="text-muted"> ({resDef.element})</span>}
-                          </div>
-                          <div className="toa-vigor-usage-right">
-                            <span
-                              className={`toa-vigor-count ${
-                                usage.over_budget ? "toa-vigor-count--over" : ""
-                              }`}
-                            >
-                              {usage.vigor_used} / {MAX_RESONATOR_VIGOR} Vigor
-                            </span>
-                            {usage.over_budget && (
-                              <span
-                                className="badge-danger"
-                                role="alert"
-                                data-testid={`toa-over-budget-${usage.resonator_id}`}
-                              >
-                                ⚠️ Dépassement Vigor !
-                              </span>
-                            )}
-                          </div>
-                        </div>
-
-                        <div className="toa-vigor-bar-track" aria-hidden="true">
-                          <div
-                            className={`toa-vigor-bar-fill ${
-                              usage.over_budget ? "toa-vigor-bar-fill--over" : ""
-                            }`}
-                            style={{ width: `${fillPct}%` }}
-                          />
-                        </div>
-
-                        <div className="toa-vigor-slots-meta">
-                          Étages : {usage.assigned_slots.join(", ")}
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
-          </div>
-        </details>
-      </section>
+      <ToaVigorPlannerSection
+        teams={teams}
+        toaFloors={toaFloors}
+        resonatorById={resonatorById}
+        onGetToaVigorPlan={onGetToaVigorPlan}
+        onSaveToaVigorPlan={onSaveToaVigorPlan}
+      />
     </div>
   );
 }

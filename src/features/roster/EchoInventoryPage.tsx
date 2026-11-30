@@ -19,7 +19,6 @@ import {
   type ParsedDiscordCard,
   SCANNER_ECHO_DETECTED_EVENT,
   type StaticCatalogResponse,
-  type SubstatKind,
   type SubstatRoll,
   deleteEcho,
   exportFullProfileJson,
@@ -37,17 +36,8 @@ import {
   testEchoCaptureDiagnostics,
   upsertEcho,
 } from "../../shared/ipc";
-import {
-  ALL_SUBSTATS,
-  MAIN_STAT_OPTIONS,
-  SUBSTAT_LABELS,
-  formatEchoCost,
-  formatMainStat,
-  formatSubstatRoll,
-  isFlatSubstat,
-  mainStatKeyFromKind,
-  mainStatKindFromKey,
-} from "../../shared/wuwaHelpers";
+import { formatEchoCost, formatMainStat, formatSubstatRoll } from "../../shared/wuwaHelpers";
+import { EchoManualForm } from "./EchoManualForm";
 
 export interface EchoInventoryPageProps {
   catalog?: StaticCatalogResponse | null;
@@ -66,86 +56,6 @@ export interface EchoInventoryPageProps {
   onStopWatchAndScanEchoes?: () => Promise<boolean>;
   onTestEchoCaptureDiagnostics?: () => Promise<EchoCaptureDiagnosticsResult>;
   onEchoesChanged?: (echoes: Echo[]) => void;
-}
-
-interface SubstatSlotInput {
-  kind: "" | SubstatKind;
-  value: string;
-}
-
-type FiveSubstatSlots = [
-  SubstatSlotInput,
-  SubstatSlotInput,
-  SubstatSlotInput,
-  SubstatSlotInput,
-  SubstatSlotInput,
-];
-
-interface ManualEchoFormState {
-  id: string;
-  name: string;
-  cost: EchoCost;
-  sonataSet: string;
-  mainStatKey: string;
-  mainStatPct: string;
-  substatSlots: FiveSubstatSlots;
-  lockedByResonator: string;
-}
-
-const DEFAULT_SUBSTAT_SLOTS: FiveSubstatSlots = [
-  { kind: "CritRate", value: "8.4" },
-  { kind: "CritDmg", value: "16.8" },
-  { kind: "AtkPct", value: "" },
-  { kind: "EnergyRegen", value: "" },
-  { kind: "", value: "" },
-];
-
-function createDefaultManualForm(): ManualEchoFormState {
-  return {
-    id: "",
-    name: "",
-    cost: "Cost4",
-    sonataSet: "Celestial Light",
-    mainStatKey: "CritRate",
-    mainStatPct: "22.0",
-    substatSlots: [
-      { ...DEFAULT_SUBSTAT_SLOTS[0] },
-      { ...DEFAULT_SUBSTAT_SLOTS[1] },
-      { ...DEFAULT_SUBSTAT_SLOTS[2] },
-      { ...DEFAULT_SUBSTAT_SLOTS[3] },
-      { ...DEFAULT_SUBSTAT_SLOTS[4] },
-    ],
-    lockedByResonator: "",
-  };
-}
-
-function buildSubstatSlotsFromEcho(substats: ReadonlyArray<SubstatRoll>): FiveSubstatSlots {
-  const slots: SubstatSlotInput[] = [];
-  for (let i = 0; i < 5; i += 1) {
-    const roll = substats[i];
-    if (roll) {
-      slots.push({
-        kind: roll.kind,
-        value: isFlatSubstat(roll.kind)
-          ? String(Math.round(roll.value))
-          : (roll.value * 100).toFixed(1),
-      });
-    } else {
-      slots.push({ kind: "", value: "" });
-    }
-  }
-  return slots as FiveSubstatSlots;
-}
-
-function defaultMainStatForCost(cost: EchoCost): { key: string; pct: string } {
-  switch (cost) {
-    case "Cost4":
-      return { key: "CritRate", pct: "22.0" };
-    case "Cost3":
-      return { key: "ElementalDmg:Spectro", pct: "30.0" };
-    case "Cost1":
-      return { key: "AtkPct", pct: "18.0" };
-  }
 }
 
 function buildUniqueWarningItems(
@@ -331,11 +241,7 @@ export function EchoInventoryPage({
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
 
-  const [manualForm, setManualForm] = useState<ManualEchoFormState>(createDefaultManualForm);
-  const [editingEchoId, setEditingEchoId] = useState<string | null>(null);
-  const [editingEchoOriginalName, setEditingEchoOriginalName] = useState<string | null>(null);
-  const [isSavingManual, setIsSavingManual] = useState(false);
-  const [manualError, setManualError] = useState<IpcError | null>(null);
+  const [editingEcho, setEditingEcho] = useState<Echo | null>(null);
 
   const [searchQuery, setSearchQuery] = useState("");
   const [filterCost, setFilterCost] = useState<"" | EchoCost>("");
@@ -493,170 +399,30 @@ export function EchoInventoryPage({
     };
   }, [ingestScannedCard]);
 
-  const handleManualCostChange = (cost: EchoCost) => {
-    const defaults = defaultMainStatForCost(cost);
-    setManualForm((prev) => ({
-      ...prev,
-      cost,
-      mainStatKey: defaults.key,
-      mainStatPct: defaults.pct,
-    }));
-  };
-
-  const handleManualMainStatChange = (key: string) => {
-    const matched = MAIN_STAT_OPTIONS.find((opt) => opt.value === key);
-    setManualForm((prev) => ({
-      ...prev,
-      mainStatKey: key,
-      mainStatPct: matched ? matched.defaultPct.toFixed(1) : prev.mainStatPct,
-    }));
-  };
-
-  const handleManualSubmit = async (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    setManualError(null);
-    setStatusMessage(null);
-
-    const name = manualForm.name.trim();
-    const sonataSet = manualForm.sonataSet.trim();
-    const mainStatPct = Number(manualForm.mainStatPct);
-
-    if (!name) {
-      setManualError({
-        code: "INVALID_INPUT",
-        message: "Veuillez saisir le nom de l'Écho.",
-      });
-      return;
-    }
-    if (!sonataSet) {
-      setManualError({
-        code: "INVALID_INPUT",
-        message: "Veuillez sélectionner ou saisir un Set Sonata.",
-      });
-      return;
-    }
-    if (!Number.isFinite(mainStatPct) || mainStatPct <= 0) {
-      setManualError({
-        code: "INVALID_INPUT",
-        message: "La valeur de stat principale (%) doit être un nombre positif.",
-      });
-      return;
-    }
-
-    const substats: SubstatRoll[] = [];
-    const seenKinds = new Set<SubstatKind>();
-
-    for (let idx = 0; idx < manualForm.substatSlots.length; idx += 1) {
-      const slot = manualForm.substatSlots[idx];
-      const trimmedVal = slot.value.trim();
-      if (!slot.kind && !trimmedVal) {
-        continue;
-      }
-      if (!slot.kind && trimmedVal) {
-        setManualError({
-          code: "INVALID_INPUT",
-          message: `Sélectionnez un type de substat pour le slot ${idx + 1}.`,
-        });
-        return;
-      }
-      if (!trimmedVal) {
-        continue;
-      }
-      const kind = slot.kind as SubstatKind;
-      const parsed = Number(trimmedVal);
-      if (!Number.isFinite(parsed) || parsed < 0) {
-        setManualError({
-          code: "INVALID_INPUT",
-          message: `Valeur invalide pour ${SUBSTAT_LABELS[kind]} (slot ${idx + 1}).`,
-        });
-        return;
-      }
-      if (parsed === 0) {
-        continue;
-      }
-      if (seenKinds.has(kind)) {
-        setManualError({
-          code: "DUPLICATE_SUBSTAT",
-          message: `Substat en double : ${SUBSTAT_LABELS[kind]} ne peut apparaître qu'une seule fois.`,
-        });
-        return;
-      }
-      seenKinds.add(kind);
-      substats.push({
-        kind,
-        value: isFlatSubstat(kind) ? Math.round(parsed) : Math.round(parsed * 10000) / 1_000_000,
-      });
-    }
-
-    const echoId =
-      editingEchoId ??
-      (manualForm.id.trim() ||
-        `echo-${name.toLowerCase().replace(/[^a-z0-9]+/g, "-")}-${Date.now()}`);
-    const wasEditing = editingEchoId !== null;
-
-    const payload: Echo = {
-      id: echoId,
-      name,
-      cost: manualForm.cost,
-      sonata_set: sonataSet,
-      main_stat_kind: mainStatKindFromKey(manualForm.mainStatKey),
-      main_stat_value: Math.round(mainStatPct * 10000) / 1_000_000,
-      substats,
-      locked_by_resonator: manualForm.lockedByResonator.trim() || null,
-    };
-
-    setIsSavingManual(true);
-    try {
-      await onUpsertEcho(payload);
-      if (wasEditing) {
-        setEditingEchoId(null);
-        setEditingEchoOriginalName(null);
-        setManualForm(createDefaultManualForm());
-        setStatusMessage(`Écho « ${payload.name} » (${payload.id}) mis à jour dans l'inventaire.`);
-      } else {
-        setManualForm((prev) => ({ ...prev, id: "", name: "" }));
-        setStatusMessage(`Écho « ${payload.name} » (${payload.id}) enregistré dans l'inventaire.`);
-      }
-      await refreshEchoes();
-    } catch (err) {
-      setManualError(parseIpcError(err));
-    } finally {
-      setIsSavingManual(false);
-    }
-  };
-
-  const handleUpdateSubstatSlot = (index: number, patch: Partial<SubstatSlotInput>) => {
-    setManualForm((prev) => {
-      const nextSlots = prev.substatSlots.map((slot, slotIdx) =>
-        slotIdx === index ? { ...slot, ...patch } : slot,
-      ) as FiveSubstatSlots;
-      return { ...prev, substatSlots: nextSlots };
-    });
-  };
-
   const handleStartEdit = (echo: Echo) => {
-    setEditingEchoId(echo.id);
-    setEditingEchoOriginalName(echo.name);
-    setManualError(null);
     setStatusMessage(null);
-    setManualForm({
-      id: echo.id,
-      name: echo.name,
-      cost: echo.cost,
-      sonataSet: echo.sonata_set,
-      mainStatKey: mainStatKeyFromKind(echo.main_stat_kind),
-      mainStatPct: (echo.main_stat_value * 100).toFixed(1),
-      substatSlots: buildSubstatSlotsFromEcho(echo.substats),
-      lockedByResonator: echo.locked_by_resonator ?? "",
-    });
+    setEditingEcho({ ...echo });
   };
 
-  const handleCancelEdit = () => {
-    setEditingEchoId(null);
-    setEditingEchoOriginalName(null);
-    setManualError(null);
-    setManualForm(createDefaultManualForm());
-  };
+  const handleCancelEdit = useCallback(() => {
+    setEditingEcho(null);
+  }, []);
+
+  const handleClearStatus = useCallback(() => {
+    setStatusMessage(null);
+  }, []);
+
+  const handleManualEchoSaved = useCallback(
+    async (payload: Echo, wasEditing: boolean) => {
+      setStatusMessage(
+        wasEditing
+          ? `Écho « ${payload.name} » (${payload.id}) mis à jour dans l'inventaire.`
+          : `Écho « ${payload.name} » (${payload.id}) enregistré dans l'inventaire.`,
+      );
+      await refreshEchoes();
+    },
+    [refreshEchoes],
+  );
 
   const handleDelete = async (echo: Echo) => {
     setDeletingId(echo.id);
@@ -665,7 +431,7 @@ export function EchoInventoryPage({
     try {
       const deleted = await onDeleteEcho(echo.id);
       if (deleted) {
-        if (editingEchoId === echo.id) {
+        if (editingEcho?.id === echo.id) {
           handleCancelEdit();
         }
         setStatusMessage(`Écho « ${echo.name} » supprimé.`);
@@ -1330,220 +1096,14 @@ export function EchoInventoryPage({
       </section>
 
       <div className="two-col-grid">
-        <section className="card" aria-labelledby="manual-echo-heading">
-          <h2 id="manual-echo-heading" className="card-title">
-            {editingEchoId ? "Modification d'un Écho" : "Ajout rapide d'un Écho"}
-          </h2>
-          <p className="card-description">
-            Ajoutez ou mettez à jour une pièce manuellement dans votre base SQLite locale.
-          </p>
-
-          {editingEchoId && (
-            <div className="edit-mode-banner" data-testid="manual-echo-edit-banner">
-              <span>
-                Modification de l'écho <strong>{editingEchoOriginalName ?? editingEchoId}</strong> (
-                <code>{editingEchoId}</code>)
-              </span>
-              <button type="button" className="btn btn-sm" onClick={handleCancelEdit}>
-                Annuler
-              </button>
-            </div>
-          )}
-
-          <form onSubmit={handleManualSubmit}>
-            <div className="form-grid">
-              <div className="field">
-                <label htmlFor="manual-echo-name">Nom de l'Écho</label>
-                <input
-                  id="manual-echo-name"
-                  type="text"
-                  placeholder="ex. Jue, Mourning Aix..."
-                  value={manualForm.name}
-                  onChange={(e) => setManualForm((prev) => ({ ...prev, name: e.target.value }))}
-                />
-              </div>
-
-              <div className="field">
-                <label htmlFor="manual-echo-id">ID (optionnel)</label>
-                <input
-                  id="manual-echo-id"
-                  type="text"
-                  placeholder="Auto-généré si vide"
-                  value={manualForm.id}
-                  disabled={editingEchoId !== null}
-                  onChange={(e) => setManualForm((prev) => ({ ...prev, id: e.target.value }))}
-                />
-              </div>
-
-              <div className="field">
-                <label htmlFor="manual-echo-cost">Coût</label>
-                <select
-                  id="manual-echo-cost"
-                  value={manualForm.cost}
-                  onChange={(e) => handleManualCostChange(e.target.value as EchoCost)}
-                >
-                  <option value="Cost4">Cost 4</option>
-                  <option value="Cost3">Cost 3</option>
-                  <option value="Cost1">Cost 1</option>
-                </select>
-              </div>
-
-              <div className="field">
-                <label htmlFor="manual-echo-sonata">Set Sonata</label>
-                {sonataOptions.length > 0 ? (
-                  <select
-                    id="manual-echo-sonata"
-                    value={manualForm.sonataSet}
-                    onChange={(e) =>
-                      setManualForm((prev) => ({ ...prev, sonataSet: e.target.value }))
-                    }
-                  >
-                    {sonataOptions.map((set) => (
-                      <option key={set.id} value={set.name}>
-                        {set.name}
-                      </option>
-                    ))}
-                  </select>
-                ) : (
-                  <input
-                    id="manual-echo-sonata"
-                    type="text"
-                    value={manualForm.sonataSet}
-                    onChange={(e) =>
-                      setManualForm((prev) => ({ ...prev, sonataSet: e.target.value }))
-                    }
-                  />
-                )}
-              </div>
-
-              <div className="field">
-                <label htmlFor="manual-echo-main-kind">Stat principale</label>
-                <select
-                  id="manual-echo-main-kind"
-                  value={manualForm.mainStatKey}
-                  onChange={(e) => handleManualMainStatChange(e.target.value)}
-                >
-                  {MAIN_STAT_OPTIONS.map((option) => (
-                    <option key={option.value} value={option.value}>
-                      {option.label}
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              <div className="field">
-                <label htmlFor="manual-echo-main-val">Valeur stat principale (%)</label>
-                <input
-                  id="manual-echo-main-val"
-                  type="number"
-                  step="any"
-                  value={manualForm.mainStatPct}
-                  onChange={(e) =>
-                    setManualForm((prev) => ({ ...prev, mainStatPct: e.target.value }))
-                  }
-                />
-              </div>
-
-              <div className="field field-span-2">
-                <label htmlFor="manual-echo-lock">Verrouillé sur Résonateur (optionnel)</label>
-                <input
-                  id="manual-echo-lock"
-                  type="text"
-                  placeholder="ex. jinhsi"
-                  value={manualForm.lockedByResonator}
-                  onChange={(e) =>
-                    setManualForm((prev) => ({ ...prev, lockedByResonator: e.target.value }))
-                  }
-                />
-              </div>
-            </div>
-
-            <div className="manual-substat-slots" data-testid="manual-substat-slots">
-              <div className="manual-substat-slots-header">
-                <span className="capture-hotkeys-title">
-                  Substats (5 slots — tous les 13 types)
-                </span>
-                <span className="text-muted">
-                  Saisissez en <code>%</code> pour les stats en pourcentage, en entier pour Flat
-                  ATK/HP/DEF
-                </span>
-              </div>
-              {manualForm.substatSlots.map((slot, idx) => {
-                const slotNum = idx + 1;
-                const flat = slot.kind !== "" && isFlatSubstat(slot.kind);
-                return (
-                  <div
-                    key={`substat-slot-${slotNum}`}
-                    className="manual-substat-row"
-                    data-testid={`manual-substat-slot-${slotNum}`}
-                  >
-                    <div className="field">
-                      <label htmlFor={`manual-substat-kind-${slotNum}`}>
-                        Substat {slotNum} — Type
-                      </label>
-                      <select
-                        id={`manual-substat-kind-${slotNum}`}
-                        value={slot.kind}
-                        onChange={(e) =>
-                          handleUpdateSubstatSlot(idx, {
-                            kind: e.target.value as "" | SubstatKind,
-                          })
-                        }
-                      >
-                        <option value="">(Vide)</option>
-                        {ALL_SUBSTATS.map((kind) => (
-                          <option key={kind} value={kind}>
-                            {SUBSTAT_LABELS[kind]}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-                    <div className="field">
-                      <label htmlFor={`manual-substat-val-${slotNum}`}>
-                        Substat {slotNum} — Valeur ({flat ? "flat" : "%"})
-                      </label>
-                      <input
-                        id={`manual-substat-val-${slotNum}`}
-                        type="number"
-                        step={flat ? "1" : "any"}
-                        placeholder={flat ? "ex. 320" : "ex. 8.4"}
-                        value={slot.value}
-                        onChange={(e) => handleUpdateSubstatSlot(idx, { value: e.target.value })}
-                      />
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-
-            {manualError && (
-              <div className="error-banner" role="alert">
-                <span className="error-code">{manualError.code}</span>
-                <span>{manualError.message}</span>
-              </div>
-            )}
-
-            <div className="form-footer">
-              <button type="submit" className="btn btn-primary" disabled={isSavingManual}>
-                {isSavingManual
-                  ? "Enregistrement..."
-                  : editingEchoId
-                    ? "Mettre à jour l'écho"
-                    : "Ajouter l'Écho"}
-              </button>
-              {editingEchoId && (
-                <button
-                  type="button"
-                  className="btn"
-                  onClick={handleCancelEdit}
-                  disabled={isSavingManual}
-                >
-                  Annuler
-                </button>
-              )}
-            </div>
-          </form>
-        </section>
+        <EchoManualForm
+          sonataOptions={sonataOptions}
+          editingEcho={editingEcho}
+          onUpsertEcho={onUpsertEcho}
+          onCancelEdit={handleCancelEdit}
+          onClearStatus={handleClearStatus}
+          onSaved={handleManualEchoSaved}
+        />
 
         <div className="page-stack">
           <section className="card" aria-labelledby="json-import-heading">

@@ -151,11 +151,11 @@ describe("App tabbed dashboard shell", () => {
 
     await user.click(tabOptimizer);
     expect(tabOptimizer).toHaveAttribute("aria-selected", "true");
-    expect(screen.getByText(/Optimiseur combinatoire d'Échos/)).toBeInTheDocument();
+    expect(await screen.findByText(/Optimiseur combinatoire d'Échos/)).toBeInTheDocument();
 
     await user.click(tabComparator);
     expect(tabComparator).toHaveAttribute("aria-selected", "true");
-    expect(screen.getByText(/Comparateur d'Armes A\/B Équitable/)).toBeInTheDocument();
+    expect(await screen.findByText(/Comparateur d'Armes A\/B Équitable/)).toBeInTheDocument();
 
     await user.click(tabTelemetry);
     expect(tabTelemetry).toHaveAttribute("aria-selected", "true");
@@ -163,7 +163,7 @@ describe("App tabbed dashboard shell", () => {
 
     await user.click(tabCalculator);
     expect(tabCalculator).toHaveAttribute("aria-selected", "true");
-    expect(screen.getByText("Direct Hit Damage Calculator")).toBeInTheDocument();
+    expect(await screen.findByText("Direct Hit Damage Calculator")).toBeInTheDocument();
   });
 
   it("hands off simulated team preset from Roster & Équipes directly into Télémétrie & Runs in 1 click", async () => {
@@ -215,7 +215,8 @@ describe("App tabbed dashboard shell", () => {
       />,
     );
 
-    await user.click(screen.getByRole("button", { name: "Simuler DPS de l'Équipe" }));
+    const simulateButton = await screen.findByRole("button", { name: "Simuler DPS de l'Équipe" });
+    await user.click(simulateButton);
     const sendButton = await screen.findByRole("button", {
       name: "Utiliser cette équipe en Télémétrie →",
     });

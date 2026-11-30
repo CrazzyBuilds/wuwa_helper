@@ -1,12 +1,37 @@
 import { listen } from "@tauri-apps/api/event";
-import { useEffect, useState } from "react";
-import { DamagePreview } from "../features/optimizer/DamagePreview";
-import { EchoOptimizerPage } from "../features/optimizer/EchoOptimizerPage";
-import { WeaponComparatorPage } from "../features/optimizer/WeaponComparatorPage";
+import { Suspense, lazy, useEffect, useState } from "react";
 import { OverlayHud } from "../features/overlay/OverlayHud";
-import { EchoInventoryPage } from "../features/roster/EchoInventoryPage";
-import { TeamsRosterPage } from "../features/roster/TeamsRosterPage";
-import { TelemetryPage } from "../features/telemetry/TelemetryPage";
+
+const DamagePreview = lazy(() =>
+  import("../features/optimizer/DamagePreview").then((module) => ({
+    default: module.DamagePreview,
+  })),
+);
+const EchoOptimizerPage = lazy(() =>
+  import("../features/optimizer/EchoOptimizerPage").then((module) => ({
+    default: module.EchoOptimizerPage,
+  })),
+);
+const WeaponComparatorPage = lazy(() =>
+  import("../features/optimizer/WeaponComparatorPage").then((module) => ({
+    default: module.WeaponComparatorPage,
+  })),
+);
+const EchoInventoryPage = lazy(() =>
+  import("../features/roster/EchoInventoryPage").then((module) => ({
+    default: module.EchoInventoryPage,
+  })),
+);
+const TeamsRosterPage = lazy(() =>
+  import("../features/roster/TeamsRosterPage").then((module) => ({
+    default: module.TeamsRosterPage,
+  })),
+);
+const TelemetryPage = lazy(() =>
+  import("../features/telemetry/TelemetryPage").then((module) => ({
+    default: module.TelemetryPage,
+  })),
+);
 import {
   type CaptureSettings,
   type CaptureTargetInfo,
@@ -471,90 +496,92 @@ export function App({
         aria-labelledby={`tab-${activeTab}`}
         className="dashboard-main"
       >
-        {activeTab === "inventory" && (
-          <EchoInventoryPage
-            catalog={catalog}
-            onListEchoes={onListEchoes}
-            onUpsertEcho={onUpsertEcho}
-            onDeleteEcho={onDeleteEcho}
-            onImportEchoesJson={onImportEchoesJson}
-            onExportInventoryJson={onExportInventoryJson}
-            onExportFullProfileJson={onExportFullProfileJson}
-            onImportFullProfileJson={onImportFullProfileJson}
-            onProfileRestored={handleProfileRestored}
-            onParseDiscordCardOcr={onParseDiscordCardOcr}
-            onScanImageBase64DiscordCard={onScanImageBase64DiscordCard}
-            onScanScreenEchoOnce={onScanScreenEchoOnce}
-            onStartWatchAndScanEchoes={onStartWatchAndScanEchoes}
-            onStopWatchAndScanEchoes={onStopWatchAndScanEchoes}
-            onEchoesChanged={setSharedEchoes}
-          />
-        )}
+        <Suspense fallback={<div className="card loading-state">Chargement du module...</div>}>
+          {activeTab === "inventory" && (
+            <EchoInventoryPage
+              catalog={catalog}
+              onListEchoes={onListEchoes}
+              onUpsertEcho={onUpsertEcho}
+              onDeleteEcho={onDeleteEcho}
+              onImportEchoesJson={onImportEchoesJson}
+              onExportInventoryJson={onExportInventoryJson}
+              onExportFullProfileJson={onExportFullProfileJson}
+              onImportFullProfileJson={onImportFullProfileJson}
+              onProfileRestored={handleProfileRestored}
+              onParseDiscordCardOcr={onParseDiscordCardOcr}
+              onScanImageBase64DiscordCard={onScanImageBase64DiscordCard}
+              onScanScreenEchoOnce={onScanScreenEchoOnce}
+              onStartWatchAndScanEchoes={onStartWatchAndScanEchoes}
+              onStopWatchAndScanEchoes={onStopWatchAndScanEchoes}
+              onEchoesChanged={setSharedEchoes}
+            />
+          )}
 
-        {activeTab === "teams" && (
-          <TeamsRosterPage
-            catalog={catalog}
-            echoes={sharedEchoes}
-            onListResonatorBuilds={onListResonatorBuilds}
-            onUpsertResonatorBuild={onUpsertResonatorBuild}
-            onDeleteResonatorBuild={onDeleteResonatorBuild}
-            onListTeams={onListTeams}
-            onUpsertTeam={onUpsertTeam}
-            onDeleteTeam={onDeleteTeam}
-            onListEchoes={onListEchoes}
-            onEvaluateTeamRotation={onEvaluateTeamRotation}
-            onOptimizeTeamEchoes={onOptimizeTeamEchoes}
-            onEquipTeamEchoLoadouts={onEquipTeamEchoLoadouts}
-            onEchoesChanged={setSharedEchoes}
-            onSendTeamToTelemetry={handleSendTeamToTelemetry}
-          />
-        )}
+          {activeTab === "teams" && (
+            <TeamsRosterPage
+              catalog={catalog}
+              echoes={sharedEchoes}
+              onListResonatorBuilds={onListResonatorBuilds}
+              onUpsertResonatorBuild={onUpsertResonatorBuild}
+              onDeleteResonatorBuild={onDeleteResonatorBuild}
+              onListTeams={onListTeams}
+              onUpsertTeam={onUpsertTeam}
+              onDeleteTeam={onDeleteTeam}
+              onListEchoes={onListEchoes}
+              onEvaluateTeamRotation={onEvaluateTeamRotation}
+              onOptimizeTeamEchoes={onOptimizeTeamEchoes}
+              onEquipTeamEchoLoadouts={onEquipTeamEchoLoadouts}
+              onEchoesChanged={setSharedEchoes}
+              onSendTeamToTelemetry={handleSendTeamToTelemetry}
+            />
+          )}
 
-        {activeTab === "optimizer" && (
-          <EchoOptimizerPage
-            catalog={catalog}
-            echoes={sharedEchoes}
-            onListEchoes={onListEchoes}
-            onOptimizeEchoLoadout={onOptimizeEchoLoadout}
-            onOptimizeEchoesDps={onOptimizeEchoesDps}
-            onEstimateRefarmGains={onEstimateRefarmGains}
-            onEquipEchoLoadout={onEquipEchoLoadout}
-            onEchoesChanged={setSharedEchoes}
-          />
-        )}
+          {activeTab === "optimizer" && (
+            <EchoOptimizerPage
+              catalog={catalog}
+              echoes={sharedEchoes}
+              onListEchoes={onListEchoes}
+              onOptimizeEchoLoadout={onOptimizeEchoLoadout}
+              onOptimizeEchoesDps={onOptimizeEchoesDps}
+              onEstimateRefarmGains={onEstimateRefarmGains}
+              onEquipEchoLoadout={onEquipEchoLoadout}
+              onEchoesChanged={setSharedEchoes}
+            />
+          )}
 
-        {activeTab === "comparator" && (
-          <WeaponComparatorPage
-            catalog={catalog}
-            echoes={sharedEchoes}
-            onListEchoes={onListEchoes}
-            onCompareWeaponsAb={onCompareWeaponsAb}
-            onEvaluateTeamRotation={onEvaluateTeamRotation}
-          />
-        )}
+          {activeTab === "comparator" && (
+            <WeaponComparatorPage
+              catalog={catalog}
+              echoes={sharedEchoes}
+              onListEchoes={onListEchoes}
+              onCompareWeaponsAb={onCompareWeaponsAb}
+              onEvaluateTeamRotation={onEvaluateTeamRotation}
+            />
+          )}
 
-        {activeTab === "calculator" && <DamagePreview onCompute={onComputeDirectDamage} />}
+          {activeTab === "calculator" && <DamagePreview onCompute={onComputeDirectDamage} />}
 
-        {activeTab === "telemetry" && (
-          <TelemetryPage
-            catalog={catalog}
-            activeTeamPreset={telemetryTeamPreset}
-            onGetCaptureCapabilities={onGetCaptureCapabilities}
-            onListCaptureTargets={onListCaptureTargets}
-            onGetCaptureSettings={onGetCaptureSettings}
-            onUpdateCaptureSettings={onUpdateCaptureSettings}
-            onGetOverlaySettings={onGetOverlaySettings}
-            onUpdateOverlaySettings={onUpdateOverlaySettings}
-            onHotkeysChanged={setHotkeys}
-            onGetKeyboardLayout={onGetKeyboardLayout}
-            onSetKeyboardLayout={onSetKeyboardLayout}
-            onListCombatRuns={onListCombatRuns}
-            onListTeams={onListTeams}
-            onRunDemoTelemetrySimulation={onRunDemoTelemetrySimulation}
-            onStartLiveTelemetry={onStartLiveTelemetry}
-            onStopLiveTelemetry={onStopLiveTelemetry}
-          />
-        )}
+          {activeTab === "telemetry" && (
+            <TelemetryPage
+              catalog={catalog}
+              activeTeamPreset={telemetryTeamPreset}
+              onGetCaptureCapabilities={onGetCaptureCapabilities}
+              onListCaptureTargets={onListCaptureTargets}
+              onGetCaptureSettings={onGetCaptureSettings}
+              onUpdateCaptureSettings={onUpdateCaptureSettings}
+              onGetOverlaySettings={onGetOverlaySettings}
+              onUpdateOverlaySettings={onUpdateOverlaySettings}
+              onHotkeysChanged={setHotkeys}
+              onGetKeyboardLayout={onGetKeyboardLayout}
+              onSetKeyboardLayout={onSetKeyboardLayout}
+              onListCombatRuns={onListCombatRuns}
+              onListTeams={onListTeams}
+              onRunDemoTelemetrySimulation={onRunDemoTelemetrySimulation}
+              onStartLiveTelemetry={onStartLiveTelemetry}
+              onStopLiveTelemetry={onStopLiveTelemetry}
+            />
+          )}
+        </Suspense>
       </main>
     </div>
   );
