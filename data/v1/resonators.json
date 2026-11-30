@@ -1365,5 +1365,1081 @@
       "3": "+25% Electro DMG (Deathblade Gear)",
       "6": "+35% Lib DMG & +20% ATK (Phantoms)"
     }
+  },
+  {
+    "id": "lupa",
+    "name": "Lupa",
+    "element": "Fusion",
+    "rarity": 5,
+    "base_stats_lvl90": {
+      "id": "lupa",
+      "name": "Lupa",
+      "element": "Fusion",
+      "level": 90,
+      "base_atk": 387.5,
+      "base_hp": 11912.5,
+      "base_def": 1185.0,
+      "base_crit_rate": 0.05,
+      "base_crit_dmg": 1.5,
+      "base_energy_regen": 1.0
+    },
+    "skill_multipliers": {
+      "dance_with_the_wolf_liberation": 10.48,
+      "foxhunt_skill": 3.84,
+      "pack_hunt_heavy": 5.12,
+      "wolf_fang_forte": 6.76
+    },
+    "outro_buff_note": "+20% Fusion / +25% Basic Amp",
+    "outro_buffs": {
+      "elemental_dmg_bonus": 0.2,
+      "basic_dmg_bonus": 0.25
+    },
+    "scaling_stat": "Atk",
+    "primary_damage_kind": "Liberation",
+    "role": "Sub-DPS",
+    "recommended_er_pct": 130.0,
+    "recommended_layout": "4-3-3-1-1",
+    "recommended_sonata_id": "flaming_clawprint",
+    "recommended_sonata_pieces": 5,
+    "recommended_substats": ["CritRate", "CritDmg", "AtkPct", "LiberationDmgPct", "EnergyRegen"],
+    "outro_is_teamwide": false,
+    "sequence_bonuses": {
+      "1": {
+        "crit_rate": 0.2
+      },
+      "2": {
+        "elemental_dmg_bonus": 0.2
+      },
+      "3": {
+        "liberation_dmg_bonus": 0.35
+      },
+      "6": {
+        "def_ignore": 0.3,
+        "amplification_bonus": 0.25
+      }
+    },
+    "sequence_notes": {
+      "1": "+20% Crit Rate après Libération",
+      "2": "+20% Fusion DMG équipe (Pack Hunt)",
+      "3": "+35% Liberation DMG & aura renforcée",
+      "6": "Ignore 30% DEF & +25% Amp Finale"
+    }
+  },
+  {
+    "id": "augusta",
+    "name": "Augusta",
+    "element": "Electro",
+    "rarity": 5,
+    "base_stats_lvl90": {
+      "id": "augusta",
+      "name": "Augusta",
+      "element": "Electro",
+      "level": 90,
+      "base_atk": 462.5,
+      "base_hp": 10300.0,
+      "base_def": 1112.0,
+      "base_crit_rate": 0.05,
+      "base_crit_dmg": 1.5,
+      "base_energy_regen": 1.0
+    },
+    "skill_multipliers": {
+      "oath_of_the_sun_liberation": 13.64,
+      "radiant_cleave_heavy": 7.42,
+      "solar_bastion_skill": 4.18,
+      "sovereign_verdict_forte": 9.25
+    },
+    "scaling_stat": "Atk",
+    "primary_damage_kind": "Heavy",
+    "role": "Main DPS",
+    "recommended_er_pct": 120.0,
+    "recommended_layout": "4-3-3-1-1",
+    "recommended_sonata_id": "crown_of_valor",
+    "recommended_secondary_sonata_id": "void_thunder",
+    "recommended_sonata_pieces": 3,
+    "recommended_substats": ["CritRate", "CritDmg", "AtkPct", "HeavyDmgPct", "EnergyRegen"],
+    "outro_is_teamwide": false,
+    "sequence_bonuses": {
+      "1": {
+        "crit_dmg": 0.3
+      },
+      "2": {
+        "crit_rate": 0.2
+      },
+      "3": {
+        "heavy_dmg_bonus": 0.4
+      },
+      "6": {
+        "amplification_bonus": 0.35,
+        "def_ignore": 0.2
+      }
+    },
+    "sequence_notes": {
+      "1": "+30% Crit DMG sous Crown of Valor",
+      "2": "+20% Crit Rate (conversion excès en Crit DMG)",
+      "3": "+40% Heavy Attack DMG (Verdict)",
+      "6": "+35% Amp & Ignore 20% DEF"
+    }
+  },
+  {
+    "id": "iuno",
+    "name": "Iuno",
+    "element": "Aero",
+    "rarity": 5,
+    "base_stats_lvl90": {
+      "id": "iuno",
+      "name": "Iuno",
+      "element": "Aero",
+      "level": 90,
+      "base_atk": 400.0,
+      "base_hp": 11650.0,
+      "base_def": 1173.0,
+      "base_crit_rate": 0.05,
+      "base_crit_dmg": 1.5,
+      "base_energy_regen": 1.0
+    },
+    "skill_multipliers": {
+      "crescent_tide_skill": 3.62,
+      "lunar_domain_liberation": 11.42,
+      "moonlight_arc_heavy": 4.86,
+      "silver_aegis_forte": 6.18
+    },
+    "outro_buff_note": "+25% Heavy Amp / +15% All-DMG Amp",
+    "outro_buffs": {
+      "heavy_dmg_bonus": 0.25,
+      "amplification_bonus": 0.15
+    },
+    "scaling_stat": "Atk",
+    "primary_damage_kind": "Liberation",
+    "role": "Sub-DPS",
+    "recommended_er_pct": 135.0,
+    "recommended_layout": "4-3-3-1-1",
+    "recommended_sonata_id": "crown_of_valor",
+    "recommended_secondary_sonata_id": "sierra_gale",
+    "recommended_sonata_pieces": 3,
+    "recommended_substats": ["CritRate", "CritDmg", "AtkPct", "LiberationDmgPct", "EnergyRegen"],
+    "outro_is_teamwide": false,
+    "sequence_bonuses": {
+      "1": {
+        "atk_pct": 0.25
+      },
+      "2": {
+        "amplification_bonus": 0.2
+      },
+      "3": {
+        "liberation_dmg_bonus": 0.35
+      },
+      "6": {
+        "crit_dmg": 0.4,
+        "def_ignore": 0.2
+      }
+    },
+    "sequence_notes": {
+      "1": "+25% ATK & génération de Bouclier continue",
+      "2": "+20% Amp équipe sous Domaine Lunaire",
+      "3": "+35% Liberation DMG",
+      "6": "+40% Crit DMG & Ignore 20% DEF"
+    }
+  },
+  {
+    "id": "galbrena",
+    "name": "Galbrena",
+    "element": "Fusion",
+    "rarity": 5,
+    "base_stats_lvl90": {
+      "id": "galbrena",
+      "name": "Galbrena",
+      "element": "Fusion",
+      "level": 90,
+      "base_atk": 462.5,
+      "base_hp": 10425.0,
+      "base_def": 1136.0,
+      "base_crit_rate": 0.05,
+      "base_crit_dmg": 1.5,
+      "base_energy_regen": 1.0
+    },
+    "skill_multipliers": {
+      "ashen_requiem_liberation": 12.96,
+      "cinder_barrage_heavy": 7.84,
+      "hellfire_echo_forte": 8.65,
+      "scorch_trigger_skill": 4.28
+    },
+    "scaling_stat": "Atk",
+    "primary_damage_kind": "Heavy",
+    "role": "Main DPS",
+    "recommended_er_pct": 115.0,
+    "recommended_layout": "4-3-3-1-1",
+    "recommended_sonata_id": "flamewings_shadow",
+    "recommended_secondary_sonata_id": "molten_rift",
+    "recommended_sonata_pieces": 3,
+    "recommended_substats": ["CritRate", "CritDmg", "AtkPct", "HeavyDmgPct", "EnergyRegen"],
+    "outro_is_teamwide": false,
+    "sequence_bonuses": {
+      "1": {
+        "crit_dmg": 0.28
+      },
+      "2": {
+        "atk_pct": 0.35
+      },
+      "3": {
+        "heavy_dmg_bonus": 0.4
+      },
+      "6": {
+        "amplification_bonus": 0.35,
+        "elemental_dmg_bonus": 0.25
+      }
+    },
+    "sequence_notes": {
+      "1": "+28% Crit DMG (Echo & Heavy)",
+      "2": "+35% ATK en mode Demon Hypostasis",
+      "3": "+40% Heavy / Hellfire DMG",
+      "6": "+35% Amp & +25% Fusion DMG"
+    }
+  },
+  {
+    "id": "qiuyuan",
+    "name": "Qiuyuan",
+    "element": "Aero",
+    "rarity": 5,
+    "base_stats_lvl90": {
+      "id": "qiuyuan",
+      "name": "Qiuyuan",
+      "element": "Aero",
+      "level": 90,
+      "base_atk": 387.5,
+      "base_hp": 11825.0,
+      "base_def": 1197.0,
+      "base_crit_rate": 0.05,
+      "base_crit_dmg": 1.5,
+      "base_energy_regen": 1.0
+    },
+    "skill_multipliers": {
+      "bamboo_gale_heavy": 6.14,
+      "jade_echo_forte": 5.48,
+      "mist_blade_skill": 3.75,
+      "tranquil_tempest_liberation": 9.86
+    },
+    "outro_buff_note": "+25% Crit DMG / +20% Echo/Skill Amp",
+    "outro_buffs": {
+      "crit_dmg": 0.25,
+      "skill_dmg_bonus": 0.2
+    },
+    "scaling_stat": "Atk",
+    "primary_damage_kind": "Heavy",
+    "role": "Sub-DPS",
+    "recommended_er_pct": 130.0,
+    "recommended_layout": "4-3-3-1-1",
+    "recommended_sonata_id": "law_of_harmony",
+    "recommended_secondary_sonata_id": "sierra_gale",
+    "recommended_sonata_pieces": 3,
+    "recommended_substats": ["CritRate", "CritDmg", "AtkPct", "HeavyDmgPct", "EnergyRegen"],
+    "outro_is_teamwide": true,
+    "sequence_bonuses": {
+      "1": {
+        "crit_rate": 0.2
+      },
+      "2": {
+        "elemental_dmg_bonus": 0.25
+      },
+      "3": {
+        "heavy_dmg_bonus": 0.35
+      },
+      "6": {
+        "crit_dmg": 0.45,
+        "amplification_bonus": 0.2
+      }
+    },
+    "sequence_notes": {
+      "1": "+20% Crit Rate & immunité interruption",
+      "2": "+25% Aero & Echo DMG équipe",
+      "3": "+35% Heavy Attack DMG",
+      "6": "+45% Crit DMG & +20% Amp"
+    }
+  },
+  {
+    "id": "chisa",
+    "name": "Chisa",
+    "element": "Havoc",
+    "rarity": 5,
+    "base_stats_lvl90": {
+      "id": "chisa",
+      "name": "Chisa",
+      "element": "Havoc",
+      "level": 90,
+      "base_atk": 400.0,
+      "base_hp": 11450.0,
+      "base_def": 1148.0,
+      "base_crit_rate": 0.05,
+      "base_crit_dmg": 1.5,
+      "base_energy_regen": 1.0
+    },
+    "skill_multipliers": {
+      "crimson_shears_skill": 3.92,
+      "havoc_bane_forte": 6.24,
+      "severed_thread_liberation": 11.74,
+      "twilight_slash_heavy": 4.95
+    },
+    "outro_buff_note": "-12% DEF Ignore / +20% Havoc Amp",
+    "outro_buffs": {
+      "def_ignore": 0.12,
+      "elemental_dmg_bonus": 0.2
+    },
+    "scaling_stat": "Atk",
+    "primary_damage_kind": "Liberation",
+    "role": "Sub-DPS",
+    "recommended_er_pct": 130.0,
+    "recommended_layout": "4-3-3-1-1",
+    "recommended_sonata_id": "thread_of_severed_fate",
+    "recommended_secondary_sonata_id": "sun_sinking_eclipse",
+    "recommended_sonata_pieces": 3,
+    "recommended_substats": ["CritRate", "CritDmg", "AtkPct", "LiberationDmgPct", "EnergyRegen"],
+    "outro_is_teamwide": false,
+    "sequence_bonuses": {
+      "1": {
+        "atk_pct": 0.2
+      },
+      "2": {
+        "def_ignore": 0.15
+      },
+      "3": {
+        "liberation_dmg_bonus": 0.4
+      },
+      "6": {
+        "amplification_bonus": 0.3,
+        "elemental_dmg_bonus": 0.25
+      }
+    },
+    "sequence_notes": {
+      "1": "+20% ATK sur Havoc Bane",
+      "2": "Ignore +15% DEF supplémentaire (équipe)",
+      "3": "+40% Liberation DMG",
+      "6": "+30% Amp & +25% Havoc DMG"
+    }
+  },
+  {
+    "id": "rover_aero",
+    "name": "Rover (Aero)",
+    "element": "Aero",
+    "rarity": 5,
+    "base_stats_lvl90": {
+      "id": "rover_aero",
+      "name": "Rover (Aero)",
+      "element": "Aero",
+      "level": 90,
+      "base_atk": 437.5,
+      "base_hp": 10775.0,
+      "base_def": 1136.0,
+      "base_crit_rate": 0.05,
+      "base_crit_dmg": 1.5,
+      "base_energy_regen": 1.0
+    },
+    "skill_multipliers": {
+      "awakening_gale_skill": 4.12,
+      "omega_storm_liberation": 9.84,
+      "unbound_flow_forte": 6.35,
+      "windbound_slash_basic": 3.48
+    },
+    "outro_buff_note": "+15% Aero DMG",
+    "outro_buffs": {
+      "elemental_dmg_bonus": 0.15
+    },
+    "scaling_stat": "Atk",
+    "primary_damage_kind": "Skill",
+    "role": "Support",
+    "recommended_er_pct": 150.0,
+    "recommended_layout": "4-3-3-1-1",
+    "recommended_sonata_id": "gusts_of_welkin",
+    "recommended_sonata_pieces": 5,
+    "recommended_substats": ["EnergyRegen", "CritRate", "CritDmg", "AtkPct", "SkillDmgPct"],
+    "outro_is_teamwide": true,
+    "sequence_bonuses": {
+      "1": {
+        "energy_regen": 0.15
+      },
+      "2": {
+        "atk_pct": 0.2
+      },
+      "3": {
+        "elemental_dmg_bonus": 0.15
+      },
+      "6": {
+        "skill_dmg_bonus": 0.3
+      }
+    },
+    "sequence_notes": {
+      "1": "+15% ER & résistance interruption aérienne",
+      "2": "+20% ATK & soins continus sur Skill",
+      "3": "+15% Aero DMG",
+      "6": "+30% Skill DMG (Unbound Flow)"
+    }
+  },
+  {
+    "id": "mornye",
+    "name": "Mornye",
+    "element": "Fusion",
+    "rarity": 5,
+    "base_stats_lvl90": {
+      "id": "mornye",
+      "name": "Mornye",
+      "element": "Fusion",
+      "level": 90,
+      "base_atk": 287.5,
+      "base_hp": 13250.0,
+      "base_def": 1588.0,
+      "base_crit_rate": 0.05,
+      "base_crit_dmg": 1.5,
+      "base_energy_regen": 1.0
+    },
+    "skill_multipliers": {
+      "astral_calibration_skill": 2.84,
+      "celestial_chorus_forte": 3.65,
+      "starfield_sanctuary_liberation": 8.42,
+      "stellar_pulse_heavy": 2.15
+    },
+    "outro_buff_note": "+20% Crit DMG / +15% All-DMG Amp",
+    "outro_buffs": {
+      "crit_dmg": 0.2,
+      "amplification_bonus": 0.15
+    },
+    "scaling_stat": "Def",
+    "primary_damage_kind": "Liberation",
+    "role": "Support",
+    "recommended_er_pct": 240.0,
+    "recommended_layout": "4-3-3-1-1",
+    "recommended_sonata_id": "halo_of_starry_radiance",
+    "recommended_sonata_pieces": 5,
+    "recommended_substats": ["EnergyRegen", "DefPct", "CritDmg"],
+    "outro_is_teamwide": true,
+    "sequence_bonuses": {
+      "1": {
+        "def_pct": 0.2,
+        "energy_regen": 0.15
+      },
+      "2": {
+        "crit_dmg": 0.25
+      },
+      "3": {
+        "amplification_bonus": 0.15
+      },
+      "6": {
+        "def_pct": 0.35,
+        "liberation_dmg_bonus": 0.4
+      }
+    },
+    "sequence_notes": {
+      "1": "+20% DEF & +15% ER (Sanctuaire étendu)",
+      "2": "+25% Crit DMG équipe (Off-Tune)",
+      "3": "+15% All-DMG Amp supplémentaire",
+      "6": "+35% DEF & +40% Liberation DMG"
+    }
+  },
+  {
+    "id": "lynae",
+    "name": "Lynae",
+    "element": "Spectro",
+    "rarity": 5,
+    "base_stats_lvl90": {
+      "id": "lynae",
+      "name": "Lynae",
+      "element": "Spectro",
+      "level": 90,
+      "base_atk": 387.5,
+      "base_hp": 11750.0,
+      "base_def": 1185.0,
+      "base_crit_rate": 0.05,
+      "base_crit_dmg": 1.5,
+      "base_energy_regen": 1.0
+    },
+    "skill_multipliers": {
+      "chromatic_burst_basic": 5.64,
+      "neon_refraction_skill": 3.95,
+      "prism_overdrive_liberation": 10.62,
+      "tune_break_forte": 6.48
+    },
+    "outro_buff_note": "+24% All-DMG / +15% ATK",
+    "outro_buffs": {
+      "elemental_dmg_bonus": 0.24,
+      "atk_pct": 0.15
+    },
+    "scaling_stat": "Atk",
+    "primary_damage_kind": "Basic",
+    "role": "Sub-DPS",
+    "recommended_er_pct": 135.0,
+    "recommended_layout": "4-3-3-1-1",
+    "recommended_sonata_id": "pact_of_neonlight_leap",
+    "recommended_sonata_pieces": 5,
+    "recommended_substats": ["CritRate", "CritDmg", "AtkPct", "BasicDmgPct", "EnergyRegen"],
+    "outro_is_teamwide": true,
+    "sequence_bonuses": {
+      "1": {
+        "crit_rate": 0.15
+      },
+      "2": {
+        "atk_pct": 0.25
+      },
+      "3": {
+        "basic_dmg_bonus": 0.35
+      },
+      "6": {
+        "amplification_bonus": 0.3,
+        "crit_dmg": 0.3
+      }
+    },
+    "sequence_notes": {
+      "1": "+15% Crit Rate (Tune Break)",
+      "2": "+25% ATK équipe après Outro",
+      "3": "+35% Basic Attack DMG",
+      "6": "+30% Amp & +30% Crit DMG"
+    }
+  },
+  {
+    "id": "aemeath",
+    "name": "Aemeath",
+    "element": "Fusion",
+    "rarity": 5,
+    "base_stats_lvl90": {
+      "id": "aemeath",
+      "name": "Aemeath",
+      "element": "Fusion",
+      "level": 90,
+      "base_atk": 462.5,
+      "base_hp": 10450.0,
+      "base_def": 1124.0,
+      "base_crit_rate": 0.05,
+      "base_crit_dmg": 1.5,
+      "base_energy_regen": 1.0
+    },
+    "skill_multipliers": {
+      "ignition_cascade_skill": 4.46,
+      "polestar_nova_liberation": 15.12,
+      "radiant_flare_forte": 8.92,
+      "solar_arc_basic": 5.34
+    },
+    "scaling_stat": "Atk",
+    "primary_damage_kind": "Liberation",
+    "role": "Main DPS",
+    "recommended_er_pct": 125.0,
+    "recommended_layout": "4-3-3-1-1",
+    "recommended_sonata_id": "flaming_clawprint",
+    "recommended_sonata_pieces": 5,
+    "recommended_substats": ["CritRate", "CritDmg", "AtkPct", "LiberationDmgPct", "EnergyRegen"],
+    "outro_is_teamwide": false,
+    "sequence_bonuses": {
+      "1": {
+        "crit_dmg": 0.3
+      },
+      "2": {
+        "liberation_dmg_bonus": 0.35
+      },
+      "3": {
+        "atk_pct": 0.3
+      },
+      "6": {
+        "def_ignore": 0.25,
+        "amplification_bonus": 0.35
+      }
+    },
+    "sequence_notes": {
+      "1": "+30% Crit DMG sur Polestar Nova",
+      "2": "+35% Liberation DMG",
+      "3": "+30% ATK en surcharge Fusion",
+      "6": "Ignore 25% DEF & +35% Amp"
+    }
+  },
+  {
+    "id": "luuk_herssen",
+    "name": "Luuk Herssen",
+    "element": "Spectro",
+    "rarity": 5,
+    "base_stats_lvl90": {
+      "id": "luuk_herssen",
+      "name": "Luuk Herssen",
+      "element": "Spectro",
+      "level": 90,
+      "base_atk": 450.0,
+      "base_hp": 10825.0,
+      "base_def": 1173.0,
+      "base_crit_rate": 0.05,
+      "base_crit_dmg": 1.5,
+      "base_energy_regen": 1.0
+    },
+    "skill_multipliers": {
+      "daybreak_flurry_basic": 7.45,
+      "gilded_oath_liberation": 12.84,
+      "revelation_strike_forte": 8.36,
+      "solar_knuckle_skill": 4.18
+    },
+    "scaling_stat": "Atk",
+    "primary_damage_kind": "Basic",
+    "role": "Main DPS",
+    "recommended_er_pct": 120.0,
+    "recommended_layout": "4-3-3-1-1",
+    "recommended_sonata_id": "rite_of_gilded_revelation",
+    "recommended_sonata_pieces": 5,
+    "recommended_substats": ["CritRate", "CritDmg", "AtkPct", "BasicDmgPct", "EnergyRegen"],
+    "outro_is_teamwide": false,
+    "sequence_bonuses": {
+      "1": {
+        "crit_rate": 0.15
+      },
+      "2": {
+        "basic_dmg_bonus": 0.35
+      },
+      "3": {
+        "elemental_dmg_bonus": 0.3
+      },
+      "6": {
+        "amplification_bonus": 0.35,
+        "crit_dmg": 0.3
+      }
+    },
+    "sequence_notes": {
+      "1": "+15% Crit Rate en combo Daybreak",
+      "2": "+35% Basic Attack DMG",
+      "3": "+30% Spectro DMG (Révélation)",
+      "6": "+35% Amp & +30% Crit DMG"
+    }
+  },
+  {
+    "id": "danjin",
+    "name": "Danjin",
+    "element": "Havoc",
+    "rarity": 4,
+    "base_stats_lvl90": {
+      "id": "danjin",
+      "name": "Danjin",
+      "element": "Havoc",
+      "level": 90,
+      "base_atk": 262.5,
+      "base_hp": 9437.5,
+      "base_def": 1149.0,
+      "base_crit_rate": 0.05,
+      "base_crit_dmg": 1.5,
+      "base_energy_regen": 1.0
+    },
+    "skill_multipliers": {
+      "chaoscleave_heavy": 6.84,
+      "crimson_bloom_liberation": 8.62,
+      "crimson_fragment_skill": 3.45,
+      "scatterbloom_heavy": 5.26
+    },
+    "outro_buff_note": "+23% Havoc Amp",
+    "outro_buffs": {
+      "elemental_dmg_bonus": 0.23
+    },
+    "scaling_stat": "Atk",
+    "primary_damage_kind": "Heavy",
+    "role": "Sub-DPS",
+    "recommended_er_pct": 115.0,
+    "recommended_layout": "4-3-3-1-1",
+    "recommended_sonata_id": "sun_sinking_eclipse",
+    "recommended_sonata_pieces": 5,
+    "recommended_substats": ["CritRate", "CritDmg", "AtkPct", "HeavyDmgPct", "EnergyRegen"],
+    "outro_is_teamwide": false,
+    "sequence_bonuses": {
+      "1": {
+        "atk_pct": 0.3
+      },
+      "2": {
+        "elemental_dmg_bonus": 0.2
+      },
+      "4": {
+        "crit_rate": 0.15
+      },
+      "5": {
+        "elemental_dmg_bonus": 0.15
+      },
+      "6": {
+        "atk_pct": 0.2
+      }
+    },
+    "sequence_notes": {
+      "1": "+30% ATK (6 stacks Crimson Mark)",
+      "2": "+20% DMG sur cibles marquées Incinerating",
+      "4": "+15% Crit Rate (>60 Ruby Blossom)",
+      "5": "+15% Havoc DMG (+15% sous 60% PV)",
+      "6": "+20% ATK équipe après Chaoscleave"
+    }
+  },
+  {
+    "id": "baizhi",
+    "name": "Baizhi",
+    "element": "Glacio",
+    "rarity": 4,
+    "base_stats_lvl90": {
+      "id": "baizhi",
+      "name": "Baizhi",
+      "element": "Glacio",
+      "level": 90,
+      "base_atk": 212.5,
+      "base_hp": 12812.5,
+      "base_def": 1002.0,
+      "base_crit_rate": 0.05,
+      "base_crit_dmg": 1.5,
+      "base_energy_regen": 1.0
+    },
+    "skill_multipliers": {
+      "emergency_plan_skill": 1.85,
+      "momentary_union_liberation": 4.92,
+      "remnant_entities_tick": 1.12,
+      "you_tan_heavy": 1.64
+    },
+    "outro_buff_note": "+15% All-DMG Amp",
+    "outro_buffs": {
+      "amplification_bonus": 0.15
+    },
+    "scaling_stat": "Hp",
+    "primary_damage_kind": "Liberation",
+    "role": "Support",
+    "recommended_er_pct": 210.0,
+    "recommended_layout": "4-3-3-1-1",
+    "recommended_sonata_id": "rejuvenating_glow",
+    "recommended_sonata_pieces": 5,
+    "recommended_substats": ["EnergyRegen", "HpPct", "FlatHp"],
+    "outro_is_teamwide": true,
+    "sequence_bonuses": {
+      "1": {
+        "energy_regen": 0.1
+      },
+      "2": {
+        "elemental_dmg_bonus": 0.15
+      },
+      "3": {
+        "hp_pct": 0.12
+      },
+      "6": {
+        "elemental_dmg_bonus": 0.12
+      }
+    },
+    "sequence_notes": {
+      "1": "Restaure Énergie sur Skill (+10% ER équiv.)",
+      "2": "+15% Glacio DMG & Soins (4 Concentration)",
+      "3": "+12% Max HP après Intro",
+      "6": "+12% Glacio DMG équipe en ramassant Euphonia"
+    }
+  },
+  {
+    "id": "jianxin",
+    "name": "Jianxin",
+    "element": "Aero",
+    "rarity": 5,
+    "base_stats_lvl90": {
+      "id": "jianxin",
+      "name": "Jianxin",
+      "element": "Aero",
+      "level": 90,
+      "base_atk": 337.5,
+      "base_hp": 14112.5,
+      "base_def": 1124.0,
+      "base_crit_rate": 0.05,
+      "base_crit_dmg": 1.5,
+      "base_energy_regen": 1.0
+    },
+    "skill_multipliers": {
+      "calming_air_skill": 4.18,
+      "primordial_chi_spiral_heavy": 7.12,
+      "purification_force_field_liberation": 9.45,
+      "zhoutian_progress_forte": 5.64
+    },
+    "outro_buff_note": "+38% Liberation Amp",
+    "outro_buffs": {
+      "liberation_dmg_bonus": 0.38
+    },
+    "scaling_stat": "Atk",
+    "primary_damage_kind": "Heavy",
+    "role": "Sub-DPS",
+    "recommended_er_pct": 145.0,
+    "recommended_layout": "4-3-3-1-1",
+    "recommended_sonata_id": "moonlit_clouds",
+    "recommended_sonata_pieces": 5,
+    "recommended_substats": ["CritRate", "CritDmg", "AtkPct", "HeavyDmgPct", "EnergyRegen"],
+    "outro_is_teamwide": false,
+    "sequence_bonuses": {
+      "1": {
+        "heavy_dmg_bonus": 0.15
+      },
+      "4": {
+        "liberation_dmg_bonus": 0.8
+      },
+      "6": {
+        "heavy_dmg_bonus": 0.35
+      }
+    },
+    "sequence_notes": {
+      "1": "Génération Chi x2 après Intro & +15% Heavy",
+      "4": "+80% Liberation DMG après Forte",
+      "6": "Bouclier max instantané & +35% Heavy DMG"
+    }
+  },
+  {
+    "id": "yangyang",
+    "name": "Yangyang",
+    "element": "Aero",
+    "rarity": 4,
+    "base_stats_lvl90": {
+      "id": "yangyang",
+      "name": "Yangyang",
+      "element": "Aero",
+      "level": 90,
+      "base_atk": 250.0,
+      "base_hp": 10200.0,
+      "base_def": 1100.0,
+      "base_crit_rate": 0.05,
+      "base_crit_dmg": 1.5,
+      "base_energy_regen": 1.0
+    },
+    "skill_multipliers": {
+      "feather_release_heavy": 4.25,
+      "stormy_strike_forte": 4.86,
+      "wind_spirals_liberation": 8.94,
+      "zephyr_domain_skill": 3.18
+    },
+    "outro_buff_note": "+20% ER Battery",
+    "outro_buffs": {
+      "energy_regen": 0.2
+    },
+    "scaling_stat": "Atk",
+    "primary_damage_kind": "Liberation",
+    "role": "Sub-DPS",
+    "recommended_er_pct": 140.0,
+    "recommended_layout": "4-3-3-1-1",
+    "recommended_sonata_id": "moonlit_clouds",
+    "recommended_sonata_pieces": 5,
+    "recommended_substats": ["CritRate", "CritDmg", "AtkPct", "LiberationDmgPct", "EnergyRegen"],
+    "outro_is_teamwide": false,
+    "sequence_bonuses": {
+      "1": {
+        "elemental_dmg_bonus": 0.15
+      },
+      "3": {
+        "skill_dmg_bonus": 0.4
+      },
+      "5": {
+        "liberation_dmg_bonus": 0.85
+      },
+      "6": {
+        "atk_pct": 0.2
+      }
+    },
+    "sequence_notes": {
+      "1": "+15% Aero DMG après Intro",
+      "3": "+40% Skill DMG & traction élargie",
+      "5": "+85% Liberation DMG (Wind Spirals)",
+      "6": "+20% ATK équipe après Feather Release"
+    }
+  },
+  {
+    "id": "chixia",
+    "name": "Chixia",
+    "element": "Fusion",
+    "rarity": 4,
+    "base_stats_lvl90": {
+      "id": "chixia",
+      "name": "Chixia",
+      "element": "Fusion",
+      "level": 90,
+      "base_atk": 300.0,
+      "base_hp": 9087.5,
+      "base_def": 953.0,
+      "base_crit_rate": 0.05,
+      "base_crit_dmg": 1.5,
+      "base_energy_regen": 1.0
+    },
+    "skill_multipliers": {
+      "blazing_flames_liberation": 11.48,
+      "boom_boom_forte": 6.32,
+      "daka_daka_skill": 7.15,
+      "whizzing_fight_spirit_skill": 3.42
+    },
+    "scaling_stat": "Atk",
+    "primary_damage_kind": "Skill",
+    "role": "Main DPS",
+    "recommended_er_pct": 125.0,
+    "recommended_layout": "4-3-3-1-1",
+    "recommended_sonata_id": "molten_rift",
+    "recommended_sonata_pieces": 5,
+    "recommended_substats": ["CritRate", "CritDmg", "AtkPct", "SkillDmgPct", "EnergyRegen"],
+    "outro_is_teamwide": false,
+    "sequence_bonuses": {
+      "1": {
+        "crit_rate": 0.2
+      },
+      "3": {
+        "liberation_dmg_bonus": 0.4
+      },
+      "5": {
+        "atk_pct": 0.3
+      },
+      "6": {
+        "basic_dmg_bonus": 0.25
+      }
+    },
+    "sequence_notes": {
+      "1": "Boom Boom critique garanti (+20% CR effectif)",
+      "3": "+40% Liberation DMG (cibles <50% PV)",
+      "5": "+30% ATK supplémentaire à 30 stacks",
+      "6": "+25% Basic DMG équipe après Boom Boom"
+    }
+  },
+  {
+    "id": "taoqi",
+    "name": "Taoqi",
+    "element": "Havoc",
+    "rarity": 4,
+    "base_stats_lvl90": {
+      "id": "taoqi",
+      "name": "Taoqi",
+      "element": "Havoc",
+      "level": 90,
+      "base_atk": 225.0,
+      "base_hp": 8950.0,
+      "base_def": 1564.0,
+      "base_crit_rate": 0.05,
+      "base_crit_dmg": 1.5,
+      "base_energy_regen": 1.0
+    },
+    "skill_multipliers": {
+      "fortified_defense_skill": 3.64,
+      "rocksteady_shield_forte": 4.42,
+      "timed_counters_basic": 4.85,
+      "unmovable_liberation": 7.92
+    },
+    "outro_buff_note": "+38% Skill Amp",
+    "outro_buffs": {
+      "skill_dmg_bonus": 0.38
+    },
+    "scaling_stat": "Def",
+    "primary_damage_kind": "Skill",
+    "role": "Support",
+    "recommended_er_pct": 160.0,
+    "recommended_layout": "4-3-3-1-1",
+    "recommended_sonata_id": "moonlit_clouds",
+    "recommended_sonata_pieces": 5,
+    "recommended_substats": ["DefPct", "EnergyRegen", "CritRate", "CritDmg"],
+    "outro_is_teamwide": false,
+    "sequence_bonuses": {
+      "2": {
+        "crit_rate": 0.2,
+        "crit_dmg": 0.2
+      },
+      "4": {
+        "def_pct": 0.5
+      },
+      "5": {
+        "basic_dmg_bonus": 0.5
+      },
+      "6": {
+        "basic_dmg_bonus": 0.4,
+        "heavy_dmg_bonus": 0.4
+      }
+    },
+    "sequence_notes": {
+      "2": "+20% Crit Rate & +20% Crit DMG sur Libération",
+      "4": "+50% DEF après Heavy Counter",
+      "5": "+50% DMG sur Timed Counters",
+      "6": "+40% Basic & Heavy DMG sous Bouclier"
+    }
+  },
+  {
+    "id": "yuanwu",
+    "name": "Yuanwu",
+    "element": "Electro",
+    "rarity": 4,
+    "base_stats_lvl90": {
+      "id": "yuanwu",
+      "name": "Yuanwu",
+      "element": "Electro",
+      "level": 90,
+      "base_atk": 225.0,
+      "base_hp": 10525.0,
+      "base_def": 1637.0,
+      "base_crit_rate": 0.05,
+      "base_crit_dmg": 1.5,
+      "base_energy_regen": 1.0
+    },
+    "skill_multipliers": {
+      "blazing_might_liberation": 7.48,
+      "leihuang_blaze_skill": 3.82,
+      "rumbling_spark_forte": 4.95,
+      "thunder_wedge_coord": 1.94
+    },
+    "scaling_stat": "Def",
+    "primary_damage_kind": "Skill",
+    "role": "Sub-DPS",
+    "recommended_er_pct": 130.0,
+    "recommended_layout": "4-3-3-1-1",
+    "recommended_sonata_id": "rejuvenating_glow",
+    "recommended_sonata_pieces": 5,
+    "recommended_substats": ["DefPct", "CritRate", "CritDmg", "EnergyRegen"],
+    "outro_is_teamwide": false,
+    "sequence_bonuses": {
+      "3": {
+        "skill_dmg_bonus": 0.2
+      },
+      "5": {
+        "liberation_dmg_bonus": 0.5
+      },
+      "6": {
+        "def_pct": 0.32
+      }
+    },
+    "sequence_notes": {
+      "3": "+20% Skill / Thunder Wedge DMG",
+      "5": "+50% Liberation DMG (Thunder Wedge actif)",
+      "6": "+32% DEF équipe dans le rayon Thunder Wedge"
+    }
+  },
+  {
+    "id": "lingyang",
+    "name": "Lingyang",
+    "element": "Glacio",
+    "rarity": 5,
+    "base_stats_lvl90": {
+      "id": "lingyang",
+      "name": "Lingyang",
+      "element": "Glacio",
+      "level": 90,
+      "base_atk": 437.5,
+      "base_hp": 10387.5,
+      "base_def": 1210.0,
+      "base_crit_rate": 0.05,
+      "base_crit_dmg": 1.5,
+      "base_energy_regen": 1.0
+    },
+    "skill_multipliers": {
+      "ancient_arts_skill": 3.92,
+      "feral_roars_basic": 6.48,
+      "mountain_roamer_forte": 5.74,
+      "strive_lions_vow_liberation": 10.65
+    },
+    "scaling_stat": "Atk",
+    "primary_damage_kind": "Basic",
+    "role": "Main DPS",
+    "recommended_er_pct": 125.0,
+    "recommended_layout": "4-3-3-1-1",
+    "recommended_sonata_id": "freezing_frost",
+    "recommended_sonata_pieces": 5,
+    "recommended_substats": ["CritRate", "CritDmg", "AtkPct", "BasicDmgPct", "EnergyRegen"],
+    "outro_is_teamwide": false,
+    "sequence_bonuses": {
+      "3": {
+        "basic_dmg_bonus": 0.2,
+        "skill_dmg_bonus": 0.1
+      },
+      "4": {
+        "elemental_dmg_bonus": 0.2
+      },
+      "5": {
+        "liberation_dmg_bonus": 0.3
+      },
+      "6": {
+        "basic_dmg_bonus": 0.5
+      }
+    },
+    "sequence_notes": {
+      "3": "+20% Basic & +10% Skill DMG (Striding Lion)",
+      "4": "+20% Glacio DMG équipe après Outro",
+      "5": "+30% Liberation DMG",
+      "6": "+50% Basic DMG après Skill en Striding Lion"
+    }
   }
 ]

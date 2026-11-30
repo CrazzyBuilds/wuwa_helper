@@ -402,6 +402,9 @@ fn normalize_sonata_key(raw: &str) -> String {
     let mut key = String::with_capacity(raw.len());
     let mut prev_sep = true;
     for ch in raw.trim().chars() {
+        if matches!(ch, '\'' | '’') {
+            continue;
+        }
         if ch.is_ascii_alphanumeric() {
             key.push(ch.to_ascii_lowercase());
             prev_sep = false;
@@ -803,6 +806,132 @@ fn evaluate_single_sonata_set(
                 return None;
             }
         }
+        "flaming_clawprint" => {
+            if pieces >= 5 {
+                if element == Element::Fusion {
+                    buffs.elemental_dmg_bonus = 0.25;
+                }
+                buffs.liberation_dmg_bonus = 0.20;
+                (
+                    "Flaming Clawprint",
+                    5,
+                    "5p: +25% Fusion DMG (+10% 2p + 15% équipe), +20% Liberation DMG".to_string(),
+                )
+            } else if pieces >= 2 {
+                if element == Element::Fusion {
+                    buffs.elemental_dmg_bonus = 0.10;
+                }
+                ("Flaming Clawprint", 2, "2p: +10% Fusion DMG".to_string())
+            } else {
+                return None;
+            }
+        }
+        "law_of_harmony" => {
+            if pieces >= 3 {
+                buffs.heavy_dmg_bonus = 0.30;
+                (
+                    "Law of Harmony",
+                    3,
+                    "3p: +30% Heavy DMG, +16% Echo Skill DMG équipe (4 stacks)".to_string(),
+                )
+            } else {
+                return None;
+            }
+        }
+        "flamewings_shadow" => {
+            if pieces >= 3 {
+                buffs.crit_rate = 0.20;
+                if element == Element::Fusion {
+                    buffs.elemental_dmg_bonus = 0.16;
+                }
+                (
+                    "Flamewing's Shadow",
+                    3,
+                    "3p: +20% Crit Rate (Heavy/Echo), +16% Fusion DMG".to_string(),
+                )
+            } else {
+                return None;
+            }
+        }
+        "thread_of_severed_fate" => {
+            if pieces >= 3 {
+                buffs.atk_pct = 0.20;
+                buffs.liberation_dmg_bonus = 0.30;
+                (
+                    "Thread of Severed Fate",
+                    3,
+                    "3p: +20% ATK, +30% Liberation DMG (Havoc Bane)".to_string(),
+                )
+            } else {
+                return None;
+            }
+        }
+        "pact_of_neonlight_leap" => {
+            if pieces >= 5 {
+                if element == Element::Spectro {
+                    buffs.elemental_dmg_bonus = 0.10;
+                }
+                (
+                    "Pact of Neonlight Leap",
+                    5,
+                    "5p: +10% Spectro DMG + Outro (jusqu'à +22.5% ATK au Résonateur entrant)"
+                        .to_string(),
+                )
+            } else if pieces >= 2 {
+                if element == Element::Spectro {
+                    buffs.elemental_dmg_bonus = 0.10;
+                }
+                (
+                    "Pact of Neonlight Leap",
+                    2,
+                    "2p: +10% Spectro DMG".to_string(),
+                )
+            } else {
+                return None;
+            }
+        }
+        "halo_of_starry_radiance" => {
+            if pieces >= 5 {
+                buffs.atk_pct = 0.15;
+                (
+                    "Halo of Starry Radiance",
+                    5,
+                    "5p: +10% Healing Bonus, +15% ATK équipe (Off-Tune)".to_string(),
+                )
+            } else if pieces >= 2 {
+                (
+                    "Halo of Starry Radiance",
+                    2,
+                    "2p: +10% Healing Bonus".to_string(),
+                )
+            } else {
+                return None;
+            }
+        }
+        "rite_of_gilded_revelation" => {
+            if pieces >= 5 {
+                if element == Element::Spectro {
+                    buffs.elemental_dmg_bonus = 0.40;
+                }
+                (
+                    "Rite of Gilded Revelation",
+                    5,
+                    "5p: +40% Spectro DMG (+10% 2p + 30% stacks Basic) & Basic/Lib renforcés"
+                        .to_string(),
+                )
+            } else if pieces >= 2 {
+                if element == Element::Spectro {
+                    buffs.elemental_dmg_bonus = 0.10;
+                }
+                (
+                    "Rite of Gilded Revelation",
+                    2,
+                    "2p: +10% Spectro DMG".to_string(),
+                )
+            } else {
+                return None;
+            }
+        }
         _ => return None,
     };
 
@@ -958,6 +1087,33 @@ pub fn evaluate_main_slot_echo_passive(
             }
             buffs.heavy_dmg_bonus = 0.12;
             "+12% Spectro DMG, +12% Heavy DMG".to_string()
+        }
+        "lioness of glory" => {
+            if element == Element::Fusion {
+                buffs.elemental_dmg_bonus = 0.12;
+            }
+            buffs.liberation_dmg_bonus = 0.12;
+            "+12% Fusion DMG, +12% Liberation DMG".to_string()
+        }
+        "the false sovereign" | "false sovereign" => {
+            if element == Element::Electro {
+                buffs.elemental_dmg_bonus = 0.12;
+            }
+            buffs.heavy_dmg_bonus = 0.12;
+            "+12% Electro DMG, +12% Heavy DMG".to_string()
+        }
+        "lady of the sea" => {
+            if element == Element::Aero {
+                buffs.elemental_dmg_bonus = 0.12;
+            }
+            buffs.liberation_dmg_bonus = 0.12;
+            "+12% Aero DMG, +12% Liberation DMG".to_string()
+        }
+        "corrosaurus" => {
+            if element == Element::Fusion {
+                buffs.elemental_dmg_bonus = 0.12;
+            }
+            "+12% Fusion DMG, +20% Echo Skill DMG".to_string()
         }
         _ => return None,
     };
@@ -1896,5 +2052,155 @@ mod tests {
                 ..
             })
         ));
+    }
+
+    #[test]
+    fn sonata_2_4_to_3_0_new_3p_and_5p_sets_apply_expected_buffs() {
+        let mk_n = |set: &str, count: usize| -> Vec<Echo> {
+            let names = ["Echo A", "Echo B", "Echo C", "Echo D", "Echo E"];
+            (0..count)
+                .map(|i| test_echo(&format!("e{i}"), names[i], EchoCost::Cost3, set))
+                .collect()
+        };
+
+        // Flaming Clawprint 5p: +25% Fusion DMG (matching) + 20% Liberation DMG
+        let claw5 = mk_n("Flaming Clawprint", 5);
+        let refs: Vec<&Echo> = claw5.iter().collect();
+        let (fc_fusion, fc_sum) = evaluate_sonata_set_bonuses(&refs, Element::Fusion, 1.3);
+        assert!(approx_eq(fc_fusion.elemental_dmg_bonus, 0.25, 1e-9));
+        assert!(approx_eq(fc_fusion.liberation_dmg_bonus, 0.20, 1e-9));
+        assert_eq!(fc_sum[0].set_name, "Flaming Clawprint");
+        assert_eq!(fc_sum[0].tier_activated, 5);
+        // Off-element still gets +20% Liberation DMG, 0% Fusion DMG
+        let (fc_aero, _) = evaluate_sonata_set_bonuses(&refs, Element::Aero, 1.3);
+        assert!(approx_eq(fc_aero.elemental_dmg_bonus, 0.0, 1e-9));
+        assert!(approx_eq(fc_aero.liberation_dmg_bonus, 0.20, 1e-9));
+
+        // Law of Harmony 3p: no 2p bonus; 3p grants +30% Heavy DMG
+        let law2 = mk_n("Law of Harmony", 2);
+        let refs2: Vec<&Echo> = law2.iter().collect();
+        let (lh_2, lh_2s) = evaluate_sonata_set_bonuses(&refs2, Element::Aero, 1.2);
+        assert!(lh_2.is_zero());
+        assert!(lh_2s.is_empty());
+        let law3 = mk_n("Law of Harmony", 3);
+        let refs3: Vec<&Echo> = law3.iter().collect();
+        let (lh_3, lh_3s) = evaluate_sonata_set_bonuses(&refs3, Element::Aero, 1.2);
+        assert!(approx_eq(lh_3.heavy_dmg_bonus, 0.30, 1e-9));
+        assert_eq!(lh_3s[0].set_name, "Law of Harmony");
+        assert_eq!(lh_3s[0].tier_activated, 3);
+
+        // Flamewing's Shadow 3p (mixing display name with apostrophe + snake_case ID!) + 2p Molten Rift
+        let fs1 = test_echo("fs1", "Corrosaurus", EchoCost::Cost3, "Flamewing's Shadow");
+        let fs2 = test_echo("fs2", "Cinder Hound", EchoCost::Cost3, "flamewings_shadow");
+        let fs3 = test_echo("fs3", "Pyro Sprite", EchoCost::Cost1, "Flamewing's Shadow");
+        let mr1 = test_echo("mr1", "Inferno Rider", EchoCost::Cost4, "Molten Rift");
+        let mr2 = test_echo("mr2", "Fusion Prism", EchoCost::Cost1, "molten_rift");
+        let (fs_buffs, fs_sum) =
+            evaluate_sonata_set_bonuses(&[&fs1, &fs2, &fs3, &mr1, &mr2], Element::Fusion, 1.15);
+        assert!(approx_eq(fs_buffs.crit_rate, 0.20, 1e-9));
+        assert!(approx_eq(fs_buffs.elemental_dmg_bonus, 0.26, 1e-9)); // 16% Flamewing's Shadow + 10% Molten Rift
+        assert_eq!(fs_sum.len(), 2);
+        assert_eq!(fs_sum[0].set_name, "Flamewing's Shadow");
+        assert_eq!(fs_sum[0].tier_activated, 3);
+        assert_eq!(fs_sum[1].set_name, "Molten Rift");
+        assert_eq!(fs_sum[1].tier_activated, 2);
+
+        // Thread of Severed Fate 3p: +20% ATK & +30% Liberation DMG
+        let tsf = mk_n("Thread of Severed Fate", 3);
+        let refs: Vec<&Echo> = tsf.iter().collect();
+        let (tsf_b, tsf_s) = evaluate_sonata_set_bonuses(&refs, Element::Havoc, 1.3);
+        assert!(approx_eq(tsf_b.atk_pct, 0.20, 1e-9));
+        assert!(approx_eq(tsf_b.liberation_dmg_bonus, 0.30, 1e-9));
+        assert_eq!(tsf_s[0].set_name, "Thread of Severed Fate");
+        assert_eq!(tsf_s[0].tier_activated, 3);
+
+        // Pact of Neonlight Leap 5p: +10% Spectro DMG self + Outro description
+        let pact = mk_n("Pact of Neonlight Leap", 5);
+        let refs: Vec<&Echo> = pact.iter().collect();
+        let (pn_b, pn_s) = evaluate_sonata_set_bonuses(&refs, Element::Spectro, 1.35);
+        assert!(approx_eq(pn_b.elemental_dmg_bonus, 0.10, 1e-9));
+        assert_eq!(pn_s[0].tier_activated, 5);
+
+        // Halo of Starry Radiance 5p: +15% ATK teamwide
+        let halo = mk_n("Halo of Starry Radiance", 5);
+        let refs: Vec<&Echo> = halo.iter().collect();
+        let (hr_b, hr_s) = evaluate_sonata_set_bonuses(&refs, Element::Fusion, 2.4);
+        assert!(approx_eq(hr_b.atk_pct, 0.15, 1e-9));
+        assert_eq!(hr_s[0].tier_activated, 5);
+
+        // Rite of Gilded Revelation 5p: +40% Spectro DMG (matching) vs 0% off-element
+        let rite = mk_n("Rite of Gilded Revelation", 5);
+        let refs: Vec<&Echo> = rite.iter().collect();
+        let (rg_spec, rg_s) = evaluate_sonata_set_bonuses(&refs, Element::Spectro, 1.2);
+        assert!(approx_eq(rg_spec.elemental_dmg_bonus, 0.40, 1e-9));
+        assert_eq!(rg_s[0].set_name, "Rite of Gilded Revelation");
+        assert_eq!(rg_s[0].tier_activated, 5);
+        let (rg_havoc, _) = evaluate_sonata_set_bonuses(&refs, Element::Havoc, 1.2);
+        assert!(approx_eq(rg_havoc.elemental_dmg_bonus, 0.0, 1e-9));
+    }
+
+    #[test]
+    fn main_slot_2_4_to_2_7_bosses_lioness_sovereign_lady_and_corrosaurus() {
+        let lioness = test_echo(
+            "e_lion",
+            "Lioness of Glory",
+            EchoCost::Cost4,
+            "Flaming Clawprint",
+        );
+        let lion_p = evaluate_main_slot_echo_passive(Some(&lioness), Element::Fusion, Some("lupa"))
+            .expect("lioness passive");
+        assert!(approx_eq(lion_p.buffs.elemental_dmg_bonus, 0.12, 1e-9));
+        assert!(approx_eq(lion_p.buffs.liberation_dmg_bonus, 0.12, 1e-9));
+
+        let sovereign = test_echo(
+            "e_sov",
+            "The False Sovereign",
+            EchoCost::Cost4,
+            "Crown of Valor",
+        );
+        let sov_p =
+            evaluate_main_slot_echo_passive(Some(&sovereign), Element::Electro, Some("augusta"))
+                .expect("false sovereign passive");
+        assert!(approx_eq(sov_p.buffs.elemental_dmg_bonus, 0.12, 1e-9));
+        assert!(approx_eq(sov_p.buffs.heavy_dmg_bonus, 0.12, 1e-9));
+        // Short alias "False Sovereign" also matches
+        let sov_short = test_echo(
+            "e_sov2",
+            "False Sovereign",
+            EchoCost::Cost4,
+            "Crown of Valor",
+        );
+        let sov_short_p =
+            evaluate_main_slot_echo_passive(Some(&sov_short), Element::Electro, Some("augusta"))
+                .expect("short false sovereign passive");
+        assert!(approx_eq(sov_short_p.buffs.elemental_dmg_bonus, 0.12, 1e-9));
+        assert!(approx_eq(sov_short_p.buffs.heavy_dmg_bonus, 0.12, 1e-9));
+
+        let lady = test_echo(
+            "e_lady",
+            "Lady of the Sea",
+            EchoCost::Cost4,
+            "Crown of Valor",
+        );
+        let lady_p = evaluate_main_slot_echo_passive(Some(&lady), Element::Aero, Some("iuno"))
+            .expect("lady of the sea passive");
+        assert!(approx_eq(lady_p.buffs.elemental_dmg_bonus, 0.12, 1e-9));
+        assert!(approx_eq(lady_p.buffs.liberation_dmg_bonus, 0.12, 1e-9));
+
+        let corro = test_echo(
+            "e_corro",
+            "Corrosaurus",
+            EchoCost::Cost3,
+            "Flamewing's Shadow",
+        );
+        let corro_p =
+            evaluate_main_slot_echo_passive(Some(&corro), Element::Fusion, Some("galbrena"))
+                .expect("corrosaurus passive");
+        assert!(approx_eq(corro_p.buffs.elemental_dmg_bonus, 0.12, 1e-9));
+        assert!(corro_p.description.contains("+20% Echo Skill DMG"));
+        // Off-element Corrosaurus gives 0% elemental bonus
+        let corro_off = evaluate_main_slot_echo_passive(Some(&corro), Element::Glacio, None)
+            .expect("corro off");
+        assert!(approx_eq(corro_off.buffs.elemental_dmg_bonus, 0.0, 1e-9));
     }
 }

@@ -2059,5 +2059,1084 @@
         }
       }
     ]
+  },
+  {
+    "id": "wildfire_mark",
+    "name": "Wildfire Mark",
+    "weapon_type": "Broadblade",
+    "rarity": 5,
+    "ranks": [
+      {
+        "rank": 1,
+        "stats": {
+          "id": "wildfire_mark",
+          "name": "Wildfire Mark",
+          "base_atk": 587.5,
+          "atk_pct": 0.12,
+          "hp_pct": 0.0,
+          "def_pct": 0.0,
+          "crit_rate": 0.0,
+          "crit_dmg": 0.486,
+          "energy_regen": 0.0,
+          "dmg_bonus": 0.24
+        }
+      },
+      {
+        "rank": 2,
+        "stats": {
+          "id": "wildfire_mark",
+          "name": "Wildfire Mark",
+          "base_atk": 587.5,
+          "atk_pct": 0.15,
+          "hp_pct": 0.0,
+          "def_pct": 0.0,
+          "crit_rate": 0.0,
+          "crit_dmg": 0.486,
+          "energy_regen": 0.0,
+          "dmg_bonus": 0.3
+        }
+      },
+      {
+        "rank": 3,
+        "stats": {
+          "id": "wildfire_mark",
+          "name": "Wildfire Mark",
+          "base_atk": 587.5,
+          "atk_pct": 0.18,
+          "hp_pct": 0.0,
+          "def_pct": 0.0,
+          "crit_rate": 0.0,
+          "crit_dmg": 0.486,
+          "energy_regen": 0.0,
+          "dmg_bonus": 0.36
+        }
+      },
+      {
+        "rank": 4,
+        "stats": {
+          "id": "wildfire_mark",
+          "name": "Wildfire Mark",
+          "base_atk": 587.5,
+          "atk_pct": 0.21,
+          "hp_pct": 0.0,
+          "def_pct": 0.0,
+          "crit_rate": 0.0,
+          "crit_dmg": 0.486,
+          "energy_regen": 0.0,
+          "dmg_bonus": 0.42
+        }
+      },
+      {
+        "rank": 5,
+        "stats": {
+          "id": "wildfire_mark",
+          "name": "Wildfire Mark",
+          "base_atk": 587.5,
+          "atk_pct": 0.24,
+          "hp_pct": 0.0,
+          "def_pct": 0.0,
+          "crit_rate": 0.0,
+          "crit_dmg": 0.486,
+          "energy_regen": 0.0,
+          "dmg_bonus": 0.48
+        }
+      }
+    ]
+  },
+  {
+    "id": "thunderflare_dominion",
+    "name": "Thunderflare Dominion",
+    "weapon_type": "Broadblade",
+    "rarity": 5,
+    "ranks": [
+      {
+        "rank": 1,
+        "stats": {
+          "id": "thunderflare_dominion",
+          "name": "Thunderflare Dominion",
+          "base_atk": 675.0,
+          "atk_pct": 0.12,
+          "hp_pct": 0.0,
+          "def_pct": 0.0,
+          "crit_rate": 0.122,
+          "crit_dmg": 0.0,
+          "energy_regen": 0.0,
+          "dmg_bonus": 0.2
+        }
+      },
+      {
+        "rank": 2,
+        "stats": {
+          "id": "thunderflare_dominion",
+          "name": "Thunderflare Dominion",
+          "base_atk": 675.0,
+          "atk_pct": 0.15,
+          "hp_pct": 0.0,
+          "def_pct": 0.0,
+          "crit_rate": 0.122,
+          "crit_dmg": 0.0,
+          "energy_regen": 0.0,
+          "dmg_bonus": 0.25
+        }
+      },
+      {
+        "rank": 3,
+        "stats": {
+          "id": "thunderflare_dominion",
+          "name": "Thunderflare Dominion",
+          "base_atk": 675.0,
+          "atk_pct": 0.18,
+          "hp_pct": 0.0,
+          "def_pct": 0.0,
+          "crit_rate": 0.122,
+          "crit_dmg": 0.0,
+          "energy_regen": 0.0,
+          "dmg_bonus": 0.3
+        }
+      },
+      {
+        "rank": 4,
+        "stats": {
+          "id": "thunderflare_dominion",
+          "name": "Thunderflare Dominion",
+          "base_atk": 675.0,
+          "atk_pct": 0.21,
+          "hp_pct": 0.0,
+          "def_pct": 0.0,
+          "crit_rate": 0.122,
+          "crit_dmg": 0.0,
+          "energy_regen": 0.0,
+          "dmg_bonus": 0.35
+        }
+      },
+      {
+        "rank": 5,
+        "stats": {
+          "id": "thunderflare_dominion",
+          "name": "Thunderflare Dominion",
+          "base_atk": 675.0,
+          "atk_pct": 0.24,
+          "hp_pct": 0.0,
+          "def_pct": 0.0,
+          "crit_rate": 0.122,
+          "crit_dmg": 0.0,
+          "energy_regen": 0.0,
+          "dmg_bonus": 0.4
+        }
+      }
+    ]
+  },
+  {
+    "id": "moongazers_sigil",
+    "name": "Moongazer's Sigil",
+    "weapon_type": "Gauntlets",
+    "rarity": 5,
+    "ranks": [
+      {
+        "rank": 1,
+        "stats": {
+          "id": "moongazers_sigil",
+          "name": "Moongazer's Sigil",
+          "base_atk": 500.0,
+          "atk_pct": 0.12,
+          "hp_pct": 0.0,
+          "def_pct": 0.0,
+          "crit_rate": 0.36,
+          "crit_dmg": 0.0,
+          "energy_regen": 0.0,
+          "dmg_bonus": 0.2
+        }
+      },
+      {
+        "rank": 2,
+        "stats": {
+          "id": "moongazers_sigil",
+          "name": "Moongazer's Sigil",
+          "base_atk": 500.0,
+          "atk_pct": 0.15,
+          "hp_pct": 0.0,
+          "def_pct": 0.0,
+          "crit_rate": 0.36,
+          "crit_dmg": 0.0,
+          "energy_regen": 0.0,
+          "dmg_bonus": 0.25
+        }
+      },
+      {
+        "rank": 3,
+        "stats": {
+          "id": "moongazers_sigil",
+          "name": "Moongazer's Sigil",
+          "base_atk": 500.0,
+          "atk_pct": 0.18,
+          "hp_pct": 0.0,
+          "def_pct": 0.0,
+          "crit_rate": 0.36,
+          "crit_dmg": 0.0,
+          "energy_regen": 0.0,
+          "dmg_bonus": 0.3
+        }
+      },
+      {
+        "rank": 4,
+        "stats": {
+          "id": "moongazers_sigil",
+          "name": "Moongazer's Sigil",
+          "base_atk": 500.0,
+          "atk_pct": 0.21,
+          "hp_pct": 0.0,
+          "def_pct": 0.0,
+          "crit_rate": 0.36,
+          "crit_dmg": 0.0,
+          "energy_regen": 0.0,
+          "dmg_bonus": 0.35
+        }
+      },
+      {
+        "rank": 5,
+        "stats": {
+          "id": "moongazers_sigil",
+          "name": "Moongazer's Sigil",
+          "base_atk": 500.0,
+          "atk_pct": 0.24,
+          "hp_pct": 0.0,
+          "def_pct": 0.0,
+          "crit_rate": 0.36,
+          "crit_dmg": 0.0,
+          "energy_regen": 0.0,
+          "dmg_bonus": 0.4
+        }
+      }
+    ]
+  },
+  {
+    "id": "lux_and_umbra",
+    "name": "Lux & Umbra",
+    "weapon_type": "Pistols",
+    "rarity": 5,
+    "ranks": [
+      {
+        "rank": 1,
+        "stats": {
+          "id": "lux_and_umbra",
+          "name": "Lux & Umbra",
+          "base_atk": 587.5,
+          "atk_pct": 0.12,
+          "hp_pct": 0.0,
+          "def_pct": 0.0,
+          "crit_rate": 0.0,
+          "crit_dmg": 0.486,
+          "energy_regen": 0.0,
+          "dmg_bonus": 0.24
+        }
+      },
+      {
+        "rank": 2,
+        "stats": {
+          "id": "lux_and_umbra",
+          "name": "Lux & Umbra",
+          "base_atk": 587.5,
+          "atk_pct": 0.15,
+          "hp_pct": 0.0,
+          "def_pct": 0.0,
+          "crit_rate": 0.0,
+          "crit_dmg": 0.486,
+          "energy_regen": 0.0,
+          "dmg_bonus": 0.3
+        }
+      },
+      {
+        "rank": 3,
+        "stats": {
+          "id": "lux_and_umbra",
+          "name": "Lux & Umbra",
+          "base_atk": 587.5,
+          "atk_pct": 0.18,
+          "hp_pct": 0.0,
+          "def_pct": 0.0,
+          "crit_rate": 0.0,
+          "crit_dmg": 0.486,
+          "energy_regen": 0.0,
+          "dmg_bonus": 0.36
+        }
+      },
+      {
+        "rank": 4,
+        "stats": {
+          "id": "lux_and_umbra",
+          "name": "Lux & Umbra",
+          "base_atk": 587.5,
+          "atk_pct": 0.21,
+          "hp_pct": 0.0,
+          "def_pct": 0.0,
+          "crit_rate": 0.0,
+          "crit_dmg": 0.486,
+          "energy_regen": 0.0,
+          "dmg_bonus": 0.42
+        }
+      },
+      {
+        "rank": 5,
+        "stats": {
+          "id": "lux_and_umbra",
+          "name": "Lux & Umbra",
+          "base_atk": 587.5,
+          "atk_pct": 0.24,
+          "hp_pct": 0.0,
+          "def_pct": 0.0,
+          "crit_rate": 0.0,
+          "crit_dmg": 0.486,
+          "energy_regen": 0.0,
+          "dmg_bonus": 0.48
+        }
+      }
+    ]
+  },
+  {
+    "id": "emerald_sentence",
+    "name": "Emerald Sentence",
+    "weapon_type": "Sword",
+    "rarity": 5,
+    "ranks": [
+      {
+        "rank": 1,
+        "stats": {
+          "id": "emerald_sentence",
+          "name": "Emerald Sentence",
+          "base_atk": 587.5,
+          "atk_pct": 0.12,
+          "hp_pct": 0.0,
+          "def_pct": 0.0,
+          "crit_rate": 0.243,
+          "crit_dmg": 0.0,
+          "energy_regen": 0.0,
+          "dmg_bonus": 0.2
+        }
+      },
+      {
+        "rank": 2,
+        "stats": {
+          "id": "emerald_sentence",
+          "name": "Emerald Sentence",
+          "base_atk": 587.5,
+          "atk_pct": 0.15,
+          "hp_pct": 0.0,
+          "def_pct": 0.0,
+          "crit_rate": 0.243,
+          "crit_dmg": 0.0,
+          "energy_regen": 0.0,
+          "dmg_bonus": 0.25
+        }
+      },
+      {
+        "rank": 3,
+        "stats": {
+          "id": "emerald_sentence",
+          "name": "Emerald Sentence",
+          "base_atk": 587.5,
+          "atk_pct": 0.18,
+          "hp_pct": 0.0,
+          "def_pct": 0.0,
+          "crit_rate": 0.243,
+          "crit_dmg": 0.0,
+          "energy_regen": 0.0,
+          "dmg_bonus": 0.3
+        }
+      },
+      {
+        "rank": 4,
+        "stats": {
+          "id": "emerald_sentence",
+          "name": "Emerald Sentence",
+          "base_atk": 587.5,
+          "atk_pct": 0.21,
+          "hp_pct": 0.0,
+          "def_pct": 0.0,
+          "crit_rate": 0.243,
+          "crit_dmg": 0.0,
+          "energy_regen": 0.0,
+          "dmg_bonus": 0.35
+        }
+      },
+      {
+        "rank": 5,
+        "stats": {
+          "id": "emerald_sentence",
+          "name": "Emerald Sentence",
+          "base_atk": 587.5,
+          "atk_pct": 0.24,
+          "hp_pct": 0.0,
+          "def_pct": 0.0,
+          "crit_rate": 0.243,
+          "crit_dmg": 0.0,
+          "energy_regen": 0.0,
+          "dmg_bonus": 0.4
+        }
+      }
+    ]
+  },
+  {
+    "id": "kumokiri",
+    "name": "Kumokiri",
+    "weapon_type": "Broadblade",
+    "rarity": 5,
+    "ranks": [
+      {
+        "rank": 1,
+        "stats": {
+          "id": "kumokiri",
+          "name": "Kumokiri",
+          "base_atk": 500.0,
+          "atk_pct": 0.12,
+          "hp_pct": 0.0,
+          "def_pct": 0.0,
+          "crit_rate": 0.36,
+          "crit_dmg": 0.0,
+          "energy_regen": 0.0,
+          "dmg_bonus": 0.24
+        }
+      },
+      {
+        "rank": 2,
+        "stats": {
+          "id": "kumokiri",
+          "name": "Kumokiri",
+          "base_atk": 500.0,
+          "atk_pct": 0.15,
+          "hp_pct": 0.0,
+          "def_pct": 0.0,
+          "crit_rate": 0.36,
+          "crit_dmg": 0.0,
+          "energy_regen": 0.0,
+          "dmg_bonus": 0.3
+        }
+      },
+      {
+        "rank": 3,
+        "stats": {
+          "id": "kumokiri",
+          "name": "Kumokiri",
+          "base_atk": 500.0,
+          "atk_pct": 0.18,
+          "hp_pct": 0.0,
+          "def_pct": 0.0,
+          "crit_rate": 0.36,
+          "crit_dmg": 0.0,
+          "energy_regen": 0.0,
+          "dmg_bonus": 0.36
+        }
+      },
+      {
+        "rank": 4,
+        "stats": {
+          "id": "kumokiri",
+          "name": "Kumokiri",
+          "base_atk": 500.0,
+          "atk_pct": 0.21,
+          "hp_pct": 0.0,
+          "def_pct": 0.0,
+          "crit_rate": 0.36,
+          "crit_dmg": 0.0,
+          "energy_regen": 0.0,
+          "dmg_bonus": 0.42
+        }
+      },
+      {
+        "rank": 5,
+        "stats": {
+          "id": "kumokiri",
+          "name": "Kumokiri",
+          "base_atk": 500.0,
+          "atk_pct": 0.24,
+          "hp_pct": 0.0,
+          "def_pct": 0.0,
+          "crit_rate": 0.36,
+          "crit_dmg": 0.0,
+          "energy_regen": 0.0,
+          "dmg_bonus": 0.48
+        }
+      }
+    ]
+  },
+  {
+    "id": "bloodpacts_pledge",
+    "name": "Bloodpact's Pledge",
+    "weapon_type": "Sword",
+    "rarity": 5,
+    "ranks": [
+      {
+        "rank": 1,
+        "stats": {
+          "id": "bloodpacts_pledge",
+          "name": "Bloodpact's Pledge",
+          "base_atk": 587.5,
+          "atk_pct": 0.0,
+          "hp_pct": 0.0,
+          "def_pct": 0.0,
+          "crit_rate": 0.0,
+          "crit_dmg": 0.0,
+          "energy_regen": 0.388,
+          "dmg_bonus": 0.1
+        }
+      },
+      {
+        "rank": 2,
+        "stats": {
+          "id": "bloodpacts_pledge",
+          "name": "Bloodpact's Pledge",
+          "base_atk": 587.5,
+          "atk_pct": 0.0,
+          "hp_pct": 0.0,
+          "def_pct": 0.0,
+          "crit_rate": 0.0,
+          "crit_dmg": 0.0,
+          "energy_regen": 0.388,
+          "dmg_bonus": 0.14
+        }
+      },
+      {
+        "rank": 3,
+        "stats": {
+          "id": "bloodpacts_pledge",
+          "name": "Bloodpact's Pledge",
+          "base_atk": 587.5,
+          "atk_pct": 0.0,
+          "hp_pct": 0.0,
+          "def_pct": 0.0,
+          "crit_rate": 0.0,
+          "crit_dmg": 0.0,
+          "energy_regen": 0.388,
+          "dmg_bonus": 0.18
+        }
+      },
+      {
+        "rank": 4,
+        "stats": {
+          "id": "bloodpacts_pledge",
+          "name": "Bloodpact's Pledge",
+          "base_atk": 587.5,
+          "atk_pct": 0.0,
+          "hp_pct": 0.0,
+          "def_pct": 0.0,
+          "crit_rate": 0.0,
+          "crit_dmg": 0.0,
+          "energy_regen": 0.388,
+          "dmg_bonus": 0.22
+        }
+      },
+      {
+        "rank": 5,
+        "stats": {
+          "id": "bloodpacts_pledge",
+          "name": "Bloodpact's Pledge",
+          "base_atk": 587.5,
+          "atk_pct": 0.0,
+          "hp_pct": 0.0,
+          "def_pct": 0.0,
+          "crit_rate": 0.0,
+          "crit_dmg": 0.0,
+          "energy_regen": 0.388,
+          "dmg_bonus": 0.26
+        }
+      }
+    ]
+  },
+  {
+    "id": "starfield_calibrator",
+    "name": "Starfield Calibrator",
+    "weapon_type": "Broadblade",
+    "rarity": 5,
+    "ranks": [
+      {
+        "rank": 1,
+        "stats": {
+          "id": "starfield_calibrator",
+          "name": "Starfield Calibrator",
+          "base_atk": 412.5,
+          "atk_pct": 0.0,
+          "hp_pct": 0.0,
+          "def_pct": 0.16,
+          "crit_rate": 0.0,
+          "crit_dmg": 0.0,
+          "energy_regen": 0.77,
+          "dmg_bonus": 0.0
+        }
+      },
+      {
+        "rank": 2,
+        "stats": {
+          "id": "starfield_calibrator",
+          "name": "Starfield Calibrator",
+          "base_atk": 412.5,
+          "atk_pct": 0.0,
+          "hp_pct": 0.0,
+          "def_pct": 0.2,
+          "crit_rate": 0.0,
+          "crit_dmg": 0.0,
+          "energy_regen": 0.77,
+          "dmg_bonus": 0.0
+        }
+      },
+      {
+        "rank": 3,
+        "stats": {
+          "id": "starfield_calibrator",
+          "name": "Starfield Calibrator",
+          "base_atk": 412.5,
+          "atk_pct": 0.0,
+          "hp_pct": 0.0,
+          "def_pct": 0.24,
+          "crit_rate": 0.0,
+          "crit_dmg": 0.0,
+          "energy_regen": 0.77,
+          "dmg_bonus": 0.0
+        }
+      },
+      {
+        "rank": 4,
+        "stats": {
+          "id": "starfield_calibrator",
+          "name": "Starfield Calibrator",
+          "base_atk": 412.5,
+          "atk_pct": 0.0,
+          "hp_pct": 0.0,
+          "def_pct": 0.28,
+          "crit_rate": 0.0,
+          "crit_dmg": 0.0,
+          "energy_regen": 0.77,
+          "dmg_bonus": 0.0
+        }
+      },
+      {
+        "rank": 5,
+        "stats": {
+          "id": "starfield_calibrator",
+          "name": "Starfield Calibrator",
+          "base_atk": 412.5,
+          "atk_pct": 0.0,
+          "hp_pct": 0.0,
+          "def_pct": 0.32,
+          "crit_rate": 0.0,
+          "crit_dmg": 0.0,
+          "energy_regen": 0.77,
+          "dmg_bonus": 0.0
+        }
+      }
+    ]
+  },
+  {
+    "id": "spectrum_blaster",
+    "name": "Spectrum Blaster",
+    "weapon_type": "Pistols",
+    "rarity": 5,
+    "ranks": [
+      {
+        "rank": 1,
+        "stats": {
+          "id": "spectrum_blaster",
+          "name": "Spectrum Blaster",
+          "base_atk": 587.5,
+          "atk_pct": 0.12,
+          "hp_pct": 0.0,
+          "def_pct": 0.0,
+          "crit_rate": 0.243,
+          "crit_dmg": 0.0,
+          "energy_regen": 0.0,
+          "dmg_bonus": 0.24
+        }
+      },
+      {
+        "rank": 2,
+        "stats": {
+          "id": "spectrum_blaster",
+          "name": "Spectrum Blaster",
+          "base_atk": 587.5,
+          "atk_pct": 0.15,
+          "hp_pct": 0.0,
+          "def_pct": 0.0,
+          "crit_rate": 0.243,
+          "crit_dmg": 0.0,
+          "energy_regen": 0.0,
+          "dmg_bonus": 0.3
+        }
+      },
+      {
+        "rank": 3,
+        "stats": {
+          "id": "spectrum_blaster",
+          "name": "Spectrum Blaster",
+          "base_atk": 587.5,
+          "atk_pct": 0.18,
+          "hp_pct": 0.0,
+          "def_pct": 0.0,
+          "crit_rate": 0.243,
+          "crit_dmg": 0.0,
+          "energy_regen": 0.0,
+          "dmg_bonus": 0.36
+        }
+      },
+      {
+        "rank": 4,
+        "stats": {
+          "id": "spectrum_blaster",
+          "name": "Spectrum Blaster",
+          "base_atk": 587.5,
+          "atk_pct": 0.21,
+          "hp_pct": 0.0,
+          "def_pct": 0.0,
+          "crit_rate": 0.243,
+          "crit_dmg": 0.0,
+          "energy_regen": 0.0,
+          "dmg_bonus": 0.42
+        }
+      },
+      {
+        "rank": 5,
+        "stats": {
+          "id": "spectrum_blaster",
+          "name": "Spectrum Blaster",
+          "base_atk": 587.5,
+          "atk_pct": 0.24,
+          "hp_pct": 0.0,
+          "def_pct": 0.0,
+          "crit_rate": 0.243,
+          "crit_dmg": 0.0,
+          "energy_regen": 0.0,
+          "dmg_bonus": 0.48
+        }
+      }
+    ]
+  },
+  {
+    "id": "everbright_polestar",
+    "name": "Everbright Polestar",
+    "weapon_type": "Sword",
+    "rarity": 5,
+    "ranks": [
+      {
+        "rank": 1,
+        "stats": {
+          "id": "everbright_polestar",
+          "name": "Everbright Polestar",
+          "base_atk": 587.5,
+          "atk_pct": 0.12,
+          "hp_pct": 0.0,
+          "def_pct": 0.0,
+          "crit_rate": 0.0,
+          "crit_dmg": 0.486,
+          "energy_regen": 0.0,
+          "dmg_bonus": 0.24
+        }
+      },
+      {
+        "rank": 2,
+        "stats": {
+          "id": "everbright_polestar",
+          "name": "Everbright Polestar",
+          "base_atk": 587.5,
+          "atk_pct": 0.15,
+          "hp_pct": 0.0,
+          "def_pct": 0.0,
+          "crit_rate": 0.0,
+          "crit_dmg": 0.486,
+          "energy_regen": 0.0,
+          "dmg_bonus": 0.3
+        }
+      },
+      {
+        "rank": 3,
+        "stats": {
+          "id": "everbright_polestar",
+          "name": "Everbright Polestar",
+          "base_atk": 587.5,
+          "atk_pct": 0.18,
+          "hp_pct": 0.0,
+          "def_pct": 0.0,
+          "crit_rate": 0.0,
+          "crit_dmg": 0.486,
+          "energy_regen": 0.0,
+          "dmg_bonus": 0.36
+        }
+      },
+      {
+        "rank": 4,
+        "stats": {
+          "id": "everbright_polestar",
+          "name": "Everbright Polestar",
+          "base_atk": 587.5,
+          "atk_pct": 0.21,
+          "hp_pct": 0.0,
+          "def_pct": 0.0,
+          "crit_rate": 0.0,
+          "crit_dmg": 0.486,
+          "energy_regen": 0.0,
+          "dmg_bonus": 0.42
+        }
+      },
+      {
+        "rank": 5,
+        "stats": {
+          "id": "everbright_polestar",
+          "name": "Everbright Polestar",
+          "base_atk": 587.5,
+          "atk_pct": 0.24,
+          "hp_pct": 0.0,
+          "def_pct": 0.0,
+          "crit_rate": 0.0,
+          "crit_dmg": 0.486,
+          "energy_regen": 0.0,
+          "dmg_bonus": 0.48
+        }
+      }
+    ]
+  },
+  {
+    "id": "daybreakers_spine",
+    "name": "Daybreaker's Spine",
+    "weapon_type": "Gauntlets",
+    "rarity": 5,
+    "ranks": [
+      {
+        "rank": 1,
+        "stats": {
+          "id": "daybreakers_spine",
+          "name": "Daybreaker's Spine",
+          "base_atk": 587.5,
+          "atk_pct": 0.12,
+          "hp_pct": 0.0,
+          "def_pct": 0.0,
+          "crit_rate": 0.243,
+          "crit_dmg": 0.0,
+          "energy_regen": 0.0,
+          "dmg_bonus": 0.2
+        }
+      },
+      {
+        "rank": 2,
+        "stats": {
+          "id": "daybreakers_spine",
+          "name": "Daybreaker's Spine",
+          "base_atk": 587.5,
+          "atk_pct": 0.15,
+          "hp_pct": 0.0,
+          "def_pct": 0.0,
+          "crit_rate": 0.243,
+          "crit_dmg": 0.0,
+          "energy_regen": 0.0,
+          "dmg_bonus": 0.25
+        }
+      },
+      {
+        "rank": 3,
+        "stats": {
+          "id": "daybreakers_spine",
+          "name": "Daybreaker's Spine",
+          "base_atk": 587.5,
+          "atk_pct": 0.18,
+          "hp_pct": 0.0,
+          "def_pct": 0.0,
+          "crit_rate": 0.243,
+          "crit_dmg": 0.0,
+          "energy_regen": 0.0,
+          "dmg_bonus": 0.3
+        }
+      },
+      {
+        "rank": 4,
+        "stats": {
+          "id": "daybreakers_spine",
+          "name": "Daybreaker's Spine",
+          "base_atk": 587.5,
+          "atk_pct": 0.21,
+          "hp_pct": 0.0,
+          "def_pct": 0.0,
+          "crit_rate": 0.243,
+          "crit_dmg": 0.0,
+          "energy_regen": 0.0,
+          "dmg_bonus": 0.35
+        }
+      },
+      {
+        "rank": 5,
+        "stats": {
+          "id": "daybreakers_spine",
+          "name": "Daybreaker's Spine",
+          "base_atk": 587.5,
+          "atk_pct": 0.24,
+          "hp_pct": 0.0,
+          "def_pct": 0.0,
+          "crit_rate": 0.243,
+          "crit_dmg": 0.0,
+          "energy_regen": 0.0,
+          "dmg_bonus": 0.4
+        }
+      }
+    ]
+  },
+  {
+    "id": "rime_draped_sprouts",
+    "name": "Rime-Draped Sprouts",
+    "weapon_type": "Rectifier",
+    "rarity": 5,
+    "ranks": [
+      {
+        "rank": 1,
+        "stats": {
+          "id": "rime_draped_sprouts",
+          "name": "Rime-Draped Sprouts",
+          "base_atk": 500.0,
+          "atk_pct": 0.12,
+          "hp_pct": 0.0,
+          "def_pct": 0.0,
+          "crit_rate": 0.0,
+          "crit_dmg": 0.72,
+          "energy_regen": 0.0,
+          "dmg_bonus": 0.24
+        }
+      },
+      {
+        "rank": 2,
+        "stats": {
+          "id": "rime_draped_sprouts",
+          "name": "Rime-Draped Sprouts",
+          "base_atk": 500.0,
+          "atk_pct": 0.15,
+          "hp_pct": 0.0,
+          "def_pct": 0.0,
+          "crit_rate": 0.0,
+          "crit_dmg": 0.72,
+          "energy_regen": 0.0,
+          "dmg_bonus": 0.3
+        }
+      },
+      {
+        "rank": 3,
+        "stats": {
+          "id": "rime_draped_sprouts",
+          "name": "Rime-Draped Sprouts",
+          "base_atk": 500.0,
+          "atk_pct": 0.18,
+          "hp_pct": 0.0,
+          "def_pct": 0.0,
+          "crit_rate": 0.0,
+          "crit_dmg": 0.72,
+          "energy_regen": 0.0,
+          "dmg_bonus": 0.36
+        }
+      },
+      {
+        "rank": 4,
+        "stats": {
+          "id": "rime_draped_sprouts",
+          "name": "Rime-Draped Sprouts",
+          "base_atk": 500.0,
+          "atk_pct": 0.21,
+          "hp_pct": 0.0,
+          "def_pct": 0.0,
+          "crit_rate": 0.0,
+          "crit_dmg": 0.72,
+          "energy_regen": 0.0,
+          "dmg_bonus": 0.42
+        }
+      },
+      {
+        "rank": 5,
+        "stats": {
+          "id": "rime_draped_sprouts",
+          "name": "Rime-Draped Sprouts",
+          "base_atk": 500.0,
+          "atk_pct": 0.24,
+          "hp_pct": 0.0,
+          "def_pct": 0.0,
+          "crit_rate": 0.0,
+          "crit_dmg": 0.72,
+          "energy_regen": 0.0,
+          "dmg_bonus": 0.48
+        }
+      }
+    ]
+  },
+  {
+    "id": "veritys_handle",
+    "name": "Verity's Handle",
+    "weapon_type": "Gauntlets",
+    "rarity": 5,
+    "ranks": [
+      {
+        "rank": 1,
+        "stats": {
+          "id": "veritys_handle",
+          "name": "Verity's Handle",
+          "base_atk": 587.5,
+          "atk_pct": 0.0,
+          "hp_pct": 0.0,
+          "def_pct": 0.0,
+          "crit_rate": 0.243,
+          "crit_dmg": 0.0,
+          "energy_regen": 0.0,
+          "dmg_bonus": 0.3
+        }
+      },
+      {
+        "rank": 2,
+        "stats": {
+          "id": "veritys_handle",
+          "name": "Verity's Handle",
+          "base_atk": 587.5,
+          "atk_pct": 0.0,
+          "hp_pct": 0.0,
+          "def_pct": 0.0,
+          "crit_rate": 0.243,
+          "crit_dmg": 0.0,
+          "energy_regen": 0.0,
+          "dmg_bonus": 0.375
+        }
+      },
+      {
+        "rank": 3,
+        "stats": {
+          "id": "veritys_handle",
+          "name": "Verity's Handle",
+          "base_atk": 587.5,
+          "atk_pct": 0.0,
+          "hp_pct": 0.0,
+          "def_pct": 0.0,
+          "crit_rate": 0.243,
+          "crit_dmg": 0.0,
+          "energy_regen": 0.0,
+          "dmg_bonus": 0.45
+        }
+      },
+      {
+        "rank": 4,
+        "stats": {
+          "id": "veritys_handle",
+          "name": "Verity's Handle",
+          "base_atk": 587.5,
+          "atk_pct": 0.0,
+          "hp_pct": 0.0,
+          "def_pct": 0.0,
+          "crit_rate": 0.243,
+          "crit_dmg": 0.0,
+          "energy_regen": 0.0,
+          "dmg_bonus": 0.525
+        }
+      },
+      {
+        "rank": 5,
+        "stats": {
+          "id": "veritys_handle",
+          "name": "Verity's Handle",
+          "base_atk": 587.5,
+          "atk_pct": 0.0,
+          "hp_pct": 0.0,
+          "def_pct": 0.0,
+          "crit_rate": 0.243,
+          "crit_dmg": 0.0,
+          "energy_regen": 0.0,
+          "dmg_bonus": 0.6
+        }
+      }
+    ]
   }
 ]

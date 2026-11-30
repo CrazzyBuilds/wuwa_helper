@@ -142,6 +142,48 @@ const META_TEAM_TEMPLATES: readonly MetaTeamTemplate[] = [
     memberIds: ["jiyan", "mortefi", "verina"],
     targetRotationSecs: 25,
   },
+  {
+    id: "mono-fusion-lupa",
+    name: "Mono-Fusion",
+    tag: "Fusion · Lupa/Brant",
+    memberIds: ["changli", "lupa", "brant"],
+    targetRotationSecs: 25,
+  },
+  {
+    id: "augusta-electro-shield",
+    name: "Augusta Electro Shield",
+    tag: "Electro · Heavy/Shield",
+    memberIds: ["augusta", "iuno", "shorekeeper"],
+    targetRotationSecs: 25,
+  },
+  {
+    id: "galbrena-echo-fusion",
+    name: "Galbrena Echo-Fusion",
+    tag: "Fusion · Heavy/Echo",
+    memberIds: ["galbrena", "qiuyuan", "lupa"],
+    targetRotationSecs: 25,
+  },
+  {
+    id: "aemeath-fusion-burst",
+    name: "Aemeath 3.1 Fusion Burst",
+    tag: "Fusion · Liberation",
+    memberIds: ["aemeath", "lupa", "mornye"],
+    targetRotationSecs: 25,
+  },
+  {
+    id: "luuk-herssen-spectro",
+    name: "Luuk Herssen 3.1 Spectro",
+    tag: "Spectro · Basic",
+    memberIds: ["luuk_herssen", "lynae", "mornye"],
+    targetRotationSecs: 25,
+  },
+  {
+    id: "phrolova-chisa-havoc",
+    name: "Phrolova × Chisa Havoc",
+    tag: "Havoc · DEF Ignore",
+    memberIds: ["phrolova", "chisa", "shorekeeper"],
+    targetRotationSecs: 25,
+  },
 ];
 
 const FALLBACK_WEAPON_STATS: WeaponStats = {
@@ -1150,7 +1192,7 @@ export function TeamsRosterPage({
 
         <form onSubmit={(e) => void handleSaveTeam(e)}>
           <div className="meta-template-bar" data-testid="meta-team-templates-bar">
-            <div className="stage-preset-bar-title">Templates d'Équipes Méta 2.x</div>
+            <div className="stage-preset-bar-title">Templates d'Équipes Méta 2.x–3.1</div>
             <div className="stage-preset-row">
               <div className="field stage-preset-select-field">
                 <label htmlFor="meta-team-template-select">Template d'équipe (1 clic)</label>

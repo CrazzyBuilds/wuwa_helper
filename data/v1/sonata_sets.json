@@ -117,5 +117,54 @@
     "two_piece_effect": "3-Piece Set (no 2-piece bonus).",
     "five_piece_effect": "3-Piece Set: Upon gaining a Shield, increases ATK by 6% and Crit. DMG by 4% for 4s, stacking up to 5 times (up to +30% ATK & +20% Crit. DMG).",
     "element_bonus": null
+  },
+  {
+    "id": "flaming_clawprint",
+    "name": "Flaming Clawprint",
+    "two_piece_effect": "Fusion DMG +10%.",
+    "five_piece_effect": "Casting Resonance Liberation grants all Resonators in the team 15% Fusion DMG Bonus and the caster 20% Resonance Liberation DMG Bonus for 35s.",
+    "element_bonus": "Fusion"
+  },
+  {
+    "id": "law_of_harmony",
+    "name": "Law of Harmony",
+    "two_piece_effect": "3-Piece Set (no 2-piece bonus).",
+    "five_piece_effect": "3-Piece Set: Casting an Echo Skill grants 30% Heavy Attack DMG Bonus to the caster for 4s and 4% Echo Skill DMG Bonus to all team members for 30s (up to 4 stacks, +16%).",
+    "element_bonus": null
+  },
+  {
+    "id": "flamewings_shadow",
+    "name": "Flamewing's Shadow",
+    "two_piece_effect": "3-Piece Set (no 2-piece bonus).",
+    "five_piece_effect": "3-Piece Set: Dealing Echo Skill / Heavy Attack DMG grants +20% Crit. Rate for Heavy / Echo DMG for 6s; when both are active, grants +16% Fusion DMG Bonus.",
+    "element_bonus": "Fusion"
+  },
+  {
+    "id": "thread_of_severed_fate",
+    "name": "Thread of Severed Fate",
+    "two_piece_effect": "3-Piece Set (no 2-piece bonus).",
+    "five_piece_effect": "3-Piece Set: Inflicting Havoc Bane increases ATK by 20% and grants 30% Resonance Liberation DMG Bonus for 5s.",
+    "element_bonus": "Havoc"
+  },
+  {
+    "id": "pact_of_neonlight_leap",
+    "name": "Pact of Neonlight Leap",
+    "two_piece_effect": "Spectro DMG +10%.",
+    "five_piece_effect": "Upon casting Outro Skill, grants the incoming Resonator bonus ATK% scaling with Tune Break Boost (up to +22.5% ATK).",
+    "element_bonus": "Spectro"
+  },
+  {
+    "id": "halo_of_starry_radiance",
+    "name": "Halo of Starry Radiance",
+    "two_piece_effect": "Healing Bonus +10%.",
+    "five_piece_effect": "Upon healing team members, increases all party members' ATK% scaling with Off-Tune Buildup Rate (up to +15% ATK).",
+    "element_bonus": null
+  },
+  {
+    "id": "rite_of_gilded_revelation",
+    "name": "Rite of Gilded Revelation",
+    "two_piece_effect": "Spectro DMG +10%.",
+    "five_piece_effect": "Basic Attack hits grant stacking Spectro DMG Bonus (up to +30%) and empower Basic Attack & Resonance Liberation DMG.",
+    "element_bonus": "Spectro"
   }
 ]

@@ -677,9 +677,9 @@ mod tests {
             StaticDataset::load_from_dir(&real_v1_dir()).expect("real data/v1 should load cleanly");
 
         assert_eq!(dataset.schema_version, "v1");
-        assert_eq!(dataset.sonata_sets.len(), 17);
-        assert_eq!(dataset.resonators.len(), 24);
-        assert_eq!(dataset.weapons.len(), 27);
+        assert_eq!(dataset.sonata_sets.len(), 24);
+        assert_eq!(dataset.resonators.len(), 43);
+        assert_eq!(dataset.weapons.len(), 40);
         assert_eq!(dataset.toa_floors.len(), 6);
 
         let jinhsi = dataset.resonator("jinhsi").expect("jinhsi exists");
@@ -703,6 +703,44 @@ mod tests {
         assert!(dataset.weapon("lethean_elegy").is_some());
         assert!(dataset.sonata_set("tidebreaking_courage").is_some());
         assert!(dataset.sonata_set("crown_of_valor").is_some());
+        assert!(dataset.sonata_set("flaming_clawprint").is_some());
+        assert!(dataset.sonata_set("flamewings_shadow").is_some());
+        assert!(dataset.sonata_set("rite_of_gilded_revelation").is_some());
+
+        let mornye = dataset.resonator("mornye").expect("mornye exists");
+        assert_eq!(mornye.element, Element::Fusion);
+        assert_eq!(mornye.scaling_stat, ScalingStat::Def);
+        assert!(mornye.outro_is_teamwide);
+        assert!((mornye.recommended_er_pct - 240.0).abs() < 1e-9);
+        assert_eq!(
+            mornye.recommended_sonata_id.as_deref(),
+            Some("halo_of_starry_radiance")
+        );
+
+        let starfield = dataset
+            .weapon("starfield_calibrator")
+            .expect("starfield_calibrator exists");
+        let sf_r1 = starfield.stats_for_rank(1).expect("rank 1");
+        let sf_r5 = starfield.stats_for_rank(5).expect("rank 5");
+        assert!((sf_r1.def_pct - 0.16).abs() < 1e-9);
+        assert!((sf_r5.def_pct - 0.32).abs() < 1e-9);
+        assert!((sf_r1.energy_regen - 0.77).abs() < 1e-9);
+
+        let aemeath = dataset.resonator("aemeath").expect("aemeath exists");
+        assert_eq!(aemeath.element, Element::Fusion);
+        assert_eq!(aemeath.primary_damage_kind, DamageKind::Liberation);
+        let luuk = dataset
+            .resonator("luuk_herssen")
+            .expect("luuk_herssen exists");
+        assert_eq!(luuk.element, Element::Spectro);
+        assert_eq!(
+            luuk.recommended_sonata_id.as_deref(),
+            Some("rite_of_gilded_revelation")
+        );
+        let taoqi = dataset.resonator("taoqi").expect("taoqi exists");
+        assert_eq!(taoqi.scaling_stat, ScalingStat::Def);
+        let baizhi = dataset.resonator("baizhi").expect("baizhi exists");
+        assert_eq!(baizhi.scaling_stat, ScalingStat::Hp);
 
         let phrolova = dataset.resonator("phrolova").expect("phrolova exists");
         assert_eq!(

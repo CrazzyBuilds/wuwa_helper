@@ -1056,6 +1056,67 @@ describe("TeamsRosterPage", () => {
           skill_multipliers: { manifestation_skill: 3.31 },
           recommended_er_pct: 130,
         },
+        {
+          id: "aemeath",
+          name: "Aemeath",
+          element: "Fusion",
+          rarity: 5,
+          base_stats_lvl90: {
+            id: "aemeath",
+            name: "Aemeath",
+            element: "Fusion",
+            level: 90,
+            base_atk: 462.5,
+            base_hp: 10450,
+            base_def: 1124,
+            base_crit_rate: 0.05,
+            base_crit_dmg: 1.5,
+            base_energy_regen: 1.0,
+          },
+          skill_multipliers: { polestar_nova_liberation: 15.12 },
+          recommended_er_pct: 125,
+        },
+        {
+          id: "lupa",
+          name: "Lupa",
+          element: "Fusion",
+          rarity: 5,
+          base_stats_lvl90: {
+            id: "lupa",
+            name: "Lupa",
+            element: "Fusion",
+            level: 90,
+            base_atk: 387.5,
+            base_hp: 11912.5,
+            base_def: 1185,
+            base_crit_rate: 0.05,
+            base_crit_dmg: 1.5,
+            base_energy_regen: 1.0,
+          },
+          skill_multipliers: { dance_with_the_wolf_liberation: 10.48 },
+          recommended_er_pct: 130,
+        },
+        {
+          id: "mornye",
+          name: "Mornye",
+          element: "Fusion",
+          rarity: 5,
+          base_stats_lvl90: {
+            id: "mornye",
+            name: "Mornye",
+            element: "Fusion",
+            level: 90,
+            base_atk: 287.5,
+            base_hp: 13250,
+            base_def: 1588,
+            base_crit_rate: 0.05,
+            base_crit_dmg: 1.5,
+            base_energy_regen: 1.0,
+          },
+          skill_multipliers: { starfield_sanctuary_liberation: 8.42 },
+          scaling_stat: "Def",
+          recommended_er_pct: 240,
+        },
       ],
     };
 
@@ -1070,6 +1131,7 @@ describe("TeamsRosterPage", () => {
 
     const templateBar = screen.getByTestId("meta-team-templates-bar");
     const templateSelect = within(templateBar).getByLabelText("Template d'équipe (1 clic)");
+    expect(within(templateSelect).getAllByRole("option")).toHaveLength(14);
 
     // Apply Jinhsi Hypercarry template
     await user.selectOptions(templateSelect, "jinhsi-hypercarry");
@@ -1089,6 +1151,16 @@ describe("TeamsRosterPage", () => {
     expect(screen.getByLabelText("Slot 1 (Main DPS)")).toHaveValue("phrolova");
     expect(screen.getByLabelText("Slot 2 (Sub-DPS)")).toHaveValue("cantarella");
     expect(screen.getByLabelText("Slot 3 (Support)")).toHaveValue("shorekeeper");
+
+    // Switch to Aemeath 3.1 Fusion Burst template and apply (with Mornye 240% ER)
+    await user.selectOptions(templateSelect, "aemeath-fusion-burst");
+    await user.click(within(templateBar).getByRole("button", { name: "Appliquer template" }));
+
+    expect(screen.getByLabelText("Nom de l'équipe")).toHaveValue("Aemeath 3.1 Fusion Burst");
+    expect(screen.getByLabelText("Slot 1 (Main DPS)")).toHaveValue("aemeath");
+    expect(screen.getByLabelText("Slot 2 (Sub-DPS)")).toHaveValue("lupa");
+    expect(screen.getByLabelText("Slot 3 (Support)")).toHaveValue("mornye");
+    expect(screen.getByLabelText("ER Min Slot 3 (%)")).toHaveValue(240);
   });
 
   it("renders ToA Vigor Planner, toggles 30★/36★ mode, assigns teams, and alerts on Vigor over-budget and elemental resistance", async () => {
