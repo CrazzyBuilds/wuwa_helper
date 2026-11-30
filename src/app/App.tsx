@@ -27,6 +27,7 @@ import {
   OVERLAY_LOCK_CHANGED_EVENT,
   type OptimizeEchoesRequest,
   type OptimizeEchoesResponse,
+  type OptimizeTeamEchoesRequest,
   type OverlayLockChangedPayload,
   type OverlaySettings,
   type OverlayStateResponse,
@@ -40,6 +41,8 @@ import {
   type SavedTeam,
   type StartLiveTelemetryRequest,
   type StaticCatalogResponse,
+  type TeamEchoAllocationResult,
+  type TeamEquipAssignment,
   type TeamRotationInput,
   type WeaponComparisonResult,
   compareWeaponsAb,
@@ -48,6 +51,7 @@ import {
   deleteResonatorBuild,
   deleteTeam,
   equipEchoLoadout,
+  equipTeamEchoLoadouts,
   estimateRefarmGains,
   evaluateTeamRotation,
   exportFullProfileJson,
@@ -68,6 +72,7 @@ import {
   listTeams,
   optimizeEchoLoadout,
   optimizeEchoesDps,
+  optimizeTeamEchoes,
   parseDiscordCardOcr,
   parseIpcError,
   runDemoTelemetrySimulation,
@@ -122,6 +127,7 @@ export interface AppProps {
   onUpsertEcho?: (echo: Echo) => Promise<void>;
   onDeleteEcho?: (id: string) => Promise<boolean>;
   onEquipEchoLoadout?: (resonatorId: string, echoIds: string[]) => Promise<number>;
+  onEquipTeamEchoLoadouts?: (assignments: TeamEquipAssignment[]) => Promise<number>;
   onListResonatorBuilds?: () => Promise<SavedResonatorBuild[]>;
   onUpsertResonatorBuild?: (build: SavedResonatorBuild) => Promise<void>;
   onDeleteResonatorBuild?: (id: string) => Promise<boolean>;
@@ -139,6 +145,7 @@ export interface AppProps {
   onStopWatchAndScanEchoes?: () => Promise<boolean>;
   onOptimizeEchoLoadout?: (request: OptimizeEchoesRequest) => Promise<OptimizeEchoesResponse>;
   onOptimizeEchoesDps?: (request: DpsOptimizeEchoesRequest) => Promise<DpsOptimizeEchoesResult>;
+  onOptimizeTeamEchoes?: (request: OptimizeTeamEchoesRequest) => Promise<TeamEchoAllocationResult>;
   onEstimateRefarmGains?: (request: EstimateRefarmRequest) => Promise<RefarmSlotEstimate[]>;
   onCompareWeaponsAb?: (request: CompareWeaponsRequest) => Promise<WeaponComparisonResult>;
   onEvaluateTeamRotation?: (input: TeamRotationInput) => Promise<RotationSummary>;
@@ -171,6 +178,7 @@ export function App({
   onUpsertEcho = upsertEcho,
   onDeleteEcho = deleteEcho,
   onEquipEchoLoadout = equipEchoLoadout,
+  onEquipTeamEchoLoadouts = equipTeamEchoLoadouts,
   onListResonatorBuilds = listResonatorBuilds,
   onUpsertResonatorBuild = upsertResonatorBuild,
   onDeleteResonatorBuild = deleteResonatorBuild,
@@ -188,6 +196,7 @@ export function App({
   onStopWatchAndScanEchoes = stopWatchAndScanEchoes,
   onOptimizeEchoLoadout = optimizeEchoLoadout,
   onOptimizeEchoesDps = optimizeEchoesDps,
+  onOptimizeTeamEchoes = optimizeTeamEchoes,
   onEstimateRefarmGains = estimateRefarmGains,
   onCompareWeaponsAb = compareWeaponsAb,
   onEvaluateTeamRotation = evaluateTeamRotation,
@@ -494,6 +503,9 @@ export function App({
             onDeleteTeam={onDeleteTeam}
             onListEchoes={onListEchoes}
             onEvaluateTeamRotation={onEvaluateTeamRotation}
+            onOptimizeTeamEchoes={onOptimizeTeamEchoes}
+            onEquipTeamEchoLoadouts={onEquipTeamEchoLoadouts}
+            onEchoesChanged={setSharedEchoes}
             onSendTeamToTelemetry={handleSendTeamToTelemetry}
           />
         )}

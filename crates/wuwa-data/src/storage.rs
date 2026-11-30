@@ -375,6 +375,98 @@ impl SqliteRepository {
         Ok(echo_ids.len())
     }
 
+    /// Atomically equips conflict-free Echo loadouts across multiple team members inside ONE SQLite
+    /// transaction.
+    ///
+    /// Validates non-empty `assignments`, non-empty unique `resonator_id`s (case-insensitive),
+    /// strict zero-duplicate `echo_id` across ALL participating members (`DataError::Validation`),
+    /// and verifies every `echo_id` exists in `echoes` (`DataError::NotFound`). Clears previous
+    /// `locked_by_resonator` locks for all participating Resonators, then locks each assigned Echo
+    /// to its target Resonator and returns the total number of equipped Echoes.
+    pub fn equip_team_echo_loadouts(
+        &mut self,
+        assignments: &[(String, Vec<String>)],
+    ) -> Result<usize, DataError> {
+        if assignments.is_empty() {
+            return Err(DataError::Validation(
+                "equip_team_echo_loadouts requires at least one member assignment".to_string(),
+            ));
+        }
+
+        let mut seen_resonators: HashSet<String> = HashSet::with_capacity(assignments.len());
+        let mut seen_echo_ids: HashSet<&str> = HashSet::new();
+
+        for (resonator_id, echo_ids) in assignments {
+            let trimmed_resonator = resonator_id.trim();
+            validate_non_empty("equip_team_echo_loadouts", "resonator_id", trimmed_resonator)?;
+            let normalized_resonator = trimmed_resonator.to_ascii_lowercase();
+            if !seen_resonators.insert(normalized_resonator) {
+                return Err(DataError::Validation(format!(
+                    "equip_team_echo_loadouts contains duplicate resonator_id '{trimmed_resonator}'"
+                )));
+            }
+
+            for id in echo_ids {
+                validate_non_empty("equip_team_echo_loadouts", "echo_id", id)?;
+                if !seen_echo_ids.insert(id.as_str()) {
+                    return Err(DataError::Validation(format!(
+                        "equip_team_echo_loadouts contains duplicate echo_id '{id}' across team members"
+                    )));
+                }
+            }
+        }
+
+        let tx = self.conn.transaction()?;
+
+        for (_, echo_ids) in assignments {
+            for id in echo_ids {
+                let exists: bool = tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM echoes WHERE id = ?1)",
+                    [id],
+                    |row| row.get(0),
+                )?;
+                if !exists {
+                    return Err(DataError::NotFound {
+                        entity: "echo",
+                        id: id.clone(),
+                    });
+                }
+            }
+        }
+
+        {
+            let mut clear_stmt = tx.prepare(
+                "UPDATE echoes
+                 SET locked_by_resonator = NULL,
+                     updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+                 WHERE lower(locked_by_resonator) = lower(?1)",
+            )?;
+            for (resonator_id, _) in assignments {
+                clear_stmt.execute([resonator_id.trim()])?;
+            }
+        }
+
+        let mut total_equipped = 0usize;
+        {
+            let mut lock_stmt = tx.prepare(
+                "UPDATE echoes
+                 SET locked_by_resonator = ?1,
+                     updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+                 WHERE id = ?2",
+            )?;
+            for (resonator_id, echo_ids) in assignments {
+                let trimmed_resonator = resonator_id.trim();
+                for id in echo_ids {
+                    lock_stmt.execute(params![trimmed_resonator, id])?;
+                    total_equipped += 1;
+                }
+            }
+        }
+
+        tx.commit()?;
+        Ok(total_equipped)
+    }
+
     /// Validates and inserts or updates a [`SavedResonatorBuild`].
     pub fn upsert_resonator_build(&self, build: &SavedResonatorBuild) -> Result<(), DataError> {
         validate_resonator_build(build)?;
@@ -1404,5 +1496,95 @@ mod tests {
             repo.equip_echo_loadout("jinhsi", &["eq-1".to_string(), "eq-1".to_string()]),
             Err(DataError::Validation(_))
         ));
+    }
+
+    #[test]
+    fn equip_team_echo_loadouts_is_atomic_and_rejects_cross_member_duplicates() {
+        let mut repo = SqliteRepository::open_in_memory().expect("open in-memory db");
+
+        let mut e1 = sample_echo("t-1");
+        e1.locked_by_resonator = Some("phrolova".to_string());
+        let mut e2 = sample_echo("t-2");
+        e2.locked_by_resonator = Some("Cantarella".to_string());
+        let mut e3 = sample_echo("t-3");
+        e3.locked_by_resonator = Some("shorekeeper".to_string());
+        let mut e4 = sample_echo("t-4");
+        e4.locked_by_resonator = Some("jinhsi".to_string()); // external character!
+        let e5 = sample_echo("t-5");
+
+        repo.upsert_echoes_batch(&[e1, e2, e3, e4, e5])
+            .expect("seed team echoes");
+
+        // Atomically swap echoes between phrolova and cantarella + give t-5 to shorekeeper.
+        // t-3 (previously on shorekeeper) must become unlocked, while jinhsi's t-4 stays locked!
+        let equipped = repo
+            .equip_team_echo_loadouts(&[
+                ("phrolova".to_string(), vec!["t-2".to_string()]),
+                ("cantarella".to_string(), vec!["t-1".to_string()]),
+                ("shorekeeper".to_string(), vec!["t-5".to_string()]),
+            ])
+            .expect("atomic team equip succeeds");
+        assert_eq!(equipped, 3);
+
+        let after = repo.list_echoes().expect("list after team equip");
+        let lock_of = |id: &str| {
+            after
+                .iter()
+                .find(|e| e.id == id)
+                .and_then(|e| e.locked_by_resonator.clone())
+        };
+        assert_eq!(lock_of("t-1"), Some("cantarella".to_string()));
+        assert_eq!(lock_of("t-2"), Some("phrolova".to_string()));
+        assert_eq!(lock_of("t-3"), None);
+        assert_eq!(lock_of("t-4"), Some("jinhsi".to_string()));
+        assert_eq!(lock_of("t-5"), Some("shorekeeper".to_string()));
+
+        // Cross-member duplicate echo_id MUST be rejected with DataError::Validation
+        // and leave all existing locks untouched.
+        assert!(matches!(
+            repo.equip_team_echo_loadouts(&[
+                ("phrolova".to_string(), vec!["t-1".to_string()]),
+                ("cantarella".to_string(), vec!["t-1".to_string()]),
+            ]),
+            Err(DataError::Validation(_))
+        ));
+
+        // Duplicate resonator_id (case-insensitive) and empty assignments must be rejected.
+        assert!(matches!(
+            repo.equip_team_echo_loadouts(&[
+                ("phrolova".to_string(), vec!["t-1".to_string()]),
+                ("PHROLOVA".to_string(), vec!["t-2".to_string()]),
+            ]),
+            Err(DataError::Validation(_))
+        ));
+        assert!(matches!(
+            repo.equip_team_echo_loadouts(&[]),
+            Err(DataError::Validation(_))
+        ));
+
+        // Missing echo ID in a later member rolls back the entire transaction atomically.
+        assert!(matches!(
+            repo.equip_team_echo_loadouts(&[
+                ("phrolova".to_string(), vec!["t-3".to_string()]),
+                ("cantarella".to_string(), vec!["missing-echo".to_string()]),
+            ]),
+            Err(DataError::NotFound {
+                entity: "echo",
+                ref id
+            }) if id == "missing-echo"
+        ));
+
+        let after_rollback = repo.list_echoes().expect("list after rollback");
+        let lock_after = |id: &str| {
+            after_rollback
+                .iter()
+                .find(|e| e.id == id)
+                .and_then(|e| e.locked_by_resonator.clone())
+        };
+        assert_eq!(lock_after("t-1"), Some("cantarella".to_string()));
+        assert_eq!(lock_after("t-2"), Some("phrolova".to_string()));
+        assert_eq!(lock_after("t-3"), None);
+        assert_eq!(lock_after("t-4"), Some("jinhsi".to_string()));
+        assert_eq!(lock_after("t-5"), Some("shorekeeper".to_string()));
     }
 }

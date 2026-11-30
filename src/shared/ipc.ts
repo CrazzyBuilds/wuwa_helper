@@ -177,6 +177,39 @@ export interface DpsOptimizeEchoesResult {
   top_substat_sensitivity: SubstatMarginalGain[];
 }
 
+export interface TeamEchoAllocateMemberRequest {
+  resonator_id: string;
+  weapon_id: string;
+  weapon_rank: number;
+  constraints: OptimizerConstraints;
+  active_buffs?: ActiveBuffs;
+}
+
+export interface OptimizeTeamEchoesRequest {
+  members: TeamEchoAllocateMemberRequest[];
+  apply_loadout_passives?: boolean;
+  ignore_existing_team_locks?: boolean;
+}
+
+export interface TeamMemberEchoAllocation {
+  resonator_id: string;
+  resonator_name: string;
+  priority_rank: number;
+  loadout: DpsEchoLoadout | null;
+  warning: string | null;
+}
+
+export interface TeamEchoAllocationResult {
+  allocations: TeamMemberEchoAllocation[];
+  total_echoes_assigned: number;
+  all_members_satisfied: boolean;
+}
+
+export interface TeamEquipAssignment {
+  resonator_id: string;
+  echo_ids: string[];
+}
+
 export type TuningAdviceVerdict = "Roll" | "Risky" | "Trash" | "Complete";
 
 export interface EchoTuningAdviceInput {
@@ -1007,6 +1040,13 @@ export function equipEchoLoadout(
   );
 }
 
+export function equipTeamEchoLoadouts(
+  assignments: TeamEquipAssignment[],
+  invoker?: CommandInvoker,
+): Promise<number> {
+  return invokeCommand<number>("equip_team_echo_loadouts", { assignments }, invoker);
+}
+
 export function listToaFloors(invoker?: CommandInvoker): Promise<ToaFloorDefinition[]> {
   return invokeCommand<ToaFloorDefinition[]>("list_toa_floors", undefined, invoker);
 }
@@ -1023,6 +1063,13 @@ export function optimizeEchoesDps(
   invoker?: CommandInvoker,
 ): Promise<DpsOptimizeEchoesResult> {
   return invokeCommand<DpsOptimizeEchoesResult>("optimize_echoes_dps", { request }, invoker);
+}
+
+export function optimizeTeamEchoes(
+  request: OptimizeTeamEchoesRequest,
+  invoker?: CommandInvoker,
+): Promise<TeamEchoAllocationResult> {
+  return invokeCommand<TeamEchoAllocationResult>("optimize_team_echoes", { request }, invoker);
 }
 
 export function adviseEchoTuning(

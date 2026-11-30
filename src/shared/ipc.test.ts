@@ -8,6 +8,7 @@ import {
   type EchoTuningAdviceInput,
   type EstimateRefarmRequest,
   type KeyboardLayout,
+  type OptimizeTeamEchoesRequest,
   type OverlaySettings,
   type RunAnalysisInput,
   SETTINGS_HOTKEYS_CHANGED_EVENT,
@@ -18,6 +19,7 @@ import {
   type StartLiveTelemetryRequest,
   TELEMETRY_RUN_COMPLETED_EVENT,
   TELEMETRY_STATUS_CHANGED_EVENT,
+  type TeamEquipAssignment,
   type TeamRotationInput,
   type ToaVigorPlan,
   adviseEchoTuning,
@@ -28,6 +30,7 @@ import {
   deleteResonatorBuild,
   deleteTeam,
   equipEchoLoadout,
+  equipTeamEchoLoadouts,
   estimateRefarmGains,
   evaluateTeamRotation,
   exportFullProfileJson,
@@ -48,6 +51,7 @@ import {
   listResonatorBuilds,
   listTeams,
   optimizeEchoesDps,
+  optimizeTeamEchoes,
   parseDiscordCardOcr,
   runDemoTelemetrySimulation,
   saveOverlayPosition,
@@ -552,5 +556,61 @@ describe("Phase 2 typed Tauri IPC client helpers", () => {
     await adviseEchoTuning(adviceInput, invoker);
 
     expect(calls).toEqual([{ cmd: "advise_echo_tuning", args: { input: adviceInput } }]);
+  });
+
+  it("dispatches Lot 10.3 optimizeTeamEchoes and equipTeamEchoLoadouts commands with exact names and keys", async () => {
+    const calls: Array<{ cmd: string; args?: Record<string, unknown> }> = [];
+    const invoker: CommandInvoker = async <T>(cmd: string, args?: Record<string, unknown>) => {
+      calls.push({ cmd, args });
+      return {} as T;
+    };
+
+    const teamReq: OptimizeTeamEchoesRequest = {
+      members: [
+        {
+          resonator_id: "phrolova",
+          weapon_id: "lethean_elegy",
+          weapon_rank: 1,
+          constraints: {
+            max_cost: 12,
+            max_slots: 5,
+            required_sonata: ["Dream of the Lost", 3],
+            secondary_sonata_set: "Midnight Veil",
+            secondary_sonata_pieces: 2,
+            min_energy_regen_bonus: 0.2,
+            resonator_id: "phrolova",
+            top_n: 1,
+          },
+        },
+        {
+          resonator_id: "cantarella",
+          weapon_id: "stellar_symphony",
+          weapon_rank: 1,
+          constraints: {
+            max_cost: 12,
+            max_slots: 5,
+            required_sonata: null,
+            min_energy_regen_bonus: 0,
+            resonator_id: "cantarella",
+            top_n: 1,
+          },
+        },
+      ],
+      apply_loadout_passives: true,
+      ignore_existing_team_locks: true,
+    };
+
+    const assignments: TeamEquipAssignment[] = [
+      { resonator_id: "phrolova", echo_ids: ["e1", "e2"] },
+      { resonator_id: "cantarella", echo_ids: ["e3", "e4"] },
+    ];
+
+    await optimizeTeamEchoes(teamReq, invoker);
+    await equipTeamEchoLoadouts(assignments, invoker);
+
+    expect(calls).toEqual([
+      { cmd: "optimize_team_echoes", args: { request: teamReq } },
+      { cmd: "equip_team_echo_loadouts", args: { assignments } },
+    ]);
   });
 });

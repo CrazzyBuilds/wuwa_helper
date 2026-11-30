@@ -44,9 +44,10 @@ use wuwa_domain::echo::{
 use wuwa_domain::model::{Element, EnemyProfile, ResonatorStats, WeaponStats};
 use wuwa_domain::rotation::{
     compare_weapon_options_with_passives, estimate_refarm_gains, evaluate_team_rotation,
-    optimize_echoes_for_dps, DpsOptimizeEchoesInput, DpsOptimizeEchoesResult, RefarmSlotEstimate,
-    RotationStep, RotationSummary, TeamMemberBuild, TeamRotationInput, ToaClearTarget,
-    WeaponComparisonResult, WeaponOption,
+    optimize_echoes_for_dps, optimize_team_echoes_conflict_free, DpsOptimizeEchoesInput,
+    DpsOptimizeEchoesResult, RefarmSlotEstimate, RotationStep, RotationSummary,
+    TeamEchoAllocationInput, TeamEchoAllocationMemberInput, TeamEchoAllocationResult,
+    TeamMemberBuild, TeamRotationInput, ToaClearTarget, WeaponComparisonResult, WeaponOption,
 };
 use wuwa_domain::stats::ActiveBuffs;
 use wuwa_domain::telemetry::{
@@ -195,6 +196,44 @@ pub struct OptimizeEchoesDpsRequest {
     /// Number of highest-DPS loadouts to return (defaults to `5`).
     #[serde(default = "default_top_n")]
     pub top_n: usize,
+}
+
+/// Single team member specification for conflict-free team Echo optimization.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TeamEchoAllocateMemberRequest {
+    /// Static catalog ID of the target Resonator (e.g., `"phrolova"`, `"jinhsi"`).
+    pub resonator_id: String,
+    /// Static catalog ID of the equipped Weapon (e.g., `"lethean_elegy"`).
+    pub weapon_id: String,
+    /// Weapon Syntonization rank (`1..=5`).
+    pub weapon_rank: u8,
+    /// Hard optimizer constraints (cost budget, slots, Sonata sets, ER floor, locks).
+    pub constraints: OptimizerConstraints,
+    /// Optional additional active buffs (defaults to zeroed buffs).
+    #[serde(default)]
+    pub active_buffs: ActiveBuffs,
+}
+
+/// Request payload for multi-character conflict-free team Echo optimization.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct OptimizeTeamEchoesRequest {
+    /// `1..=3` team members ordered by descending Echo pick priority.
+    pub members: Vec<TeamEchoAllocateMemberRequest>,
+    /// Automatically evaluate & apply Sonata set bonuses and Main-Slot passives (defaults to `true`).
+    #[serde(default = "default_true")]
+    pub apply_loadout_passives: bool,
+    /// Ignore existing locks held by members of this team to allow free redistribution (defaults to `true`).
+    #[serde(default = "default_true")]
+    pub ignore_existing_team_locks: bool,
+}
+
+/// Single Resonator assignment inside a transactional multi-member team Echo equip request.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TeamEquipAssignment {
+    /// Target Resonator ID receiving the Echo locks.
+    pub resonator_id: String,
+    /// Echo IDs to lock onto `resonator_id`.
+    pub echo_ids: Vec<String>,
 }
 
 /// IPC request payload for evaluating a multi-character team rotation.
@@ -356,6 +395,29 @@ pub fn equip_echo_loadout(
     equip_echo_loadout_impl(state.inner(), &resonator_id, &echo_ids)
 }
 
+/// Pure implementation for atomically equipping conflict-free Echo loadouts across a team in SQLite.
+pub fn equip_team_echo_loadouts_impl(
+    state: &AppState,
+    assignments: &[TeamEquipAssignment],
+) -> Result<usize, IpcError> {
+    let pairs: Vec<(String, Vec<String>)> = assignments
+        .iter()
+        .map(|item| (item.resonator_id.clone(), item.echo_ids.clone()))
+        .collect();
+    let mut repo = state.lock_repo()?;
+    repo.equip_team_echo_loadouts(&pairs)
+        .map_err(IpcError::from)
+}
+
+/// Tauri command wrapper for atomically equipping conflict-free Echo loadouts across a team.
+#[tauri::command]
+pub fn equip_team_echo_loadouts(
+    state: State<'_, AppState>,
+    assignments: Vec<TeamEquipAssignment>,
+) -> Result<usize, IpcError> {
+    equip_team_echo_loadouts_impl(state.inner(), &assignments)
+}
+
 /// Pure implementation for listing loaded Tower of Adversity floor definitions.
 #[must_use]
 pub fn list_toa_floors_impl(state: &AppState) -> Vec<ToaFloorDefinition> {
@@ -467,6 +529,73 @@ pub fn optimize_echoes_dps(
     request: OptimizeEchoesDpsRequest,
 ) -> Result<DpsOptimizeEchoesResult, IpcError> {
     optimize_echoes_dps_impl(state.inner(), &request)
+}
+
+/// Pure implementation for conflict-free multi-character team Echo allocation over stored inventory.
+pub fn optimize_team_echoes_impl(
+    state: &AppState,
+    request: &OptimizeTeamEchoesRequest,
+) -> Result<TeamEchoAllocationResult, IpcError> {
+    if request.members.is_empty() || request.members.len() > 3 {
+        return Err(IpcError::invalid_input(format!(
+            "optimize_team_echoes requires 1..=3 members (got {})",
+            request.members.len()
+        )));
+    }
+
+    let dataset = state.dataset();
+    let mut domain_members = Vec::with_capacity(request.members.len());
+
+    for member_req in &request.members {
+        if !(1..=5).contains(&member_req.weapon_rank) {
+            return Err(IpcError::invalid_input(format!(
+                "weapon_rank must be in 1..=5 for resonator '{}' (got {})",
+                member_req.resonator_id, member_req.weapon_rank
+            )));
+        }
+
+        let resonator_def = dataset.require_resonator(member_req.resonator_id.trim())?;
+        let weapon_def = dataset.require_weapon(member_req.weapon_id.trim())?;
+        let weapon_stats = weapon_def
+            .stats_for_rank(member_req.weapon_rank)
+            .ok_or_else(|| {
+                IpcError::invalid_input(format!(
+                    "weapon '{}' has no stats for rank {}",
+                    weapon_def.id, member_req.weapon_rank
+                ))
+            })?;
+
+        domain_members.push(TeamEchoAllocationMemberInput {
+            resonator: resonator_def.base_stats_lvl90.clone(),
+            weapon: weapon_stats.clone(),
+            scaling_stat: resonator_def.scaling_stat,
+            primary_damage_kind: resonator_def.primary_damage_kind,
+            constraints: member_req.constraints.clone(),
+            active_buffs: member_req.active_buffs.clone(),
+        });
+    }
+
+    let inventory = {
+        let repo = state.lock_repo()?;
+        repo.list_echoes()?
+    };
+
+    let domain_input = TeamEchoAllocationInput {
+        members: domain_members,
+        apply_loadout_passives: request.apply_loadout_passives,
+        ignore_existing_team_locks: request.ignore_existing_team_locks,
+    };
+
+    optimize_team_echoes_conflict_free(&inventory, &domain_input).map_err(IpcError::from)
+}
+
+/// Tauri command wrapper for conflict-free multi-character team Echo allocation.
+#[tauri::command]
+pub fn optimize_team_echoes(
+    state: State<'_, AppState>,
+    request: OptimizeTeamEchoesRequest,
+) -> Result<TeamEchoAllocationResult, IpcError> {
+    optimize_team_echoes_impl(state.inner(), &request)
 }
 
 /// Pure implementation for exact combinatorial Echo tuning probability advice (`+0`..`+20` → `+25`).
@@ -6093,5 +6222,150 @@ ATK% +9.4%
         })
         .expect_err("duplicate substats must return IpcError");
         assert_eq!(err.code, "DUPLICATE_SUBSTAT");
+    }
+
+    #[test]
+    fn optimize_team_echoes_and_equip_team_loadouts_roundtrip_conflict_free() {
+        use wuwa_domain::echo::{EchoCost, MainStatKind, SubstatRoll};
+
+        let state = test_state();
+
+        let seed_echo = |id: &str, name: &str, cost: EchoCost, main_stat: MainStatKind, val: f64, cr: f64, locked: Option<&str>| Echo {
+            id: id.to_string(),
+            name: name.to_string(),
+            cost,
+            sonata_set: "Celestial Light".to_string(),
+            main_stat_kind: main_stat,
+            main_stat_value: val,
+            substats: vec![SubstatRoll {
+                kind: SubstatKind::CritRate,
+                value: cr,
+            }],
+            locked_by_resonator: locked.map(str::to_string),
+        };
+
+        let echoes = vec![
+            seed_echo("te-1", "Jue", EchoCost::Cost4, MainStatKind::CritRate, 0.22, 0.105, Some("zhezhi")),
+            seed_echo("te-2", "Mourning Aix", EchoCost::Cost4, MainStatKind::CritDmg, 0.44, 0.084, None),
+            seed_echo("te-3", "Lightcrusher", EchoCost::Cost3, MainStatKind::ElementalDmg(Element::Spectro), 0.30, 0.075, None),
+            seed_echo("te-4", "Rocksteady Guardian", EchoCost::Cost3, MainStatKind::ElementalDmg(Element::Glacio), 0.30, 0.063, None),
+            seed_echo("te-ext", "Dreamless", EchoCost::Cost4, MainStatKind::CritRate, 0.22, 0.105, Some("changli")),
+        ];
+        for echo in &echoes {
+            upsert_echo_impl(&state, echo).expect("seed echo");
+        }
+
+        let make_member_req = |resonator_id: &str, weapon_id: &str| TeamEchoAllocateMemberRequest {
+            resonator_id: resonator_id.to_string(),
+            weapon_id: weapon_id.to_string(),
+            weapon_rank: 1,
+            constraints: OptimizerConstraints {
+                max_cost: 7,
+                max_slots: 2,
+                required_sonata: None,
+                min_energy_regen_bonus: 0.0,
+                resonator_id: Some(resonator_id.to_string()),
+                top_n: 1,
+                ..OptimizerConstraints::default()
+            },
+            active_buffs: ActiveBuffs::default(),
+        };
+
+        let result = optimize_team_echoes_impl(
+            &state,
+            &OptimizeTeamEchoesRequest {
+                members: vec![
+                    make_member_req("jinhsi", "ages_of_harvest"),
+                    make_member_req("zhezhi", "red_spring"),
+                ],
+                apply_loadout_passives: true,
+                ignore_existing_team_locks: true,
+            },
+        )
+        .expect("optimize_team_echoes succeeds");
+
+        assert!(result.all_members_satisfied);
+        assert_eq!(result.allocations.len(), 2);
+
+        let jinhsi_ids = result.allocations[0]
+            .loadout
+            .as_ref()
+            .expect("jinhsi loadout")
+            .echo_ids
+            .clone();
+        let zhezhi_ids = result.allocations[1]
+            .loadout
+            .as_ref()
+            .expect("zhezhi loadout")
+            .echo_ids
+            .clone();
+
+        // Zero overlap and external Changli lock never touched
+        let jinhsi_set: HashSet<&String> = jinhsi_ids.iter().collect();
+        let zhezhi_set: HashSet<&String> = zhezhi_ids.iter().collect();
+        assert!(jinhsi_set.is_disjoint(&zhezhi_set));
+        assert!(!jinhsi_set.contains(&"te-ext".to_string()));
+        assert!(!zhezhi_set.contains(&"te-ext".to_string()));
+
+        // Equip both loadouts atomically in one transaction
+        let equipped = equip_team_echo_loadouts_impl(
+            &state,
+            &[
+                TeamEquipAssignment {
+                    resonator_id: "jinhsi".to_string(),
+                    echo_ids: jinhsi_ids.clone(),
+                },
+                TeamEquipAssignment {
+                    resonator_id: "zhezhi".to_string(),
+                    echo_ids: zhezhi_ids.clone(),
+                },
+            ],
+        )
+        .expect("equip_team_echo_loadouts succeeds");
+        assert_eq!(equipped, jinhsi_ids.len() + zhezhi_ids.len());
+
+        let stored = list_echoes_impl(&state).expect("list echoes after team equip");
+        for id in &jinhsi_ids {
+            let echo = stored.iter().find(|e| e.id == *id).expect("echo exists");
+            assert_eq!(echo.locked_by_resonator.as_deref(), Some("jinhsi"));
+        }
+        for id in &zhezhi_ids {
+            let echo = stored.iter().find(|e| e.id == *id).expect("echo exists");
+            assert_eq!(echo.locked_by_resonator.as_deref(), Some("zhezhi"));
+        }
+        let ext = stored.iter().find(|e| e.id == "te-ext").expect("ext echo");
+        assert_eq!(ext.locked_by_resonator.as_deref(), Some("changli"));
+
+        // Duplicate echo_id across members must fail with DATA_VALIDATION
+        let dup_err = equip_team_echo_loadouts_impl(
+            &state,
+            &[
+                TeamEquipAssignment {
+                    resonator_id: "jinhsi".to_string(),
+                    echo_ids: vec!["te-1".to_string()],
+                },
+                TeamEquipAssignment {
+                    resonator_id: "zhezhi".to_string(),
+                    echo_ids: vec!["te-1".to_string()],
+                },
+            ],
+        )
+        .expect_err("duplicate echo across members must fail");
+        assert_eq!(dup_err.code, "DATA_VALIDATION");
+
+        // Invalid weapon rank returns INVALID_INPUT
+        let bad_rank = optimize_team_echoes_impl(
+            &state,
+            &OptimizeTeamEchoesRequest {
+                members: vec![TeamEchoAllocateMemberRequest {
+                    weapon_rank: 9,
+                    ..make_member_req("jinhsi", "ages_of_harvest")
+                }],
+                apply_loadout_passives: true,
+                ignore_existing_team_locks: true,
+            },
+        )
+        .expect_err("invalid weapon rank must fail");
+        assert_eq!(bad_rank.code, "INVALID_INPUT");
     }
 }

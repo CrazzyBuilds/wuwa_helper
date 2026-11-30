@@ -3,11 +3,14 @@ import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import type {
   Echo,
+  OptimizeTeamEchoesRequest,
   RotationSummary,
   SavedResonatorBuild,
   SavedStageBuffPreset,
   SavedTeam,
   StaticCatalogResponse,
+  TeamEchoAllocationResult,
+  TeamEquipAssignment,
   TeamRotationInput,
   ToaVigorPlan,
   ToaVigorPlanResponse,
@@ -1247,5 +1250,320 @@ describe("TeamsRosterPage", () => {
     );
     expect(within(planner).getByTestId("toa-resistance-warnings")).toHaveTextContent("Phrolova");
     expect(within(planner).getByTestId("toa-resistance-warnings")).toHaveTextContent("Shorekeeper");
+  });
+
+  it("optimizes team echoes conflict-free with priority order, meta Sonata constraints, and transactional team equip", async () => {
+    const user = userEvent.setup();
+
+    const metaCatalog: StaticCatalogResponse = {
+      ...SAMPLE_CATALOG,
+      sonata_sets: [
+        {
+          id: "dream_of_the_lost",
+          name: "Dream of the Lost",
+          two_piece_effect: "Havoc DMG +10%.",
+          five_piece_effect: "Crit Rate +20% at 0 Resonance Energy.",
+          element_bonus: "Havoc",
+        },
+        {
+          id: "midnight_veil",
+          name: "Midnight Veil",
+          two_piece_effect: "Havoc DMG +10%.",
+          five_piece_effect: "Outro triggers Havoc DMG +15%.",
+          element_bonus: "Havoc",
+        },
+        {
+          id: "rejuvenating_glow",
+          name: "Rejuvenating Glow",
+          two_piece_effect: "Healing Bonus +10%.",
+          five_piece_effect: "Party ATK +15%.",
+          element_bonus: null,
+        },
+      ],
+      resonators: SAMPLE_CATALOG.resonators.map((res) => {
+        if (res.id === "phrolova") {
+          return {
+            ...res,
+            scaling_stat: "Atk",
+            recommended_sonata_id: "dream_of_the_lost",
+            recommended_sonata_pieces: 3,
+            recommended_secondary_sonata_id: "midnight_veil",
+            recommended_er_pct: 120,
+          };
+        }
+        if (res.id === "cantarella") {
+          return {
+            ...res,
+            scaling_stat: "Atk",
+            recommended_sonata_id: "midnight_veil",
+            recommended_sonata_pieces: 5,
+            recommended_er_pct: 135,
+          };
+        }
+        return {
+          ...res,
+          scaling_stat: "Hp",
+          recommended_sonata_id: "rejuvenating_glow",
+          recommended_sonata_pieces: 5,
+          recommended_er_pct: 230,
+        };
+      }),
+    };
+
+    const savedBuilds: SavedResonatorBuild[] = [
+      {
+        id: "build-phrolova",
+        resonator_id: "phrolova",
+        level: 90,
+        sequence_node: 0,
+        weapon_id: "lethean_elegy",
+        weapon_rank: 3,
+        updated_at: "2026-11-30T10:00:00Z",
+      },
+      {
+        id: "build-shorekeeper",
+        resonator_id: "shorekeeper",
+        level: 90,
+        sequence_node: 0,
+        weapon_id: "stellar_symphony",
+        weapon_rank: 1,
+        updated_at: "2026-11-30T10:00:00Z",
+      },
+    ];
+
+    const mockResult: TeamEchoAllocationResult = {
+      allocations: [
+        {
+          resonator_id: "cantarella",
+          resonator_name: "Cantarella",
+          priority_rank: 1,
+          loadout: {
+            echo_ids: ["echo-phro-1"],
+            total_cost: 4,
+            total_er_bonus: 0.1,
+            total_roll_value: 1.5,
+            expected_damage: 14500,
+            relative_to_best_pct: 100,
+            aggregated_stats: {
+              atk: 2150,
+              hp: 15200,
+              def: 1200,
+              crit_rate: 0.725,
+              crit_dmg_multiplier: 2.48,
+              energy_regen: 1.25,
+              elemental_dmg_bonus: 0.4,
+              basic_dmg_bonus: 0,
+              heavy_dmg_bonus: 0,
+              skill_dmg_bonus: 0.12,
+              liberation_dmg_bonus: 0,
+              amplification_bonus: 0,
+              def_ignore: 0,
+              res_shred: 0,
+            },
+            active_passives: {
+              sonata_bonuses: [
+                {
+                  set_name: "Midnight Veil",
+                  pieces_equipped: 5,
+                  tier_activated: 5,
+                  description: "Havoc DMG +10% · Outro Havoc +15%",
+                  buffs: {
+                    atk_pct: 0,
+                    flat_atk: 0,
+                    hp_pct: 0,
+                    flat_hp: 0,
+                    def_pct: 0,
+                    flat_def: 0,
+                    crit_rate: 0,
+                    crit_dmg: 0,
+                    energy_regen: 0,
+                    elemental_dmg_bonus: 0.1,
+                    basic_dmg_bonus: 0,
+                    heavy_dmg_bonus: 0,
+                    skill_dmg_bonus: 0,
+                    liberation_dmg_bonus: 0,
+                    amplification_bonus: 0,
+                    def_ignore: 0,
+                    res_shred: 0,
+                  },
+                },
+              ],
+              main_slot_passive: null,
+              combined_buffs: {
+                atk_pct: 0,
+                flat_atk: 0,
+                hp_pct: 0,
+                flat_hp: 0,
+                def_pct: 0,
+                flat_def: 0,
+                crit_rate: 0,
+                crit_dmg: 0,
+                energy_regen: 0,
+                elemental_dmg_bonus: 0.1,
+                basic_dmg_bonus: 0,
+                heavy_dmg_bonus: 0,
+                skill_dmg_bonus: 0,
+                liberation_dmg_bonus: 0,
+                amplification_bonus: 0,
+                def_ignore: 0,
+                res_shred: 0,
+              },
+            },
+            crit_ratio_warning: null,
+          },
+          warning: null,
+        },
+        {
+          resonator_id: "phrolova",
+          resonator_name: "Phrolova",
+          priority_rank: 2,
+          loadout: {
+            echo_ids: ["echo-phro-2"],
+            total_cost: 3,
+            total_er_bonus: 0.1,
+            total_roll_value: 1.1,
+            expected_damage: 12100,
+            relative_to_best_pct: 100,
+            aggregated_stats: {
+              atk: 2320,
+              hp: 14100,
+              def: 1180,
+              crit_rate: 0.68,
+              crit_dmg_multiplier: 2.35,
+              energy_regen: 1.1,
+              elemental_dmg_bonus: 0.3,
+              basic_dmg_bonus: 0,
+              heavy_dmg_bonus: 0,
+              skill_dmg_bonus: 0.2,
+              liberation_dmg_bonus: 0,
+              amplification_bonus: 0,
+              def_ignore: 0,
+              res_shred: 0,
+            },
+            active_passives: null,
+            crit_ratio_warning: null,
+          },
+          warning: null,
+        },
+        {
+          resonator_id: "shorekeeper",
+          resonator_name: "Shorekeeper",
+          priority_rank: 3,
+          loadout: null,
+          warning:
+            "Aucun loadout valide pour Shorekeeper avec les Échos restants (5p Rejuvenating Glow).",
+        },
+      ],
+      total_echoes_assigned: 2,
+      all_members_satisfied: false,
+    };
+
+    const mockOptimizeTeam = vi
+      .fn<(req: OptimizeTeamEchoesRequest) => Promise<TeamEchoAllocationResult>>()
+      .mockResolvedValue(mockResult);
+    const mockEquipTeam = vi
+      .fn<(assignments: TeamEquipAssignment[]) => Promise<number>>()
+      .mockResolvedValue(2);
+    const refreshedEchoes: Echo[] = [
+      { ...SAMPLE_ECHOES[0], locked_by_resonator: "cantarella" },
+      { ...SAMPLE_ECHOES[1], locked_by_resonator: "phrolova" },
+      { ...SAMPLE_ECHOES[2], locked_by_resonator: null },
+    ];
+    const mockListEchoes = vi
+      .fn<() => Promise<Echo[]>>()
+      .mockResolvedValueOnce(SAMPLE_ECHOES)
+      .mockResolvedValue(refreshedEchoes);
+    const mockEchoesChanged = vi.fn<(echoes: Echo[]) => void>();
+
+    render(
+      <TeamsRosterPage
+        catalog={metaCatalog}
+        onListResonatorBuilds={vi.fn().mockResolvedValue(savedBuilds)}
+        onListTeams={vi.fn().mockResolvedValue([])}
+        onListEchoes={mockListEchoes}
+        onOptimizeTeamEchoes={mockOptimizeTeam}
+        onEquipTeamEchoLoadouts={mockEquipTeam}
+        onEchoesChanged={mockEchoesChanged}
+      />,
+    );
+
+    const allocator = await screen.findByTestId("team-echo-allocator-panel");
+
+    // Ensure slots are populated with phrolova, cantarella, shorekeeper
+    await user.selectOptions(screen.getByLabelText("Slot 1 (Main DPS)"), "phrolova");
+    await user.selectOptions(screen.getByLabelText("Slot 2 (Sub-DPS)"), "cantarella");
+    await user.selectOptions(screen.getByLabelText("Slot 3 (Support)"), "shorekeeper");
+
+    // Swap priority to Slot 2 -> Slot 1 -> Slot 3 and enable Meta Sonata constraints
+    await user.selectOptions(
+      within(allocator).getByLabelText("Ordre de priorité d'allocation"),
+      "1,0,2",
+    );
+    await user.click(
+      within(allocator).getByLabelText("Respecter les sets Sonata méta de chaque perso"),
+    );
+
+    await user.click(
+      within(allocator).getByRole("button", { name: "Optimiser les Échos de l'équipe" }),
+    );
+
+    await waitFor(() => {
+      expect(mockOptimizeTeam).toHaveBeenCalledTimes(1);
+    });
+
+    const sentRequest = mockOptimizeTeam.mock.calls[0][0];
+    expect(sentRequest.ignore_existing_team_locks).toBe(true);
+    expect(sentRequest.apply_loadout_passives).toBe(true);
+    expect(sentRequest.members.map((m) => m.resonator_id)).toEqual([
+      "cantarella",
+      "phrolova",
+      "shorekeeper",
+    ]);
+    // Phrolova inherits saved weapon Lethean Elegy R3 + 3p Dream of the Lost + 2p Midnight Veil
+    const phroMember = sentRequest.members[1];
+    expect(phroMember.weapon_id).toBe("lethean_elegy");
+    expect(phroMember.weapon_rank).toBe(3);
+    expect(phroMember.constraints.required_sonata).toEqual(["Dream of the Lost", 3]);
+    expect(phroMember.constraints.secondary_sonata_set).toBe("Midnight Veil");
+    expect(phroMember.constraints.secondary_sonata_pieces).toBe(2);
+    expect(phroMember.constraints.min_energy_regen_bonus).toBeCloseTo(0.2, 5);
+
+    // Verify 3-column results render assigned echoes, stats, passives, and warning
+    const grid = await within(allocator).findByTestId("team-alloc-results-grid");
+    expect(within(allocator).getByTestId("team-alloc-summary-badge")).toHaveTextContent(
+      "2 Écho(s) assigné(s) · 0 conflit",
+    );
+    expect(within(grid).getByTestId("team-alloc-echoes-cantarella")).toHaveTextContent(
+      "Nightmare Hecate",
+    );
+    expect(within(grid).getByTestId("team-alloc-stats-cantarella")).toHaveTextContent("72.5%");
+    expect(within(grid).getByTestId("member-active-passives-alloc-cantarella")).toHaveTextContent(
+      "5p Midnight Veil",
+    );
+    expect(within(grid).getByTestId("team-alloc-echoes-phrolova")).toHaveTextContent(
+      "Havoc Dreadmane",
+    );
+    expect(within(grid).getByTestId("team-alloc-warning-shorekeeper")).toHaveTextContent(
+      "5p Rejuvenating Glow",
+    );
+
+    // Click atomic team equip button
+    await user.click(
+      within(allocator).getByRole("button", {
+        name: "Équiper toute l'équipe (Verrouiller les Échos)",
+      }),
+    );
+
+    await waitFor(() => {
+      expect(mockEquipTeam).toHaveBeenCalledWith([
+        { resonator_id: "cantarella", echo_ids: ["echo-phro-1"] },
+        { resonator_id: "phrolova", echo_ids: ["echo-phro-2"] },
+      ]);
+    });
+
+    expect(await within(allocator).findByTestId("team-equip-status")).toHaveTextContent(
+      "Équipe équipée : 2 Écho(s) verrouillé(s) sur 2 membre(s) sans conflit !",
+    );
+    expect(mockEchoesChanged).toHaveBeenCalledWith(refreshedEchoes);
   });
 });

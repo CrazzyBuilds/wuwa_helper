@@ -352,6 +352,63 @@ pub struct DpsOptimizeEchoesResult {
     pub top_substat_sensitivity: Vec<SubstatMarginalGain>,
 }
 
+/// Single team member input for conflict-free multi-character Echo allocation.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TeamEchoAllocationMemberInput {
+    /// Base Resonator statistics.
+    pub resonator: ResonatorStats,
+    /// Equipped Weapon statistics.
+    pub weapon: WeaponStats,
+    /// Primary stat scaling this Resonator's kit (`Atk`, `Hp`, or `Def`).
+    pub scaling_stat: ScalingStat,
+    /// Primary damage classification (`Basic`, `Heavy`, `Skill`, `Liberation`, etc.).
+    pub primary_damage_kind: DamageKind,
+    /// Hard optimizer constraints (cost budget, slots, Sonata sets, ER floor, locks).
+    pub constraints: OptimizerConstraints,
+    /// Additional active combat buffs included during scoring.
+    #[serde(default)]
+    pub active_buffs: ActiveBuffs,
+}
+
+/// Full input specification for conflict-free Echo allocation across `1..=3` prioritized team members.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TeamEchoAllocationInput {
+    /// `1..=3` team members ordered by descending Echo pick priority (index 0 picks first).
+    pub members: Vec<TeamEchoAllocationMemberInput>,
+    /// When `true`, evaluates and applies Sonata set bonuses (2p/3p/5p) and Main-Slot passives.
+    pub apply_loadout_passives: bool,
+    /// When `true`, ignores `locked_by_resonator` belonging to any member in this team so Echoes
+    /// can be freely redistributed across the team while still respecting external locks.
+    #[serde(default)]
+    pub ignore_existing_team_locks: bool,
+}
+
+/// Conflict-free Echo allocation outcome for one team member.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TeamMemberEchoAllocation {
+    /// Resonator ID.
+    pub resonator_id: String,
+    /// Resonator display name.
+    pub resonator_name: String,
+    /// 1-based pick priority rank (`1`, `2`, or `3`).
+    pub priority_rank: usize,
+    /// Highest-DPS valid loadout from remaining unassigned inventory, or `None` if unsatisfied.
+    pub loadout: Option<DpsEchoLoadout>,
+    /// Explanatory warning when no loadout matched constraints from the remaining inventory.
+    pub warning: Option<String>,
+}
+
+/// Aggregate result of multi-character conflict-free team Echo optimization.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TeamEchoAllocationResult {
+    /// Per-member allocation results in input priority order.
+    pub allocations: Vec<TeamMemberEchoAllocation>,
+    /// Total distinct Echoes assigned across all team members.
+    pub total_echoes_assigned: usize,
+    /// `true` when every team member received a valid loadout.
+    pub all_members_satisfied: bool,
+}
+
 /// Evaluates a full multi-character team rotation, computing per-step damage, member shares,
 /// Energy Regen deficit alerts, and optional Tower of Adversity clearability.
 pub fn evaluate_team_rotation(input: &TeamRotationInput) -> Result<RotationSummary, DomainError> {
@@ -931,6 +988,182 @@ pub fn optimize_echoes_for_dps(
         loadouts,
         top_substat_sensitivity,
     })
+}
+
+/// Allocates conflict-free Echo loadouts across `1..=3` prioritized team members.
+///
+/// Members are optimized sequentially in input order (`priority_rank = 1, 2, 3`): each Echo
+/// selected for a higher-priority member is immediately excluded from the pool available to
+/// subsequent members, guaranteeing strict zero-overlap across the entire team.
+///
+/// When `input.ignore_existing_team_locks` is `true`, locks held by any member of this team
+/// (matched case-insensitively by Resonator ID or display name) are ignored during search so
+/// the allocator can freely redistribute the team's Echoes, while locks held by external
+/// non-team Resonators remain strictly respected.
+pub fn optimize_team_echoes_conflict_free(
+    inventory: &[Echo],
+    input: &TeamEchoAllocationInput,
+) -> Result<TeamEchoAllocationResult, DomainError> {
+    if input.members.is_empty() || input.members.len() > 3 {
+        return Err(DomainError::InvalidEchoConstraint(format!(
+            "team echo allocation requires 1..=3 members (got {})",
+            input.members.len()
+        )));
+    }
+
+    let mut seen_member_ids: HashSet<String> = HashSet::with_capacity(input.members.len());
+    let mut team_lock_keys: HashSet<String> = HashSet::with_capacity(input.members.len() * 2);
+
+    for member in &input.members {
+        let normalized_id = member.resonator.id.trim().to_ascii_lowercase();
+        if normalized_id.is_empty() {
+            return Err(DomainError::InvalidEchoConstraint(
+                "team member resonator.id must not be empty".to_string(),
+            ));
+        }
+        if !seen_member_ids.insert(normalized_id.clone()) {
+            return Err(DomainError::InvalidEchoConstraint(format!(
+                "duplicate resonator_id '{}' in team echo allocation",
+                member.resonator.id
+            )));
+        }
+        team_lock_keys.insert(normalized_id);
+
+        let normalized_name = member.resonator.name.trim().to_ascii_lowercase();
+        if !normalized_name.is_empty() {
+            team_lock_keys.insert(normalized_name);
+        }
+    }
+
+    for echo in inventory {
+        echo.validate()?;
+    }
+
+    let mut assigned_echo_ids: HashSet<String> = HashSet::new();
+    let mut allocations: Vec<TeamMemberEchoAllocation> = Vec::with_capacity(input.members.len());
+
+    for (idx, member) in input.members.iter().enumerate() {
+        let priority_rank = idx + 1;
+        let available_pool: Vec<Echo> = inventory
+            .iter()
+            .filter(|echo| !assigned_echo_ids.contains(&echo.id))
+            .map(|echo| {
+                if input.ignore_existing_team_locks {
+                    let is_team_lock = echo.locked_by_resonator.as_deref().is_some_and(|owner| {
+                        team_lock_keys.contains(&owner.trim().to_ascii_lowercase())
+                    });
+                    if is_team_lock {
+                        let mut unlocked = echo.clone();
+                        unlocked.locked_by_resonator = None;
+                        return unlocked;
+                    }
+                }
+                echo.clone()
+            })
+            .collect();
+
+        let mut member_constraints = member.constraints.clone();
+        member_constraints.top_n = 1;
+
+        let dps_input = DpsOptimizeEchoesInput {
+            resonator: member.resonator.clone(),
+            weapon: member.weapon.clone(),
+            scaling_stat: member.scaling_stat,
+            primary_damage_kind: member.primary_damage_kind,
+            active_buffs: member.active_buffs.clone(),
+            constraints: member_constraints,
+            apply_loadout_passives: input.apply_loadout_passives,
+            top_n: 1,
+        };
+
+        match optimize_echoes_for_dps(&available_pool, &dps_input) {
+            Ok(result) => {
+                if let Some(best) = result.loadouts.into_iter().next() {
+                    for echo_id in &best.echo_ids {
+                        assigned_echo_ids.insert(echo_id.clone());
+                    }
+                    allocations.push(TeamMemberEchoAllocation {
+                        resonator_id: member.resonator.id.clone(),
+                        resonator_name: member.resonator.name.clone(),
+                        priority_rank,
+                        loadout: Some(best),
+                        warning: None,
+                    });
+                } else {
+                    allocations.push(TeamMemberEchoAllocation {
+                        resonator_id: member.resonator.id.clone(),
+                        resonator_name: member.resonator.name.clone(),
+                        priority_rank,
+                        loadout: None,
+                        warning: Some(format_team_allocation_warning(member, available_pool.len())),
+                    });
+                }
+            }
+            Err(DomainError::NoValidLoadout) => {
+                allocations.push(TeamMemberEchoAllocation {
+                    resonator_id: member.resonator.id.clone(),
+                    resonator_name: member.resonator.name.clone(),
+                    priority_rank,
+                    loadout: None,
+                    warning: Some(format_team_allocation_warning(member, available_pool.len())),
+                });
+            }
+            Err(err) => return Err(err),
+        }
+    }
+
+    let total_echoes_assigned = assigned_echo_ids.len();
+    let all_members_satisfied = allocations.iter().all(|alloc| alloc.loadout.is_some());
+
+    Ok(TeamEchoAllocationResult {
+        allocations,
+        total_echoes_assigned,
+        all_members_satisfied,
+    })
+}
+
+fn format_team_allocation_warning(
+    member: &TeamEchoAllocationMemberInput,
+    remaining_pool_size: usize,
+) -> String {
+    if remaining_pool_size == 0 {
+        return format!(
+            "Aucun Écho disponible dans l'inventaire restant pour {} après les membres prioritaires.",
+            member.resonator.name
+        );
+    }
+
+    let mut reasons: Vec<String> = Vec::new();
+    if let Some((ref set_name, pieces)) = member.constraints.required_sonata {
+        if pieces > 0 && !set_name.trim().is_empty() {
+            reasons.push(format!("{pieces}p {}", set_name.trim()));
+        }
+    }
+    if let Some(ref sec_set) = member.constraints.secondary_sonata_set {
+        let sec_pieces = member.constraints.secondary_sonata_pieces.unwrap_or(2);
+        if !sec_set.trim().is_empty() {
+            reasons.push(format!("{sec_pieces}p {}", sec_set.trim()));
+        }
+    }
+    if member.constraints.min_energy_regen_bonus > THRESHOLD_EPSILON {
+        reasons.push(format!(
+            "ER min +{:.0}%",
+            member.constraints.min_energy_regen_bonus * 100.0
+        ));
+    }
+
+    if reasons.is_empty() {
+        format!(
+            "Aucun loadout valide pour {} parmi les {remaining_pool_size} Écho(s) restant(s) (vérifiez les verrous d'autres personnages).",
+            member.resonator.name
+        )
+    } else {
+        format!(
+            "Aucun loadout valide pour {} avec les {remaining_pool_size} Écho(s) restant(s) (contraintes : {}).",
+            member.resonator.name,
+            reasons.join(", ")
+        )
+    }
 }
 
 fn reference_direct_hit_damage(
@@ -3198,5 +3431,410 @@ mod tests {
             .find(|g| g.substat == SubstatKind::CritRate)
             .expect("CritRate entry present");
         assert!(approx_eq(overcap_cr_gain.dps_gain_pct, 0.0, 1e-9));
+    }
+
+    #[test]
+    fn optimize_team_echoes_conflict_free_guarantees_zero_overlap_and_priority_order() {
+        let member_a = ResonatorStats {
+            id: "phrolova".to_string(),
+            name: "Phrolova".to_string(),
+            element: Element::Havoc,
+            level: 90,
+            base_atk: 438.0,
+            base_hp: 10500.0,
+            base_def: 1180.0,
+            base_crit_rate: 0.05,
+            base_crit_dmg: 1.5,
+            base_energy_regen: 1.0,
+        };
+        let member_b = ResonatorStats {
+            id: "cantarella".to_string(),
+            name: "Cantarella".to_string(),
+            element: Element::Havoc,
+            level: 90,
+            base_atk: 390.0,
+            base_hp: 11200.0,
+            base_def: 1200.0,
+            base_crit_rate: 0.05,
+            base_crit_dmg: 1.5,
+            base_energy_regen: 1.0,
+        };
+        let member_c = ResonatorStats {
+            id: "danjin".to_string(),
+            name: "Danjin".to_string(),
+            element: Element::Havoc,
+            level: 90,
+            base_atk: 340.0,
+            base_hp: 9800.0,
+            base_def: 1050.0,
+            base_crit_rate: 0.05,
+            base_crit_dmg: 1.5,
+            base_energy_regen: 1.0,
+        };
+
+        let weapon = WeaponStats {
+            id: "havoc_rect".to_string(),
+            name: "Havoc Rectifier".to_string(),
+            base_atk: 500.0,
+            atk_pct: 0.12,
+            crit_rate: 0.12,
+            crit_dmg: 0.0,
+            energy_regen: 0.0,
+            dmg_bonus: 0.12,
+        };
+
+        // Shared Havoc Sonata pool with one clearly dominant god-roll Cost-4 ("c4_god")
+        // and two weaker Cost-4 pieces, plus Cost-3 and Cost-1 pieces.
+        let inventory = vec![
+            make_echo(
+                "c4_god",
+                "Nightmare: Crownless",
+                EchoCost::Cost4,
+                "Midnight Veil",
+                MainStatKind::CritRate,
+                0.22,
+                vec![
+                    (SubstatKind::CritRate, 0.105),
+                    (SubstatKind::CritDmg, 0.21),
+                    (SubstatKind::AtkPct, 0.116),
+                ],
+            ),
+            make_echo(
+                "c4_mid",
+                "Dreamless",
+                EchoCost::Cost4,
+                "Midnight Veil",
+                MainStatKind::CritRate,
+                0.22,
+                vec![(SubstatKind::CritDmg, 0.15)],
+            ),
+            make_echo(
+                "c4_low",
+                "Lorelei",
+                EchoCost::Cost4,
+                "Midnight Veil",
+                MainStatKind::AtkPct,
+                0.33,
+                vec![(SubstatKind::FlatAtk, 40.0)],
+            ),
+            make_echo(
+                "c3_a",
+                "Havoc Dreadmane",
+                EchoCost::Cost3,
+                "Midnight Veil",
+                MainStatKind::ElementalDmg(Element::Havoc),
+                0.30,
+                vec![(SubstatKind::CritRate, 0.084)],
+            ),
+            make_echo(
+                "c3_b",
+                "Tambourinist",
+                EchoCost::Cost3,
+                "Midnight Veil",
+                MainStatKind::ElementalDmg(Element::Havoc),
+                0.30,
+                vec![(SubstatKind::CritDmg, 0.168)],
+            ),
+            make_echo(
+                "c3_c",
+                "Roseshroom",
+                EchoCost::Cost3,
+                "Midnight Veil",
+                MainStatKind::ElementalDmg(Element::Havoc),
+                0.30,
+                vec![(SubstatKind::AtkPct, 0.09)],
+            ),
+            make_echo(
+                "c1_a",
+                "Havoc Warrior",
+                EchoCost::Cost1,
+                "Midnight Veil",
+                MainStatKind::AtkPct,
+                0.18,
+                vec![(SubstatKind::CritRate, 0.075)],
+            ),
+            make_echo(
+                "c1_b",
+                "Chirpuff",
+                EchoCost::Cost1,
+                "Midnight Veil",
+                MainStatKind::AtkPct,
+                0.18,
+                vec![(SubstatKind::CritDmg, 0.15)],
+            ),
+            make_echo(
+                "c1_c",
+                "Excarat",
+                EchoCost::Cost1,
+                "Midnight Veil",
+                MainStatKind::AtkPct,
+                0.18,
+                vec![(SubstatKind::FlatAtk, 50.0)],
+            ),
+        ];
+
+        let make_member = |resonator: ResonatorStats| TeamEchoAllocationMemberInput {
+            resonator,
+            weapon: weapon.clone(),
+            scaling_stat: ScalingStat::Atk,
+            primary_damage_kind: DamageKind::Skill,
+            constraints: OptimizerConstraints {
+                max_cost: 8,
+                max_slots: 3,
+                required_sonata: None,
+                min_energy_regen_bonus: 0.0,
+                resonator_id: None,
+                top_n: 1,
+                ..OptimizerConstraints::default()
+            },
+            active_buffs: ActiveBuffs::default(),
+        };
+
+        // Run 1: Phrolova (#1) -> Cantarella (#2) -> Danjin (#3)
+        let input_abc = TeamEchoAllocationInput {
+            members: vec![
+                make_member(member_a.clone()),
+                make_member(member_b.clone()),
+                make_member(member_c.clone()),
+            ],
+            apply_loadout_passives: true,
+            ignore_existing_team_locks: true,
+        };
+        let res_abc = optimize_team_echoes_conflict_free(&inventory, &input_abc)
+            .expect("3-member conflict-free allocation");
+        assert!(res_abc.all_members_satisfied);
+        assert_eq!(res_abc.allocations.len(), 3);
+        assert_eq!(res_abc.allocations[0].priority_rank, 1);
+        assert_eq!(res_abc.allocations[1].priority_rank, 2);
+        assert_eq!(res_abc.allocations[2].priority_rank, 3);
+
+        // Strict zero-overlap invariant across all 3 members!
+        let mut seen_echo_ids: HashSet<String> = HashSet::new();
+        for alloc in &res_abc.allocations {
+            let loadout = alloc.loadout.as_ref().expect("member satisfied");
+            assert!(alloc.warning.is_none());
+            for eid in &loadout.echo_ids {
+                assert!(
+                    seen_echo_ids.insert(eid.clone()),
+                    "echo '{eid}' was assigned to more than one team member!"
+                );
+            }
+        }
+        assert_eq!(res_abc.total_echoes_assigned, seen_echo_ids.len());
+        assert!(res_abc.allocations[0]
+            .loadout
+            .as_ref()
+            .expect("phrolova loadout")
+            .echo_ids
+            .contains(&"c4_god".to_string()));
+        assert!(!res_abc.allocations[1]
+            .loadout
+            .as_ref()
+            .expect("cantarella loadout")
+            .echo_ids
+            .contains(&"c4_god".to_string()));
+
+        // Run 2: Swap priority so Cantarella (#1) picks before Phrolova (#2)
+        let input_bac = TeamEchoAllocationInput {
+            members: vec![
+                make_member(member_b),
+                make_member(member_a),
+                make_member(member_c),
+            ],
+            apply_loadout_passives: true,
+            ignore_existing_team_locks: true,
+        };
+        let res_bac = optimize_team_echoes_conflict_free(&inventory, &input_bac)
+            .expect("swapped priority allocation");
+        assert!(res_bac.allocations[0]
+            .loadout
+            .as_ref()
+            .expect("cantarella #1 loadout")
+            .echo_ids
+            .contains(&"c4_god".to_string()));
+        assert!(!res_bac.allocations[1]
+            .loadout
+            .as_ref()
+            .expect("phrolova #2 loadout")
+            .echo_ids
+            .contains(&"c4_god".to_string()));
+    }
+
+    #[test]
+    fn optimize_team_echoes_respects_external_locks_ignores_team_locks_and_warns_when_unsatisfied() {
+        let m1 = jinhsi();
+        let m2 = zhezhi();
+        let weapon = WeaponStats {
+            id: "ages_of_harvest".to_string(),
+            name: "Ages of Harvest".to_string(),
+            base_atk: 587.5,
+            atk_pct: 0.0,
+            crit_rate: 0.243,
+            crit_dmg: 0.0,
+            energy_regen: 0.0,
+            dmg_bonus: 0.12,
+        };
+
+        let mut team_locked_god = make_echo(
+            "e_team_locked",
+            "Jue",
+            EchoCost::Cost4,
+            "Celestial Light",
+            MainStatKind::CritRate,
+            0.22,
+            vec![
+                (SubstatKind::CritRate, 0.105),
+                (SubstatKind::CritDmg, 0.21),
+            ],
+        );
+        // Locked by teammate Zhezhi (using capitalized display name like OCR import)
+        team_locked_god.locked_by_resonator = Some("Zhezhi".to_string());
+
+        let mut external_locked_god = make_echo(
+            "e_external_locked",
+            "Mourning Aix",
+            EchoCost::Cost4,
+            "Celestial Light",
+            MainStatKind::CritDmg,
+            0.44,
+            vec![
+                (SubstatKind::CritRate, 0.105),
+                (SubstatKind::CritDmg, 0.21),
+            ],
+        );
+        // Locked by external non-team Resonator Changli -> MUST NEVER be stolen!
+        external_locked_god.locked_by_resonator = Some("changli".to_string());
+
+        let unlocked_piece = make_echo(
+            "e_free",
+            "Lightcrusher",
+            EchoCost::Cost3,
+            "Celestial Light",
+            MainStatKind::ElementalDmg(Element::Spectro),
+            0.30,
+            vec![(SubstatKind::AtkPct, 0.09)],
+        );
+
+        let inventory = vec![team_locked_god, external_locked_god, unlocked_piece];
+
+        let make_member = |res: ResonatorStats, req_sonata: Option<(String, u8)>| {
+            let res_id = res.id.clone();
+            TeamEchoAllocationMemberInput {
+                resonator: res,
+                weapon: weapon.clone(),
+                scaling_stat: ScalingStat::Atk,
+                primary_damage_kind: DamageKind::Skill,
+                constraints: OptimizerConstraints {
+                    max_cost: 4,
+                    max_slots: 1,
+                    required_sonata: req_sonata,
+                    min_energy_regen_bonus: 0.0,
+                    resonator_id: Some(res_id),
+                    top_n: 1,
+                    ..OptimizerConstraints::default()
+                },
+                active_buffs: ActiveBuffs::default(),
+            }
+        };
+
+        // ignore_existing_team_locks = true: Jinhsi (#1) can take Zhezhi's echo,
+        // Zhezhi (#2) gets e_free, and neither can touch Changli's external echo!
+        let input_free = TeamEchoAllocationInput {
+            members: vec![make_member(m1.clone(), None), make_member(m2.clone(), None)],
+            apply_loadout_passives: true,
+            ignore_existing_team_locks: true,
+        };
+        let res_free = optimize_team_echoes_conflict_free(&inventory, &input_free)
+            .expect("team lock redistribution");
+        assert!(res_free.all_members_satisfied);
+        assert_eq!(
+            res_free.allocations[0]
+                .loadout
+                .as_ref()
+                .expect("jinhsi loadout")
+                .echo_ids,
+            vec!["e_team_locked".to_string()]
+        );
+        assert_eq!(
+            res_free.allocations[1]
+                .loadout
+                .as_ref()
+                .expect("zhezhi loadout")
+                .echo_ids,
+            vec!["e_free".to_string()]
+        );
+        assert_eq!(res_free.total_echoes_assigned, 2);
+
+        // ignore_existing_team_locks = false: Jinhsi (#1) cannot take Zhezhi's locked echo,
+        // so Jinhsi takes e_free, leaving Zhezhi with no eligible echo (since lock string "Zhezhi" != "zhezhi")
+        // or if locked by "zhezhi", Zhezhi keeps it!
+        let mut inventory_exact_lock = inventory.clone();
+        inventory_exact_lock[0].locked_by_resonator = Some("zhezhi".to_string());
+        let input_strict_locks = TeamEchoAllocationInput {
+            members: vec![make_member(m1.clone(), None), make_member(m2.clone(), None)],
+            apply_loadout_passives: false,
+            ignore_existing_team_locks: false,
+        };
+        let res_strict = optimize_team_echoes_conflict_free(&inventory_exact_lock, &input_strict_locks)
+            .expect("strict lock allocation");
+        assert_eq!(
+            res_strict.allocations[0]
+                .loadout
+                .as_ref()
+                .expect("jinhsi gets only unlocked")
+                .echo_ids,
+            vec!["e_free".to_string()]
+        );
+        assert_eq!(
+            res_strict.allocations[1]
+                .loadout
+                .as_ref()
+                .expect("zhezhi keeps own locked echo")
+                .echo_ids,
+            vec!["e_team_locked".to_string()]
+        );
+
+        // Unsatisfied member produces loadout: None + clear warning + all_members_satisfied = false
+        let input_unsatisfied = TeamEchoAllocationInput {
+            members: vec![
+                make_member(m1.clone(), None),
+                make_member(m2.clone(), Some(("Freezing Frost".to_string(), 1))),
+            ],
+            apply_loadout_passives: true,
+            ignore_existing_team_locks: true,
+        };
+        let res_partial = optimize_team_echoes_conflict_free(&inventory, &input_unsatisfied)
+            .expect("partial allocation succeeds with warning");
+        assert!(!res_partial.all_members_satisfied);
+        assert!(res_partial.allocations[0].loadout.is_some());
+        assert!(res_partial.allocations[1].loadout.is_none());
+        let warning = res_partial.allocations[1]
+            .warning
+            .as_deref()
+            .expect("unsatisfied warning present");
+        assert!(warning.contains("Freezing Frost"));
+
+        // Invalid inputs: empty members and duplicate resonator IDs
+        let err_empty = optimize_team_echoes_conflict_free(
+            &inventory,
+            &TeamEchoAllocationInput {
+                members: vec![],
+                apply_loadout_passives: true,
+                ignore_existing_team_locks: true,
+            },
+        );
+        assert!(matches!(err_empty, Err(DomainError::InvalidEchoConstraint(_))));
+
+        let mut m1_upper = m1.clone();
+        m1_upper.id = "JINHSI".to_string();
+        let err_dup = optimize_team_echoes_conflict_free(
+            &inventory,
+            &TeamEchoAllocationInput {
+                members: vec![make_member(m1, None), make_member(m1_upper, None)],
+                apply_loadout_passives: true,
+                ignore_existing_team_locks: true,
+            },
+        );
+        assert!(matches!(err_dup, Err(DomainError::InvalidEchoConstraint(_))));
     }
 }
