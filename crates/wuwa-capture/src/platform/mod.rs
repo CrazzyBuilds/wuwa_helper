@@ -7,7 +7,9 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::ports::{CaptureError, FrameSource, InputSource, KeyboardLayout, OcrEngine};
+use crate::ports::{
+    CaptureError, CombatAction, FrameSource, InputEvent, InputSource, KeyboardLayout, OcrEngine,
+};
 
 #[cfg(target_os = "windows")]
 pub mod windows;
@@ -198,6 +200,108 @@ pub const fn echo_vkey_for_layout(layout: KeyboardLayout) -> i32 {
         KeyboardLayout::Azerty => b'A' as i32,
         KeyboardLayout::Qwerty => b'Q' as i32,
     }
+}
+
+/// Win32 XInput (`xinput1_4.dll`) D-Pad Up button bitmask (`XINPUT_GAMEPAD_DPAD_UP`) -> Swap(1).
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub(crate) const XINPUT_DPAD_UP: u16 = 0x0001;
+/// Win32 XInput (`xinput1_4.dll`) D-Pad Down button bitmask (`XINPUT_GAMEPAD_DPAD_DOWN`) -> Swap(3).
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub(crate) const XINPUT_DPAD_DOWN: u16 = 0x0002;
+/// Win32 XInput (`xinput1_4.dll`) D-Pad Right button bitmask (`XINPUT_GAMEPAD_DPAD_RIGHT`) -> Swap(2).
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub(crate) const XINPUT_DPAD_RIGHT: u16 = 0x0008;
+/// Win32 XInput (`xinput1_4.dll`) Right Shoulder (RB / R1) bitmask (`XINPUT_GAMEPAD_RIGHT_SHOULDER`) -> Dodge.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub(crate) const XINPUT_RIGHT_SHOULDER: u16 = 0x0200;
+/// Win32 XInput (`xinput1_4.dll`) A / Cross button bitmask (`XINPUT_GAMEPAD_A`) -> Jump.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub(crate) const XINPUT_A: u16 = 0x1000;
+/// Win32 XInput (`xinput1_4.dll`) B / Circle button bitmask (`XINPUT_GAMEPAD_B`) -> Dodge.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub(crate) const XINPUT_B: u16 = 0x2000;
+/// Win32 XInput (`xinput1_4.dll`) X / Square button bitmask (`XINPUT_GAMEPAD_X`) -> BasicAttack.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub(crate) const XINPUT_X: u16 = 0x4000;
+/// Win32 XInput (`xinput1_4.dll`) Y / Triangle button bitmask (`XINPUT_GAMEPAD_Y`) -> Skill.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub(crate) const XINPUT_Y: u16 = 0x8000;
+/// Analog trigger activation threshold (`0..=255`) for XInput Left Trigger (Echo) and Right Trigger (Liberation).
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub(crate) const XINPUT_TRIGGER_THRESHOLD: u8 = 120;
+
+/// Lightweight cross-platform snapshot of read-only XInput digital buttons and analog triggers.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub(crate) struct XInputEdgeState {
+    /// Raw `XINPUT_GAMEPAD.wButtons` bitmask.
+    pub buttons: u16,
+    /// Raw `XINPUT_GAMEPAD.bLeftTrigger` value (`0..=255`).
+    pub left_trigger: u8,
+    /// Raw `XINPUT_GAMEPAD.bRightTrigger` value (`0..=255`).
+    pub right_trigger: u8,
+}
+
+/// Detects rising-edge WuWa combat actions between `prev` and `curr` XInput snapshots and
+/// appends them to `out`, then updates `*prev = curr`.
+///
+/// Only `0 -> 1` digital button transitions and `< XINPUT_TRIGGER_THRESHOLD -> >= XINPUT_TRIGGER_THRESHOLD`
+/// analog trigger crossings emit events. Pressing both RB (`XINPUT_RIGHT_SHOULDER`) and B (`XINPUT_B`)
+/// on the same polling tick emits a single [`CombatAction::Dodge`].
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub(crate) fn poll_xinput_edges(
+    prev: &mut XInputEdgeState,
+    curr: XInputEdgeState,
+    timestamp_ms: u64,
+    out: &mut Vec<InputEvent>,
+) {
+    let rising_buttons = curr.buttons & !prev.buttons;
+
+    const BUTTON_MAPPINGS: [(u16, CombatAction); 6] = [
+        (XINPUT_DPAD_UP, CombatAction::Swap(1)),
+        (XINPUT_DPAD_RIGHT, CombatAction::Swap(2)),
+        (XINPUT_DPAD_DOWN, CombatAction::Swap(3)),
+        (XINPUT_X, CombatAction::BasicAttack),
+        (XINPUT_Y, CombatAction::Skill),
+        (XINPUT_A, CombatAction::Jump),
+    ];
+
+    for (mask, action) in BUTTON_MAPPINGS {
+        if (rising_buttons & mask) != 0 {
+            out.push(InputEvent {
+                timestamp_ms,
+                action,
+            });
+        }
+    }
+
+    const DODGE_MASK: u16 = XINPUT_RIGHT_SHOULDER | XINPUT_B;
+    if (rising_buttons & DODGE_MASK) != 0 {
+        out.push(InputEvent {
+            timestamp_ms,
+            action: CombatAction::Dodge,
+        });
+    }
+
+    if prev.left_trigger < XINPUT_TRIGGER_THRESHOLD
+        && curr.left_trigger >= XINPUT_TRIGGER_THRESHOLD
+    {
+        out.push(InputEvent {
+            timestamp_ms,
+            action: CombatAction::Echo,
+        });
+    }
+
+    if prev.right_trigger < XINPUT_TRIGGER_THRESHOLD
+        && curr.right_trigger >= XINPUT_TRIGGER_THRESHOLD
+    {
+        out.push(InputEvent {
+            timestamp_ms,
+            action: CombatAction::Liberation,
+        });
+    }
+
+    *prev = curr;
 }
 
 /// Descriptor for an available screen capture target (visible window or display monitor).
@@ -454,6 +558,222 @@ mod tests {
         assert_eq!(echo_vkey_for_layout(KeyboardLayout::Azerty), b'A' as i32);
         assert_ne!(echo_vkey_for_layout(KeyboardLayout::Azerty), b'Q' as i32);
         assert_eq!(echo_vkey_for_layout(KeyboardLayout::Qwerty), b'Q' as i32);
+    }
+
+    #[test]
+    fn xinput_rising_edges_map_all_wuwa_combat_actions() {
+        let cases: &[(XInputEdgeState, CombatAction)] = &[
+            (
+                XInputEdgeState {
+                    buttons: XINPUT_X,
+                    ..XInputEdgeState::default()
+                },
+                CombatAction::BasicAttack,
+            ),
+            (
+                XInputEdgeState {
+                    buttons: XINPUT_Y,
+                    ..XInputEdgeState::default()
+                },
+                CombatAction::Skill,
+            ),
+            (
+                XInputEdgeState {
+                    right_trigger: XINPUT_TRIGGER_THRESHOLD,
+                    ..XInputEdgeState::default()
+                },
+                CombatAction::Liberation,
+            ),
+            (
+                XInputEdgeState {
+                    left_trigger: XINPUT_TRIGGER_THRESHOLD,
+                    ..XInputEdgeState::default()
+                },
+                CombatAction::Echo,
+            ),
+            (
+                XInputEdgeState {
+                    buttons: XINPUT_RIGHT_SHOULDER,
+                    ..XInputEdgeState::default()
+                },
+                CombatAction::Dodge,
+            ),
+            (
+                XInputEdgeState {
+                    buttons: XINPUT_B,
+                    ..XInputEdgeState::default()
+                },
+                CombatAction::Dodge,
+            ),
+            (
+                XInputEdgeState {
+                    buttons: XINPUT_A,
+                    ..XInputEdgeState::default()
+                },
+                CombatAction::Jump,
+            ),
+            (
+                XInputEdgeState {
+                    buttons: XINPUT_DPAD_UP,
+                    ..XInputEdgeState::default()
+                },
+                CombatAction::Swap(1),
+            ),
+            (
+                XInputEdgeState {
+                    buttons: XINPUT_DPAD_RIGHT,
+                    ..XInputEdgeState::default()
+                },
+                CombatAction::Swap(2),
+            ),
+            (
+                XInputEdgeState {
+                    buttons: XINPUT_DPAD_DOWN,
+                    ..XInputEdgeState::default()
+                },
+                CombatAction::Swap(3),
+            ),
+        ];
+
+        for (idx, &(curr, expected_action)) in cases.iter().enumerate() {
+            let mut prev = XInputEdgeState::default();
+            let mut out = Vec::new();
+            let ts = 100 + idx as u64;
+            poll_xinput_edges(&mut prev, curr, ts, &mut out);
+            assert_eq!(
+                out,
+                vec![InputEvent {
+                    timestamp_ms: ts,
+                    action: expected_action,
+                }]
+            );
+            assert_eq!(prev, curr);
+        }
+
+        // Pressing both RB and B on the same tick emits a single deduplicated Dodge.
+        let mut prev = XInputEdgeState::default();
+        let mut out = Vec::new();
+        let dual_dodge = XInputEdgeState {
+            buttons: XINPUT_RIGHT_SHOULDER | XINPUT_B,
+            ..XInputEdgeState::default()
+        };
+        poll_xinput_edges(&mut prev, dual_dodge, 500, &mut out);
+        assert_eq!(
+            out,
+            vec![InputEvent {
+                timestamp_ms: 500,
+                action: CombatAction::Dodge,
+            }]
+        );
+
+        // Triggers strictly below threshold and unmapped buttons emit nothing.
+        let mut prev_idle = XInputEdgeState::default();
+        let mut out_idle = Vec::new();
+        let below_threshold = XInputEdgeState {
+            buttons: 0x0004 | 0x0010 | 0x0020 | 0x0100, // D-Pad Left, Start, Back, LB
+            left_trigger: XINPUT_TRIGGER_THRESHOLD - 1,
+            right_trigger: XINPUT_TRIGGER_THRESHOLD - 1,
+        };
+        poll_xinput_edges(&mut prev_idle, below_threshold, 600, &mut out_idle);
+        assert!(out_idle.is_empty());
+        assert_eq!(prev_idle, below_threshold);
+    }
+
+    #[test]
+    fn xinput_held_inputs_emit_zero_duplicates_and_repress_emits_cleanly() {
+        let mut prev = XInputEdgeState::default();
+        let mut out = Vec::new();
+
+        // Tick 1: rising edges on X (BasicAttack), LT (Echo), and RT (Liberation).
+        let pressed = XInputEdgeState {
+            buttons: XINPUT_X | XINPUT_Y,
+            left_trigger: XINPUT_TRIGGER_THRESHOLD,
+            right_trigger: 180,
+        };
+        poll_xinput_edges(&mut prev, pressed, 1_000, &mut out);
+        assert_eq!(
+            out,
+            vec![
+                InputEvent {
+                    timestamp_ms: 1_000,
+                    action: CombatAction::BasicAttack,
+                },
+                InputEvent {
+                    timestamp_ms: 1_000,
+                    action: CombatAction::Skill,
+                },
+                InputEvent {
+                    timestamp_ms: 1_000,
+                    action: CombatAction::Echo,
+                },
+                InputEvent {
+                    timestamp_ms: 1_000,
+                    action: CombatAction::Liberation,
+                },
+            ]
+        );
+
+        // Tick 2 & 3: held buttons and fluctuating triggers still >= threshold emit ZERO duplicates.
+        out.clear();
+        poll_xinput_edges(
+            &mut prev,
+            XInputEdgeState {
+                buttons: XINPUT_X | XINPUT_Y,
+                left_trigger: 255,
+                right_trigger: 255,
+            },
+            1_100,
+            &mut out,
+        );
+        poll_xinput_edges(
+            &mut prev,
+            XInputEdgeState {
+                buttons: XINPUT_X | XINPUT_Y,
+                left_trigger: XINPUT_TRIGGER_THRESHOLD,
+                right_trigger: XINPUT_TRIGGER_THRESHOLD,
+            },
+            1_200,
+            &mut out,
+        );
+        assert!(out.is_empty());
+
+        // Tick 4: release buttons and drop triggers below threshold -> zero events.
+        poll_xinput_edges(
+            &mut prev,
+            XInputEdgeState {
+                buttons: 0,
+                left_trigger: XINPUT_TRIGGER_THRESHOLD - 1,
+                right_trigger: 0,
+            },
+            1_300,
+            &mut out,
+        );
+        assert!(out.is_empty());
+
+        // Tick 5: re-press X and LT -> clean rising edges at the new timestamp.
+        poll_xinput_edges(
+            &mut prev,
+            XInputEdgeState {
+                buttons: XINPUT_X,
+                left_trigger: 200,
+                right_trigger: 0,
+            },
+            1_400,
+            &mut out,
+        );
+        assert_eq!(
+            out,
+            vec![
+                InputEvent {
+                    timestamp_ms: 1_400,
+                    action: CombatAction::BasicAttack,
+                },
+                InputEvent {
+                    timestamp_ms: 1_400,
+                    action: CombatAction::Echo,
+                },
+            ]
+        );
     }
 
     #[test]

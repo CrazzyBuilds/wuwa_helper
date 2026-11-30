@@ -1,10 +1,11 @@
-//! Windows 0-Touch capture, passive keyboard/mouse polling, and native WinRT OCR adapters.
+//! Windows 0-Touch capture, passive keyboard/mouse/gamepad polling, and native WinRT OCR adapters.
 //!
 //! Strictly adheres to ADR-0001 (0-Touch anti-cheat invariant):
 //! - Passive monitor screenshot capture via [`xcap::Monitor`] (no game process handles).
 //! - Native `Windows.Media.Ocr` recognition via WinRT `SoftwareBitmap` (zero external DLLs).
-//! - Passive read-only edge-detected key polling via `GetAsyncKeyState` (zero global hooks,
-//!   zero `SendInput`, zero memory reads).
+//! - Passive read-only edge-detected input polling via `GetAsyncKeyState` (keyboard/mouse) and
+//!   `XInputGetState` (gamepad) (zero global hooks, zero `XInputSetState`, zero `SendInput`,
+//!   zero memory reads).
 
 use std::marker::PhantomData;
 use std::time::{Duration, Instant};
@@ -21,12 +22,13 @@ use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, VK_LBUTTON, VK_LSHIFT, VK_RBUTTON, VK_SPACE,
 };
+use windows::Win32::UI::Input::XboxController::{XInputGetState, XINPUT_STATE};
 use xcap::{Monitor, Window};
 
 use crate::platform::{
     compute_monitor_relative_region, echo_vkey_for_layout, group_ocr_words_into_rows,
-    is_wuwa_window_title, parse_capture_target_id, upscale_rgba_2x, CaptureTargetInfo,
-    ParsedCaptureTarget, PlatformCapabilities,
+    is_wuwa_window_title, parse_capture_target_id, poll_xinput_edges, upscale_rgba_2x,
+    CaptureTargetInfo, ParsedCaptureTarget, PlatformCapabilities, XInputEdgeState,
 };
 use crate::ports::{
     CaptureError, CombatAction, Frame, FrameSource, InputEvent, InputSource, KeyboardLayout,
@@ -577,18 +579,27 @@ const fn tracked_keys_for_layout(layout: KeyboardLayout) -> [(i32, CombatAction)
     ]
 }
 
-/// Passive read-only Windows keyboard & mouse poller using `GetAsyncKeyState` rising-edge
-/// detection (ADR-0001: zero global hooks, zero input injection).
+/// Win32 `ERROR_SUCCESS` (`0`) returned by `XInputGetState` when a controller slot is connected.
+const XINPUT_ERROR_SUCCESS: u32 = 0;
+
+/// Passive read-only Windows keyboard, mouse, and XInput gamepad poller using rising-edge
+/// detection via `GetAsyncKeyState` and `XInputGetState` (ADR-0001: zero global hooks,
+/// zero `XInputSetState`, zero input injection).
 #[derive(Debug)]
-pub struct WindowsKeyboardPoller {
+pub struct WindowsInputPoller {
     started_at: Instant,
     tracked_keys: [(i32, CombatAction); 10],
     prev_down: [bool; 10],
+    gamepad_states: [Option<XInputEdgeState>; 4],
 }
 
-impl WindowsKeyboardPoller {
+/// Backwards-compatible alias for [`WindowsInputPoller`].
+pub type WindowsKeyboardPoller = WindowsInputPoller;
+
+impl WindowsInputPoller {
     /// Creates a new passive poller for the given [`KeyboardLayout`], seeded with the current
-    /// physical key states so keys already held down at startup do not trigger spurious events.
+    /// physical key and connected XInput gamepad states so inputs already held down at startup
+    /// do not trigger spurious events.
     #[must_use]
     pub fn with_layout(layout: KeyboardLayout) -> Self {
         let tracked_keys = tracked_keys_for_layout(layout);
@@ -596,10 +607,17 @@ impl WindowsKeyboardPoller {
         for (idx, &(vkey, _)) in tracked_keys.iter().enumerate() {
             prev_down[idx] = is_vkey_pressed(vkey);
         }
+        let mut gamepad_states = [None; 4];
+        for (slot, state_slot) in gamepad_states.iter_mut().enumerate() {
+            if let Ok(user_index) = u32::try_from(slot) {
+                *state_slot = read_xinput_state(user_index);
+            }
+        }
         Self {
             started_at: Instant::now(),
             tracked_keys,
             prev_down,
+            gamepad_states,
         }
     }
 
@@ -610,13 +628,13 @@ impl WindowsKeyboardPoller {
     }
 }
 
-impl Default for WindowsKeyboardPoller {
+impl Default for WindowsInputPoller {
     fn default() -> Self {
         Self::new()
     }
 }
 
-impl InputSource for WindowsKeyboardPoller {
+impl InputSource for WindowsInputPoller {
     fn poll_events(&mut self) -> Result<Vec<InputEvent>, CaptureError> {
         let timestamp_ms = u64::try_from(self.started_at.elapsed().as_millis()).unwrap_or(u64::MAX);
         let mut events = Vec::new();
@@ -632,6 +650,21 @@ impl InputSource for WindowsKeyboardPoller {
             self.prev_down[idx] = is_down;
         }
 
+        for (slot, prev_slot) in self.gamepad_states.iter_mut().enumerate() {
+            let Ok(user_index) = u32::try_from(slot) else {
+                continue;
+            };
+            match read_xinput_state(user_index) {
+                Some(curr) => match prev_slot {
+                    Some(prev) => poll_xinput_edges(prev, curr, timestamp_ms, &mut events),
+                    // Newly connected controller: seed current state without emitting phantom events.
+                    None => *prev_slot = Some(curr),
+                },
+                // Disconnected controller (`status != 0`): reset slot so reconnect re-seeds cleanly.
+                None => *prev_slot = None,
+            }
+        }
+
         Ok(events)
     }
 }
@@ -644,6 +677,27 @@ fn is_vkey_pressed(vkey: i32) -> bool {
     let state = unsafe { GetAsyncKeyState(vkey) };
     // High-order bit (0x8000, the sign bit of i16) indicates the key is currently down.
     state < 0
+}
+
+/// Read-only Win32 XInput query for controller slot `user_index` (`0..4`).
+///
+/// Strictly read-only (never calls `XInputSetState`): returns `Some(XInputEdgeState)` when
+/// `XInputGetState` returns `ERROR_SUCCESS` (`0`), or `None` when the slot is disconnected.
+#[inline]
+fn read_xinput_state(user_index: u32) -> Option<XInputEdgeState> {
+    let mut state = XINPUT_STATE::default();
+    // SAFETY: `XInputGetState` is a passive read-only Win32 query writing into a valid,
+    // properly aligned `XINPUT_STATE` struct without hooks, vibration writes, or process handles.
+    let status = unsafe { XInputGetState(user_index, std::ptr::from_mut(&mut state)) };
+    if status == XINPUT_ERROR_SUCCESS {
+        Some(XInputEdgeState {
+            buttons: state.Gamepad.wButtons.0,
+            left_trigger: state.Gamepad.bLeftTrigger,
+            right_trigger: state.Gamepad.bRightTrigger,
+        })
+    } else {
+        None
+    }
 }
 
 /// Constructs a Windows passive [`FrameSource`] bound to `target_id`.
@@ -662,7 +716,7 @@ pub fn default_frame_source() -> Result<Box<dyn FrameSource>, CaptureError> {
 pub fn default_input_source_for_layout(
     layout: KeyboardLayout,
 ) -> Result<Box<dyn InputSource>, CaptureError> {
-    Ok(Box::new(WindowsKeyboardPoller::with_layout(layout)))
+    Ok(Box::new(WindowsInputPoller::with_layout(layout)))
 }
 
 /// Constructs the default Windows read-only [`InputSource`] (QWERTY layout).
@@ -723,6 +777,6 @@ pub fn platform_capture_capabilities() -> PlatformCapabilities {
         input_polling_available: true,
         native_ocr_available: true,
         is_elevated_admin: is_current_process_elevated(),
-        notes: "Windows 0-Touch adapters active (xcap passive screen capture, GetAsyncKeyState read-only polling, Windows.Media.Ocr).".to_string(),
+        notes: "Windows 0-Touch adapters active (xcap passive screen capture, passive Keyboard (AZERTY/QWERTY) & Gamepad (XInput) 0-Touch input polling via GetAsyncKeyState/XInputGetState, Windows.Media.Ocr).".to_string(),
     }
 }
