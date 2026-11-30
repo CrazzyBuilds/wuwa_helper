@@ -5,6 +5,7 @@ import {
   type CommandInvoker,
   type CompareWeaponsRequest,
   type DpsOptimizeEchoesRequest,
+  type EchoTuningAdviceInput,
   type EstimateRefarmRequest,
   type KeyboardLayout,
   type OverlaySettings,
@@ -19,6 +20,7 @@ import {
   TELEMETRY_STATUS_CHANGED_EVENT,
   type TeamRotationInput,
   type ToaVigorPlan,
+  adviseEchoTuning,
   analyzeCombatRun,
   compareWeaponsAb,
   deleteCombatRun,
@@ -529,5 +531,26 @@ describe("Phase 2 typed Tauri IPC client helpers", () => {
       { cmd: "test_capture_diagnostics", args: undefined },
       { cmd: "test_echo_capture_diagnostics", args: undefined },
     ]);
+  });
+
+  it("dispatches Lot 10.2 adviseEchoTuning command with exact command name and input payload", async () => {
+    const calls: Array<{ cmd: string; args?: Record<string, unknown> }> = [];
+    const invoker: CommandInvoker = async <T>(cmd: string, args?: Record<string, unknown>) => {
+      calls.push({ cmd, args });
+      return {} as T;
+    };
+
+    const adviceInput: EchoTuningAdviceInput = {
+      current_substats: [
+        { kind: "CritRate", value: 0.084 },
+        { kind: "AtkPct", value: 0.09 },
+      ],
+      desired_substats: ["CritRate", "CritDmg", "AtkPct", "EnergyRegen"],
+      target_min_roll_value: 2.1,
+    };
+
+    await adviseEchoTuning(adviceInput, invoker);
+
+    expect(calls).toEqual([{ cmd: "advise_echo_tuning", args: { input: adviceInput } }]);
   });
 });

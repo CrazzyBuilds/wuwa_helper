@@ -177,6 +177,30 @@ export interface DpsOptimizeEchoesResult {
   top_substat_sensitivity: SubstatMarginalGain[];
 }
 
+export type TuningAdviceVerdict = "Roll" | "Risky" | "Trash" | "Complete";
+
+export interface EchoTuningAdviceInput {
+  current_substats: SubstatRoll[];
+  desired_substats: SubstatKind[];
+  target_min_roll_value?: number | null;
+}
+
+export interface EchoTuningAdvice {
+  unlocked_slots: number;
+  remaining_slots: number;
+  current_roll_value: number;
+  expected_final_roll_value: number;
+  double_crit_probability_pct: number;
+  at_least_one_crit_probability_pct: number;
+  hit_3_plus_desired_probability_pct: number;
+  beat_target_rv_probability_pct: number | null;
+  remaining_tuners: number;
+  remaining_echo_exp: number;
+  remaining_premium_tubes: number;
+  verdict: TuningAdviceVerdict;
+  rationale: string;
+}
+
 export interface ResonatorStats {
   id: string;
   name: string;
@@ -999,6 +1023,13 @@ export function optimizeEchoesDps(
   invoker?: CommandInvoker,
 ): Promise<DpsOptimizeEchoesResult> {
   return invokeCommand<DpsOptimizeEchoesResult>("optimize_echoes_dps", { request }, invoker);
+}
+
+export function adviseEchoTuning(
+  input: EchoTuningAdviceInput,
+  invoker?: CommandInvoker,
+): Promise<EchoTuningAdvice> {
+  return invokeCommand<EchoTuningAdvice>("advise_echo_tuning", { input }, invoker);
 }
 
 export function toggleOverlayWindow(invoker?: CommandInvoker): Promise<boolean> {

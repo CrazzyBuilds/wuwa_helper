@@ -12,6 +12,36 @@ use crate::model::Element;
 /// Maximum number of substat lines a 5-star Echo can hold.
 const MAX_ECHO_SUBSTATS: usize = 5;
 
+/// Total distinct substat kinds in the Wuthering Waves 5-star Echo tuning pool.
+const TOTAL_SUBSTAT_POOL: usize = 13;
+
+/// Premium Tuners spent per unlocked substat slot (`+5`, `+10`, `+15`, `+20`, `+25`).
+const TUNERS_PER_SLOT: u32 = 10;
+
+/// Cumulative Echo EXP required to reach each tuning milestone (`+0, +5, +10, +15, +20, +25`).
+const CUMULATIVE_ECHO_EXP: [u32; MAX_ECHO_SUBSTATS + 1] =
+    [0, 4_400, 16_500, 39_600, 79_100, 142_600];
+
+/// Total Echo EXP required to level a 5-star Echo from +0 to +25.
+const MAX_ECHO_EXP: u32 = CUMULATIVE_ECHO_EXP[MAX_ECHO_SUBSTATS];
+
+/// Echo EXP granted by one Premium Sealed Tube (gold tube).
+const PREMIUM_TUBE_EXP: u32 = 5_000;
+
+/// Normalized expected Roll Value contribution per newly unlocked desired substat.
+const EXPECTED_RV_PER_NEW_DESIRED_ROLL: f64 = 0.5;
+
+/// Floating-point tolerance when comparing Roll Value sums against a target benchmark.
+const RV_EPSILON: f64 = 1e-9;
+
+/// Default desired substats when the caller provides an empty preference list.
+const DEFAULT_TUNING_DESIRED_SUBSTATS: [SubstatKind; 4] = [
+    SubstatKind::CritRate,
+    SubstatKind::CritDmg,
+    SubstatKind::AtkPct,
+    SubstatKind::EnergyRegen,
+];
+
 /// Candidate cap used to guarantee sub-500ms combinatorial optimization on large inventories
 /// (150+ echoes) while preserving exact exhaustive branch-and-bound on smaller pools.
 const LARGE_INVENTORY_CANDIDATE_CAP: usize = 24;
@@ -1098,6 +1128,307 @@ fn compare_loadouts(a: &ScoredLoadout, b: &ScoredLoadout) -> Ordering {
     b.score
         .total_cmp(&a.score)
         .then_with(|| a.echo_ids.cmp(&b.echo_ids))
+}
+
+/// Actionable tuning recommendation for an in-progress 5-star Echo (`+0` to `+25`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum TuningAdviceVerdict {
+    /// Continuer à monter cet Écho.
+    Roll,
+    /// Risqué / dépend de vos réserves de Tuners et Tubes.
+    Risky,
+    /// Recycler / ne pas investir davantage.
+    Trash,
+    /// Déjà +25 (5/5 substats débloquées).
+    Complete,
+}
+
+/// Input parameters for evaluating exact combinatorial tuning odds up to `+25`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct EchoTuningAdviceInput {
+    /// Substats already unlocked on the Echo (`0..=5` unique kinds, finite non-negative values).
+    pub current_substats: Vec<SubstatRoll>,
+    /// Target desired substats (defaults to `[CritRate, CritDmg, AtkPct, EnergyRegen]` if empty).
+    #[serde(default)]
+    pub desired_substats: Vec<SubstatKind>,
+    /// Optional benchmark Roll Value of the player's currently equipped Echo in that slot.
+    #[serde(default)]
+    pub target_min_roll_value: Option<f64>,
+}
+
+/// Exact combinatorial tuning probabilities, resource cost, and verdict for a 5-star Echo.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct EchoTuningAdvice {
+    /// Number of unlocked substat slots (`0..=5`).
+    pub unlocked_slots: u8,
+    /// Number of remaining substat slots until `+25` (`0..=5`).
+    pub remaining_slots: u8,
+    /// Current Roll Value across desired substats.
+    pub current_roll_value: f64,
+    /// Exact expected final Roll Value at `+25` via linearity of expectation (`0.50` RV per new desired hit).
+    pub expected_final_roll_value: f64,
+    /// Exact hypergeometric probability (`0.0..=100.0`) of finishing at `+25` with both `CritRate` and `CritDmg`.
+    pub double_crit_probability_pct: f64,
+    /// Exact hypergeometric probability (`0.0..=100.0`) of finishing at `+25` with at least one Crit substat.
+    pub at_least_one_crit_probability_pct: f64,
+    /// Exact hypergeometric probability (`0.0..=100.0`) of finishing at `+25` with at least 3 desired substats.
+    pub hit_3_plus_desired_probability_pct: f64,
+    /// Exact probability (`0.0..=100.0`) of reaching `target_min_roll_value` at `+25` assuming `0.50` RV per new desired roll.
+    pub beat_target_rv_probability_pct: Option<f64>,
+    /// Premium Tuners required to tune all remaining substat slots (`10` per slot).
+    pub remaining_tuners: u32,
+    /// Remaining Echo EXP required to reach `+25`.
+    pub remaining_echo_exp: u32,
+    /// Estimated Premium Sealed Tubes (`5,000` EXP each, rounded up) required to reach `+25`.
+    pub remaining_premium_tubes: u32,
+    /// Actionable verdict (`Roll`, `Risky`, `Trash`, or `Complete`).
+    pub verdict: TuningAdviceVerdict,
+    /// Concise French recommendation explaining exact odds and next step.
+    pub rationale: String,
+}
+
+/// Computes the exact binomial coefficient `C(n, k)` without overflow for small combinatorics (`n <= 13`).
+#[must_use]
+pub fn comb(n: u64, k: u64) -> u64 {
+    if k > n {
+        return 0;
+    }
+    let k = k.min(n - k);
+    let mut result: u64 = 1;
+    for i in 1..=k {
+        result = result.saturating_mul(n - k + i) / i;
+    }
+    result
+}
+
+fn hypergeometric_probability(
+    successes_in_pool: usize,
+    failures_in_pool: usize,
+    draws: usize,
+    hits: usize,
+    total_outcomes: u64,
+) -> f64 {
+    if total_outcomes == 0 || hits > draws {
+        return 0.0;
+    }
+    let ways_hits = comb(successes_in_pool as u64, hits as u64);
+    let ways_misses = comb(failures_in_pool as u64, (draws - hits) as u64);
+    ways_hits.saturating_mul(ways_misses) as f64 / total_outcomes as f64
+}
+
+/// Evaluates exact combinatorial tuning probabilities (`+0`/`+5`/`+10`/`+15`/`+20` → `+25`)
+/// for a 5-star Wuthering Waves Echo drawn without replacement from the 13-substat pool.
+pub fn evaluate_echo_tuning_advice(
+    input: &EchoTuningAdviceInput,
+) -> Result<EchoTuningAdvice, DomainError> {
+    if input.current_substats.len() > MAX_ECHO_SUBSTATS {
+        return Err(DomainError::TooManySubstats {
+            echo_id: "tuning_advisor".to_string(),
+            count: input.current_substats.len(),
+        });
+    }
+
+    let mut current_kinds: HashSet<SubstatKind> =
+        HashSet::with_capacity(input.current_substats.len());
+    for roll in &input.current_substats {
+        if !roll.value.is_finite() || roll.value < 0.0 {
+            return Err(DomainError::InvalidStat {
+                field: "substat_value",
+                value: roll.value,
+            });
+        }
+        if !current_kinds.insert(roll.kind) {
+            return Err(DomainError::DuplicateSubstat {
+                echo_id: "tuning_advisor".to_string(),
+                substat: roll.kind.to_string(),
+            });
+        }
+    }
+
+    if let Some(target) = input.target_min_roll_value {
+        if !target.is_finite() || target < 0.0 {
+            return Err(DomainError::InvalidStat {
+                field: "target_min_roll_value",
+                value: target,
+            });
+        }
+    }
+
+    let desired_set: HashSet<SubstatKind> = if input.desired_substats.is_empty() {
+        DEFAULT_TUNING_DESIRED_SUBSTATS.into_iter().collect()
+    } else {
+        input.desired_substats.iter().copied().collect()
+    };
+
+    let unlocked = input.current_substats.len();
+    let remaining = MAX_ECHO_SUBSTATS - unlocked;
+    let remaining_pool = TOTAL_SUBSTAT_POOL - unlocked;
+    let total_outcomes = comb(remaining_pool as u64, remaining as u64);
+
+    let current_roll_value: f64 = input
+        .current_substats
+        .iter()
+        .filter(|roll| desired_set.contains(&roll.kind))
+        .map(SubstatRoll::roll_value)
+        .sum();
+
+    let current_desired_hits = input
+        .current_substats
+        .iter()
+        .filter(|roll| desired_set.contains(&roll.kind))
+        .count();
+    let missing_desired_count = desired_set
+        .iter()
+        .filter(|kind| !current_kinds.contains(kind))
+        .count();
+    let non_desired_in_pool = remaining_pool.saturating_sub(missing_desired_count);
+
+    let expected_new_desired_hits = if remaining_pool > 0 {
+        (remaining as f64) * (missing_desired_count as f64) / (remaining_pool as f64)
+    } else {
+        0.0
+    };
+    let expected_final_roll_value =
+        current_roll_value + expected_new_desired_hits * EXPECTED_RV_PER_NEW_DESIRED_ROLL;
+
+    let has_cr = current_kinds.contains(&SubstatKind::CritRate);
+    let has_cd = current_kinds.contains(&SubstatKind::CritDmg);
+    let current_crits = usize::from(has_cr) + usize::from(has_cd);
+
+    let double_crit_prob = match (has_cr, has_cd) {
+        (true, true) => 1.0,
+        (true, false) | (false, true) => {
+            if remaining == 0 {
+                0.0
+            } else {
+                comb((remaining_pool - 1) as u64, (remaining - 1) as u64) as f64
+                    / total_outcomes as f64
+            }
+        }
+        (false, false) => {
+            if remaining < 2 {
+                0.0
+            } else {
+                comb((remaining_pool - 2) as u64, (remaining - 2) as u64) as f64
+                    / total_outcomes as f64
+            }
+        }
+    };
+    let double_crit_probability_pct = (double_crit_prob * 100.0).clamp(0.0, 100.0);
+
+    let at_least_one_crit_prob = if has_cr || has_cd {
+        1.0
+    } else {
+        let zero_crit_ways = comb((remaining_pool - 2) as u64, remaining as u64);
+        1.0 - (zero_crit_ways as f64 / total_outcomes as f64)
+    };
+    let at_least_one_crit_probability_pct = (at_least_one_crit_prob * 100.0).clamp(0.0, 100.0);
+
+    let hit_3_plus_prob: f64 = (0..=remaining)
+        .filter(|&j| current_desired_hits + j >= 3)
+        .map(|j| {
+            hypergeometric_probability(
+                missing_desired_count,
+                non_desired_in_pool,
+                remaining,
+                j,
+                total_outcomes,
+            )
+        })
+        .sum();
+    let hit_3_plus_desired_probability_pct = (hit_3_plus_prob * 100.0).clamp(0.0, 100.0);
+
+    let beat_target_rv_probability_pct = input.target_min_roll_value.map(|target| {
+        let prob: f64 = (0..=remaining)
+            .filter(|&j| {
+                current_roll_value + (j as f64) * EXPECTED_RV_PER_NEW_DESIRED_ROLL + RV_EPSILON
+                    >= target
+            })
+            .map(|j| {
+                hypergeometric_probability(
+                    missing_desired_count,
+                    non_desired_in_pool,
+                    remaining,
+                    j,
+                    total_outcomes,
+                )
+            })
+            .sum();
+        (prob * 100.0).clamp(0.0, 100.0)
+    });
+
+    let remaining_tuners = (remaining as u32) * TUNERS_PER_SLOT;
+    let cumulative_exp = CUMULATIVE_ECHO_EXP.get(unlocked).copied().unwrap_or(MAX_ECHO_EXP);
+    let remaining_echo_exp = MAX_ECHO_EXP.saturating_sub(cumulative_exp);
+    let remaining_premium_tubes = remaining_echo_exp.div_ceil(PREMIUM_TUBE_EXP);
+
+    let verdict = if remaining == 0 {
+        TuningAdviceVerdict::Complete
+    } else if double_crit_probability_pct >= 25.0
+        || (current_desired_hits >= 2
+            && remaining >= 2
+            && at_least_one_crit_probability_pct >= 50.0)
+    {
+        TuningAdviceVerdict::Roll
+    } else if double_crit_probability_pct >= 8.0
+        || (hit_3_plus_desired_probability_pct >= 45.0
+            && at_least_one_crit_probability_pct >= 40.0)
+    {
+        TuningAdviceVerdict::Risky
+    } else {
+        TuningAdviceVerdict::Trash
+    };
+
+    let level = unlocked * 5;
+    let slot_label = if remaining == 1 {
+        "1 slot restant".to_string()
+    } else {
+        format!("{remaining} slots restants")
+    };
+    let crit_label = match current_crits {
+        0 => "sans aucun Crit".to_string(),
+        1 => "avec 1 Crit".to_string(),
+        _ => "déjà Double Crit".to_string(),
+    };
+
+    let rationale = match verdict {
+        TuningAdviceVerdict::Complete => format!(
+            "+{level} complet (5/5 substats, {current_crits}/2 Crit, RV {current_roll_value:.2}) : aucun investissement supplémentaire requis."
+        ),
+        TuningAdviceVerdict::Roll => {
+            if current_crits == 2 {
+                format!(
+                    "+{level} {crit_label} ({slot_label}) : 100.0% de Double Crit → Terminer jusqu'à +25 ({remaining_tuners} Tuners · {remaining_premium_tubes} Tubes Or)."
+                )
+            } else {
+                format!(
+                    "+{level} {crit_label} ({slot_label}) : {double_crit_probability_pct:.1}% de Double Crit ({at_least_one_crit_probability_pct:.1}% d'au moins 1 Crit) → Continuer à monter ({remaining_tuners} Tuners · {remaining_premium_tubes} Tubes Or)."
+                )
+            }
+        }
+        TuningAdviceVerdict::Risky => format!(
+            "+{level} {crit_label} ({slot_label}) : {double_crit_probability_pct:.1}% de Double Crit ({hit_3_plus_desired_probability_pct:.1}% d'atteindre ≥3 substats utiles) → Risqué selon tes ressources ({remaining_tuners} Tuners · {remaining_premium_tubes} Tubes Or, ~30% remboursés si recyclé)."
+        ),
+        TuningAdviceVerdict::Trash => format!(
+            "+{level} {crit_label} ({slot_label}) : seulement {double_crit_probability_pct:.1}% de Double Crit → Recycler pour économiser {remaining_tuners} Tuners et {remaining_premium_tubes} Tubes Or (~30% remboursés au recyclage) !"
+        ),
+    };
+
+    Ok(EchoTuningAdvice {
+        unlocked_slots: unlocked as u8,
+        remaining_slots: remaining as u8,
+        current_roll_value,
+        expected_final_roll_value,
+        double_crit_probability_pct,
+        at_least_one_crit_probability_pct,
+        hit_3_plus_desired_probability_pct,
+        beat_target_rv_probability_pct,
+        remaining_tuners,
+        remaining_echo_exp,
+        remaining_premium_tubes,
+        verdict,
+        rationale,
+    })
 }
 
 #[cfg(test)]
@@ -2249,5 +2580,333 @@ mod tests {
 
         assert!(results[0].echo_ids.contains(&"sse_c3".to_string()));
         assert!(results[0].echo_ids.contains(&"sse_c1".to_string()));
+    }
+
+    #[test]
+    fn comb_exact_binomial_coefficients() {
+        assert_eq!(comb(0, 0), 1);
+        assert_eq!(comb(13, 0), 1);
+        assert_eq!(comb(13, 13), 1);
+        assert_eq!(comb(13, 5), 1287);
+        assert_eq!(comb(12, 4), 495);
+        assert_eq!(comb(11, 3), 165);
+        assert_eq!(comb(10, 2), 45);
+        assert_eq!(comb(8, 2), 28);
+        assert_eq!(comb(5, 6), 0);
+    }
+
+    #[test]
+    fn tuning_advisor_exact_combinatorial_probabilities_and_verdicts() {
+        // +0 (0/5 substats, r=5, pool=13): Double Crit = 20/156 = 12.8205%
+        let plus0 = evaluate_echo_tuning_advice(&EchoTuningAdviceInput {
+            current_substats: vec![],
+            desired_substats: vec![], // defaults to [CritRate, CritDmg, AtkPct, EnergyRegen]
+            target_min_roll_value: None,
+        })
+        .expect("+0 advice");
+        assert_eq!(plus0.unlocked_slots, 0);
+        assert_eq!(plus0.remaining_slots, 5);
+        assert!((plus0.double_crit_probability_pct - (20.0 / 156.0 * 100.0)).abs() < 1e-9);
+        assert!((plus0.at_least_one_crit_probability_pct - (825.0 / 1287.0 * 100.0)).abs() < 1e-9);
+        // Hypergeometric P(j >= 3) with M=4 desired in N=13, n=5 draws:
+        // (C(4,3)*C(9,2) + C(4,4)*C(9,1)) / C(13,5) = (4*36 + 1*9) / 1287 = 153 / 1287
+        assert!((plus0.hit_3_plus_desired_probability_pct - (153.0 / 1287.0 * 100.0)).abs() < 1e-9);
+        assert!((plus0.current_roll_value - 0.0).abs() < 1e-12);
+        assert!((plus0.expected_final_roll_value - (5.0 * (4.0 / 13.0) * 0.5)).abs() < 1e-9);
+        assert_eq!(plus0.beat_target_rv_probability_pct, None);
+        assert_eq!(plus0.remaining_tuners, 50);
+        assert_eq!(plus0.remaining_echo_exp, 142_600);
+        assert_eq!(plus0.remaining_premium_tubes, 29);
+        assert_eq!(plus0.verdict, TuningAdviceVerdict::Risky);
+
+        // +5 with 0 Crit (1/5 substats, r=4, pool=12): Double Crit = 12/132 = 9.0909% -> Risky
+        let plus5_no_crit = evaluate_echo_tuning_advice(&EchoTuningAdviceInput {
+            current_substats: vec![SubstatRoll {
+                kind: SubstatKind::FlatDef,
+                value: 55.0,
+            }],
+            desired_substats: vec![
+                SubstatKind::CritRate,
+                SubstatKind::CritDmg,
+                SubstatKind::AtkPct,
+                SubstatKind::EnergyRegen,
+            ],
+            target_min_roll_value: None,
+        })
+        .expect("+5 no crit advice");
+        assert_eq!(plus5_no_crit.unlocked_slots, 1);
+        assert_eq!(plus5_no_crit.remaining_slots, 4);
+        assert!((plus5_no_crit.double_crit_probability_pct - (12.0 / 132.0 * 100.0)).abs() < 1e-9);
+        assert_eq!(plus5_no_crit.remaining_tuners, 40);
+        assert_eq!(plus5_no_crit.remaining_echo_exp, 138_200);
+        assert_eq!(plus5_no_crit.remaining_premium_tubes, 28);
+        assert_eq!(plus5_no_crit.verdict, TuningAdviceVerdict::Risky);
+
+        // +10 with 1 Crit (2/5 substats, r=3, pool=11): Double Crit = 3/11 = 27.2727% -> Roll
+        let plus10_one_crit = evaluate_echo_tuning_advice(&EchoTuningAdviceInput {
+            current_substats: vec![
+                SubstatRoll {
+                    kind: SubstatKind::CritRate,
+                    value: 0.084, // RV = 0.8
+                },
+                SubstatRoll {
+                    kind: SubstatKind::FlatHp,
+                    value: 450.0,
+                },
+            ],
+            desired_substats: vec![
+                SubstatKind::CritRate,
+                SubstatKind::CritDmg,
+                SubstatKind::AtkPct,
+                SubstatKind::EnergyRegen,
+            ],
+            target_min_roll_value: Some(1.8), // needs j >= 2 desired hits (0.8 + 2*0.5 = 1.8)
+        })
+        .expect("+10 1 crit advice");
+        assert_eq!(plus10_one_crit.unlocked_slots, 2);
+        assert_eq!(plus10_one_crit.remaining_slots, 3);
+        assert!(
+            (plus10_one_crit.double_crit_probability_pct - (3.0 / 11.0 * 100.0)).abs() < 1e-9
+        );
+        assert!((plus10_one_crit.at_least_one_crit_probability_pct - 100.0).abs() < 1e-9);
+        // Remaining pool = 11, missing desired = 3 (CD, ATK%, ER), non-desired = 8, draws = 3.
+        // P(j >= 2) = (C(3,2)*C(8,1) + C(3,3)*C(8,0)) / C(11,3) = (24 + 1) / 165 = 25 / 165
+        let expected_j_ge_2 = 25.0 / 165.0 * 100.0;
+        assert!((plus10_one_crit.hit_3_plus_desired_probability_pct - expected_j_ge_2).abs() < 1e-9);
+        assert!(
+            (plus10_one_crit
+                .beat_target_rv_probability_pct
+                .expect("target rv prob")
+                - expected_j_ge_2)
+                .abs()
+                < 1e-9
+        );
+        assert!((plus10_one_crit.current_roll_value - 0.8).abs() < 1e-9);
+        assert!(
+            (plus10_one_crit.expected_final_roll_value - (0.8 + 3.0 * (3.0 / 11.0) * 0.5)).abs()
+                < 1e-9
+        );
+        assert_eq!(plus10_one_crit.remaining_tuners, 30);
+        assert_eq!(plus10_one_crit.remaining_echo_exp, 126_100);
+        assert_eq!(plus10_one_crit.remaining_premium_tubes, 26);
+        assert_eq!(plus10_one_crit.verdict, TuningAdviceVerdict::Roll);
+
+        // +15 with 0 Crit (3/5 substats, r=2, pool=10): Double Crit = 2/90 = 2.2222% -> Trash
+        let plus15_zero_crit = evaluate_echo_tuning_advice(&EchoTuningAdviceInput {
+            current_substats: vec![
+                SubstatRoll {
+                    kind: SubstatKind::FlatAtk,
+                    value: 50.0,
+                },
+                SubstatRoll {
+                    kind: SubstatKind::FlatHp,
+                    value: 450.0,
+                },
+                SubstatRoll {
+                    kind: SubstatKind::DefPct,
+                    value: 0.114,
+                },
+            ],
+            desired_substats: vec![
+                SubstatKind::CritRate,
+                SubstatKind::CritDmg,
+                SubstatKind::AtkPct,
+                SubstatKind::EnergyRegen,
+            ],
+            target_min_roll_value: Some(1.5), // impossible with max j=2 -> max RV = 1.0 < 1.5
+        })
+        .expect("+15 0 crit advice");
+        assert_eq!(plus15_zero_crit.unlocked_slots, 3);
+        assert_eq!(plus15_zero_crit.remaining_slots, 2);
+        assert!(
+            (plus15_zero_crit.double_crit_probability_pct - (2.0 / 90.0 * 100.0)).abs() < 1e-9
+        );
+        assert!(
+            (plus15_zero_crit.at_least_one_crit_probability_pct - (17.0 / 45.0 * 100.0)).abs()
+                < 1e-9
+        );
+        assert_eq!(plus15_zero_crit.beat_target_rv_probability_pct, Some(0.0));
+        assert_eq!(plus15_zero_crit.remaining_tuners, 20);
+        assert_eq!(plus15_zero_crit.remaining_echo_exp, 103_000);
+        assert_eq!(plus15_zero_crit.remaining_premium_tubes, 21);
+        assert_eq!(plus15_zero_crit.verdict, TuningAdviceVerdict::Trash);
+        assert!(plus15_zero_crit.rationale.contains("+15"));
+        assert!(plus15_zero_crit.rationale.contains("2.2%"));
+
+        // +20 with 2 Crits (4/5 substats, r=1, pool=9): Double Crit = 100.0% -> Roll
+        let plus20_double_crit = evaluate_echo_tuning_advice(&EchoTuningAdviceInput {
+            current_substats: vec![
+                SubstatRoll {
+                    kind: SubstatKind::CritRate,
+                    value: 0.084,
+                },
+                SubstatRoll {
+                    kind: SubstatKind::CritDmg,
+                    value: 0.168,
+                },
+                SubstatRoll {
+                    kind: SubstatKind::FlatHp,
+                    value: 450.0,
+                },
+                SubstatRoll {
+                    kind: SubstatKind::FlatDef,
+                    value: 55.0,
+                },
+            ],
+            desired_substats: vec![
+                SubstatKind::CritRate,
+                SubstatKind::CritDmg,
+                SubstatKind::AtkPct,
+                SubstatKind::EnergyRegen,
+            ],
+            target_min_roll_value: None,
+        })
+        .expect("+20 double crit advice");
+        assert_eq!(plus20_double_crit.unlocked_slots, 4);
+        assert_eq!(plus20_double_crit.remaining_slots, 1);
+        assert!((plus20_double_crit.double_crit_probability_pct - 100.0).abs() < 1e-9);
+        assert!((plus20_double_crit.at_least_one_crit_probability_pct - 100.0).abs() < 1e-9);
+        assert_eq!(plus20_double_crit.remaining_tuners, 10);
+        assert_eq!(plus20_double_crit.remaining_echo_exp, 63_500);
+        assert_eq!(plus20_double_crit.remaining_premium_tubes, 13);
+        assert_eq!(plus20_double_crit.verdict, TuningAdviceVerdict::Roll);
+
+        // +25 (5/5 substats, r=0): Complete, 0 tuners, 0 tubes
+        let plus25_complete = evaluate_echo_tuning_advice(&EchoTuningAdviceInput {
+            current_substats: vec![
+                SubstatRoll {
+                    kind: SubstatKind::CritRate,
+                    value: 0.084,
+                },
+                SubstatRoll {
+                    kind: SubstatKind::CritDmg,
+                    value: 0.168,
+                },
+                SubstatRoll {
+                    kind: SubstatKind::AtkPct,
+                    value: 0.090,
+                },
+                SubstatRoll {
+                    kind: SubstatKind::EnergyRegen,
+                    value: 0.096,
+                },
+                SubstatRoll {
+                    kind: SubstatKind::FlatAtk,
+                    value: 50.0,
+                },
+            ],
+            desired_substats: vec![
+                SubstatKind::CritRate,
+                SubstatKind::CritDmg,
+                SubstatKind::AtkPct,
+                SubstatKind::EnergyRegen,
+            ],
+            target_min_roll_value: Some(2.5),
+        })
+        .expect("+25 complete advice");
+        assert_eq!(plus25_complete.unlocked_slots, 5);
+        assert_eq!(plus25_complete.remaining_slots, 0);
+        assert!((plus25_complete.double_crit_probability_pct - 100.0).abs() < 1e-9);
+        assert!((plus25_complete.hit_3_plus_desired_probability_pct - 100.0).abs() < 1e-9);
+        assert_eq!(plus25_complete.beat_target_rv_probability_pct, Some(100.0));
+        assert!(
+            (plus25_complete.expected_final_roll_value - plus25_complete.current_roll_value).abs()
+                < 1e-12
+        );
+        assert_eq!(plus25_complete.remaining_tuners, 0);
+        assert_eq!(plus25_complete.remaining_echo_exp, 0);
+        assert_eq!(plus25_complete.remaining_premium_tubes, 0);
+        assert_eq!(plus25_complete.verdict, TuningAdviceVerdict::Complete);
+    }
+
+    #[test]
+    fn tuning_advisor_rejects_invalid_inputs() {
+        // Duplicate substats
+        let dup_err = evaluate_echo_tuning_advice(&EchoTuningAdviceInput {
+            current_substats: vec![
+                SubstatRoll {
+                    kind: SubstatKind::CritRate,
+                    value: 0.084,
+                },
+                SubstatRoll {
+                    kind: SubstatKind::CritRate,
+                    value: 0.093,
+                },
+            ],
+            desired_substats: vec![SubstatKind::CritRate, SubstatKind::CritDmg],
+            target_min_roll_value: None,
+        })
+        .expect_err("duplicate substat must fail");
+        assert!(matches!(dup_err, DomainError::DuplicateSubstat { .. }));
+
+        // More than 5 substats
+        let too_many_err = evaluate_echo_tuning_advice(&EchoTuningAdviceInput {
+            current_substats: vec![
+                SubstatRoll {
+                    kind: SubstatKind::CritRate,
+                    value: 0.084,
+                },
+                SubstatRoll {
+                    kind: SubstatKind::CritDmg,
+                    value: 0.168,
+                },
+                SubstatRoll {
+                    kind: SubstatKind::AtkPct,
+                    value: 0.090,
+                },
+                SubstatRoll {
+                    kind: SubstatKind::EnergyRegen,
+                    value: 0.096,
+                },
+                SubstatRoll {
+                    kind: SubstatKind::FlatAtk,
+                    value: 50.0,
+                },
+                SubstatRoll {
+                    kind: SubstatKind::FlatHp,
+                    value: 450.0,
+                },
+            ],
+            desired_substats: vec![],
+            target_min_roll_value: None,
+        })
+        .expect_err("6 substats must fail");
+        assert!(matches!(
+            too_many_err,
+            DomainError::TooManySubstats { count: 6, .. }
+        ));
+
+        // Negative substat value
+        let neg_err = evaluate_echo_tuning_advice(&EchoTuningAdviceInput {
+            current_substats: vec![SubstatRoll {
+                kind: SubstatKind::CritRate,
+                value: -0.05,
+            }],
+            desired_substats: vec![],
+            target_min_roll_value: None,
+        })
+        .expect_err("negative substat value must fail");
+        assert!(matches!(
+            neg_err,
+            DomainError::InvalidStat {
+                field: "substat_value",
+                ..
+            }
+        ));
+
+        // Non-finite target RV
+        let bad_target = evaluate_echo_tuning_advice(&EchoTuningAdviceInput {
+            current_substats: vec![],
+            desired_substats: vec![],
+            target_min_roll_value: Some(f64::NAN),
+        })
+        .expect_err("NaN target RV must fail");
+        assert!(matches!(
+            bad_target,
+            DomainError::InvalidStat {
+                field: "target_min_roll_value",
+                ..
+            }
+        ));
     }
 }

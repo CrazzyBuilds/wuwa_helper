@@ -210,6 +210,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             commands::list_toa_floors,
             commands::optimize_echo_loadout,
             commands::optimize_echoes_dps,
+            commands::advise_echo_tuning,
             commands::toggle_overlay_window,
             commands::get_overlay_state,
             commands::set_overlay_locked,

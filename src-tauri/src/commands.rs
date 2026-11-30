@@ -38,8 +38,8 @@ use wuwa_data::storage::{
 };
 use wuwa_domain::damage::{calculate_direct_hit, DamageResult, DirectHitInput};
 use wuwa_domain::echo::{
-    analyze_weak_links, optimize_echoes, Echo, OptimizerConstraints, ScoredLoadout, SubstatKind,
-    WeakLinkReport,
+    analyze_weak_links, evaluate_echo_tuning_advice, optimize_echoes, Echo, EchoTuningAdvice,
+    EchoTuningAdviceInput, OptimizerConstraints, ScoredLoadout, SubstatKind, WeakLinkReport,
 };
 use wuwa_domain::model::{Element, EnemyProfile, ResonatorStats, WeaponStats};
 use wuwa_domain::rotation::{
@@ -467,6 +467,19 @@ pub fn optimize_echoes_dps(
     request: OptimizeEchoesDpsRequest,
 ) -> Result<DpsOptimizeEchoesResult, IpcError> {
     optimize_echoes_dps_impl(state.inner(), &request)
+}
+
+/// Pure implementation for exact combinatorial Echo tuning probability advice (`+0`..`+20` → `+25`).
+pub fn advise_echo_tuning_impl(
+    input: EchoTuningAdviceInput,
+) -> Result<EchoTuningAdvice, IpcError> {
+    evaluate_echo_tuning_advice(&input).map_err(IpcError::from)
+}
+
+/// Tauri command wrapper for the Echo Roll Advisor probability engine.
+#[tauri::command]
+pub fn advise_echo_tuning(input: EchoTuningAdviceInput) -> Result<EchoTuningAdvice, IpcError> {
+    advise_echo_tuning_impl(input)
 }
 
 /// Toggles the transparent overlay HUD window visibility while respecting its current lock mode.
@@ -6027,5 +6040,58 @@ ATK% +9.4%
         assert!(diag_black.is_likely_black_frame);
         assert_eq!(diag_black.raw_ocr_text, None);
         assert_eq!(diag_black.parsed_card, None);
+    }
+
+    #[test]
+    fn advise_echo_tuning_impl_computes_exact_odds_and_maps_domain_errors() {
+        use wuwa_domain::echo::{SubstatRoll, TuningAdviceVerdict};
+
+        // +10 with 1 Crit (CritRate) -> 3/11 = 27.27% Double Crit -> Roll
+        let roll_advice = advise_echo_tuning_impl(EchoTuningAdviceInput {
+            current_substats: vec![
+                SubstatRoll {
+                    kind: SubstatKind::CritRate,
+                    value: 0.084,
+                },
+                SubstatRoll {
+                    kind: SubstatKind::AtkPct,
+                    value: 0.090,
+                },
+            ],
+            desired_substats: vec![
+                SubstatKind::CritRate,
+                SubstatKind::CritDmg,
+                SubstatKind::AtkPct,
+                SubstatKind::EnergyRegen,
+            ],
+            target_min_roll_value: Some(2.0),
+        })
+        .expect("valid tuning advice");
+
+        assert_eq!(roll_advice.unlocked_slots, 2);
+        assert_eq!(roll_advice.remaining_slots, 3);
+        assert!((roll_advice.double_crit_probability_pct - (3.0 / 11.0 * 100.0)).abs() < 1e-9);
+        assert_eq!(roll_advice.remaining_tuners, 30);
+        assert_eq!(roll_advice.remaining_premium_tubes, 26);
+        assert_eq!(roll_advice.verdict, TuningAdviceVerdict::Roll);
+        assert!(roll_advice.beat_target_rv_probability_pct.is_some());
+
+        // Duplicate substats must return a structured IpcError
+        let err = advise_echo_tuning_impl(EchoTuningAdviceInput {
+            current_substats: vec![
+                SubstatRoll {
+                    kind: SubstatKind::CritRate,
+                    value: 0.084,
+                },
+                SubstatRoll {
+                    kind: SubstatKind::CritRate,
+                    value: 0.093,
+                },
+            ],
+            desired_substats: vec![],
+            target_min_roll_value: None,
+        })
+        .expect_err("duplicate substats must return IpcError");
+        assert_eq!(err.code, "DUPLICATE_SUBSTAT");
     }
 }

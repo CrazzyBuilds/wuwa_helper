@@ -6,6 +6,8 @@ import type {
   DpsOptimizeEchoesRequest,
   DpsOptimizeEchoesResult,
   Echo,
+  EchoTuningAdvice,
+  EchoTuningAdviceInput,
   EstimateRefarmRequest,
   IpcError,
   OptimizeEchoesRequest,
@@ -738,5 +740,175 @@ describe("EchoOptimizerPage", () => {
     expect(await screen.findByTestId("equip-loadout-status")).toHaveTextContent(
       "Loadout #1 équipé sur Phrolova (2 écho(s) verrouillé(s)).",
     );
+  });
+
+  it("evaluates Echo Roll Advisor probabilities from manual quick-toggles and inventory echo loading", async () => {
+    const user = userEvent.setup();
+    const mockAdvise = vi
+      .fn<(input: EchoTuningAdviceInput) => Promise<EchoTuningAdvice>>()
+      .mockResolvedValueOnce({
+        unlocked_slots: 2,
+        remaining_slots: 3,
+        current_roll_value: 0.8,
+        expected_final_roll_value: 1.21,
+        double_crit_probability_pct: 27.27,
+        at_least_one_crit_probability_pct: 100.0,
+        hit_3_plus_desired_probability_pct: 15.15,
+        beat_target_rv_probability_pct: 15.15,
+        remaining_tuners: 30,
+        remaining_echo_exp: 126_100,
+        remaining_premium_tubes: 26,
+        verdict: "Roll",
+        rationale:
+          "+10 avec 1 Crit (3 slots restants) : 27.3% de Double Crit → Continuer à monter (30 Tuners · 26 Tubes Or).",
+      })
+      .mockResolvedValueOnce({
+        unlocked_slots: 1,
+        remaining_slots: 4,
+        current_roll_value: 0.65,
+        expected_final_roll_value: 1.15,
+        double_crit_probability_pct: 9.09,
+        at_least_one_crit_probability_pct: 57.58,
+        hit_3_plus_desired_probability_pct: 28.48,
+        beat_target_rv_probability_pct: null,
+        remaining_tuners: 40,
+        remaining_echo_exp: 138_200,
+        remaining_premium_tubes: 28,
+        verdict: "Risky",
+        rationale: "+5 sans aucun Crit (4 slots restants) : 9.1% de Double Crit → Risqué.",
+      });
+
+    render(
+      <EchoOptimizerPage
+        catalog={SAMPLE_CATALOG}
+        echoes={SAMPLE_ECHOES}
+        onAdviseEchoTuning={mockAdvise}
+      />,
+    );
+
+    // Quick-toggle Crit Rate and Flat HP (+10 simulated)
+    await user.click(screen.getByRole("button", { name: "Crit Rate" }));
+    await user.click(screen.getByRole("button", { name: "Flat HP" }));
+    expect(screen.getByTestId("advisor-level-badge")).toHaveTextContent("+10 (2/5 substats)");
+
+    const targetRvInput = screen.getByLabelText(/Roll Value cible à battre/i);
+    await user.type(targetRvInput, "1.8");
+
+    await user.click(screen.getByRole("button", { name: "Analyser les probabilités (+25)" }));
+
+    await waitFor(() => {
+      expect(mockAdvise).toHaveBeenCalledTimes(1);
+    });
+    expect(mockAdvise).toHaveBeenNthCalledWith(1, {
+      current_substats: [
+        { kind: "CritRate", value: 0.084 },
+        { kind: "FlatHp", value: 450 },
+      ],
+      desired_substats: ["CritRate", "CritDmg", "AtkPct", "EnergyRegen"],
+      target_min_roll_value: 1.8,
+    });
+
+    const resultPanel = await screen.findByTestId("echo-roll-advisor-result");
+    expect(screen.getByTestId("advisor-verdict-badge")).toHaveTextContent("CONTINUER (Roll)");
+    expect(resultPanel).toHaveTextContent("27.3%");
+    expect(resultPanel).toHaveTextContent("100.0%");
+    expect(resultPanel).toHaveTextContent("15.2%");
+    expect(resultPanel).toHaveTextContent("0.80 → 1.21");
+    expect(resultPanel).toHaveTextContent("30 Tuners · 26 Tubes Or");
+    expect(screen.getByTestId("advisor-beat-target-card")).toHaveTextContent("15.2%");
+
+    // Load inventory echo e3 (+5 with AtkPct 7.5%), clear target RV, and re-analyze
+    await user.selectOptions(
+      screen.getByLabelText("Charger un Écho de mon inventaire (+0/+5/+10/+15/+20)"),
+      "e3",
+    );
+    expect(screen.getByTestId("advisor-level-badge")).toHaveTextContent("+5 (1/5 substats)");
+    await user.clear(targetRvInput);
+    await user.click(screen.getByRole("button", { name: "Analyser les probabilités (+25)" }));
+
+    await waitFor(() => {
+      expect(mockAdvise).toHaveBeenCalledTimes(2);
+    });
+    expect(mockAdvise).toHaveBeenNthCalledWith(2, {
+      current_substats: [{ kind: "AtkPct", value: 0.075 }],
+      desired_substats: ["CritRate", "CritDmg", "AtkPct", "EnergyRegen"],
+      target_min_roll_value: null,
+    });
+    expect(await screen.findByTestId("advisor-verdict-badge")).toHaveTextContent("RISQUÉ");
+    expect(screen.queryByTestId("advisor-beat-target-card")).not.toBeInTheDocument();
+  });
+
+  it("auto-fills Echo Roll Advisor target RV from weakest echo after optimization and displays Trash verdict", async () => {
+    const user = userEvent.setup();
+    const mockOptimize = vi
+      .fn<(req: OptimizeEchoesRequest) => Promise<OptimizeEchoesResponse>>()
+      .mockResolvedValue({
+        loadouts: [
+          {
+            echo_ids: ["e1", "e3"],
+            total_cost: 12,
+            total_energy_regen_bonus: 0,
+            score: 5.0,
+          },
+        ],
+        weak_links: [
+          {
+            echo_id: "e3",
+            slot_index: 1,
+            current_rv: 1.35,
+            max_possible_rv: 4.0,
+            upgrade_headroom: 2.65,
+          },
+        ],
+      });
+    const mockAdvise = vi
+      .fn<(input: EchoTuningAdviceInput) => Promise<EchoTuningAdvice>>()
+      .mockResolvedValue({
+        unlocked_slots: 3,
+        remaining_slots: 2,
+        current_roll_value: 0,
+        expected_final_roll_value: 0.4,
+        double_crit_probability_pct: 2.22,
+        at_least_one_crit_probability_pct: 37.78,
+        hit_3_plus_desired_probability_pct: 0,
+        beat_target_rv_probability_pct: 0,
+        remaining_tuners: 20,
+        remaining_echo_exp: 103_000,
+        remaining_premium_tubes: 21,
+        verdict: "Trash",
+        rationale:
+          "+15 sans aucun Crit (2 slots restants) : seulement 2.2% de Double Crit → Recycler !",
+      });
+
+    render(
+      <EchoOptimizerPage
+        catalog={SAMPLE_CATALOG}
+        echoes={SAMPLE_ECHOES}
+        onOptimizeEchoLoadout={mockOptimize}
+        onAdviseEchoTuning={mockAdvise}
+      />,
+    );
+
+    await user.click(screen.getByRole("button", { name: "Roll Value (RV)" }));
+    await user.click(screen.getByRole("button", { name: "Optimiser les Échos" }));
+
+    const targetRvInput = screen.getByLabelText(/Roll Value cible à battre/i);
+    await waitFor(() => {
+      expect(targetRvInput).toHaveValue(1.35);
+    });
+
+    await user.click(screen.getByRole("button", { name: "Flat ATK" }));
+    await user.click(screen.getByRole("button", { name: "Flat HP" }));
+    await user.click(screen.getByRole("button", { name: "DEF%" }));
+    await user.click(screen.getByRole("button", { name: "Analyser les probabilités (+25)" }));
+
+    await waitFor(() => {
+      expect(mockAdvise).toHaveBeenCalledTimes(1);
+    });
+    expect(mockAdvise.mock.calls[0]?.[0]?.target_min_roll_value).toBe(1.35);
+    expect(await screen.findByTestId("advisor-verdict-badge")).toHaveTextContent(
+      "RECYCLER (Trash)",
+    );
+    expect(screen.getByTestId("echo-roll-advisor-result")).toHaveTextContent("2.2%");
   });
 });

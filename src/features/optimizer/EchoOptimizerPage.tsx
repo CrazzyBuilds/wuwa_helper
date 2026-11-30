@@ -6,6 +6,8 @@ import {
   type DpsOptimizeEchoesResult,
   type Echo,
   type EchoLoadoutPassiveBreakdown,
+  type EchoTuningAdvice,
+  type EchoTuningAdviceInput,
   type EstimateRefarmRequest,
   type IpcError,
   type OptimizeEchoesRequest,
@@ -15,7 +17,10 @@ import {
   type ScalingStat,
   type StaticCatalogResponse,
   type SubstatKind,
+  type SubstatRoll,
+  type TuningAdviceVerdict,
   type WeakLinkReport,
+  adviseEchoTuning,
   equipEchoLoadout,
   estimateRefarmGains,
   listEchoes,
@@ -48,6 +53,7 @@ export interface EchoOptimizerPageProps {
   onOptimizeEchoesDps?: (request: DpsOptimizeEchoesRequest) => Promise<DpsOptimizeEchoesResult>;
   onEstimateRefarmGains?: (request: EstimateRefarmRequest) => Promise<RefarmSlotEstimate[]>;
   onEquipEchoLoadout?: (resonatorId: string, echoIds: string[]) => Promise<number>;
+  onAdviseEchoTuning?: (input: EchoTuningAdviceInput) => Promise<EchoTuningAdvice>;
   onEchoesChanged?: (echoes: Echo[]) => void;
 }
 
@@ -68,6 +74,59 @@ const SUBSTAT_MAX_ROLL: Record<SubstatKind, number> = {
   SkillDmgPct: 0.116,
   LiberationDmgPct: 0.116,
 };
+
+const SUBSTAT_MEDIAN_ROLL: Record<SubstatKind, number> = {
+  CritRate: 0.084,
+  CritDmg: 0.168,
+  AtkPct: 0.09,
+  HpPct: 0.09,
+  DefPct: 0.114,
+  FlatAtk: 55,
+  FlatHp: 450,
+  FlatDef: 55,
+  EnergyRegen: 0.096,
+  BasicDmgPct: 0.09,
+  HeavyDmgPct: 0.09,
+  SkillDmgPct: 0.09,
+  LiberationDmgPct: 0.09,
+};
+
+interface AdvisorSubstatEntry {
+  kind: SubstatKind;
+  rawValue: string;
+}
+
+function formatSubstatForInput(kind: SubstatKind, value: number): string {
+  if (isFlatSubstat(kind)) {
+    return String(Math.round(value));
+  }
+  return (value * 100).toFixed(1);
+}
+
+function parseSubstatFromInput(kind: SubstatKind, raw: string): number | null {
+  const normalized = raw.trim().replace(",", ".");
+  if (!normalized) {
+    return null;
+  }
+  const parsed = Number(normalized);
+  if (!Number.isFinite(parsed) || parsed < 0) {
+    return null;
+  }
+  return isFlatSubstat(kind) ? parsed : parsed / 100;
+}
+
+function verdictMeta(verdict: TuningAdviceVerdict): { label: string; className: string } {
+  switch (verdict) {
+    case "Roll":
+      return { label: "CONTINUER (Roll)", className: "advisor-verdict-badge--roll" };
+    case "Risky":
+      return { label: "RISQUÉ", className: "advisor-verdict-badge--risky" };
+    case "Trash":
+      return { label: "RECYCLER (Trash)", className: "advisor-verdict-badge--trash" };
+    case "Complete":
+      return { label: "COMPLET (+25)", className: "advisor-verdict-badge--complete" };
+  }
+}
 
 interface OptimizationSnapshot {
   mode: OptimizerMode;
@@ -210,6 +269,7 @@ export function EchoOptimizerPage({
   onOptimizeEchoesDps = optimizeEchoesDps,
   onEstimateRefarmGains = estimateRefarmGains,
   onEquipEchoLoadout = equipEchoLoadout,
+  onAdviseEchoTuning = adviseEchoTuning,
   onEchoesChanged,
 }: EchoOptimizerPageProps) {
   const resonators = catalog?.resonators ?? [];
@@ -245,6 +305,14 @@ export function EchoOptimizerPage({
   const [isEstimatingRefarm, setIsEstimatingRefarm] = useState(false);
   const [refarmEstimates, setRefarmEstimates] = useState<RefarmSlotEstimate[] | null>(null);
   const [refarmError, setRefarmError] = useState<IpcError | null>(null);
+
+  const [advisorEchoId, setAdvisorEchoId] = useState<string>("");
+  const [advisorSubstats, setAdvisorSubstats] = useState<AdvisorSubstatEntry[]>([]);
+  const [advisorTargetRv, setAdvisorTargetRv] = useState<string>("");
+  const [advisorTargetRvAutoFilled, setAdvisorTargetRvAutoFilled] = useState<boolean>(false);
+  const [isAdvisingTuning, setIsAdvisingTuning] = useState<boolean>(false);
+  const [tuningAdvice, setTuningAdvice] = useState<EchoTuningAdvice | null>(null);
+  const [advisorError, setAdvisorError] = useState<IpcError | null>(null);
 
   useEffect(() => {
     if (externalEchoes !== undefined) {
@@ -520,6 +588,123 @@ export function EchoOptimizerPage({
     }
     return [];
   }, [dpsResult, echoById, lastOptSnapshot, rvResult, selectedResonator]);
+
+  const weakestEchoRv = activeWeakLinks.length > 0 ? activeWeakLinks[0].current_rv : null;
+
+  useEffect(() => {
+    if (weakestEchoRv !== null && Number.isFinite(weakestEchoRv)) {
+      setAdvisorTargetRv(weakestEchoRv.toFixed(2));
+      setAdvisorTargetRvAutoFilled(true);
+    }
+  }, [weakestEchoRv]);
+
+  const handleLoadAdvisorEcho = (echoId: string) => {
+    setAdvisorEchoId(echoId);
+    setAdvisorError(null);
+    setTuningAdvice(null);
+    if (!echoId) {
+      return;
+    }
+    const found = echoById.get(echoId);
+    if (!found) {
+      return;
+    }
+    const entries: AdvisorSubstatEntry[] = found.substats.slice(0, 5).map((roll) => ({
+      kind: roll.kind,
+      rawValue: formatSubstatForInput(roll.kind, roll.value),
+    }));
+    setAdvisorSubstats(entries);
+  };
+
+  const handleToggleAdvisorSubstat = (kind: SubstatKind) => {
+    setAdvisorEchoId("");
+    setAdvisorError(null);
+    setTuningAdvice(null);
+    setAdvisorSubstats((prev) => {
+      if (prev.some((entry) => entry.kind === kind)) {
+        return prev.filter((entry) => entry.kind !== kind);
+      }
+      if (prev.length >= 5) {
+        return prev;
+      }
+      return [
+        ...prev,
+        {
+          kind,
+          rawValue: formatSubstatForInput(kind, SUBSTAT_MEDIAN_ROLL[kind]),
+        },
+      ];
+    });
+  };
+
+  const handleAdvisorSubstatValueChange = (kind: SubstatKind, rawValue: string) => {
+    setAdvisorEchoId("");
+    setAdvisorError(null);
+    setAdvisorSubstats((prev) =>
+      prev.map((entry) => (entry.kind === kind ? { ...entry, rawValue } : entry)),
+    );
+  };
+
+  const handleRemoveAdvisorSubstat = (kind: SubstatKind) => {
+    setAdvisorEchoId("");
+    setAdvisorError(null);
+    setTuningAdvice(null);
+    setAdvisorSubstats((prev) => prev.filter((entry) => entry.kind !== kind));
+  };
+
+  const handleClearAdvisorSubstats = () => {
+    setAdvisorEchoId("");
+    setAdvisorSubstats([]);
+    setTuningAdvice(null);
+    setAdvisorError(null);
+  };
+
+  const handleAnalyzeTuning = async () => {
+    setAdvisorError(null);
+    const parsedRolls: SubstatRoll[] = [];
+    for (const entry of advisorSubstats) {
+      const parsedVal = parseSubstatFromInput(entry.kind, entry.rawValue);
+      if (parsedVal === null) {
+        setAdvisorError({
+          code: "INVALID_INPUT",
+          message: `Valeur invalide pour ${SUBSTAT_LABELS[entry.kind]} (nombre positif attendu).`,
+        });
+        return;
+      }
+      parsedRolls.push({ kind: entry.kind, value: parsedVal });
+    }
+
+    let parsedTargetRv: number | null = null;
+    if (advisorTargetRv.trim() !== "") {
+      const val = Number(advisorTargetRv.trim().replace(",", "."));
+      if (!Number.isFinite(val) || val < 0) {
+        setAdvisorError({
+          code: "INVALID_INPUT",
+          message: "Le Roll Value cible doit être un nombre supérieur ou égal à 0.",
+        });
+        return;
+      }
+      parsedTargetRv = val;
+    }
+
+    const input: EchoTuningAdviceInput = {
+      current_substats: parsedRolls,
+      desired_substats:
+        desiredSubstats.length > 0 ? [...desiredSubstats] : [...DEFAULT_DESIRED_SUBSTATS],
+      target_min_roll_value: parsedTargetRv,
+    };
+
+    setIsAdvisingTuning(true);
+    try {
+      const advice = await onAdviseEchoTuning(input);
+      setTuningAdvice(advice);
+    } catch (err) {
+      setTuningAdvice(null);
+      setAdvisorError(parseIpcError(err));
+    } finally {
+      setIsAdvisingTuning(false);
+    }
+  };
 
   const handleEstimateRefarm = async () => {
     setRefarmError(null);
@@ -1319,6 +1504,247 @@ export function EchoOptimizerPage({
           </div>
         </div>
       )}
+
+      <section
+        className="card card-wide"
+        aria-labelledby="echo-roll-advisor-heading"
+        data-testid="echo-roll-advisor-section"
+      >
+        <details className="toa-vigor-details" open>
+          <summary className="toa-vigor-summary">
+            <div className="toa-vigor-summary-title">
+              <h3 id="echo-roll-advisor-heading" className="card-title">
+                Echo Roll Advisor — Faut-il continuer à monter cet Écho ?
+              </h3>
+              <p className="card-description">
+                Calcul hypergéométrique exact (tirage sans remise sur le pool de 13 substats) des
+                probabilités Double Crit, ≥3 substats utiles et coût Tuners/Tubes jusqu'à +25.
+              </p>
+            </div>
+            <div className="toa-vigor-summary-pills">
+              <span className="badge-cost" data-testid="advisor-level-badge">
+                +{advisorSubstats.length * 5} ({advisorSubstats.length}/5 substats)
+              </span>
+              {tuningAdvice && (
+                <span
+                  className={`advisor-verdict-badge ${verdictMeta(tuningAdvice.verdict).className}`}
+                >
+                  {verdictMeta(tuningAdvice.verdict).label}
+                </span>
+              )}
+            </div>
+          </summary>
+
+          <div className="toa-vigor-body">
+            <div className="form-grid">
+              <div className="field">
+                <label htmlFor="advisor-echo-select">
+                  Charger un Écho de mon inventaire (+0/+5/+10/+15/+20)
+                </label>
+                <select
+                  id="advisor-echo-select"
+                  value={advisorEchoId}
+                  onChange={(e) => handleLoadAdvisorEcho(e.target.value)}
+                >
+                  <option value="">Saisie manuelle</option>
+                  {loadedEchoes.map((echo) => (
+                    <option key={echo.id} value={echo.id}>
+                      {echo.name} (+{echo.substats.length * 5} · {echo.substats.length}/5 substats ·{" "}
+                      {echo.sonata_set})
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="field">
+                <label htmlFor="advisor-target-rv">
+                  Roll Value cible à battre (optionnel)
+                  {advisorTargetRvAutoFilled && (
+                    <span className="text-muted"> — auto-rempli depuis le maillon faible</span>
+                  )}
+                </label>
+                <input
+                  id="advisor-target-rv"
+                  type="number"
+                  step="0.05"
+                  min="0"
+                  placeholder="ex. 2.20"
+                  value={advisorTargetRv}
+                  onChange={(e) => {
+                    setAdvisorTargetRv(e.target.value);
+                    setAdvisorTargetRvAutoFilled(false);
+                  }}
+                />
+              </div>
+            </div>
+
+            <div className="advisor-substat-builder">
+              <div className="advisor-builder-header">
+                <span className="kv-label">
+                  Substats déjà débloquées ({advisorSubstats.length}/5 ·{" "}
+                  {5 - advisorSubstats.length} slot(s) restant(s))
+                </span>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={handleClearAdvisorSubstats}
+                  disabled={advisorSubstats.length === 0}
+                >
+                  Réinitialiser (+0)
+                </button>
+              </div>
+
+              <fieldset
+                className="advisor-quick-pills"
+                aria-label="Sélection rapide des substats débloquées"
+              >
+                {ALL_SUBSTATS.map((kind) => {
+                  const active = advisorSubstats.some((entry) => entry.kind === kind);
+                  const disabled = !active && advisorSubstats.length >= 5;
+                  return (
+                    <button
+                      key={kind}
+                      type="button"
+                      className={`advisor-substat-pill ${active ? "advisor-substat-pill--active" : ""}`}
+                      aria-pressed={active}
+                      disabled={disabled}
+                      onClick={() => handleToggleAdvisorSubstat(kind)}
+                    >
+                      {SUBSTAT_LABELS[kind]}
+                    </button>
+                  );
+                })}
+              </fieldset>
+
+              {advisorSubstats.length > 0 && (
+                <div className="advisor-active-rolls" data-testid="advisor-active-rolls">
+                  {advisorSubstats.map((entry, idx) => {
+                    const flat = isFlatSubstat(entry.kind);
+                    const inputId = `advisor-substat-val-${entry.kind}`;
+                    return (
+                      <div key={entry.kind} className="advisor-roll-row">
+                        <span className="badge-cost">+{(idx + 1) * 5}</span>
+                        <label htmlFor={inputId} className="advisor-roll-label">
+                          {SUBSTAT_LABELS[entry.kind]} ({flat ? "flat" : "%"})
+                        </label>
+                        <input
+                          id={inputId}
+                          type="number"
+                          step={flat ? "1" : "0.1"}
+                          min="0"
+                          value={entry.rawValue}
+                          onChange={(e) =>
+                            handleAdvisorSubstatValueChange(entry.kind, e.target.value)
+                          }
+                        />
+                        <button
+                          type="button"
+                          className="btn btn-sm"
+                          onClick={() => handleRemoveAdvisorSubstat(entry.kind)}
+                          aria-label={`Retirer ${SUBSTAT_LABELS[entry.kind]}`}
+                        >
+                          ✕
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+
+              <div className="advisor-desired-meta">
+                <span className="text-muted">Substats utiles actives : </span>
+                <strong>
+                  {(desiredSubstats.length > 0 ? desiredSubstats : DEFAULT_DESIRED_SUBSTATS)
+                    .map((kind) => SUBSTAT_LABELS[kind])
+                    .join(", ")}
+                </strong>
+              </div>
+            </div>
+
+            {advisorError && (
+              <div className="error-banner" role="alert">
+                <span className="error-code">{advisorError.code}</span>
+                <span>{advisorError.message}</span>
+              </div>
+            )}
+
+            <div className="form-footer">
+              <button
+                type="button"
+                className="btn btn-primary"
+                onClick={() => void handleAnalyzeTuning()}
+                disabled={isAdvisingTuning}
+              >
+                {isAdvisingTuning ? "Analyse en cours..." : "Analyser les probabilités (+25)"}
+              </button>
+            </div>
+
+            {tuningAdvice && (
+              <div className="advisor-result-panel" data-testid="echo-roll-advisor-result">
+                <div className="advisor-verdict-row">
+                  <span
+                    className={`advisor-verdict-badge ${verdictMeta(tuningAdvice.verdict).className}`}
+                    data-testid="advisor-verdict-badge"
+                  >
+                    {verdictMeta(tuningAdvice.verdict).label}
+                  </span>
+                  <p className="advisor-rationale">{tuningAdvice.rationale}</p>
+                </div>
+
+                <div className="advisor-metrics-grid">
+                  <div className="advisor-metric-card">
+                    <span className="stat-sheet-label">Prob. Double Crit</span>
+                    <strong className="advisor-metric-value">
+                      {tuningAdvice.double_crit_probability_pct.toFixed(1)}%
+                    </strong>
+                  </div>
+                  <div className="advisor-metric-card">
+                    <span className="stat-sheet-label">Prob. ≥1 Crit</span>
+                    <strong className="advisor-metric-value">
+                      {tuningAdvice.at_least_one_crit_probability_pct.toFixed(1)}%
+                    </strong>
+                  </div>
+                  <div className="advisor-metric-card">
+                    <span className="stat-sheet-label">Prob. ≥3 Substats utiles</span>
+                    <strong className="advisor-metric-value">
+                      {tuningAdvice.hit_3_plus_desired_probability_pct.toFixed(1)}%
+                    </strong>
+                  </div>
+                  <div className="advisor-metric-card">
+                    <span className="stat-sheet-label">RV Actuel → RV Attendu</span>
+                    <strong className="advisor-metric-value">
+                      {tuningAdvice.current_roll_value.toFixed(2)} →{" "}
+                      {tuningAdvice.expected_final_roll_value.toFixed(2)}
+                    </strong>
+                  </div>
+                  <div className="advisor-metric-card">
+                    <span className="stat-sheet-label">Coût restant (+25)</span>
+                    <strong className="advisor-metric-value">
+                      {tuningAdvice.remaining_tuners} Tuners ·{" "}
+                      {tuningAdvice.remaining_premium_tubes} Tubes Or
+                    </strong>
+                    <span className="advisor-metric-sub">
+                      {formatNumber(tuningAdvice.remaining_echo_exp, 0)} EXP (~30% remboursés si
+                      recyclé)
+                    </span>
+                  </div>
+                  {tuningAdvice.beat_target_rv_probability_pct !== null && (
+                    <div
+                      className="advisor-metric-card advisor-metric-card--accent"
+                      data-testid="advisor-beat-target-card"
+                    >
+                      <span className="stat-sheet-label">Prob. de battre la cible</span>
+                      <strong className="advisor-metric-value">
+                        {tuningAdvice.beat_target_rv_probability_pct.toFixed(1)}%
+                      </strong>
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
+          </div>
+        </details>
+      </section>
     </div>
   );
 }
