@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::JoinHandle;
 
 use serde::{Deserialize, Serialize};
-use wuwa_capture::roi::HudCalibrationProfile;
+use wuwa_capture::roi::{HudCalibrationProfile, NormalizedRect};
 use wuwa_data::static_data::StaticDataset;
 use wuwa_data::storage::SqliteRepository;
 use wuwa_domain::stats::ActiveBuffs;
@@ -77,8 +77,18 @@ impl Default for HotkeyConfig {
     }
 }
 
-/// Persisted screen capture target, HUD aspect-ratio profile, and global shortcut settings.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// Optional per-ROI normalized rectangle overrides persisted inside [`CaptureSettings`].
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RoiOverrides {
+    /// Optional custom normalized rectangle for the stage countdown timer ROI.
+    pub stage_timer: Option<NormalizedRect>,
+    /// Optional custom normalized rectangle for the Echo details panel ROI.
+    pub echo_details_panel: Option<NormalizedRect>,
+}
+
+/// Persisted screen capture target, HUD aspect-ratio profile, global shortcut, and ROI settings.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CaptureSettings {
     /// Capture target identifier (`"auto"`, `"window:<id>"`, or `"monitor:<id>"`).
     pub capture_target: String,
@@ -86,6 +96,9 @@ pub struct CaptureSettings {
     pub hud_profile: String,
     /// Configured global shortcut bindings.
     pub hotkeys: HotkeyConfig,
+    /// Optional user-calibrated ROI overrides applied on top of the active HUD profile.
+    #[serde(default)]
+    pub roi_overrides: RoiOverrides,
 }
 
 impl Default for CaptureSettings {
@@ -94,6 +107,7 @@ impl Default for CaptureSettings {
             capture_target: "auto".to_string(),
             hud_profile: "16:9".to_string(),
             hotkeys: HotkeyConfig::default(),
+            roi_overrides: RoiOverrides::default(),
         }
     }
 }
@@ -158,6 +172,63 @@ pub fn hud_calibration_for_profile(name: &str) -> HudCalibrationProfile {
     } else {
         HudCalibrationProfile::default_16_9()
     }
+}
+
+fn sanitize_roi_override(rect: NormalizedRect) -> Option<NormalizedRect> {
+    if !rect.x.is_finite() || !rect.y.is_finite() || !rect.w.is_finite() || !rect.h.is_finite() {
+        return None;
+    }
+    if rect.x < 0.0 || rect.x >= 1.0 || rect.y < 0.0 || rect.y >= 1.0 {
+        return None;
+    }
+    if rect.w < 0.01 || rect.h < 0.01 {
+        return None;
+    }
+    if rect.x + rect.w > 1.0 + 1e-6 || rect.y + rect.h > 1.0 + 1e-6 {
+        return None;
+    }
+    let w = if rect.x + rect.w > 1.0 {
+        1.0 - rect.x
+    } else {
+        rect.w
+    };
+    let h = if rect.y + rect.h > 1.0 {
+        1.0 - rect.y
+    } else {
+        rect.h
+    };
+    if w >= 0.01 && h >= 0.01 {
+        Some(NormalizedRect {
+            x: rect.x,
+            y: rect.y,
+            w,
+            h,
+        })
+    } else {
+        None
+    }
+}
+
+/// Resolves the effective [`HudCalibrationProfile`] for `settings`, starting from the active
+/// aspect-ratio profile (`16:9` or `21:9`) and applying any valid user-configured [`RoiOverrides`].
+#[must_use]
+pub fn resolved_hud_profile(settings: &CaptureSettings) -> HudCalibrationProfile {
+    let mut profile = hud_calibration_for_profile(&settings.hud_profile);
+    if let Some(custom_timer) = settings
+        .roi_overrides
+        .stage_timer
+        .and_then(sanitize_roi_override)
+    {
+        profile.stage_timer = custom_timer;
+    }
+    if let Some(custom_echo) = settings
+        .roi_overrides
+        .echo_details_panel
+        .and_then(sanitize_roi_override)
+    {
+        profile.echo_details_panel = custom_echo;
+    }
+    profile
 }
 
 fn parse_persisted_capture_settings(raw: Option<String>) -> CaptureSettings {
@@ -928,5 +999,96 @@ mod tests {
             state.load_keyboard_layout().expect("reloaded azerty"),
             KeyboardLayout::Azerty
         );
+    }
+
+    #[test]
+    fn resolved_hud_profile_applies_valid_roi_overrides_and_ignores_invalid_ones() {
+        let mut settings = CaptureSettings {
+            hud_profile: "16:9".to_string(),
+            roi_overrides: RoiOverrides {
+                stage_timer: Some(NormalizedRect {
+                    x: 0.42,
+                    y: 0.08,
+                    w: 0.16,
+                    h: 0.07,
+                }),
+                echo_details_panel: Some(NormalizedRect {
+                    x: 0.65,
+                    y: 0.12,
+                    w: 0.3500001,
+                    h: 0.80,
+                }),
+            },
+            ..CaptureSettings::default()
+        };
+
+        let resolved = resolved_hud_profile(&settings);
+        assert_eq!(
+            resolved.stage_timer,
+            NormalizedRect {
+                x: 0.42,
+                y: 0.08,
+                w: 0.16,
+                h: 0.07,
+            }
+        );
+        assert!((resolved.echo_details_panel.x - 0.65).abs() < 1e-6);
+        assert!((resolved.echo_details_panel.y - 0.12).abs() < 1e-6);
+        assert!(resolved.echo_details_panel.x + resolved.echo_details_panel.w <= 1.0);
+        assert!((resolved.echo_details_panel.h - 0.80).abs() < 1e-6);
+        assert_eq!(
+            resolved.boss_hp_bar,
+            HudCalibrationProfile::default_16_9().boss_hp_bar
+        );
+
+        // Invalid overrides (NaN, out-of-bounds, too small) fall back to the active profile default
+        settings.hud_profile = "21:9".to_string();
+        settings.roi_overrides = RoiOverrides {
+            stage_timer: Some(NormalizedRect {
+                x: f32::NAN,
+                y: 0.05,
+                w: 0.10,
+                h: 0.05,
+            }),
+            echo_details_panel: Some(NormalizedRect {
+                x: 0.80,
+                y: 0.10,
+                w: 0.35, // x + w = 1.15 > 1.0 + 1e-6
+                h: 0.50,
+            }),
+        };
+        let fallback = resolved_hud_profile(&settings);
+        assert_eq!(
+            fallback.stage_timer,
+            HudCalibrationProfile::default_21_9().stage_timer
+        );
+        assert_eq!(
+            fallback.echo_details_panel,
+            HudCalibrationProfile::default_21_9().echo_details_panel
+        );
+    }
+
+    #[test]
+    fn legacy_capture_settings_json_without_roi_overrides_deserializes_cleanly() {
+        let state = test_state();
+        let legacy_json = r#"{
+            "capture_target": "window:101",
+            "hud_profile": "21:9",
+            "hotkeys": {
+                "toggle_run": "F7",
+                "toggle_overlay": "F8",
+                "toggle_overlay_lock": "F9",
+                "scan_echo": "F10"
+            }
+        }"#;
+        {
+            let repo = state.lock_repo().expect("lock repo");
+            repo.set_setting(CAPTURE_SETTINGS_KEY, legacy_json)
+                .expect("write legacy json");
+        }
+        let loaded = state.load_capture_settings().expect("load legacy settings");
+        assert_eq!(loaded.capture_target, "window:101");
+        assert_eq!(loaded.hud_profile, "21:9");
+        assert_eq!(loaded.roi_overrides, RoiOverrides::default());
     }
 }

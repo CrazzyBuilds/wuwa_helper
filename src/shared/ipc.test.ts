@@ -58,6 +58,8 @@ import {
   startWatchAndScanEchoes,
   stopLiveTelemetry,
   stopWatchAndScanEchoes,
+  testCaptureDiagnostics,
+  testEchoCaptureDiagnostics,
   updateCaptureSettings,
   updateOverlaySettings,
   upsertCustomStageBuff,
@@ -493,6 +495,39 @@ describe("Phase 2 typed Tauri IPC client helpers", () => {
     expect(calls).toEqual([
       { cmd: "get_toa_vigor_plan", args: undefined },
       { cmd: "save_toa_vigor_plan", args: { plan } },
+    ]);
+  });
+
+  it("dispatches Lot 10.1 capture diagnostics, echo capture diagnostics, and ROI override settings", async () => {
+    const calls: Array<{ cmd: string; args?: Record<string, unknown> }> = [];
+    const invoker: CommandInvoker = async <T>(cmd: string, args?: Record<string, unknown>) => {
+      calls.push({ cmd, args });
+      return {} as T;
+    };
+
+    const settingsWithRoi: CaptureSettings = {
+      capture_target: "auto",
+      hud_profile: "16:9",
+      hotkeys: {
+        toggle_run: "F7",
+        toggle_overlay: "F8",
+        toggle_overlay_lock: "F9",
+        scan_echo: "F10",
+      },
+      roi_overrides: {
+        stage_timer: { x: 0.43, y: 0.09, w: 0.14, h: 0.07 },
+        echo_details_panel: { x: 0.66, y: 0.12, w: 0.32, h: 0.8 },
+      },
+    };
+
+    await updateCaptureSettings(settingsWithRoi, invoker);
+    await testCaptureDiagnostics(invoker);
+    await testEchoCaptureDiagnostics(invoker);
+
+    expect(calls).toEqual([
+      { cmd: "update_capture_settings", args: { settings: settingsWithRoi } },
+      { cmd: "test_capture_diagnostics", args: undefined },
+      { cmd: "test_echo_capture_diagnostics", args: undefined },
     ]);
   });
 });

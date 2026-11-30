@@ -791,6 +791,10 @@ describe("TelemetryPage", () => {
         toggle_overlay_lock: "Alt+F9",
         scan_echo: "Ctrl+F10",
       },
+      roi_overrides: {
+        stage_timer: null,
+        echo_details_panel: null,
+      },
     };
 
     await waitFor(() => {
@@ -1030,5 +1034,105 @@ describe("TelemetryPage", () => {
     expect(blackWarning).toHaveTextContent("⚠️ Écran noir détecté !");
     expect(within(preview).getByTestId("diag-raw-timer-ocr")).toHaveTextContent("vide");
     expect(within(preview).getByTestId("diag-parsed-timer")).toHaveTextContent("--");
+  });
+
+  it("calibrates Timer and Echo ROI overrides, persists them via updateCaptureSettings, and resets back to defaults", async () => {
+    const user = userEvent.setup();
+    const initialSettings: CaptureSettings = {
+      capture_target: "auto",
+      hud_profile: "16:9",
+      hotkeys: {
+        toggle_run: "F7",
+        toggle_overlay: "F8",
+        toggle_overlay_lock: "F9",
+        scan_echo: "F10",
+      },
+      roi_overrides: {
+        stage_timer: null,
+        echo_details_panel: null,
+      },
+    };
+
+    const mockUpdateSettings = vi
+      .fn<(settings: CaptureSettings) => Promise<CaptureSettings>>()
+      .mockImplementation(async (settings) => settings);
+
+    render(
+      <TelemetryPage
+        catalog={SAMPLE_CATALOG}
+        onGetCaptureCapabilities={vi.fn().mockResolvedValue(WINDOWS_CAPABILITIES)}
+        onGetCaptureSettings={vi.fn().mockResolvedValue(initialSettings)}
+        onUpdateCaptureSettings={mockUpdateSettings}
+        onListCombatRuns={vi.fn().mockResolvedValue([])}
+        onListTeams={vi.fn().mockResolvedValue([])}
+      />,
+    );
+
+    const panel = await screen.findByTestId("capture-settings-panel");
+    await user.click(within(panel).getByText("Paramètres Capture, Écran & Raccourcis"));
+
+    const roiSection = within(panel).getByTestId("capture-roi-calibration");
+    const timerX = within(roiSection).getByLabelText("Timer X (%)");
+    const timerY = within(roiSection).getByLabelText("Timer Y (%)");
+    const timerW = within(roiSection).getByLabelText("Timer Largeur (%)");
+    const timerH = within(roiSection).getByLabelText("Timer Hauteur (%)");
+    const echoX = within(roiSection).getByLabelText("Écho X (%)");
+    const echoY = within(roiSection).getByLabelText("Écho Y (%)");
+    const echoW = within(roiSection).getByLabelText("Écho Largeur (%)");
+    const echoH = within(roiSection).getByLabelText("Écho Hauteur (%)");
+
+    // Defaults prefilled from 16:9 HUD profile
+    expect(timerX).toHaveValue(44);
+    expect(timerY).toHaveValue(10);
+    expect(timerW).toHaveValue(12);
+    expect(timerH).toHaveValue(6.8);
+    expect(echoX).toHaveValue(67);
+    expect(echoY).toHaveValue(10);
+    expect(echoW).toHaveValue(33);
+    expect(echoH).toHaveValue(81);
+
+    // Switching HUD profile to 21:9 updates uncustomized defaults
+    await user.selectOptions(within(panel).getByLabelText("Profil HUD"), "21:9");
+    expect(timerX).toHaveValue(47);
+    expect(echoX).toHaveValue(72);
+
+    // Switch back to 16:9 and customize Timer X and Echo X
+    await user.selectOptions(within(panel).getByLabelText("Profil HUD"), "16:9");
+    await user.clear(timerX);
+    await user.type(timerX, "45.5");
+    await user.clear(echoX);
+    await user.type(echoX, "65");
+
+    await user.click(within(panel).getByRole("button", { name: "Enregistrer les paramètres" }));
+
+    await waitFor(() => {
+      expect(mockUpdateSettings).toHaveBeenCalledWith({
+        capture_target: "auto",
+        hud_profile: "16:9",
+        hotkeys: initialSettings.hotkeys,
+        roi_overrides: {
+          stage_timer: { x: 0.455, y: 0.1, w: 0.12, h: 0.068 },
+          echo_details_panel: { x: 0.65, y: 0.1, w: 0.33, h: 0.81 },
+        },
+      });
+    });
+
+    // Reset button restores defaults and saves null overrides
+    await user.click(within(roiSection).getByTestId("reset-roi-defaults-btn"));
+    expect(timerX).toHaveValue(44);
+    expect(echoX).toHaveValue(67);
+
+    await user.click(within(panel).getByRole("button", { name: "Enregistrer les paramètres" }));
+    await waitFor(() => {
+      expect(mockUpdateSettings).toHaveBeenLastCalledWith({
+        capture_target: "auto",
+        hud_profile: "16:9",
+        hotkeys: initialSettings.hotkeys,
+        roi_overrides: {
+          stage_timer: null,
+          echo_details_panel: null,
+        },
+      });
+    });
   });
 });

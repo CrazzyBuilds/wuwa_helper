@@ -6,6 +6,7 @@ import {
   type CaptureTargetInfo,
   type CombatRunRecord,
   DEFAULT_HOTKEY_CONFIG,
+  DEFAULT_HUD_ROIS,
   DEFAULT_OVERLAY_SETTINGS,
   type DiagnosticVerdict,
   type DpsTimelinePoint,
@@ -17,8 +18,10 @@ import {
   type IpcError,
   type KeyboardLayout,
   type LiveOverlaySnapshot,
+  type NormalizedRect,
   type OverlaySettings,
   type PlatformCapabilities,
+  type RoiOverrides,
   type RunDiagnosticReport,
   SETTINGS_HOTKEYS_CHANGED_EVENT,
   SETTINGS_OVERLAY_CHANGED_EVENT,
@@ -87,6 +90,54 @@ interface RunComparisonState {
   runBId: string;
   reportA: RunDiagnosticReport;
   reportB: RunDiagnosticReport;
+}
+
+interface RoiDraft {
+  x: string;
+  y: string;
+  w: string;
+  h: string;
+}
+
+function formatRoiPercent(fraction: number): string {
+  return String(Number((fraction * 100).toFixed(1)));
+}
+
+function rectToRoiDraft(rect: NormalizedRect): RoiDraft {
+  return {
+    x: formatRoiPercent(rect.x),
+    y: formatRoiPercent(rect.y),
+    w: formatRoiPercent(rect.w),
+    h: formatRoiPercent(rect.h),
+  };
+}
+
+function parseRoiDraftToRect(draft: RoiDraft, label: string): NormalizedRect | IpcError {
+  const xPct = Number(draft.x);
+  const yPct = Number(draft.y);
+  const wPct = Number(draft.w);
+  const hPct = Number(draft.h);
+  if (
+    draft.x.trim() === "" ||
+    draft.y.trim() === "" ||
+    draft.w.trim() === "" ||
+    draft.h.trim() === "" ||
+    !Number.isFinite(xPct) ||
+    !Number.isFinite(yPct) ||
+    !Number.isFinite(wPct) ||
+    !Number.isFinite(hPct)
+  ) {
+    return {
+      code: "INVALID_INPUT",
+      message: `Coordonnées ROI ${label} invalides : saisissez des pourcentages numériques valides.`,
+    };
+  }
+  return {
+    x: Math.round(xPct * 100) / 10_000,
+    y: Math.round(yPct * 100) / 10_000,
+    w: Math.round(wPct * 100) / 10_000,
+    h: Math.round(hPct * 100) / 10_000,
+  };
 }
 
 const VERDICT_META: Record<
@@ -483,13 +534,21 @@ export function TelemetryPage({
   const [keyboardLayout, setKeyboardLayoutState] = useState<KeyboardLayout>("Azerty");
   const [autoMode, setAutoMode] = useState<boolean>(true);
 
-  // Capture source, HUD aspect ratio profile & global hotkey settings
+  // Capture source, HUD aspect ratio profile, ROI overrides & global hotkey settings
   const [captureTargets, setCaptureTargets] = useState<CaptureTargetInfo[]>([]);
   const [isLoadingTargets, setIsLoadingTargets] = useState<boolean>(false);
   const [captureTarget, setCaptureTarget] = useState<string>("auto");
   const [hudProfile, setHudProfile] = useState<HudProfileId>("16:9");
   const [activeHotkeys, setActiveHotkeys] = useState<HotkeyConfig>(DEFAULT_HOTKEY_CONFIG);
   const [hotkeysForm, setHotkeysForm] = useState<HotkeyConfig>(DEFAULT_HOTKEY_CONFIG);
+  const [timerRoiDraft, setTimerRoiDraft] = useState<RoiDraft>(() =>
+    rectToRoiDraft(DEFAULT_HUD_ROIS["16:9"].stage_timer),
+  );
+  const [echoRoiDraft, setEchoRoiDraft] = useState<RoiDraft>(() =>
+    rectToRoiDraft(DEFAULT_HUD_ROIS["16:9"].echo_details_panel),
+  );
+  const [timerRoiCustomized, setTimerRoiCustomized] = useState<boolean>(false);
+  const [echoRoiCustomized, setEchoRoiCustomized] = useState<boolean>(false);
   const [isSavingSettings, setIsSavingSettings] = useState<boolean>(false);
   const [settingsSuccess, setSettingsSuccess] = useState<string | null>(null);
   const [settingsError, setSettingsError] = useState<IpcError | null>(null);
@@ -715,10 +774,21 @@ export function TelemetryPage({
     onGetCaptureSettings()
       .then((loaded) => {
         if (active) {
+          const nextProfile: HudProfileId = loaded.hud_profile === "21:9" ? "21:9" : "16:9";
           setCaptureTarget(loaded.capture_target || "auto");
-          setHudProfile(loaded.hud_profile === "21:9" ? "21:9" : "16:9");
+          setHudProfile(nextProfile);
           setActiveHotkeys(loaded.hotkeys);
           setHotkeysForm(loaded.hotkeys);
+          const loadedTimer = loaded.roi_overrides?.stage_timer ?? null;
+          const loadedEcho = loaded.roi_overrides?.echo_details_panel ?? null;
+          setTimerRoiCustomized(loadedTimer !== null);
+          setEchoRoiCustomized(loadedEcho !== null);
+          setTimerRoiDraft(
+            rectToRoiDraft(loadedTimer ?? DEFAULT_HUD_ROIS[nextProfile].stage_timer),
+          );
+          setEchoRoiDraft(
+            rectToRoiDraft(loadedEcho ?? DEFAULT_HUD_ROIS[nextProfile].echo_details_panel),
+          );
         }
       })
       .catch(() => {
@@ -915,9 +985,64 @@ export function TelemetryPage({
     }
   };
 
+  const handleHudProfileChange = (nextProfile: HudProfileId) => {
+    setHudProfile(nextProfile);
+    if (!timerRoiCustomized) {
+      setTimerRoiDraft(rectToRoiDraft(DEFAULT_HUD_ROIS[nextProfile].stage_timer));
+    }
+    if (!echoRoiCustomized) {
+      setEchoRoiDraft(rectToRoiDraft(DEFAULT_HUD_ROIS[nextProfile].echo_details_panel));
+    }
+  };
+
+  const handleTimerRoiFieldChange = (field: keyof RoiDraft, value: string) => {
+    setTimerRoiCustomized(true);
+    setTimerRoiDraft((prev) => ({ ...prev, [field]: value }));
+  };
+
+  const handleEchoRoiFieldChange = (field: keyof RoiDraft, value: string) => {
+    setEchoRoiCustomized(true);
+    setEchoRoiDraft((prev) => ({ ...prev, [field]: value }));
+  };
+
+  const handleResetRoiDefaults = () => {
+    setSettingsError(null);
+    setSettingsSuccess(null);
+    setTimerRoiCustomized(false);
+    setEchoRoiCustomized(false);
+    setTimerRoiDraft(rectToRoiDraft(DEFAULT_HUD_ROIS[hudProfile].stage_timer));
+    setEchoRoiDraft(rectToRoiDraft(DEFAULT_HUD_ROIS[hudProfile].echo_details_panel));
+  };
+
   const handleSaveCaptureSettings = async () => {
     setSettingsError(null);
     setSettingsSuccess(null);
+
+    let stageTimerOverride: NormalizedRect | null = null;
+    if (timerRoiCustomized) {
+      const parsed = parseRoiDraftToRect(timerRoiDraft, "Timer");
+      if ("code" in parsed) {
+        setSettingsError(parsed);
+        return;
+      }
+      stageTimerOverride = parsed;
+    }
+
+    let echoPanelOverride: NormalizedRect | null = null;
+    if (echoRoiCustomized) {
+      const parsed = parseRoiDraftToRect(echoRoiDraft, "Panneau Écho");
+      if ("code" in parsed) {
+        setSettingsError(parsed);
+        return;
+      }
+      echoPanelOverride = parsed;
+    }
+
+    const roiOverrides: RoiOverrides = {
+      stage_timer: stageTimerOverride,
+      echo_details_panel: echoPanelOverride,
+    };
+
     setIsSavingSettings(true);
     try {
       const saved = await onUpdateCaptureSettings({
@@ -929,11 +1054,21 @@ export function TelemetryPage({
           toggle_overlay_lock: hotkeysForm.toggle_overlay_lock.trim(),
           scan_echo: hotkeysForm.scan_echo.trim(),
         },
+        roi_overrides: roiOverrides,
       });
+      const savedProfile: HudProfileId = saved.hud_profile === "21:9" ? "21:9" : "16:9";
       setCaptureTarget(saved.capture_target);
-      setHudProfile(saved.hud_profile === "21:9" ? "21:9" : "16:9");
+      setHudProfile(savedProfile);
       setActiveHotkeys(saved.hotkeys);
       setHotkeysForm(saved.hotkeys);
+      const savedTimer = saved.roi_overrides?.stage_timer ?? null;
+      const savedEcho = saved.roi_overrides?.echo_details_panel ?? null;
+      setTimerRoiCustomized(savedTimer !== null);
+      setEchoRoiCustomized(savedEcho !== null);
+      setTimerRoiDraft(rectToRoiDraft(savedTimer ?? DEFAULT_HUD_ROIS[savedProfile].stage_timer));
+      setEchoRoiDraft(
+        rectToRoiDraft(savedEcho ?? DEFAULT_HUD_ROIS[savedProfile].echo_details_panel),
+      );
       onHotkeysChanged?.(saved.hotkeys);
       setSettingsSuccess(
         `Paramètres enregistrés : profil HUD ${saved.hud_profile}, raccourcis globaux appliqués.`,
@@ -1247,7 +1382,9 @@ export function TelemetryPage({
                 <select
                   id="capture-hud-profile"
                   value={hudProfile}
-                  onChange={(e) => setHudProfile(e.target.value === "21:9" ? "21:9" : "16:9")}
+                  onChange={(e) =>
+                    handleHudProfileChange(e.target.value === "21:9" ? "21:9" : "16:9")
+                  }
                 >
                   <option value="16:9">16:9 (1920×1080 / 2560×1440)</option>
                   <option value="21:9">21:9 Ultrawide</option>
@@ -1314,6 +1451,140 @@ export function TelemetryPage({
               </div>
             </div>
 
+            <div className="roi-calibration-section" data-testid="capture-roi-calibration">
+              <div className="capture-hotkeys-header">
+                <span className="capture-hotkeys-title">
+                  Calibration fine des zones ROI (Timer &amp; Écho)
+                </span>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={handleResetRoiDefaults}
+                  data-testid="reset-roi-defaults-btn"
+                >
+                  Réinitialiser les ROI par défaut
+                </button>
+              </div>
+
+              <div className="roi-calibration-group">
+                <div className="roi-calibration-group-header">
+                  <span className="roi-calibration-group-label">Timer ROI (%)</span>
+                  <span className="text-muted">
+                    {timerRoiCustomized ? "Surcharge personnalisée" : `Défaut ${hudProfile}`}
+                  </span>
+                </div>
+                <div className="roi-calibration-grid">
+                  <div className="field">
+                    <label htmlFor="roi-timer-x">Timer X (%)</label>
+                    <input
+                      id="roi-timer-x"
+                      type="number"
+                      min={0}
+                      max={99}
+                      step="0.5"
+                      value={timerRoiDraft.x}
+                      onChange={(e) => handleTimerRoiFieldChange("x", e.target.value)}
+                    />
+                  </div>
+                  <div className="field">
+                    <label htmlFor="roi-timer-y">Timer Y (%)</label>
+                    <input
+                      id="roi-timer-y"
+                      type="number"
+                      min={0}
+                      max={99}
+                      step="0.5"
+                      value={timerRoiDraft.y}
+                      onChange={(e) => handleTimerRoiFieldChange("y", e.target.value)}
+                    />
+                  </div>
+                  <div className="field">
+                    <label htmlFor="roi-timer-w">Timer Largeur (%)</label>
+                    <input
+                      id="roi-timer-w"
+                      type="number"
+                      min={1}
+                      max={100}
+                      step="0.5"
+                      value={timerRoiDraft.w}
+                      onChange={(e) => handleTimerRoiFieldChange("w", e.target.value)}
+                    />
+                  </div>
+                  <div className="field">
+                    <label htmlFor="roi-timer-h">Timer Hauteur (%)</label>
+                    <input
+                      id="roi-timer-h"
+                      type="number"
+                      min={1}
+                      max={100}
+                      step="0.5"
+                      value={timerRoiDraft.h}
+                      onChange={(e) => handleTimerRoiFieldChange("h", e.target.value)}
+                    />
+                  </div>
+                </div>
+              </div>
+
+              <div className="roi-calibration-group">
+                <div className="roi-calibration-group-header">
+                  <span className="roi-calibration-group-label">Panneau Écho ROI (%)</span>
+                  <span className="text-muted">
+                    {echoRoiCustomized ? "Surcharge personnalisée" : `Défaut ${hudProfile}`}
+                  </span>
+                </div>
+                <div className="roi-calibration-grid">
+                  <div className="field">
+                    <label htmlFor="roi-echo-x">Écho X (%)</label>
+                    <input
+                      id="roi-echo-x"
+                      type="number"
+                      min={0}
+                      max={99}
+                      step="0.5"
+                      value={echoRoiDraft.x}
+                      onChange={(e) => handleEchoRoiFieldChange("x", e.target.value)}
+                    />
+                  </div>
+                  <div className="field">
+                    <label htmlFor="roi-echo-y">Écho Y (%)</label>
+                    <input
+                      id="roi-echo-y"
+                      type="number"
+                      min={0}
+                      max={99}
+                      step="0.5"
+                      value={echoRoiDraft.y}
+                      onChange={(e) => handleEchoRoiFieldChange("y", e.target.value)}
+                    />
+                  </div>
+                  <div className="field">
+                    <label htmlFor="roi-echo-w">Écho Largeur (%)</label>
+                    <input
+                      id="roi-echo-w"
+                      type="number"
+                      min={1}
+                      max={100}
+                      step="0.5"
+                      value={echoRoiDraft.w}
+                      onChange={(e) => handleEchoRoiFieldChange("w", e.target.value)}
+                    />
+                  </div>
+                  <div className="field">
+                    <label htmlFor="roi-echo-h">Écho Hauteur (%)</label>
+                    <input
+                      id="roi-echo-h"
+                      type="number"
+                      min={1}
+                      max={100}
+                      step="0.5"
+                      value={echoRoiDraft.h}
+                      onChange={(e) => handleEchoRoiFieldChange("h", e.target.value)}
+                    />
+                  </div>
+                </div>
+              </div>
+            </div>
+
             <div className="capture-settings-actions">
               <button
                 type="button"
@@ -1364,6 +1635,18 @@ export function TelemetryPage({
                   <span className="text-muted">
                     Cible : <code>{captureDiag.capture_target}</code> · HUD{" "}
                     <code>{captureDiag.hud_profile}</code>
+                    {captureDiag.timer_roi && (
+                      <>
+                        {" "}
+                        · ROI{" "}
+                        <code>
+                          X {formatRoiPercent(captureDiag.timer_roi.x)}% · Y{" "}
+                          {formatRoiPercent(captureDiag.timer_roi.y)}% ·{" "}
+                          {formatRoiPercent(captureDiag.timer_roi.w)}%×
+                          {formatRoiPercent(captureDiag.timer_roi.h)}%
+                        </code>
+                      </>
+                    )}
                   </span>
                 </div>
 

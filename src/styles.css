@@ -2775,6 +2775,53 @@ kbd {
   image-rendering: pixelated;
 }
 
+.capture-diagnostics-img--echo {
+  max-height: 240px;
+  image-rendering: auto;
+}
+
+.echo-diag-raw-ocr-block {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.roi-calibration-section {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: rgba(14, 20, 32, 0.55);
+  border: 1px solid var(--border-subtle);
+}
+
+.roi-calibration-group {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.roi-calibration-group-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 0.78rem;
+}
+
+.roi-calibration-group-label {
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.roi-calibration-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+}
+
 .manual-substat-slots {
   margin-top: 14px;
   padding: 12px;
@@ -2804,6 +2851,7 @@ kbd {
 
 @media (max-width: 780px) {
   .capture-diagnostics-previews,
+  .roi-calibration-grid,
   .manual-substat-row {
     grid-template-columns: 1fr;
   }

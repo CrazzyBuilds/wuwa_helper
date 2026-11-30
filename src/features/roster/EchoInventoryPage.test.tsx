@@ -866,4 +866,105 @@ describe("EchoInventoryPage", () => {
     expect(errBox).toHaveTextContent("INVALID_INPUT");
     expect(errBox).toHaveTextContent("unsupported profile schema_version");
   });
+
+  it("runs 1-click Echo OCR capture diagnostics with raw/preprocessed previews, substat count, and black-frame warning", async () => {
+    const user = userEvent.setup();
+    const okDiag = {
+      capture_target: "auto",
+      hud_profile: "16:9",
+      frame_width: 1920,
+      frame_height: 1080,
+      mean_brightness: 62.4,
+      is_likely_black_frame: false,
+      echo_roi: { x: 0.67, y: 0.1, w: 0.33, h: 0.81 },
+      echo_crop_png_base64: "data:image/png;base64,RAW_ECHO",
+      echo_preprocessed_png_base64: "data:image/png;base64,INV_ECHO",
+      raw_ocr_text: "Nightmare: Hecate\nCOST 4\nCrit. Rate 22.0%",
+      parsed_card: {
+        resonator_name: null,
+        resonator_level: null,
+        weapon_name: null,
+        weapon_rank: null,
+        echoes: [
+          {
+            id: "diag-echo-1",
+            name: "Nightmare: Hecate",
+            cost: "Cost4" as const,
+            sonata_set: "Dream of the Lost",
+            main_stat_kind: "CritRate" as const,
+            main_stat_value: 0.22,
+            substats: [
+              { kind: "CritRate" as const, value: 0.087 },
+              { kind: "CritDmg" as const, value: 0.186 },
+              { kind: "AtkPct" as const, value: 0.094 },
+            ],
+            locked_by_resonator: null,
+          },
+        ],
+        warnings: [],
+        raw_ocr_text: "Nightmare: Hecate\nCOST 4\nCrit. Rate 22.0%",
+      },
+    };
+    const blackDiag = {
+      ...okDiag,
+      mean_brightness: 0.1,
+      is_likely_black_frame: true,
+      raw_ocr_text: null,
+      parsed_card: null,
+    };
+
+    const mockEchoDiag = vi
+      .fn()
+      .mockResolvedValueOnce(okDiag)
+      .mockResolvedValueOnce(blackDiag)
+      .mockRejectedValueOnce({
+        code: "CAPTURE_UNAVAILABLE",
+        message: "no capture source",
+      });
+
+    render(
+      <EchoInventoryPage
+        catalog={SAMPLE_CATALOG}
+        onListEchoes={vi.fn().mockResolvedValue(SAMPLE_ECHOES)}
+        onTestEchoCaptureDiagnostics={mockEchoDiag}
+      />,
+    );
+
+    await screen.findByText("Jue");
+    const scannerBar = screen.getByTestId("passive-scanner-bar");
+    const diagBtn = within(scannerBar).getByRole("button", {
+      name: "Aperçu OCR Écho (Diagnostic)",
+    });
+
+    await user.click(diagBtn);
+
+    const preview = await screen.findByTestId("echo-capture-diag-preview");
+    expect(within(preview).getByTestId("echo-diag-resolution")).toHaveTextContent("1920×1080");
+    expect(within(preview).getByTestId("echo-diag-brightness")).toHaveTextContent("62.4 / 255");
+    expect(within(preview).getByTestId("echo-diag-echo-count")).toHaveTextContent("1");
+    expect(within(preview).getByTestId("echo-diag-substat-count")).toHaveTextContent("3");
+    expect(within(preview).getByTestId("echo-diag-crop-img")).toHaveAttribute(
+      "src",
+      "data:image/png;base64,RAW_ECHO",
+    );
+    expect(within(preview).getByTestId("echo-diag-preprocessed-img")).toHaveAttribute(
+      "src",
+      "data:image/png;base64,INV_ECHO",
+    );
+    expect(within(preview).getByTestId("echo-diag-raw-ocr")).toHaveTextContent("Nightmare: Hecate");
+    expect(screen.queryByTestId("echo-diag-black-frame-warning")).not.toBeInTheDocument();
+
+    // Second click returns black frame -> surfaces warning alert
+    await user.click(diagBtn);
+    const blackWarn = await screen.findByTestId("echo-diag-black-frame-warning");
+    expect(blackWarn).toHaveTextContent("⚠️ Écran noir détecté !");
+    expect(within(preview).getByTestId("echo-diag-echo-count")).toHaveTextContent("0");
+    expect(within(preview).getByTestId("echo-diag-substat-count")).toHaveTextContent("0");
+
+    // Third click rejects -> surfaces typed IPC error banner
+    await user.click(diagBtn);
+    const errBanner = await screen.findByTestId("echo-capture-diag-error");
+    expect(errBanner).toHaveAttribute("role", "alert");
+    expect(errBanner).toHaveTextContent("CAPTURE_UNAVAILABLE");
+  });
 });

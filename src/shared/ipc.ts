@@ -749,10 +749,42 @@ export interface HotkeyConfig {
   scan_echo: string;
 }
 
+export interface NormalizedRect {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+export interface RoiOverrides {
+  stage_timer: NormalizedRect | null;
+  echo_details_panel: NormalizedRect | null;
+}
+
+export const DEFAULT_ROI_OVERRIDES: RoiOverrides = {
+  stage_timer: null,
+  echo_details_panel: null,
+};
+
+export const DEFAULT_HUD_ROIS: Record<
+  HudProfileId,
+  { stage_timer: NormalizedRect; echo_details_panel: NormalizedRect }
+> = {
+  "16:9": {
+    stage_timer: { x: 0.44, y: 0.1, w: 0.12, h: 0.068 },
+    echo_details_panel: { x: 0.67, y: 0.1, w: 0.33, h: 0.81 },
+  },
+  "21:9": {
+    stage_timer: { x: 0.47, y: 0.02, w: 0.06, h: 0.035 },
+    echo_details_panel: { x: 0.72, y: 0.14, w: 0.24, h: 0.72 },
+  },
+};
+
 export interface CaptureSettings {
   capture_target: string;
   hud_profile: HudProfileId;
   hotkeys: HotkeyConfig;
+  roi_overrides?: RoiOverrides;
 }
 
 export interface CaptureDiagnosticsResult {
@@ -762,11 +794,26 @@ export interface CaptureDiagnosticsResult {
   frame_height: number;
   mean_brightness: number;
   is_likely_black_frame: boolean;
+  timer_roi?: NormalizedRect;
   raw_timer_ocr: string | null;
   parsed_timer_secs: number | null;
   pause_modal_visible: boolean;
   timer_crop_png_base64: string;
   timer_bw_png_base64: string;
+}
+
+export interface EchoCaptureDiagnosticsResult {
+  capture_target: string;
+  hud_profile: string;
+  frame_width: number;
+  frame_height: number;
+  mean_brightness: number;
+  is_likely_black_frame: boolean;
+  echo_roi: NormalizedRect;
+  echo_crop_png_base64: string;
+  echo_preprocessed_png_base64: string;
+  raw_ocr_text: string | null;
+  parsed_card: ParsedDiscordCard | null;
 }
 
 export const DEFAULT_HOTKEY_CONFIG: HotkeyConfig = {
@@ -780,6 +827,7 @@ export const DEFAULT_CAPTURE_SETTINGS: CaptureSettings = {
   capture_target: "auto",
   hud_profile: "16:9",
   hotkeys: DEFAULT_HOTKEY_CONFIG,
+  roi_overrides: DEFAULT_ROI_OVERRIDES,
 };
 
 export interface OverlaySettings {
@@ -1124,6 +1172,16 @@ export function testCaptureDiagnostics(
   invoker?: CommandInvoker,
 ): Promise<CaptureDiagnosticsResult> {
   return invokeCommand<CaptureDiagnosticsResult>("test_capture_diagnostics", undefined, invoker);
+}
+
+export function testEchoCaptureDiagnostics(
+  invoker?: CommandInvoker,
+): Promise<EchoCaptureDiagnosticsResult> {
+  return invokeCommand<EchoCaptureDiagnosticsResult>(
+    "test_echo_capture_diagnostics",
+    undefined,
+    invoker,
+  );
 }
 
 export function getKeyboardLayout(invoker?: CommandInvoker): Promise<KeyboardLayout> {

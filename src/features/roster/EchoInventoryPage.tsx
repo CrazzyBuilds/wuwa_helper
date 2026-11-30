@@ -10,6 +10,7 @@ import {
 } from "react";
 import {
   type Echo,
+  type EchoCaptureDiagnosticsResult,
   type EchoCost,
   type FullProfileImportSummary,
   type ImportEchoesSummary,
@@ -32,6 +33,7 @@ import {
   scanScreenEchoOnce,
   startWatchAndScanEchoes,
   stopWatchAndScanEchoes,
+  testEchoCaptureDiagnostics,
   upsertEcho,
 } from "../../shared/ipc";
 import {
@@ -61,6 +63,7 @@ export interface EchoInventoryPageProps {
   onScanScreenEchoOnce?: () => Promise<ParsedDiscordCard>;
   onStartWatchAndScanEchoes?: () => Promise<boolean>;
   onStopWatchAndScanEchoes?: () => Promise<boolean>;
+  onTestEchoCaptureDiagnostics?: () => Promise<EchoCaptureDiagnosticsResult>;
   onEchoesChanged?: (echoes: Echo[]) => void;
 }
 
@@ -308,6 +311,7 @@ export function EchoInventoryPage({
   onScanScreenEchoOnce = scanScreenEchoOnce,
   onStartWatchAndScanEchoes = startWatchAndScanEchoes,
   onStopWatchAndScanEchoes = stopWatchAndScanEchoes,
+  onTestEchoCaptureDiagnostics = testEchoCaptureDiagnostics,
   onEchoesChanged,
 }: EchoInventoryPageProps) {
   const [echoes, setEchoes] = useState<Echo[]>([]);
@@ -338,6 +342,9 @@ export function EchoInventoryPage({
   const [isScanningScreen, setIsScanningScreen] = useState(false);
   const [isWatchScanning, setIsWatchScanning] = useState(false);
   const [isTogglingWatchScan, setIsTogglingWatchScan] = useState(false);
+  const [isTestingEchoDiag, setIsTestingEchoDiag] = useState(false);
+  const [echoDiag, setEchoDiag] = useState<EchoCaptureDiagnosticsResult | null>(null);
+  const [echoDiagError, setEchoDiagError] = useState<IpcError | null>(null);
   const [autoImportScanned, setAutoImportScanned] = useState(true);
   const [isImportingOcr, setIsImportingOcr] = useState(false);
   const [parsedCard, setParsedCard] = useState<ParsedDiscordCard | null>(null);
@@ -788,6 +795,19 @@ export function EchoInventoryPage({
       setIsWatchScanning(false);
     } finally {
       setIsTogglingWatchScan(false);
+    }
+  };
+
+  const handleTestEchoCaptureDiagnostics = async () => {
+    setEchoDiagError(null);
+    setIsTestingEchoDiag(true);
+    try {
+      const diag = await onTestEchoCaptureDiagnostics();
+      setEchoDiag(diag);
+    } catch (err) {
+      setEchoDiagError(parseIpcError(err));
+    } finally {
+      setIsTestingEchoDiag(false);
     }
   };
 
@@ -1600,6 +1620,14 @@ export function EchoInventoryPage({
                       ? "Arrêter Watch & Scan Passif"
                       : "Watch & Scan Passif"}
                 </button>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={() => void handleTestEchoCaptureDiagnostics()}
+                  disabled={isTestingEchoDiag}
+                >
+                  {isTestingEchoDiag ? "Capture diagnostic..." : "Aperçu OCR Écho (Diagnostic)"}
+                </button>
               </div>
               <label className="telemetry-checkbox-label" htmlFor="passive-scanner-auto-import">
                 <input
@@ -1610,6 +1638,127 @@ export function EchoInventoryPage({
                 />
                 <span>Import auto vers l'inventaire (F10 / Watch &amp; Scan)</span>
               </label>
+
+              {echoDiagError && (
+                <div className="error-banner" role="alert" data-testid="echo-capture-diag-error">
+                  <span className="error-code">{echoDiagError.code}</span>
+                  <span>{echoDiagError.message}</span>
+                </div>
+              )}
+
+              {echoDiag && (
+                <div className="capture-diagnostics-card" data-testid="echo-capture-diag-preview">
+                  <div className="capture-diagnostics-header">
+                    <strong>Diagnostic visuel OCR Écho</strong>
+                    <div className="action-group">
+                      <span className="text-muted">
+                        Cible : <code>{echoDiag.capture_target}</code> · HUD{" "}
+                        <code>{echoDiag.hud_profile}</code> · ROI{" "}
+                        <code>
+                          X {Number((echoDiag.echo_roi.x * 100).toFixed(1))}% · Y{" "}
+                          {Number((echoDiag.echo_roi.y * 100).toFixed(1))}% ·{" "}
+                          {Number((echoDiag.echo_roi.w * 100).toFixed(1))}%×
+                          {Number((echoDiag.echo_roi.h * 100).toFixed(1))}%
+                        </code>
+                      </span>
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        onClick={() => setEchoDiag(null)}
+                      >
+                        Fermer
+                      </button>
+                    </div>
+                  </div>
+
+                  {echoDiag.is_likely_black_frame && (
+                    <div
+                      className="warning-banner"
+                      role="alert"
+                      data-testid="echo-diag-black-frame-warning"
+                    >
+                      ⚠️ Écran noir détecté ! Vérifiez que le jeu tourne en mode Fenêtré sans bordure
+                      (Borderless) ou sélectionnez votre Écran dans « Paramètres Capture ».
+                    </div>
+                  )}
+
+                  <div className="capture-diagnostics-metrics">
+                    <div className="capture-diagnostics-metric">
+                      <span className="telemetry-live-metric-label">Résolution</span>
+                      <strong data-testid="echo-diag-resolution">
+                        {echoDiag.frame_width}×{echoDiag.frame_height}
+                      </strong>
+                    </div>
+                    <div className="capture-diagnostics-metric">
+                      <span className="telemetry-live-metric-label">Luminosité moyenne</span>
+                      <strong data-testid="echo-diag-brightness">
+                        {echoDiag.mean_brightness.toFixed(1)} / 255
+                      </strong>
+                    </div>
+                    <div className="capture-diagnostics-metric">
+                      <span className="telemetry-live-metric-label">Échos détectés</span>
+                      <strong data-testid="echo-diag-echo-count">
+                        {echoDiag.parsed_card?.echoes.length ?? 0}
+                      </strong>
+                    </div>
+                    <div className="capture-diagnostics-metric">
+                      <span className="telemetry-live-metric-label">Substats détectées</span>
+                      <strong data-testid="echo-diag-substat-count">
+                        {echoDiag.parsed_card
+                          ? echoDiag.parsed_card.echoes.reduce(
+                              (sum, echo) => sum + echo.substats.length,
+                              0,
+                            )
+                          : 0}
+                      </strong>
+                    </div>
+                  </div>
+
+                  <div className="capture-diagnostics-previews">
+                    <figure className="capture-diagnostics-figure">
+                      <figcaption>Zone Écho brute (echo_details_panel)</figcaption>
+                      <img
+                        src={echoDiag.echo_crop_png_base64}
+                        alt="Aperçu brut du panneau Écho capturé"
+                        className="capture-diagnostics-img capture-diagnostics-img--echo"
+                        data-testid="echo-diag-crop-img"
+                      />
+                    </figure>
+                    <figure className="capture-diagnostics-figure">
+                      <figcaption>Prétraitement OCR (noir sur blanc inversé)</figcaption>
+                      <img
+                        src={echoDiag.echo_preprocessed_png_base64}
+                        alt="Aperçu prétraité noir sur blanc du panneau Écho"
+                        className="capture-diagnostics-img capture-diagnostics-img--echo"
+                        data-testid="echo-diag-preprocessed-img"
+                      />
+                    </figure>
+                  </div>
+
+                  {echoDiag.parsed_card && echoDiag.parsed_card.echoes.length > 0 && (
+                    <ul className="compact-list" data-testid="echo-diag-parsed-list">
+                      {echoDiag.parsed_card.echoes.map((echo) => (
+                        <li key={echo.id}>
+                          <strong>{echo.name}</strong> ({formatEchoCost(echo.cost)} ·{" "}
+                          {echo.sonata_set} ·{" "}
+                          {formatMainStat(echo.main_stat_kind, echo.main_stat_value)}
+                          {echo.substats.length > 0
+                            ? ` · ${echo.substats.map(formatPreviewSubstat).join(", ")}`
+                            : ""}
+                          )
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+
+                  <div className="echo-diag-raw-ocr-block">
+                    <span className="telemetry-live-metric-label">Texte OCR brut</span>
+                    <pre className="code-preview" data-testid="echo-diag-raw-ocr">
+                      {echoDiag.raw_ocr_text?.trim() || "(aucun texte OCR détecté)"}
+                    </pre>
+                  </div>
+                </div>
+              )}
             </div>
 
             <div className="field field-spaced">

@@ -9,7 +9,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use base64::Engine as _;
 use image::codecs::png::PngEncoder;
-use image::{ExtendedColorType, ImageEncoder};
+use image::imageops::{resize, FilterType};
+use image::{ExtendedColorType, ImageEncoder, RgbaImage};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, State};
 use wuwa_capture::platform::{
@@ -22,7 +23,7 @@ use wuwa_capture::replay::{StubOcrEngine, SyntheticHudBuilder};
 use wuwa_capture::roi::{
     crop_roi_rgba, detect_frame_change, detect_pause_modal, extract_telemetry_sample,
     extract_telemetry_sample_with_debug, preprocess_dark_panel_for_ocr,
-    threshold_hud_timer_to_bw_padded, HudCalibrationProfile,
+    threshold_hud_timer_to_bw_padded, HudCalibrationProfile, NormalizedRect,
 };
 use wuwa_data::import::{
     export_inventory_snapshot, import_echoes_from_json, parse_discord_card_ocr, ImportItemIssue,
@@ -60,8 +61,8 @@ use wuwa_domain::toa::{
 
 use crate::error::IpcError;
 use crate::state::{
-    hud_calibration_for_profile, AppState, CaptureSettings, CollectedLiveTelemetry, HotkeyConfig,
-    OverlaySettings, SavedStageBuffPreset, SETTINGS_OVERLAY_CHANGED_EVENT,
+    resolved_hud_profile, AppState, CaptureSettings, CollectedLiveTelemetry, HotkeyConfig,
+    OverlaySettings, RoiOverrides, SavedStageBuffPreset, SETTINGS_OVERLAY_CHANGED_EVENT,
 };
 
 static RUN_ID_COUNTER: AtomicU64 = AtomicU64::new(1);
@@ -1507,6 +1508,54 @@ pub fn apply_global_hotkeys(app: &AppHandle, config: &HotkeyConfig) -> Result<()
     Ok(())
 }
 
+fn validate_and_normalize_roi_override(
+    label: &str,
+    rect: Option<NormalizedRect>,
+) -> Result<Option<NormalizedRect>, IpcError> {
+    let Some(rect) = rect else {
+        return Ok(None);
+    };
+    if !rect.x.is_finite() || !rect.y.is_finite() || !rect.w.is_finite() || !rect.h.is_finite() {
+        return Err(IpcError::invalid_input(format!(
+            "ROI override '{label}' coordinates must be finite numbers"
+        )));
+    }
+    if !(0.0..1.0).contains(&rect.x) || !(0.0..1.0).contains(&rect.y) {
+        return Err(IpcError::invalid_input(format!(
+            "ROI override '{label}' origin (x={}, y={}) must be in [0.0, 1.0)",
+            rect.x, rect.y
+        )));
+    }
+    if !(0.01..=1.0).contains(&rect.w) || !(0.01..=1.0).contains(&rect.h) {
+        return Err(IpcError::invalid_input(format!(
+            "ROI override '{label}' size (w={}, h={}) must be in [0.01, 1.0]",
+            rect.w, rect.h
+        )));
+    }
+    let w = if rect.x + rect.w > 1.0 {
+        1.0 - rect.x
+    } else {
+        rect.w
+    };
+    let h = if rect.y + rect.h > 1.0 {
+        1.0 - rect.y
+    } else {
+        rect.h
+    };
+    if w < 0.01 || h < 0.01 {
+        return Err(IpcError::invalid_input(format!(
+            "ROI override '{label}' extends past frame bounds (x={}, y={}, w={}, h={})",
+            rect.x, rect.y, rect.w, rect.h
+        )));
+    }
+    Ok(Some(NormalizedRect {
+        x: rect.x,
+        y: rect.y,
+        w,
+        h,
+    }))
+}
+
 fn validate_and_normalize_capture_settings(
     settings: CaptureSettings,
 ) -> Result<CaptureSettings, IpcError> {
@@ -1562,10 +1611,22 @@ fn validate_and_normalize_capture_settings(
         let _ = validate_hotkey_config(&hotkeys)?;
     }
 
+    let roi_overrides = RoiOverrides {
+        stage_timer: validate_and_normalize_roi_override(
+            "stage_timer",
+            settings.roi_overrides.stage_timer,
+        )?,
+        echo_details_panel: validate_and_normalize_roi_override(
+            "echo_details_panel",
+            settings.roi_overrides.echo_details_panel,
+        )?,
+    };
+
     Ok(CaptureSettings {
         capture_target,
         hud_profile,
         hotkeys,
+        roi_overrides,
     })
 }
 
@@ -2484,7 +2545,7 @@ pub fn start_live_telemetry_with_handle(
     });
 
     let capture_settings = state.load_capture_settings().unwrap_or_default();
-    let hud_profile = hud_calibration_for_profile(&capture_settings.hud_profile);
+    let hud_profile = resolved_hud_profile(&capture_settings);
 
     let Some(stop_flag) = state.try_reserve_telemetry_stop()? else {
         return Ok(false);
@@ -2757,6 +2818,10 @@ pub fn scan_image_base64_discord_card(
     scan_image_bytes_with_ocr(&bytes, ocr.as_ref())
 }
 
+fn default_stage_timer_roi() -> NormalizedRect {
+    HudCalibrationProfile::default_16_9().stage_timer
+}
+
 /// Visual & OCR capture diagnostic snapshot returned by [`test_capture_diagnostics`].
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CaptureDiagnosticsResult {
@@ -2772,6 +2837,9 @@ pub struct CaptureDiagnosticsResult {
     pub mean_brightness: f64,
     /// `true` when `mean_brightness < 3.0` (e.g., DX12 exclusive fullscreen or blocked capture).
     pub is_likely_black_frame: bool,
+    /// Active normalized ROI used to crop the stage timer.
+    #[serde(default = "default_stage_timer_roi")]
+    pub timer_roi: NormalizedRect,
     /// Trimmed raw timer OCR string read from the `stage_timer` ROI, if any.
     pub raw_timer_ocr: Option<String>,
     /// Parsed remaining stage timer in seconds, if recognized.
@@ -2783,6 +2851,35 @@ pub struct CaptureDiagnosticsResult {
     /// PNG data URL (`data:image/png;base64,...`) of the preprocessed B&W timer image fed to OCR.
     pub timer_bw_png_base64: String,
 }
+
+/// Visual & OCR Echo panel diagnostic snapshot returned by [`test_echo_capture_diagnostics`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct EchoCaptureDiagnosticsResult {
+    /// Active capture target identifier (`"auto"`, `"window:<id>"`, or `"monitor:<id>"`).
+    pub capture_target: String,
+    /// Active HUD calibration profile (`"16:9"` or `"21:9"`).
+    pub hud_profile: String,
+    /// Captured full frame width in pixels.
+    pub frame_width: u32,
+    /// Captured full frame height in pixels.
+    pub frame_height: u32,
+    /// Mean Rec.709 frame luminance across `[0.0..=255.0]` (values `< 3.0` indicate a black frame).
+    pub mean_brightness: f64,
+    /// `true` when `mean_brightness < 3.0` (e.g., DX12 exclusive fullscreen or blocked capture).
+    pub is_likely_black_frame: bool,
+    /// Active normalized ROI used to crop the Echo details panel.
+    pub echo_roi: NormalizedRect,
+    /// PNG data URL (`data:image/png;base64,...`) of the exact cropped `echo_details_panel` ROI.
+    pub echo_crop_png_base64: String,
+    /// PNG data URL (`data:image/png;base64,...`) of the `preprocess_dark_panel_for_ocr` output.
+    pub echo_preprocessed_png_base64: String,
+    /// Raw OCR text produced during Echo panel analysis, if available.
+    pub raw_ocr_text: Option<String>,
+    /// Parsed Echo card from dual-pass Echo OCR, if OCR succeeded.
+    pub parsed_card: Option<ParsedDiscordCard>,
+}
+
+const ECHO_DIAG_PREVIEW_MAX_DIM: u32 = 480;
 
 fn compute_frame_mean_brightness(frame: &Frame) -> f64 {
     let pixel_count = u64::from(frame.width()) * u64::from(frame.height());
@@ -2814,12 +2911,35 @@ fn encode_rgba_to_png_data_url(width: u32, height: u32, rgba: &[u8]) -> Result<S
     ))
 }
 
+fn encode_rgba_preview_png_data_url(
+    width: u32,
+    height: u32,
+    rgba: &[u8],
+    max_dim: u32,
+) -> Result<String, IpcError> {
+    if width <= max_dim && height <= max_dim {
+        return encode_rgba_to_png_data_url(width, height, rgba);
+    }
+
+    let img = RgbaImage::from_raw(width, height, rgba.to_vec()).ok_or_else(|| {
+        IpcError::new(
+            "IMAGE_ENCODE_FAILED",
+            format!("invalid RGBA buffer size for preview ({width}x{height})"),
+        )
+    })?;
+    let longest = f64::from(width.max(height));
+    let scale = f64::from(max_dim) / longest;
+    let target_w = ((f64::from(width) * scale).round() as u32).max(1);
+    let target_h = ((f64::from(height) * scale).round() as u32).max(1);
+    let resized = resize(&img, target_w, target_h, FilterType::Triangle);
+    encode_rgba_to_png_data_url(target_w, target_h, resized.as_raw())
+}
+
 /// Pure testable implementation of 1-click visual & OCR capture diagnostics.
 pub fn test_capture_diagnostics_with_sources(
     frame_source: &mut dyn FrameSource,
     ocr: Option<&dyn OcrEngine>,
-    capture_target: &str,
-    hud_profile_id: &str,
+    settings: &CaptureSettings,
 ) -> Result<CaptureDiagnosticsResult, IpcError> {
     let frame = frame_source.next_frame()?.ok_or_else(|| {
         IpcError::from(CaptureError::Unavailable(
@@ -2827,7 +2947,7 @@ pub fn test_capture_diagnostics_with_sources(
         ))
     })?;
 
-    let profile = hud_calibration_for_profile(hud_profile_id);
+    let profile = resolved_hud_profile(settings);
     let mean_brightness = compute_frame_mean_brightness(&frame);
     let is_likely_black_frame = mean_brightness < 3.0;
     let pause_modal_visible = detect_pause_modal(&frame, profile.pause_modal);
@@ -2849,12 +2969,13 @@ pub fn test_capture_diagnostics_with_sources(
         encode_rgba_to_png_data_url(bw_frame.width(), bw_frame.height(), bw_frame.rgba())?;
 
     Ok(CaptureDiagnosticsResult {
-        capture_target: capture_target.to_string(),
-        hud_profile: hud_profile_id.to_string(),
+        capture_target: settings.capture_target.clone(),
+        hud_profile: settings.hud_profile.clone(),
         frame_width: frame.width(),
         frame_height: frame.height(),
         mean_brightness,
         is_likely_black_frame,
+        timer_roi: profile.stage_timer,
         raw_timer_ocr,
         parsed_timer_secs: sample.timer_remaining_secs,
         pause_modal_visible,
@@ -2869,12 +2990,7 @@ pub fn test_capture_diagnostics_impl(state: &AppState) -> Result<CaptureDiagnost
     let settings = state.load_capture_settings().unwrap_or_default();
     let mut frame_source = default_frame_source_for_target(Some(settings.capture_target.as_str()))?;
     let ocr = default_ocr_engine().ok();
-    test_capture_diagnostics_with_sources(
-        frame_source.as_mut(),
-        ocr.as_deref(),
-        &settings.capture_target,
-        &settings.hud_profile,
-    )
+    test_capture_diagnostics_with_sources(frame_source.as_mut(), ocr.as_deref(), &settings)
 }
 
 /// Tauri command wrapper running 1-click visual & OCR capture diagnostics.
@@ -2897,18 +3013,18 @@ fn score_parsed_echo_card(card: &ParsedDiscordCard) -> isize {
     positive_i.saturating_sub(warnings_i)
 }
 
-/// Runs dual-pass Echo panel OCR (Pass 1: dark-on-white contrast-inverted panel; Pass 2: raw RGBA
-/// crop when Pass 1 produced 0 echoes, `< 5` substats on the first echo, or any warnings) and
-/// returns the higher-scoring parsed card.
-fn scan_echo_panel_dual_pass(
+/// Runs dual-pass Echo panel OCR using a precomputed dark-on-white preprocessed [`Frame`]
+/// (Pass 1: preprocessed panel; Pass 2: raw RGBA crop when Pass 1 produced 0 echoes, `< 5`
+/// substats on the first echo, or any warnings) and returns the higher-scoring parsed card.
+fn scan_echo_panel_dual_pass_with_preprocessed(
     w: u32,
     h: u32,
     rgba: &[u8],
+    preprocessed: &Frame,
     timestamp_ms: u64,
     ocr: &dyn OcrEngine,
 ) -> Result<ParsedDiscordCard, IpcError> {
-    let preprocessed = preprocess_dark_panel_for_ocr(w, h, rgba, 16, timestamp_ms)?;
-    let pass1_ocr = ocr.read_text(&preprocessed);
+    let pass1_ocr = ocr.read_text(preprocessed);
     let pass1_parsed = match &pass1_ocr {
         Ok(text) => Some(parse_discord_card_ocr(text)),
         Err(_) => None,
@@ -2955,6 +3071,105 @@ fn scan_echo_panel_dual_pass(
     }
 }
 
+/// Runs dual-pass Echo panel OCR (Pass 1: dark-on-white contrast-inverted panel; Pass 2: raw RGBA
+/// crop when Pass 1 produced 0 echoes, `< 5` substats on the first echo, or any warnings) and
+/// returns the higher-scoring parsed card.
+fn scan_echo_panel_dual_pass(
+    w: u32,
+    h: u32,
+    rgba: &[u8],
+    timestamp_ms: u64,
+    ocr: &dyn OcrEngine,
+) -> Result<ParsedDiscordCard, IpcError> {
+    let preprocessed = preprocess_dark_panel_for_ocr(w, h, rgba, 16, timestamp_ms)?;
+    scan_echo_panel_dual_pass_with_preprocessed(w, h, rgba, &preprocessed, timestamp_ms, ocr)
+}
+
+/// Pure testable implementation of 1-click visual & OCR Echo panel capture diagnostics.
+pub fn test_echo_capture_diagnostics_with_sources(
+    frame_source: &mut dyn FrameSource,
+    ocr: Option<&dyn OcrEngine>,
+    settings: &CaptureSettings,
+) -> Result<EchoCaptureDiagnosticsResult, IpcError> {
+    let frame = frame_source.next_frame()?.ok_or_else(|| {
+        IpcError::from(CaptureError::Unavailable(
+            "no screen frame available from capture source".to_string(),
+        ))
+    })?;
+
+    let profile = resolved_hud_profile(settings);
+    let echo_roi = profile.echo_details_panel;
+    let mean_brightness = compute_frame_mean_brightness(&frame);
+    let is_likely_black_frame = mean_brightness < 3.0;
+
+    let (crop_w, crop_h, crop_rgba) = crop_roi_rgba(&frame, echo_roi)?;
+    let preprocessed =
+        preprocess_dark_panel_for_ocr(crop_w, crop_h, &crop_rgba, 16, frame.timestamp_ms)?;
+
+    let echo_crop_png_base64 =
+        encode_rgba_preview_png_data_url(crop_w, crop_h, &crop_rgba, ECHO_DIAG_PREVIEW_MAX_DIM)?;
+    let echo_preprocessed_png_base64 = encode_rgba_preview_png_data_url(
+        preprocessed.width(),
+        preprocessed.height(),
+        preprocessed.rgba(),
+        ECHO_DIAG_PREVIEW_MAX_DIM,
+    )?;
+
+    let (raw_ocr_text, parsed_card) = match ocr {
+        Some(engine) => match scan_echo_panel_dual_pass_with_preprocessed(
+            crop_w,
+            crop_h,
+            &crop_rgba,
+            &preprocessed,
+            frame.timestamp_ms,
+            engine,
+        ) {
+            Ok(card) => {
+                let raw = card
+                    .raw_ocr_text
+                    .clone()
+                    .filter(|text| !text.trim().is_empty());
+                (raw, Some(card))
+            }
+            Err(_) => (None, None),
+        },
+        None => (None, None),
+    };
+
+    Ok(EchoCaptureDiagnosticsResult {
+        capture_target: settings.capture_target.clone(),
+        hud_profile: settings.hud_profile.clone(),
+        frame_width: frame.width(),
+        frame_height: frame.height(),
+        mean_brightness,
+        is_likely_black_frame,
+        echo_roi,
+        echo_crop_png_base64,
+        echo_preprocessed_png_base64,
+        raw_ocr_text,
+        parsed_card,
+    })
+}
+
+/// Captures a single frame using the persisted capture settings and returns brightness,
+/// Echo ROI crop/preprocessed PNG previews, raw OCR text, and parsed Echo card.
+pub fn test_echo_capture_diagnostics_impl(
+    state: &AppState,
+) -> Result<EchoCaptureDiagnosticsResult, IpcError> {
+    let settings = state.load_capture_settings().unwrap_or_default();
+    let mut frame_source = default_frame_source_for_target(Some(settings.capture_target.as_str()))?;
+    let ocr = default_ocr_engine().ok();
+    test_echo_capture_diagnostics_with_sources(frame_source.as_mut(), ocr.as_deref(), &settings)
+}
+
+/// Tauri command wrapper running 1-click visual & OCR Echo capture diagnostics.
+#[tauri::command]
+pub fn test_echo_capture_diagnostics(
+    state: State<'_, AppState>,
+) -> Result<EchoCaptureDiagnosticsResult, IpcError> {
+    test_echo_capture_diagnostics_impl(state.inner())
+}
+
 /// Pure testable helper capturing one frame, cropping the Echo details panel ROI, running dual-pass
 /// OCR (dark-on-white preprocessed + raw RGBA fallback), and parsing the Echo card.
 pub fn scan_screen_echo_with_sources(
@@ -2978,7 +3193,7 @@ pub fn scan_screen_echo_once_impl(state: &AppState) -> Result<ParsedDiscordCard,
     let settings = state.load_capture_settings().unwrap_or_default();
     let mut frame_source = default_frame_source_for_target(Some(settings.capture_target.as_str()))?;
     let ocr = default_ocr_engine()?;
-    let profile = hud_calibration_for_profile(&settings.hud_profile);
+    let profile = resolved_hud_profile(&settings);
     scan_screen_echo_with_sources(frame_source.as_mut(), ocr.as_ref(), &profile)
 }
 
@@ -3016,7 +3231,7 @@ pub fn start_watch_and_scan_echoes(
     app: AppHandle,
 ) -> Result<bool, IpcError> {
     let capture_settings = state.load_capture_settings().unwrap_or_default();
-    let echo_roi = hud_calibration_for_profile(&capture_settings.hud_profile).echo_details_panel;
+    let echo_roi = resolved_hud_profile(&capture_settings).echo_details_panel;
 
     let Some(stop_flag) = state.try_reserve_scanner_stop()? else {
         return Ok(false);
@@ -3122,6 +3337,7 @@ mod tests {
     use wuwa_domain::stats::ActiveBuffs;
 
     use super::*;
+    use crate::state::hud_calibration_for_profile;
 
     fn test_state() -> AppState {
         let repo = SqliteRepository::open_in_memory().expect("in-memory sqlite repo");
@@ -4444,6 +4660,7 @@ ATK% +9.4%
                 toggle_overlay_lock: "Alt+F9".to_string(),
                 scan_echo: "F10".to_string(),
             },
+            roi_overrides: RoiOverrides::default(),
         };
         let saved = update_capture_settings_impl(&state, custom).expect("save valid settings");
         assert_eq!(saved.capture_target, "window:4242");
@@ -4731,6 +4948,15 @@ ATK% +9.4%
                 toggle_overlay: "Ctrl+F8".to_string(),
                 toggle_overlay_lock: "Ctrl+F9".to_string(),
                 scan_echo: "Ctrl+F10".to_string(),
+            },
+            roi_overrides: RoiOverrides {
+                stage_timer: Some(NormalizedRect {
+                    x: 0.45,
+                    y: 0.03,
+                    w: 0.08,
+                    h: 0.04,
+                }),
+                echo_details_panel: None,
             },
         };
         update_capture_settings_impl(&source_state, capture.clone()).expect("seed capture");
@@ -5546,12 +5772,29 @@ ATK% +9.4%
         let mut source = MemoryFrameSource::new([bright_frame, black_frame]);
         let ocr = StubOcrEngine::fixed("04:52:03");
 
-        let diag_ok = test_capture_diagnostics_with_sources(&mut source, Some(&ocr), "auto", "16:9")
+        let custom_timer_roi = NormalizedRect {
+            x: 0.42,
+            y: 0.09,
+            w: 0.15,
+            h: 0.07,
+        };
+        let settings_ok = CaptureSettings {
+            capture_target: "auto".to_string(),
+            hud_profile: "16:9".to_string(),
+            roi_overrides: RoiOverrides {
+                stage_timer: Some(custom_timer_roi),
+                echo_details_panel: None,
+            },
+            ..CaptureSettings::default()
+        };
+
+        let diag_ok = test_capture_diagnostics_with_sources(&mut source, Some(&ocr), &settings_ok)
             .expect("diagnostics for bright frame");
         assert_eq!(diag_ok.capture_target, "auto");
         assert_eq!(diag_ok.hud_profile, "16:9");
         assert_eq!(diag_ok.frame_width, 640);
         assert_eq!(diag_ok.frame_height, 360);
+        assert_eq!(diag_ok.timer_roi, custom_timer_roi);
         assert!(diag_ok.mean_brightness > 40.0);
         assert!(!diag_ok.is_likely_black_frame);
         assert!(!diag_ok.pause_modal_visible);
@@ -5576,14 +5819,213 @@ ATK% +9.4%
             assert!(decoded.width() > 0 && decoded.height() > 0);
         }
 
-        let diag_black =
-            test_capture_diagnostics_with_sources(&mut source, None, "window:42", "21:9")
-                .expect("diagnostics for black frame");
+        let settings_black = CaptureSettings {
+            capture_target: "window:42".to_string(),
+            hud_profile: "21:9".to_string(),
+            ..CaptureSettings::default()
+        };
+        let diag_black = test_capture_diagnostics_with_sources(&mut source, None, &settings_black)
+            .expect("diagnostics for black frame");
         assert_eq!(diag_black.capture_target, "window:42");
         assert_eq!(diag_black.hud_profile, "21:9");
+        assert_eq!(
+            diag_black.timer_roi,
+            HudCalibrationProfile::default_21_9().stage_timer
+        );
         assert!(diag_black.mean_brightness < 1.0);
         assert!(diag_black.is_likely_black_frame);
         assert_eq!(diag_black.raw_timer_ocr, None);
         assert_eq!(diag_black.parsed_timer_secs, None);
+    }
+
+    #[test]
+    fn roi_overrides_roundtrip_and_invalid_rect_rejection() {
+        let state = test_state();
+
+        let timer_override = NormalizedRect {
+            x: 0.43,
+            y: 0.11,
+            w: 0.14,
+            h: 0.065,
+        };
+        let echo_override = NormalizedRect {
+            x: 0.66,
+            y: 0.12,
+            w: 0.34,
+            h: 0.78,
+        };
+        let valid = CaptureSettings {
+            roi_overrides: RoiOverrides {
+                stage_timer: Some(timer_override),
+                echo_details_panel: Some(echo_override),
+            },
+            ..CaptureSettings::default()
+        };
+        let saved = update_capture_settings_impl(&state, valid).expect("save valid roi overrides");
+        assert_eq!(saved.roi_overrides.stage_timer, Some(timer_override));
+        assert_eq!(saved.roi_overrides.echo_details_panel, Some(echo_override));
+
+        let reloaded = get_capture_settings_impl(&state).expect("reload roi overrides");
+        assert_eq!(reloaded, saved);
+        let resolved = resolved_hud_profile(&reloaded);
+        assert_eq!(resolved.stage_timer, timer_override);
+        assert_eq!(resolved.echo_details_panel, echo_override);
+
+        // Reject NaN, Inf, out-of-range x/y, and out-of-range w/h with INVALID_INPUT
+        let invalid_rects = [
+            NormalizedRect {
+                x: f32::NAN,
+                y: 0.1,
+                w: 0.2,
+                h: 0.2,
+            },
+            NormalizedRect {
+                x: 0.1,
+                y: f32::INFINITY,
+                w: 0.2,
+                h: 0.2,
+            },
+            NormalizedRect {
+                x: -0.01,
+                y: 0.1,
+                w: 0.2,
+                h: 0.2,
+            },
+            NormalizedRect {
+                x: 1.0,
+                y: 0.1,
+                w: 0.2,
+                h: 0.2,
+            },
+            NormalizedRect {
+                x: 0.1,
+                y: 0.1,
+                w: 0.005,
+                h: 0.2,
+            },
+            NormalizedRect {
+                x: 0.1,
+                y: 0.1,
+                w: 0.2,
+                h: 1.05,
+            },
+            NormalizedRect {
+                x: 0.995,
+                y: 0.1,
+                w: 0.05,
+                h: 0.2,
+            },
+        ];
+
+        for bad_rect in invalid_rects {
+            let bad_timer = CaptureSettings {
+                roi_overrides: RoiOverrides {
+                    stage_timer: Some(bad_rect),
+                    echo_details_panel: None,
+                },
+                ..CaptureSettings::default()
+            };
+            let err = update_capture_settings_impl(&state, bad_timer)
+                .expect_err("invalid stage_timer override must fail");
+            assert_eq!(err.code, "INVALID_INPUT");
+
+            let bad_echo = CaptureSettings {
+                roi_overrides: RoiOverrides {
+                    stage_timer: None,
+                    echo_details_panel: Some(bad_rect),
+                },
+                ..CaptureSettings::default()
+            };
+            let err = update_capture_settings_impl(&state, bad_echo)
+                .expect_err("invalid echo_details_panel override must fail");
+            assert_eq!(err.code, "INVALID_INPUT");
+        }
+    }
+
+    #[test]
+    fn test_echo_capture_diagnostics_returns_valid_pngs_parsed_echoes_and_black_frame_flag() {
+        use wuwa_capture::replay::MemoryFrameSource;
+
+        let profile = HudCalibrationProfile::default_16_9();
+        let bright_frame = SyntheticHudBuilder::new(1920, 1080, profile)
+            .timestamp_ms(3_000)
+            .background([45, 50, 68, 255])
+            .build()
+            .expect("bright 1080p frame");
+        let black_frame = Frame::try_new(4_000, 640, 360, vec![0u8; 640 * 360 * 4])
+            .expect("black frame");
+
+        let mut source = MemoryFrameSource::new([bright_frame, black_frame]);
+        let echo_ocr_text = "Nightmare: Hecate\nCOST 4\nDream of the Lost\nCrit. Rate 22.0%\nCrit. DMG 18.6%\nCrit. Rate 8.7%\nATK 9.4%\nResonance Skill DMG Bonus 8.6%\nEnergy Regen 10.0%";
+        let ocr = StubOcrEngine::fixed(echo_ocr_text);
+
+        let custom_echo_roi = NormalizedRect {
+            x: 0.66,
+            y: 0.11,
+            w: 0.32,
+            h: 0.80,
+        };
+        let settings_ok = CaptureSettings {
+            capture_target: "auto".to_string(),
+            hud_profile: "16:9".to_string(),
+            roi_overrides: RoiOverrides {
+                stage_timer: None,
+                echo_details_panel: Some(custom_echo_roi),
+            },
+            ..CaptureSettings::default()
+        };
+
+        let diag_ok =
+            test_echo_capture_diagnostics_with_sources(&mut source, Some(&ocr), &settings_ok)
+                .expect("echo diagnostics for bright frame");
+        assert_eq!(diag_ok.capture_target, "auto");
+        assert_eq!(diag_ok.hud_profile, "16:9");
+        assert_eq!(diag_ok.frame_width, 1920);
+        assert_eq!(diag_ok.frame_height, 1080);
+        assert_eq!(diag_ok.echo_roi, custom_echo_roi);
+        assert!(diag_ok.mean_brightness > 30.0);
+        assert!(!diag_ok.is_likely_black_frame);
+        assert!(diag_ok
+            .raw_ocr_text
+            .as_deref()
+            .is_some_and(|raw| raw.contains("Nightmare: Hecate")));
+
+        let parsed = diag_ok.parsed_card.as_ref().expect("parsed echo card");
+        assert_eq!(parsed.echoes.len(), 1);
+        assert_eq!(parsed.echoes[0].substats.len(), 5);
+
+        // Both PNG data URLs must decode cleanly and respect preview downscaling max dimension
+        for data_url in [
+            &diag_ok.echo_crop_png_base64,
+            &diag_ok.echo_preprocessed_png_base64,
+        ] {
+            let b64 = data_url
+                .strip_prefix("data:image/png;base64,")
+                .expect("png data url prefix");
+            let bytes = BASE64_STANDARD.decode(b64).expect("decode png base64");
+            let decoded = image::load_from_memory(&bytes).expect("decode valid PNG");
+            assert!(decoded.width() > 0 && decoded.height() > 0);
+            assert!(decoded.width() <= ECHO_DIAG_PREVIEW_MAX_DIM);
+            assert!(decoded.height() <= ECHO_DIAG_PREVIEW_MAX_DIM);
+        }
+
+        let settings_black = CaptureSettings {
+            capture_target: "window:99".to_string(),
+            hud_profile: "21:9".to_string(),
+            ..CaptureSettings::default()
+        };
+        let diag_black =
+            test_echo_capture_diagnostics_with_sources(&mut source, None, &settings_black)
+                .expect("echo diagnostics for black frame");
+        assert_eq!(diag_black.capture_target, "window:99");
+        assert_eq!(diag_black.hud_profile, "21:9");
+        assert_eq!(
+            diag_black.echo_roi,
+            HudCalibrationProfile::default_21_9().echo_details_panel
+        );
+        assert!(diag_black.mean_brightness < 1.0);
+        assert!(diag_black.is_likely_black_frame);
+        assert_eq!(diag_black.raw_ocr_text, None);
+        assert_eq!(diag_black.parsed_card, None);
     }
 }
