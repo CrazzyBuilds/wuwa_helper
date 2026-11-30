@@ -174,6 +174,18 @@ function formatStageTimer(secs: number | null | undefined): string {
   return `${String(minutes).padStart(2, "0")}:${String(wholeSecs).padStart(2, "0")}.${tenths}`;
 }
 
+function formatInputTimestamp(secs: number): string {
+  if (!Number.isFinite(secs) || secs < 0) {
+    return "00:00.0";
+  }
+  const totalTenths = Math.round(secs * 10);
+  const minutes = Math.floor(totalTenths / 600);
+  const remainingTenths = totalTenths % 600;
+  const wholeSecs = Math.floor(remainingTenths / 10);
+  const tenths = remainingTenths % 10;
+  return `${String(minutes).padStart(2, "0")}:${String(wholeSecs).padStart(2, "0")}.${tenths}`;
+}
+
 function getWhiwaGradeClass(grade: string): string {
   switch (grade.trim().toUpperCase()) {
     case "SSS":
@@ -315,14 +327,27 @@ export function TelemetryPage({
 
   const [report, setReport] = useState<RunDiagnosticReport | null>(initialReport);
   const [exportStatus, setExportStatus] = useState<string | null>(null);
+  const [historyExportStatus, setHistoryExportStatus] = useState<string | null>(null);
   const [activeRunId, setActiveRunId] = useState<string | null>(null);
   const [openingRunId, setOpeningRunId] = useState<string | null>(null);
+  const [exportingRunId, setExportingRunId] = useState<string | null>(null);
   const [deletingRunId, setDeletingRunId] = useState<string | null>(null);
+  const [scrollToReportNonce, setScrollToReportNonce] = useState<number>(0);
   const [combatRuns, setCombatRuns] = useState<CombatRunRecord[]>([]);
   const [isLoadingRuns, setIsLoadingRuns] = useState<boolean>(false);
   const [runsError, setRunsError] = useState<IpcError | null>(null);
 
   const reportCacheRef = useRef<Map<string, RunDiagnosticReport>>(new Map());
+  const reportSectionRef = useRef<HTMLElement | null>(null);
+
+  useEffect(() => {
+    if (scrollToReportNonce === 0 || !report) {
+      return;
+    }
+    if (typeof reportSectionRef.current?.scrollIntoView === "function") {
+      reportSectionRef.current.scrollIntoView({ behavior: "smooth", block: "start" });
+    }
+  }, [scrollToReportNonce, report]);
 
   useEffect(() => {
     if (!selectedFloorId && toaFloors.length > 0) {
@@ -413,16 +438,44 @@ export function TelemetryPage({
   const handleOpenRun = async (run: CombatRunRecord) => {
     setRunsError(null);
     setExportStatus(null);
+    setHistoryExportStatus(null);
     setOpeningRunId(run.id);
     try {
       const loaded = await loadRunReportCached(run.id);
       setReport(loaded);
       setActiveRunId(run.id);
       setStatusMessage(`Run historique ouvert (${loaded.floor_name}).`);
+      setScrollToReportNonce((n) => n + 1);
     } catch (err) {
       setRunsError(parseIpcError(err));
     } finally {
       setOpeningRunId(null);
+    }
+  };
+
+  const handleExportRunRow = async (run: CombatRunRecord, format: "md" | "csv") => {
+    setRunsError(null);
+    setHistoryExportStatus(null);
+    setExportingRunId(run.id);
+    try {
+      const loaded = await loadRunReportCached(run.id);
+      const filename = buildReportExportFilename(loaded, format);
+      const content =
+        format === "md" ? formatRunReportMarkdown(loaded) : formatRunReportCsv(loaded);
+      const mimeType = format === "md" ? "text/markdown;charset=utf-8" : "text/csv;charset=utf-8";
+      const downloaded = triggerTextFileDownload(filename, content, mimeType);
+      const label = format === "md" ? "Rapport Markdown" : "Timeline CSV";
+      const message = downloaded
+        ? `${label} exporté (${filename}).`
+        : `${label} généré (${filename}) — téléchargement indisponible dans cet environnement.`;
+      setHistoryExportStatus(message);
+      if (activeRunId === run.id) {
+        setExportStatus(message);
+      }
+    } catch (err) {
+      setRunsError(parseIpcError(err));
+    } finally {
+      setExportingRunId(null);
     }
   };
 
@@ -1912,6 +1965,7 @@ export function TelemetryPage({
 
       {report && verdictMeta && (
         <section
+          ref={reportSectionRef}
           className="card card-wide"
           aria-labelledby="diagnostic-report-heading"
           data-testid="telemetry-diagnostic-report"
@@ -2065,6 +2119,83 @@ export function TelemetryPage({
             <FieldTimeRibbon fieldShares={report.field_shares} />
           </div>
 
+          <div className="telemetry-section-block" data-testid="telemetry-captured-inputs">
+            {(() => {
+              const summary = report.input_summary ?? {
+                total_inputs: report.total_inputs,
+                swap_count: 0,
+                basic_attack_count: 0,
+                heavy_attack_count: 0,
+                skill_count: 0,
+                liberation_count: 0,
+                echo_count: 0,
+                dodge_count: report.dodge_count,
+                jump_count: 0,
+                action_log: [],
+              };
+              const pills = [
+                { key: "swaps", label: "Swaps", value: summary.swap_count },
+                { key: "skill", label: "Skill", value: summary.skill_count },
+                { key: "liberation", label: "Libération", value: summary.liberation_count },
+                { key: "echo", label: "Écho", value: summary.echo_count },
+                { key: "dodge", label: "Esquive", value: summary.dodge_count },
+                { key: "basic", label: "Basique", value: summary.basic_attack_count },
+                { key: "heavy", label: "Lourde", value: summary.heavy_attack_count },
+                { key: "jump", label: "Saut", value: summary.jump_count },
+              ];
+              return (
+                <>
+                  <div className="captured-inputs-header">
+                    <h3 className="subsection-title">Inputs capturés ({summary.total_inputs})</h3>
+                    {summary.action_log.length > 0 && (
+                      <span className="text-muted">
+                        {summary.action_log.length} action
+                        {summary.action_log.length > 1 ? "s" : ""} horodatée
+                        {summary.action_log.length > 1 ? "s" : ""}
+                      </span>
+                    )}
+                  </div>
+                  <div className="captured-inputs-pills" data-testid="captured-inputs-pills">
+                    {pills.map((pill) => (
+                      <span
+                        key={pill.key}
+                        className={`captured-input-pill ${pill.value > 0 ? "captured-input-pill--active" : ""}`}
+                        data-testid={`captured-input-${pill.key}`}
+                      >
+                        <span className="captured-input-pill-label">{pill.label}</span>
+                        <strong className="captured-input-pill-count">{pill.value}</strong>
+                      </span>
+                    ))}
+                  </div>
+                  {summary.total_inputs === 0 ? (
+                    <p className="captured-inputs-hint" data-testid="captured-inputs-empty-hint">
+                      Aucun input capturé sur ce run : lancez WuWa Helper en Administrateur
+                      au-dessus de Wuthering Waves et vérifiez votre disposition clavier
+                      (AZERTY/QWERTY) ou votre manette XInput.
+                    </p>
+                  ) : summary.action_log.length > 0 ? (
+                    <div
+                      className="captured-inputs-timeline"
+                      data-testid="captured-inputs-timeline"
+                    >
+                      {summary.action_log.map((point, index) => (
+                        <span
+                          key={`${point.timestamp_secs.toFixed(3)}-${point.action}-${index}`}
+                          className="captured-input-event-chip"
+                        >
+                          <span className="captured-input-event-ts">
+                            {formatInputTimestamp(point.timestamp_secs)}
+                          </span>
+                          <strong className="captured-input-event-action">{point.action}</strong>
+                        </span>
+                      ))}
+                    </div>
+                  ) : null}
+                </>
+              );
+            })()}
+          </div>
+
           <div className="telemetry-section-block">
             <h3 className="subsection-title">
               Pistes d'amélioration détectées ({report.findings.length})
@@ -2136,6 +2267,12 @@ export function TelemetryPage({
           </div>
         )}
 
+        {historyExportStatus && (
+          <div className="success-banner" aria-live="polite" data-testid="history-export-status">
+            {historyExportStatus}
+          </div>
+        )}
+
         {combatRuns.length === 0 ? (
           <p className="empty-state">
             Aucun run enregistré pour le moment. Lancez une simulation démo ToA ou une capture live.
@@ -2157,7 +2294,10 @@ export function TelemetryPage({
               <tbody>
                 {combatRuns.map((run) => {
                   const isActiveRow = activeRunId === run.id;
-                  const isBusyRow = openingRunId === run.id || deletingRunId === run.id;
+                  const isBusyRow =
+                    openingRunId === run.id ||
+                    exportingRunId === run.id ||
+                    deletingRunId === run.id;
                   return (
                     <tr
                       key={run.id}
@@ -2180,6 +2320,14 @@ export function TelemetryPage({
                       </td>
                       <td>{run.boss_hp_remaining_pct.toFixed(1)}%</td>
                       <td className="runs-actions-cell">
+                        {isActiveRow && (
+                          <span
+                            className="badge-zero-touch runs-opened-badge"
+                            data-testid={`combat-run-opened-${run.id}`}
+                          >
+                            Ouvert ✓
+                          </span>
+                        )}
                         <button
                           type="button"
                           className={`btn btn-sm ${isActiveRow ? "btn-primary" : ""}`}
@@ -2187,6 +2335,26 @@ export function TelemetryPage({
                           disabled={isBusyRow}
                         >
                           {openingRunId === run.id ? "Chargement..." : "Ouvrir"}
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-sm"
+                          aria-label={`Exporter Markdown pour ${run.id}`}
+                          title="Exporter le rapport en Markdown (.md)"
+                          onClick={() => void handleExportRunRow(run, "md")}
+                          disabled={isBusyRow}
+                        >
+                          .md
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-sm"
+                          aria-label={`Exporter CSV pour ${run.id}`}
+                          title="Exporter la timeline en CSV (.csv)"
+                          onClick={() => void handleExportRunRow(run, "csv")}
+                          disabled={isBusyRow}
+                        >
+                          .csv
                         </button>
                         <button
                           type="button"

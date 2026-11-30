@@ -156,6 +156,18 @@ export function formatRunReportMarkdown(report: RunDiagnosticReport): string {
     );
   }
 
+  if (report.input_summary) {
+    const inp = report.input_summary;
+    lines.push(
+      "",
+      "## Inputs capturés",
+      "",
+      `- **Total :** ${inp.total_inputs}`,
+      `- **Swaps :** ${inp.swap_count} | **Skill :** ${inp.skill_count} | **Libération :** ${inp.liberation_count} | **Écho :** ${inp.echo_count}`,
+      `- **Esquive :** ${inp.dodge_count} | **Basique :** ${inp.basic_attack_count} | **Lourde :** ${inp.heavy_attack_count} | **Saut :** ${inp.jump_count}`,
+    );
+  }
+
   lines.push("", "## Répartition du Temps Terrain (Field-Time)", "");
   if (report.field_shares.length === 0) {
     lines.push("_Aucune donnée de temps terrain enregistrée._");

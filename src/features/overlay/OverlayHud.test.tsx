@@ -1,7 +1,25 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { describe, expect, it, vi } from "vitest";
-import type { LiveOverlaySnapshot, OverlaySettings } from "../../shared/ipc";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { EchoScanToastPayload, LiveOverlaySnapshot, OverlaySettings } from "../../shared/ipc";
 import { OverlayHud } from "./OverlayHud";
+
+const mockStartDragging = vi.fn<() => Promise<void>>().mockResolvedValue();
+const mockOuterPosition = vi
+  .fn<() => Promise<{ x: number; y: number }>>()
+  .mockResolvedValue({ x: 100, y: 120 });
+const mockOnMoved = vi.fn().mockResolvedValue(() => {});
+
+vi.mock("@tauri-apps/api/window", () => ({
+  getCurrentWindow: () => ({
+    startDragging: mockStartDragging,
+    outerPosition: mockOuterPosition,
+    onMoved: mockOnMoved,
+  }),
+}));
+
+vi.mock("@tauri-apps/api/event", () => ({
+  listen: vi.fn().mockResolvedValue(() => {}),
+}));
 
 const ACTIVE_SNAPSHOT: LiveOverlaySnapshot = {
   status: "ACTIVE",
@@ -15,6 +33,11 @@ const ACTIVE_SNAPSHOT: LiveOverlaySnapshot = {
   outro_buff_remaining_secs: 11.2,
   confidence: 0.94,
 };
+
+afterEach(() => {
+  mockStartDragging.mockClear();
+  Reflect.deleteProperty(window, "__TAURI_INTERNALS__");
+});
 
 describe("OverlayHud", () => {
   it("renders default idle metrics cleanly in locked mode", () => {
@@ -220,5 +243,112 @@ describe("OverlayHud", () => {
     expect(screen.queryByTestId("overlay-rotation")).not.toBeInTheDocument();
     expect(screen.getByTestId("overlay-dps")).toHaveTextContent("48,250 DPS");
     expect(screen.getByTestId("overlay-active-slot")).toHaveTextContent("P2");
+  });
+
+  it("displays color-coded Echo scan toast banners and auto-dismisses after 4000ms", () => {
+    vi.useFakeTimers();
+    try {
+      const savedToast: EchoScanToastPayload = {
+        source: "f10",
+        status: "saved",
+        title: "Havoc Dreadmane",
+        detail: "5/5 substats · ajouté à l'inventaire",
+        echo_name: "Havoc Dreadmane",
+        substat_count: 5,
+        saved_count: 1,
+        duplicate_count: 0,
+      };
+      const dupToast: EchoScanToastPayload = {
+        source: "watch_scan",
+        status: "duplicate",
+        title: "Havoc Dreadmane",
+        detail: "↺ Déjà en inventaire (doublon ignoré)",
+        echo_name: "Havoc Dreadmane",
+        substat_count: 5,
+        saved_count: 0,
+        duplicate_count: 1,
+      };
+
+      const { rerender } = render(
+        <OverlayHud initialSnapshot={ACTIVE_SNAPSHOT} initialScanToast={savedToast} />,
+      );
+
+      const toast = screen.getByTestId("overlay-scan-toast");
+      expect(toast).toHaveClass("overlay-scan-toast--saved");
+      expect(toast).toHaveTextContent("Havoc Dreadmane");
+      expect(toast).toHaveTextContent("5/5 substats · ajouté à l'inventaire");
+
+      // Updating toast resets the 4000ms timer and applies the duplicate class
+      act(() => {
+        vi.advanceTimersByTime(2500);
+      });
+      rerender(<OverlayHud initialSnapshot={ACTIVE_SNAPSHOT} initialScanToast={dupToast} />);
+      const dupEl = screen.getByTestId("overlay-scan-toast");
+      expect(dupEl).toHaveClass("overlay-scan-toast--duplicate");
+      expect(dupEl).toHaveTextContent("doublon ignoré");
+
+      act(() => {
+        vi.advanceTimersByTime(4000);
+      });
+      expect(screen.queryByTestId("overlay-scan-toast")).not.toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("displays live run strip metrics (stage timer, elapsed, WhiWa score, and inputs + last action) even without Boss HP", () => {
+    const { rerender } = render(<OverlayHud />);
+
+    expect(screen.getByTestId("overlay-timer")).toHaveTextContent("--:--");
+    expect(screen.getByTestId("overlay-elapsed")).toHaveTextContent("00:00");
+    expect(screen.queryByTestId("overlay-whiwa-score")).not.toBeInTheDocument();
+    expect(screen.getByTestId("overlay-inputs")).toHaveTextContent("0 inputs");
+
+    rerender(
+      <OverlayHud
+        initialSnapshot={{
+          ...ACTIVE_SNAPSHOT,
+          boss_hp_pct: null,
+          timer_remaining_secs: 272.0,
+          elapsed_secs: 28.4,
+          whiwa_score: 1840,
+          input_count: 24,
+          last_action: "Echo",
+        }}
+      />,
+    );
+
+    expect(screen.getByTestId("overlay-timer")).toHaveTextContent("04:32");
+    expect(screen.getByTestId("overlay-elapsed")).toHaveTextContent("00:28");
+    expect(screen.getByTestId("overlay-whiwa-score")).toHaveTextContent("1,840 pts");
+    expect(screen.getByTestId("overlay-inputs")).toHaveTextContent("24 · Echo");
+  });
+
+  it("starts native window dragging from anywhere on panel or main when unlocked in Tauri runtime", () => {
+    (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {};
+
+    const { rerender } = render(
+      <OverlayHud initialSnapshot={ACTIVE_SNAPSHOT} initialLocked={true} />,
+    );
+
+    const panel = screen.getByTestId("overlay-panel");
+    const main = screen.getByLabelText("WuWa Helper Overlay HUD");
+
+    // Locked mode must not start dragging
+    fireEvent.mouseDown(panel, { button: 0 });
+    expect(mockStartDragging).not.toHaveBeenCalled();
+
+    // Unlocked mode: left-click on panel triggers startDragging once (stopPropagation prevents double call)
+    rerender(<OverlayHud initialSnapshot={ACTIVE_SNAPSHOT} initialLocked={false} />);
+    fireEvent.mouseDown(panel, { button: 0 });
+    expect(mockStartDragging).toHaveBeenCalledTimes(1);
+
+    // Right-click does not trigger dragging
+    fireEvent.mouseDown(panel, { button: 2 });
+    expect(mockStartDragging).toHaveBeenCalledTimes(1);
+
+    // Left-click on outer main container also triggers startDragging
+    fireEvent.mouseDown(main, { button: 0 });
+    expect(mockStartDragging).toHaveBeenCalledTimes(2);
   });
 });

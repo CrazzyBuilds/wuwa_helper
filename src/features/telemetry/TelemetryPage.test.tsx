@@ -1333,4 +1333,136 @@ describe("TelemetryPage", () => {
       "Dernier vs 1er : +40.0%",
     );
   });
+
+  it("scrolls to report on Ouvrir, displays Ouvert badge, renders Captured Inputs panel & empty hint, and exports .md/.csv directly from History row", async () => {
+    const user = userEvent.setup();
+    const scrollIntoViewMock = vi.fn();
+    const originalScrollIntoView = HTMLElement.prototype.scrollIntoView;
+    HTMLElement.prototype.scrollIntoView = scrollIntoViewMock;
+
+    const originalCreateObjectUrl = URL.createObjectURL;
+    const originalRevokeObjectUrl = URL.revokeObjectURL;
+    const createdBlobs: Blob[] = [];
+    URL.createObjectURL = vi.fn((blob: Blob) => {
+      createdBlobs.push(blob);
+      return `blob:row-export-${createdBlobs.length}`;
+    });
+    URL.revokeObjectURL = vi.fn();
+    const anchorClickSpy = vi
+      .spyOn(HTMLAnchorElement.prototype, "click")
+      .mockImplementation(() => {});
+
+    const reportWithInputs: RunDiagnosticReport = {
+      ...SAMPLE_REPORT,
+      floor_name: "Hazard Tower F4 — With Inputs",
+      input_summary: {
+        total_inputs: 14,
+        swap_count: 3,
+        basic_attack_count: 4,
+        heavy_attack_count: 1,
+        skill_count: 2,
+        liberation_count: 1,
+        echo_count: 1,
+        dodge_count: 1,
+        jump_count: 1,
+        action_log: [
+          { timestamp_secs: 1.2, action: "Swap P2" },
+          { timestamp_secs: 1.8, action: "Skill" },
+          { timestamp_secs: 2.4, action: "Echo" },
+        ],
+      },
+    };
+    const reportZeroInputs: RunDiagnosticReport = {
+      ...SAMPLE_REPORT,
+      floor_name: "Hazard Tower F4 — Zero Inputs",
+      total_inputs: 0,
+      dodge_count: 0,
+      input_summary: {
+        total_inputs: 0,
+        swap_count: 0,
+        basic_attack_count: 0,
+        heavy_attack_count: 0,
+        skill_count: 0,
+        liberation_count: 0,
+        echo_count: 0,
+        dodge_count: 0,
+        jump_count: 0,
+        action_log: [],
+      },
+    };
+
+    const runs: CombatRunRecord[] = [
+      { ...SAMPLE_RUNS[0], id: "run-with-inputs" },
+      { ...SAMPLE_RUNS[0], id: "run-zero-inputs" },
+    ];
+    const mockGetReport = vi
+      .fn<(id: string) => Promise<RunDiagnosticReport>>()
+      .mockImplementation(async (id) =>
+        id === "run-with-inputs" ? reportWithInputs : reportZeroInputs,
+      );
+
+    try {
+      render(
+        <TelemetryPage
+          catalog={SAMPLE_CATALOG}
+          onGetCaptureCapabilities={vi.fn().mockResolvedValue(LINUX_CAPABILITIES)}
+          onListCombatRuns={vi.fn().mockResolvedValue(runs)}
+          onGetCombatRunReport={mockGetReport}
+          onListTeams={vi.fn().mockResolvedValue([])}
+        />,
+      );
+
+      const rowInputs = await screen.findByTestId("combat-run-row-run-with-inputs");
+      await user.click(within(rowInputs).getByRole("button", { name: "Ouvrir" }));
+
+      expect(await screen.findByTestId("combat-run-opened-run-with-inputs")).toHaveTextContent(
+        "Ouvert ✓",
+      );
+      await waitFor(() => {
+        expect(scrollIntoViewMock).toHaveBeenCalledWith({
+          behavior: "smooth",
+          block: "start",
+        });
+      });
+
+      const capturedSection = screen.getByTestId("telemetry-captured-inputs");
+      expect(within(capturedSection).getByText("Inputs capturés (14)")).toBeInTheDocument();
+      expect(within(capturedSection).getByTestId("captured-input-swaps")).toHaveTextContent("3");
+      expect(within(capturedSection).getByTestId("captured-input-skill")).toHaveTextContent("2");
+      expect(within(capturedSection).getByTestId("captured-input-echo")).toHaveTextContent("1");
+      const timeline = within(capturedSection).getByTestId("captured-inputs-timeline");
+      expect(timeline).toHaveTextContent("00:01.2");
+      expect(timeline).toHaveTextContent("Swap P2");
+      expect(timeline).toHaveTextContent("00:02.4");
+      expect(timeline).toHaveTextContent("Echo");
+
+      // Export .md and .csv directly from History row
+      await user.click(
+        within(rowInputs).getByRole("button", { name: "Exporter Markdown pour run-with-inputs" }),
+      );
+      expect(await screen.findByTestId("history-export-status")).toHaveTextContent(
+        /Rapport Markdown exporté/,
+      );
+
+      await user.click(
+        within(rowInputs).getByRole("button", { name: "Exporter CSV pour run-with-inputs" }),
+      );
+      expect(await screen.findByTestId("history-export-status")).toHaveTextContent(
+        /Timeline CSV exporté/,
+      );
+      expect(anchorClickSpy).toHaveBeenCalledTimes(2);
+
+      // Opening the zero-input run displays the Admin / keyboard / XInput hint
+      const rowZero = screen.getByTestId("combat-run-row-run-zero-inputs");
+      await user.click(within(rowZero).getByRole("button", { name: "Ouvrir" }));
+      expect(await screen.findByTestId("captured-inputs-empty-hint")).toHaveTextContent(
+        /Administrateur.*AZERTY\/QWERTY.*XInput/,
+      );
+    } finally {
+      anchorClickSpy.mockRestore();
+      HTMLElement.prototype.scrollIntoView = originalScrollIntoView;
+      URL.createObjectURL = originalCreateObjectUrl;
+      URL.revokeObjectURL = originalRevokeObjectUrl;
+    }
+  });
 });

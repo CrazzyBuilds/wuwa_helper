@@ -1071,7 +1071,7 @@ fn keyboard_layout_commands_default_to_azerty_and_roundtrip() {
 }
 
 #[test]
-fn live_telemetry_processor_auto_mode_drives_start_pause_resume_reset_and_complete() {
+fn live_telemetry_processor_auto_mode_drives_continuous_recording_reset_and_anti_flaky_stop() {
     let profile = HudCalibrationProfile::default_16_9();
     let meta = LiveTelemetryRunMeta {
         mode: EndgameMode::Toa,
@@ -1132,34 +1132,37 @@ fn live_telemetry_processor_auto_mode_drives_start_pause_resume_reset_and_comple
     assert_eq!(s2.snapshot.status, "ACTIVE");
     assert!((s2.snapshot.elapsed_secs - 5.0).abs() < 1e-6);
 
-    // White Leave/Exit modal appears -> PAUSED, inputs ignored!
-    let f_pause = SyntheticHudBuilder::new(640, 360, profile.clone())
+    // Real WuWa rule: Escape / Leave modal keeps recording continuously (NO pause, NO clock excision).
+    let f_modal = SyntheticHudBuilder::new(640, 360, profile.clone())
         .timestamp_ms(8_000)
         .boss_hp_pct(80.0)
         .active_slot(1)
         .fill_rect(profile.pause_modal, [245, 245, 245, 255])
         .build()
-        .expect("f_pause");
-    let s_pause = proc.ingest_frame(&f_pause, &profile, Some(&StubOcrEngine::fixed("04:54:50")));
-    assert_eq!(s_pause.snapshot.status, "PAUSED");
+        .expect("f_modal");
+    let s_modal = proc.ingest_frame(&f_modal, &profile, Some(&StubOcrEngine::fixed("04:53:50")));
+    assert_eq!(s_modal.snapshot.status, "ACTIVE");
+    assert!((s_modal.snapshot.elapsed_secs - 6.0).abs() < 1e-6);
+
     proc.ingest_inputs(vec![InputEvent {
         timestamp_ms: 12_000,
         action: CombatAction::Echo,
     }]);
-    assert!(proc.inputs.is_empty());
+    assert_eq!(proc.inputs.len(), 1);
 
-    // Resumes at 18_000 (10s pause excised!) -> active timestamp is 8_000 (elapsed 6s, not 16s!).
-    let f_resume = SyntheticHudBuilder::new(640, 360, profile.clone())
+    // Modal closes at 18_000 -> continuous elapsed time is 16.0s (no time excised), last_action is "Echo".
+    let f_after = SyntheticHudBuilder::new(640, 360, profile.clone())
         .timestamp_ms(18_000)
         .boss_hp_pct(75.0)
         .active_slot(1)
         .build()
-        .expect("f_resume");
-    let s_resume = proc.ingest_frame(&f_resume, &profile, Some(&StubOcrEngine::fixed("04:53:50")));
-    assert_eq!(s_resume.snapshot.status, "ACTIVE");
-    assert!((s_resume.snapshot.elapsed_secs - 6.0).abs() < 1e-6);
+        .expect("f_after");
+    let s_after = proc.ingest_frame(&f_after, &profile, Some(&StubOcrEngine::fixed("04:43:50")));
+    assert_eq!(s_after.snapshot.status, "ACTIVE");
+    assert!((s_after.snapshot.elapsed_secs - 16.0).abs() < 1e-6);
+    assert_eq!(s_after.snapshot.last_action.as_deref(), Some("Echo"));
 
-    // Reset detected when timer jumps back up 04:53:50 -> 05:00:00 -> emits previous attempt & WAITING!
+    // Reset detected when timer jumps back up 04:43:50 -> 05:00:00 -> emits previous attempt & WAITING!
     let f_reset = SyntheticHudBuilder::new(640, 360, profile.clone())
         .timestamp_ms(20_000)
         .boss_hp_pct(100.0)
@@ -1168,15 +1171,16 @@ fn live_telemetry_processor_auto_mode_drives_start_pause_resume_reset_and_comple
         .expect("f_reset");
     let s_reset = proc.ingest_frame(&f_reset, &profile, Some(&StubOcrEngine::fixed("05:00:00")));
     assert_eq!(s_reset.snapshot.status, "WAITING");
-    let (prev_samples, _) = s_reset
+    let (prev_samples, prev_inputs) = s_reset
         .completed_attempt
         .expect("previous attempt must be emitted on reset");
-    assert_eq!(prev_samples.len(), 3);
+    assert_eq!(prev_samples.len(), 4);
+    assert_eq!(prev_inputs.len(), 1);
     assert!(proc.samples.is_empty());
 }
 
 #[test]
-fn live_telemetry_processor_manual_mode_honors_pause_modal_and_excises_pause_duration() {
+fn live_telemetry_processor_manual_mode_continues_recording_when_escape_modal_visible() {
     let profile = HudCalibrationProfile::default_16_9();
     let meta = LiveTelemetryRunMeta {
         mode: EndgameMode::Toa,
@@ -1209,17 +1213,17 @@ fn live_telemetry_processor_manual_mode_honors_pause_modal_and_excises_pause_dur
         .fill_rect(profile.pause_modal, [242, 244, 246, 255])
         .build()
         .expect("f_modal");
-    assert_eq!(
-        proc.ingest_frame(&f_modal, &profile, None).snapshot.status,
-        "PAUSED"
-    );
+    let modal_step = proc.ingest_frame(&f_modal, &profile, None);
+    assert_eq!(modal_step.snapshot.status, "ACTIVE");
+    assert!((modal_step.snapshot.elapsed_secs - 2.0).abs() < 1e-6);
+
     proc.ingest_inputs(vec![InputEvent {
         timestamp_ms: 5_000,
         action: CombatAction::Skill,
     }]);
-    assert!(proc.inputs.is_empty());
+    assert_eq!(proc.inputs.len(), 1);
 
-    // Modal closes at 13_000 => 10_000ms paused excised => active ts 3_000 (elapsed 2.0s!).
+    // Real WuWa rule: no time is excised -> elapsed at 13_000 is 12.0s.
     let f_after = SyntheticHudBuilder::new(640, 360, profile.clone())
         .timestamp_ms(13_000)
         .boss_hp_pct(90.0)
@@ -1228,7 +1232,8 @@ fn live_telemetry_processor_manual_mode_honors_pause_modal_and_excises_pause_dur
         .expect("f_after");
     let after = proc.ingest_frame(&f_after, &profile, None);
     assert_eq!(after.snapshot.status, "ACTIVE");
-    assert!((after.snapshot.elapsed_secs - 2.0).abs() < 1e-6);
+    assert!((after.snapshot.elapsed_secs - 12.0).abs() < 1e-6);
+    assert_eq!(after.snapshot.last_action.as_deref(), Some("Skill"));
 }
 
 #[test]
@@ -1346,6 +1351,8 @@ fn live_overlay_snapshot_deserializes_legacy_json_without_new_counter_fields() {
     let snap: LiveOverlaySnapshot =
         serde_json::from_str(legacy_json).expect("legacy snapshot should deserialize");
     assert_eq!(snap.input_count, 0);
+    assert_eq!(snap.last_action, None);
+    assert_eq!(snap.whiwa_score, None);
     assert_eq!(snap.timer_remaining_secs, None);
     assert_eq!(snap.raw_timer_ocr, None);
 }
@@ -3385,4 +3392,141 @@ fn triage_echo_inventory_command_evaluates_sqlite_echoes_against_all_static_reso
         .expect("off-element item");
     assert_eq!(off_elem_item.verdict, EchoTriageVerdict::Discard);
     assert!(!off_elem_item.main_stat_matches_sonata);
+}
+
+#[test]
+fn persist_scanned_echoes_dedup_saves_unseen_ignores_duplicates_and_builds_toasts() {
+    use wuwa_data::import::ParsedDiscordCard;
+
+    let state = test_state();
+
+    let complete_echo = Echo {
+        id: "discord-echo-1".to_string(),
+        name: "Havoc Dreadmane".to_string(),
+        cost: EchoCost::Cost3,
+        sonata_set: "Dream of the Lost".to_string(),
+        main_stat_kind: MainStatKind::ElementalDmg(Element::Havoc),
+        main_stat_value: 0.30,
+        substats: vec![
+            SubstatRoll {
+                kind: SubstatKind::CritRate,
+                value: 0.081,
+            },
+            SubstatRoll {
+                kind: SubstatKind::CritDmg,
+                value: 0.186,
+            },
+            SubstatRoll {
+                kind: SubstatKind::AtkPct,
+                value: 0.094,
+            },
+            SubstatRoll {
+                kind: SubstatKind::FlatAtk,
+                value: 50.0,
+            },
+            SubstatRoll {
+                kind: SubstatKind::EnergyRegen,
+                value: 0.100,
+            },
+        ],
+        locked_by_resonator: None,
+    };
+
+    // First persistence saves the unseen Echo with a deterministic `scan-` ID.
+    let (saved_first, dup_first) =
+        persist_scanned_echoes_dedup(&state, std::slice::from_ref(&complete_echo))
+            .expect("first dedup persist");
+    assert_eq!(saved_first.len(), 1);
+    assert_eq!(dup_first, 0);
+    assert!(saved_first[0].id.starts_with("scan-"));
+
+    let saved_card = ParsedDiscordCard {
+        resonator_name: None,
+        resonator_level: None,
+        weapon_name: None,
+        weapon_rank: None,
+        echoes: saved_first.clone(),
+        warnings: Vec::new(),
+        raw_ocr_text: None,
+    };
+    let saved_toast = build_scan_toast_payload("f10", Ok((&saved_card, &saved_first, dup_first)));
+    assert_eq!(saved_toast.source, "f10");
+    assert_eq!(saved_toast.status, "saved");
+    assert_eq!(saved_toast.title, "Havoc Dreadmane");
+    assert_eq!(saved_toast.substat_count, 5);
+    assert_eq!(saved_toast.saved_count, 1);
+    assert_eq!(saved_toast.duplicate_count, 0);
+    assert!(saved_toast.detail.contains("5/5 substats"));
+
+    // Second persistence of same Echo (even with reordered substats) is deduplicated against SQLite.
+    let mut reordered_dup = complete_echo.clone();
+    reordered_dup.substats.reverse();
+    let (saved_second, dup_second) =
+        persist_scanned_echoes_dedup(&state, std::slice::from_ref(&reordered_dup))
+            .expect("second dedup persist");
+    assert!(saved_second.is_empty());
+    assert_eq!(dup_second, 1);
+    assert_eq!(list_echoes_impl(&state).expect("list echoes").len(), 1);
+
+    let dup_toast =
+        build_scan_toast_payload("watch_scan", Ok((&saved_card, &saved_second, dup_second)));
+    assert_eq!(dup_toast.status, "duplicate");
+    assert_eq!(dup_toast.saved_count, 0);
+    assert_eq!(dup_toast.duplicate_count, 1);
+    assert!(dup_toast.detail.contains("doublon"));
+
+    // Partial Echo (< 5 substats) persists and reports `"partial"` status.
+    let partial_echo = Echo {
+        id: "discord-echo-1".to_string(),
+        name: "Reminiscence: Fenrico".to_string(),
+        cost: EchoCost::Cost4,
+        sonata_set: "Dream of the Lost".to_string(),
+        main_stat_kind: MainStatKind::CritDmg,
+        main_stat_value: 0.44,
+        substats: vec![
+            SubstatRoll {
+                kind: SubstatKind::CritRate,
+                value: 0.087,
+            },
+            SubstatRoll {
+                kind: SubstatKind::AtkPct,
+                value: 0.079,
+            },
+            SubstatRoll {
+                kind: SubstatKind::FlatHp,
+                value: 430.0,
+            },
+        ],
+        locked_by_resonator: None,
+    };
+    let (saved_partial, dup_partial) =
+        persist_scanned_echoes_dedup(&state, std::slice::from_ref(&partial_echo))
+            .expect("partial persist");
+    assert_eq!(saved_partial.len(), 1);
+    assert_eq!(dup_partial, 0);
+    assert_ne!(saved_partial[0].id, saved_first[0].id);
+    assert_eq!(list_echoes_impl(&state).expect("list 2 echoes").len(), 2);
+
+    let partial_card = ParsedDiscordCard {
+        resonator_name: None,
+        resonator_level: None,
+        weapon_name: None,
+        weapon_rank: None,
+        echoes: saved_partial.clone(),
+        warnings: Vec::new(),
+        raw_ocr_text: None,
+    };
+    let partial_toast =
+        build_scan_toast_payload("f10", Ok((&partial_card, &saved_partial, dup_partial)));
+    assert_eq!(partial_toast.status, "partial");
+    assert_eq!(partial_toast.substat_count, 3);
+    assert!(partial_toast.detail.contains("3/5 substats"));
+
+    // Error toast reports `"error"` status and error details.
+    let err = IpcError::new("CAPTURE_UNAVAILABLE", "screen capture blocked");
+    let err_toast = build_scan_toast_payload("f10", Err(&err));
+    assert_eq!(err_toast.status, "error");
+    assert_eq!(err_toast.saved_count, 0);
+    assert!(err_toast.detail.contains("CAPTURE_UNAVAILABLE"));
+    assert_eq!(SCANNER_ECHO_TOAST_EVENT, "scanner://echo-toast");
 }

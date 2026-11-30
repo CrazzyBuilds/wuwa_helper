@@ -43,6 +43,7 @@ import {
   type DpsOptimizeEchoesRequest,
   type DpsOptimizeEchoesResult,
   type Echo,
+  type EchoScanToastPayload,
   type EstimateRefarmRequest,
   type FullProfileImportSummary,
   type HotkeyConfig,
@@ -61,6 +62,7 @@ import {
   type RefarmSlotEstimate,
   type RotationSummary,
   type RunDiagnosticReport,
+  SCANNER_ECHO_TOAST_EVENT,
   SETTINGS_HOTKEYS_CHANGED_EVENT,
   type SavedResonatorBuild,
   type SavedTeam,
@@ -143,6 +145,7 @@ const DASHBOARD_TABS: ReadonlyArray<TabDefinition> = [
 export interface AppProps {
   initialTab?: DashboardTabId;
   catalog?: StaticCatalogResponse | null;
+  initialScanToast?: EchoScanToastPayload | null;
   onGetStaticCatalog?: () => Promise<StaticCatalogResponse>;
   onComputeDirectDamage?: (input: DirectHitInput) => Promise<DamageResult>;
   onToggleOverlay?: () => Promise<boolean>;
@@ -194,6 +197,7 @@ export interface AppProps {
 export function App({
   initialTab = "inventory",
   catalog: initialCatalog,
+  initialScanToast = null,
   onGetStaticCatalog = getStaticCatalog,
   onComputeDirectDamage = computeDirectDamage,
   onToggleOverlay = toggleOverlayWindow,
@@ -251,6 +255,69 @@ export function App({
   const [catalogHint, setCatalogHint] = useState<string | null>(null);
   const [sharedEchoes, setSharedEchoes] = useState<Echo[] | undefined>(undefined);
   const [telemetryTeamPreset, setTelemetryTeamPreset] = useState<TelemetryTeamPreset | null>(null);
+  const [dashboardScanToast, setDashboardScanToast] = useState<EchoScanToastPayload | null>(
+    initialScanToast,
+  );
+
+  useEffect(() => {
+    if (initialScanToast !== null) {
+      setDashboardScanToast(initialScanToast);
+    }
+  }, [initialScanToast]);
+
+  useEffect(() => {
+    if (!dashboardScanToast) {
+      return;
+    }
+    const timer = setTimeout(() => {
+      setDashboardScanToast(null);
+    }, 6000);
+    return () => {
+      clearTimeout(timer);
+    };
+  }, [dashboardScanToast]);
+
+  useEffect(() => {
+    if (hash === "#/overlay" || !isTauriRuntime()) {
+      return;
+    }
+
+    let cancelled = false;
+    let unlistenScanToast: (() => void) | null = null;
+
+    void listen<EchoScanToastPayload>(SCANNER_ECHO_TOAST_EVENT, (event) => {
+      if (cancelled) {
+        return;
+      }
+      setDashboardScanToast(event.payload);
+      if (event.payload.saved_count > 0) {
+        void onListEchoes()
+          .then((items) => {
+            if (!cancelled) {
+              setSharedEchoes(items);
+            }
+          })
+          .catch(() => {
+            // Ignore background refresh failures.
+          });
+      }
+    })
+      .then((unlisten) => {
+        if (cancelled) {
+          unlisten();
+        } else {
+          unlistenScanToast = unlisten;
+        }
+      })
+      .catch(() => {
+        // Ignore event subscription errors outside full Tauri runtime.
+      });
+
+    return () => {
+      cancelled = true;
+      unlistenScanToast?.();
+    };
+  }, [hash, onListEchoes]);
 
   useEffect(() => {
     const handleHashChange = () => {
@@ -436,6 +503,31 @@ export function App({
         </div>
 
         <div className="dashboard-actions">
+          {dashboardScanToast && (
+            <div
+              className={`dashboard-scan-toast dashboard-scan-toast--${
+                dashboardScanToast.status === "saved" ||
+                dashboardScanToast.status === "partial" ||
+                dashboardScanToast.status === "duplicate" ||
+                dashboardScanToast.status === "error"
+                  ? dashboardScanToast.status
+                  : "duplicate"
+              }`}
+              data-testid="dashboard-scan-toast"
+            >
+              <span className="dashboard-scan-toast-text">
+                <strong>{dashboardScanToast.title}</strong> · {dashboardScanToast.detail}
+              </span>
+              <button
+                type="button"
+                className="dashboard-scan-toast-close"
+                aria-label="Fermer la notification de scan"
+                onClick={() => setDashboardScanToast(null)}
+              >
+                ×
+              </button>
+            </div>
+          )}
           <span className="hotkey-hint-bar" data-testid="header-hotkey-hint">
             <kbd>{hotkeys.toggle_run}</kbd> Run · <kbd>{hotkeys.toggle_overlay}</kbd> Overlay ·{" "}
             <kbd>{hotkeys.toggle_overlay_lock}</kbd> Déplacer · <kbd>{hotkeys.scan_echo}</kbd> Scan

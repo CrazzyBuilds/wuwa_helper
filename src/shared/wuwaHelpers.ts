@@ -115,6 +115,22 @@ export const SUBSTAT_LABELS: Record<SubstatKind, string> = {
   LiberationDmgPct: "Liberation DMG%",
 };
 
+export const SUBSTAT_ROLL_OPTIONS: Record<SubstatKind, readonly string[]> = {
+  CritRate: ["6.3", "6.9", "7.5", "8.1", "8.7", "9.3", "9.9", "10.5"],
+  CritDmg: ["12.6", "13.8", "15.0", "16.2", "17.4", "18.6", "19.8", "21.0"],
+  AtkPct: ["6.4", "7.1", "7.9", "8.6", "9.4", "10.1", "10.9", "11.6"],
+  HpPct: ["6.4", "7.1", "7.9", "8.6", "9.4", "10.1", "10.9", "11.6"],
+  DefPct: ["8.1", "9.0", "10.0", "10.9", "11.8", "12.8", "13.8", "14.7"],
+  FlatAtk: ["30", "40", "50", "60"],
+  FlatHp: ["320", "360", "390", "430", "470", "510", "540", "580"],
+  FlatDef: ["40", "50", "60", "70"],
+  EnergyRegen: ["6.8", "7.6", "8.4", "9.2", "10.0", "10.8", "11.6", "12.4"],
+  BasicDmgPct: ["6.4", "7.1", "7.9", "8.6", "9.4", "10.1", "10.9", "11.6"],
+  HeavyDmgPct: ["6.4", "7.1", "7.9", "8.6", "9.4", "10.1", "10.9", "11.6"],
+  SkillDmgPct: ["6.4", "7.1", "7.9", "8.6", "9.4", "10.1", "10.9", "11.6"],
+  LiberationDmgPct: ["6.4", "7.1", "7.9", "8.6", "9.4", "10.1", "10.9", "11.6"],
+};
+
 export function isFlatSubstat(kind: SubstatKind): boolean {
   return kind === "FlatAtk" || kind === "FlatHp" || kind === "FlatDef";
 }

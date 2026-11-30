@@ -78,14 +78,27 @@ const AUTO_RUN_RESUME_TIMER_DROP_SECS: f64 = 0.02;
 /// the baseline `last_timer_secs` (prevents 1-frame OCR blinks from blocking Auto-Start).
 const AUTO_RUN_WAITING_TIMER_MISSING_MS: u64 = 1_500;
 
-/// Continuous duration (ms) an unchanged timer triggers Auto-Pause in `Running` phase.
-const AUTO_RUN_TIMER_FROZEN_PAUSE_MS: u64 = 1_500;
-
 /// Continuous duration (ms) a missing timer triggers Auto-Stop (`Completed`) in `Running` phase.
 const AUTO_RUN_TIMER_MISSING_COMPLETE_MS: u64 = 4_000;
 
+/// Minimum consecutive missing-timer frames required for normal Auto-Stop (`Completed`).
+const AUTO_RUN_TIMER_MISSING_STREAK_COMPLETE: u8 = 4;
+
+/// Continuous duration (ms) a missing timer triggers Auto-Stop (`Completed`) when the Escape /
+/// Leave modal is visible or was recently seen.
+const AUTO_RUN_MODAL_MISSING_COMPLETE_MS: u64 = 2_500;
+
+/// Minimum consecutive missing-timer frames required for Leave/Abandon modal Auto-Stop (`Completed`).
+const AUTO_RUN_MODAL_MISSING_STREAK_COMPLETE: u8 = 3;
+
+/// Recency window (ms) after seeing the Escape/Leave modal during which Leave/Abandon fast stop applies.
+const AUTO_RUN_MODAL_RECENT_WINDOW_MS: u64 = 10_000;
+
 /// Consecutive frames at `<= 0.5%` boss HP required to trigger Auto-Stop (`Completed`).
 const AUTO_RUN_ZERO_HP_STREAK_COMPLETE: u8 = 2;
+
+/// Maximum number of chronological input entries persisted in [`InputActionSummary::action_log`].
+const MAX_RECORDED_INPUT_LOG_ENTRIES: usize = 200;
 
 /// Default Whimpering Wastes Grade `S` target score (single half).
 const DEFAULT_WHIWA_TARGET_S_SCORE: u32 = 2_250;
@@ -143,8 +156,8 @@ pub enum AutoRunTransition {
     Completed,
 }
 
-/// Pure deterministic state machine driving Auto-Start, Auto-Pause, Auto-Resume, Auto-Reset,
-/// and Auto-Stop for Tower of Adversity and Whimpering Wastes live telemetry sessions.
+/// Pure deterministic state machine driving Auto-Start, continuous real-WuWa recording,
+/// Auto-Reset, and anti-flaky Auto-Stop for Tower of Adversity and Whimpering Wastes live sessions.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct AutoRunController {
     /// Current lifecycle phase.
@@ -155,6 +168,12 @@ pub struct AutoRunController {
     pub timer_stuck_since_ms: Option<u64>,
     /// Timestamp (ms) when the stage countdown timer first disappeared during a run.
     pub timer_missing_since_ms: Option<u64>,
+    /// Count of consecutive missing-timer frames during `Running` (anti-flaky OCR blink guard).
+    #[serde(default)]
+    pub missing_timer_streak: u8,
+    /// Last timestamp (ms) when the Escape / Leave confirmation modal was observed during `Running`.
+    #[serde(default)]
+    pub last_pause_modal_ms: Option<u64>,
     /// Last observed finite boss HP percentage (`0.0..=100.0`).
     pub last_boss_hp_pct: Option<f64>,
     /// Count of consecutive frames with `boss_hp_pct <= 0.5`.
@@ -174,6 +193,8 @@ impl AutoRunController {
             last_timer_secs: None,
             timer_stuck_since_ms: None,
             timer_missing_since_ms: None,
+            missing_timer_streak: 0,
+            last_pause_modal_ms: None,
             last_boss_hp_pct: None,
             zero_hp_streak: 0,
             paused_started_ms: None,
@@ -249,6 +270,8 @@ impl AutoRunController {
                             self.last_timer_secs = Some(t);
                             self.timer_stuck_since_ms = Some(timestamp_ms);
                             self.timer_missing_since_ms = None;
+                            self.missing_timer_streak = 0;
+                            self.last_pause_modal_ms = None;
                             self.zero_hp_streak = 0;
                             self.paused_started_ms = None;
                             self.accumulated_pause_ms = 0;
@@ -275,17 +298,11 @@ impl AutoRunController {
                 AutoRunTransition::None
             }
             AutoRunPhase::Running => {
+                // Real WuWa rule: ToA/WhiWa countdown keeps ticking even when Escape (Leave/Restart)
+                // modal is open. Never pause or excise wall-clock time; only remember modal recency
+                // to speed up Leave/Abandon stop detection once the timer disappears.
                 if pause_modal_visible {
-                    if let Some(t) = timer_secs {
-                        if self.last_timer_secs.is_none_or(|prev| t < prev) {
-                            self.last_timer_secs = Some(t);
-                        }
-                    }
-                    self.phase = AutoRunPhase::Paused;
-                    self.paused_started_ms = Some(timestamp_ms);
-                    self.timer_stuck_since_ms = None;
-                    self.timer_missing_since_ms = None;
-                    return AutoRunTransition::Paused;
+                    self.last_pause_modal_ms = Some(timestamp_ms);
                 }
 
                 if let Some(hp) = boss_hp_pct {
@@ -306,22 +323,15 @@ impl AutoRunController {
                 match timer_secs {
                     Some(t) => {
                         self.timer_missing_since_ms = None;
+                        self.missing_timer_streak = 0;
                         match self.last_timer_secs {
                             Some(prev) if t < prev - FLOAT_EPSILON => {
                                 self.last_timer_secs = Some(t);
                                 self.timer_stuck_since_ms = Some(timestamp_ms);
                             }
                             Some(_) => {
-                                let stuck_since =
-                                    *self.timer_stuck_since_ms.get_or_insert(timestamp_ms);
-                                if timestamp_ms.saturating_sub(stuck_since)
-                                    >= AUTO_RUN_TIMER_FROZEN_PAUSE_MS
-                                {
-                                    self.phase = AutoRunPhase::Paused;
-                                    self.paused_started_ms = Some(timestamp_ms);
-                                    self.timer_stuck_since_ms = None;
-                                    return AutoRunTransition::Paused;
-                                }
+                                // Stay Running even if OCR reads the same second twice or during VFX.
+                                let _ = self.timer_stuck_since_ms.get_or_insert(timestamp_ms);
                             }
                             None => {
                                 self.last_timer_secs = Some(t);
@@ -331,12 +341,25 @@ impl AutoRunController {
                     }
                     None => {
                         self.timer_stuck_since_ms = None;
+                        self.missing_timer_streak = self.missing_timer_streak.saturating_add(1);
                         if self.last_timer_secs.is_some() {
                             let missing_since =
                                 *self.timer_missing_since_ms.get_or_insert(timestamp_ms);
-                            if timestamp_ms.saturating_sub(missing_since)
+                            let missing_duration = timestamp_ms.saturating_sub(missing_since);
+                            let modal_recent = pause_modal_visible
+                                || self.last_pause_modal_ms.is_some_and(|seen_ms| {
+                                    timestamp_ms.saturating_sub(seen_ms)
+                                        <= AUTO_RUN_MODAL_RECENT_WINDOW_MS
+                                });
+                            let normal_complete = missing_duration
                                 >= AUTO_RUN_TIMER_MISSING_COMPLETE_MS
-                            {
+                                && self.missing_timer_streak
+                                    >= AUTO_RUN_TIMER_MISSING_STREAK_COMPLETE;
+                            let modal_complete = modal_recent
+                                && missing_duration >= AUTO_RUN_MODAL_MISSING_COMPLETE_MS
+                                && self.missing_timer_streak
+                                    >= AUTO_RUN_MODAL_MISSING_STREAK_COMPLETE;
+                            if normal_complete || modal_complete {
                                 self.reset_internal();
                                 return AutoRunTransition::Completed;
                             }
@@ -362,6 +385,7 @@ impl AutoRunController {
                         self.last_timer_secs = Some(t);
                         self.timer_stuck_since_ms = Some(timestamp_ms);
                         self.timer_missing_since_ms = None;
+                        self.missing_timer_streak = 0;
                         if let Some(hp) = boss_hp_pct {
                             self.last_boss_hp_pct = Some(hp);
                         }
@@ -380,6 +404,8 @@ impl AutoRunController {
         self.last_timer_secs = None;
         self.timer_stuck_since_ms = None;
         self.timer_missing_since_ms = None;
+        self.missing_timer_streak = 0;
+        self.last_pause_modal_ms = None;
         self.last_boss_hp_pct = None;
         self.zero_hp_streak = 0;
         self.paused_started_ms = None;
@@ -417,6 +443,24 @@ impl CombatAction {
             self,
             Self::BasicAttack | Self::HeavyAttack | Self::Skill | Self::Liberation | Self::Echo
         )
+    }
+
+    /// Formats this combat action as a concise human-readable label for overlays and logs.
+    #[must_use]
+    pub fn label(self) -> String {
+        match self {
+            Self::Swap(1) => "Swap P1".to_string(),
+            Self::Swap(2) => "Swap P2".to_string(),
+            Self::Swap(3) => "Swap P3".to_string(),
+            Self::Swap(slot) => format!("Swap P{slot}"),
+            Self::BasicAttack => "Basic".to_string(),
+            Self::HeavyAttack => "Heavy".to_string(),
+            Self::Skill => "Skill".to_string(),
+            Self::Liberation => "Lib".to_string(),
+            Self::Echo => "Echo".to_string(),
+            Self::Dodge => "Dodge".to_string(),
+            Self::Jump => "Jump".to_string(),
+        }
     }
 }
 
@@ -590,6 +634,41 @@ pub struct WhiwaScoreSummary {
     pub grade: String,
 }
 
+/// Single timestamped combat action point recorded in a run's input timeline.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RecordedInputPoint {
+    /// Seconds elapsed relative to the start of the run (`>= 0.0`).
+    pub timestamp_secs: f64,
+    /// Human-readable combat action label (e.g., `"Swap P2"`, `"Skill"`, `"Echo"`).
+    pub action: String,
+}
+
+/// Aggregated breakdown and chronological sample log of captured combat inputs for a run.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct InputActionSummary {
+    /// Total combat inputs recorded.
+    pub total_inputs: u32,
+    /// Total character swap inputs (`Swap(1|2|3)`).
+    pub swap_count: u32,
+    /// Total Basic Attack inputs.
+    pub basic_attack_count: u32,
+    /// Total Heavy Attack inputs.
+    pub heavy_attack_count: u32,
+    /// Total Resonance Skill inputs.
+    pub skill_count: u32,
+    /// Total Resonance Liberation inputs.
+    pub liberation_count: u32,
+    /// Total Echo Skill inputs.
+    pub echo_count: u32,
+    /// Total Dodge / Dash inputs.
+    pub dodge_count: u32,
+    /// Total Jump inputs.
+    pub jump_count: u32,
+    /// Chronological action log (capped at 200 entries) relative to run start.
+    #[serde(default)]
+    pub action_log: Vec<RecordedInputPoint>,
+}
+
 /// Full post-run combat telemetry and "Build vs Skill" diagnostic report.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RunDiagnosticReport {
@@ -637,6 +716,9 @@ pub struct RunDiagnosticReport {
     /// and at least one confident `whiwa_score` reading is present.
     #[serde(default)]
     pub whiwa_summary: Option<WhiwaScoreSummary>,
+    /// Per-action counts and chronological timeline of captured combat inputs.
+    #[serde(default)]
+    pub input_summary: InputActionSummary,
 }
 
 /// Configuration for the streaming [`LiveOverlayTracker`].
@@ -669,6 +751,7 @@ pub struct LiveOverlaySnapshot {
     /// Tracker status (`"ACTIVE"` for confident frames, `"DEGRADED"` when confidence `< 0.5`).
     pub status: String,
     /// Elapsed fight time in seconds since the first confident sample.
+    #[serde(default)]
     pub elapsed_secs: f64,
     /// Latest trusted boss remaining HP percentage (`0.0..=100.0`).
     pub boss_hp_pct: Option<f64>,
@@ -689,6 +772,12 @@ pub struct LiveOverlaySnapshot {
     /// Total combat inputs captured so far in the active run.
     #[serde(default)]
     pub input_count: u32,
+    /// Label of the most recently captured combat input (e.g. `"Swap P2"`, `"Echo"`).
+    #[serde(default)]
+    pub last_action: Option<String>,
+    /// Latest Whimpering Wastes score reading, when available.
+    #[serde(default)]
+    pub whiwa_score: Option<u32>,
     /// Latest stage countdown timer reading in seconds, when OCR succeeded.
     #[serde(default)]
     pub timer_remaining_secs: Option<f64>,
@@ -1038,6 +1127,49 @@ struct InputCadenceMetrics {
     total_offensive_inputs: usize,
     dodge_count: u32,
     max_liberation_gap_secs: Option<f64>,
+}
+
+/// Builds the per-action counts and chronological input timeline (capped at 200 entries)
+/// relative to `start_ts_ms`.
+fn build_input_action_summary(
+    sorted_inputs: &[InputEvent],
+    start_ts_ms: u64,
+) -> InputActionSummary {
+    let mut summary = InputActionSummary {
+        total_inputs: u32::try_from(sorted_inputs.len()).unwrap_or(u32::MAX),
+        action_log: Vec::with_capacity(sorted_inputs.len().min(MAX_RECORDED_INPUT_LOG_ENTRIES)),
+        ..InputActionSummary::default()
+    };
+
+    for event in sorted_inputs {
+        match event.action {
+            CombatAction::Swap(_) => summary.swap_count = summary.swap_count.saturating_add(1),
+            CombatAction::BasicAttack => {
+                summary.basic_attack_count = summary.basic_attack_count.saturating_add(1);
+            }
+            CombatAction::HeavyAttack => {
+                summary.heavy_attack_count = summary.heavy_attack_count.saturating_add(1);
+            }
+            CombatAction::Skill => summary.skill_count = summary.skill_count.saturating_add(1),
+            CombatAction::Liberation => {
+                summary.liberation_count = summary.liberation_count.saturating_add(1);
+            }
+            CombatAction::Echo => summary.echo_count = summary.echo_count.saturating_add(1),
+            CombatAction::Dodge => summary.dodge_count = summary.dodge_count.saturating_add(1),
+            CombatAction::Jump => summary.jump_count = summary.jump_count.saturating_add(1),
+        }
+
+        if summary.action_log.len() < MAX_RECORDED_INPUT_LOG_ENTRIES {
+            let timestamp_secs =
+                (event.timestamp_ms.saturating_sub(start_ts_ms) as f64 / 1000.0).max(0.0);
+            summary.action_log.push(RecordedInputPoint {
+                timestamp_secs,
+                action: event.action.label(),
+            });
+        }
+    }
+
+    summary
 }
 
 /// Computes combat downtime (sum of gaps `> 1.5s` between consecutive offensive inputs),
@@ -1415,6 +1547,8 @@ pub fn analyze_combat_run(input: &RunAnalysisInput) -> Result<RunDiagnosticRepor
     };
 
     let Some((start_ts_ms, end_ts_ms)) = time_span else {
+        let fallback_start_ts = sorted_inputs.first().map_or(0, |e| e.timestamp_ms);
+        let input_summary = build_input_action_summary(&sorted_inputs, fallback_start_ts);
         let boss_hp_remaining_pct = confident_samples
             .last()
             .and_then(|s| s.boss_hp_pct)
@@ -1452,8 +1586,11 @@ pub fn analyze_combat_run(input: &RunAnalysisInput) -> Result<RunDiagnosticRepor
                 total_inputs,
             ),
             whiwa_summary: None,
+            input_summary,
         });
     };
+
+    let input_summary = build_input_action_summary(&sorted_inputs, start_ts_ms);
 
     let duration_secs = end_ts_ms.saturating_sub(start_ts_ms) as f64 / 1000.0;
     if duration_secs <= 0.0 {
@@ -1494,6 +1631,7 @@ pub fn analyze_combat_run(input: &RunAnalysisInput) -> Result<RunDiagnosticRepor
                 total_inputs,
             ),
             whiwa_summary: None,
+            input_summary,
         });
     }
 
@@ -1623,6 +1761,7 @@ pub fn analyze_combat_run(input: &RunAnalysisInput) -> Result<RunDiagnosticRepor
         verdict,
         summary_message,
         whiwa_summary,
+        input_summary,
     })
 }
 
@@ -1640,11 +1779,13 @@ pub struct LiveOverlayTracker {
     last_concerto_pct: Option<f64>,
     outro_expires_at_ms: Option<u64>,
     last_boss_hp_pct: Option<f64>,
+    last_whiwa_score: Option<u32>,
     rolling_window: VecDeque<(f64, f64)>,
     last_rolling_dps: f64,
     last_cumulative_dps: f64,
     last_pace_delta_secs: Option<f64>,
     input_count: u32,
+    last_action: Option<String>,
 }
 
 impl LiveOverlayTracker {
@@ -1682,11 +1823,13 @@ impl LiveOverlayTracker {
             last_concerto_pct: None,
             outro_expires_at_ms: None,
             last_boss_hp_pct: None,
+            last_whiwa_score: None,
             rolling_window: VecDeque::new(),
             last_rolling_dps: 0.0,
             last_cumulative_dps: 0.0,
             last_pace_delta_secs: None,
             input_count: 0,
+            last_action: None,
         }
     }
 
@@ -1696,6 +1839,12 @@ impl LiveOverlayTracker {
         self.input_count
     }
 
+    /// Returns the human-readable label of the most recently ingested combat input, if any.
+    #[must_use]
+    pub fn last_action(&self) -> Option<&str> {
+        self.last_action.as_deref()
+    }
+
     /// Processes a read-only combat input event.
     ///
     /// Valid `CombatAction::Swap(1..=3)` transitions update the active slot, trigger the
@@ -1703,6 +1852,7 @@ impl LiveOverlayTracker {
     /// returns to slot 1 after `>= 8.0s`.
     pub fn ingest_input(&mut self, event: InputEvent) {
         self.input_count = self.input_count.saturating_add(1);
+        self.last_action = Some(event.action.label());
         if let CombatAction::Swap(new_slot) = event.action {
             if !is_valid_slot(new_slot) {
                 return;
@@ -1743,6 +1893,8 @@ impl LiveOverlayTracker {
                 outro_buff_remaining_secs: self.outro_remaining_secs_at(frozen_ts),
                 confidence: safe_confidence,
                 input_count: self.input_count,
+                last_action: self.last_action.clone(),
+                whiwa_score: self.last_whiwa_score,
                 timer_remaining_secs,
                 raw_timer_ocr: None,
             };
@@ -1781,6 +1933,10 @@ impl LiveOverlayTracker {
             if !stale_post_swap_frame {
                 self.last_concerto_pct = Some(clamped);
             }
+        }
+
+        if let Some(score) = sample.whiwa_score {
+            self.last_whiwa_score = Some(score);
         }
 
         let effective_ts = self
@@ -1861,6 +2017,8 @@ impl LiveOverlayTracker {
             outro_buff_remaining_secs: self.outro_remaining_secs_at(effective_ts),
             confidence: sample.confidence.clamp(0.0, 1.0),
             input_count: self.input_count,
+            last_action: self.last_action.clone(),
+            whiwa_score: self.last_whiwa_score,
             timer_remaining_secs,
             raw_timer_ocr: None,
         }
@@ -2726,7 +2884,7 @@ mod tests {
     }
 
     #[test]
-    fn auto_run_pauses_on_white_modal_and_frozen_timer_and_resumes_excising_pause_ms() {
+    fn auto_run_keeps_continuous_clock_on_escape_modal_and_unchanged_timer() {
         let mut ctrl = AutoRunController::new();
         assert_eq!(
             ctrl.update(1_000, Some(300.0), Some(100.0), false),
@@ -2737,54 +2895,40 @@ mod tests {
             AutoRunTransition::Started
         );
 
-        // White Leave/Exit modal triggers immediate Auto-Pause.
+        // Real WuWa rule: pressing Escape opens Leave/Restart modal while stage timer keeps ticking.
+        // Controller MUST remain Running with zero excised pause time.
         assert_eq!(
             ctrl.update(5_000, Some(296.0), Some(85.0), true),
-            AutoRunTransition::Paused
-        );
-        assert_eq!(ctrl.phase(), AutoRunPhase::Paused);
-        // Stays paused while modal remains visible.
-        assert_eq!(
-            ctrl.update(9_000, Some(296.0), Some(85.0), true),
             AutoRunTransition::None
-        );
-        // Modal closes at 11_000, timer hasn't decremented yet.
-        assert_eq!(
-            ctrl.update(11_000, Some(296.0), Some(85.0), false),
-            AutoRunTransition::None
-        );
-        // Timer resumes decrementing at 12_000 => 7_000 ms paused cleanly excised!
-        assert_eq!(
-            ctrl.update(12_000, Some(295.90), Some(85.0), false),
-            AutoRunTransition::Resumed
         );
         assert_eq!(ctrl.phase(), AutoRunPhase::Running);
-        assert_eq!(ctrl.accumulated_pause_ms, 7_000);
-        assert_eq!(ctrl.active_timestamp_ms(12_000), 5_000);
-        assert_eq!(ctrl.active_timestamp_ms(15_000), 8_000);
+        assert_eq!(ctrl.accumulated_pause_ms, 0);
+        assert_eq!(ctrl.last_pause_modal_ms, Some(5_000));
 
-        // Now test Auto-Pause when timer freezes for >= 1500 ms even without white modal.
         assert_eq!(
-            ctrl.update(15_000, Some(292.90), Some(78.0), false),
+            ctrl.update(9_000, Some(292.0), Some(85.0), true),
+            AutoRunTransition::None
+        );
+        assert_eq!(ctrl.phase(), AutoRunPhase::Running);
+        assert_eq!(ctrl.accumulated_pause_ms, 0);
+        assert_eq!(ctrl.active_timestamp_ms(9_000), 9_000);
+
+        // Modal closes at 11_000; unchanged timer reading for >= 2s during VFX must ALSO stay Running.
+        assert_eq!(
+            ctrl.update(11_000, Some(290.0), Some(78.0), false),
             AutoRunTransition::None
         );
         assert_eq!(
-            ctrl.update(16_000, Some(292.90), Some(78.0), false),
+            ctrl.update(13_000, Some(290.0), Some(78.0), false),
             AutoRunTransition::None
         );
         assert_eq!(
-            ctrl.update(16_500, Some(292.90), Some(78.0), false),
-            AutoRunTransition::Paused
+            ctrl.update(15_000, Some(290.0), Some(78.0), false),
+            AutoRunTransition::None
         );
-        assert_eq!(ctrl.phase(), AutoRunPhase::Paused);
-
-        // Resumes after 2_500 ms more pause => total accumulated_pause_ms == 9_500 ms.
-        assert_eq!(
-            ctrl.update(19_000, Some(292.80), Some(78.0), false),
-            AutoRunTransition::Resumed
-        );
-        assert_eq!(ctrl.accumulated_pause_ms, 9_500);
-        assert_eq!(ctrl.active_timestamp_ms(19_000), 9_500);
+        assert_eq!(ctrl.phase(), AutoRunPhase::Running);
+        assert_eq!(ctrl.accumulated_pause_ms, 0);
+        assert_eq!(ctrl.active_timestamp_ms(15_000), 15_000);
     }
 
     #[test]
@@ -2819,10 +2963,10 @@ mod tests {
             AutoRunTransition::None
         );
 
-        // Even while Paused, a boss HP jump >= 40% (30% -> 100%) triggers ResetPreviousAndWaiting.
+        // Even while Escape modal is open, a boss HP jump >= 40% (30% -> 100%) triggers ResetPreviousAndWaiting.
         assert_eq!(
-            ctrl.update(101_000, Some(282.0), Some(30.0), true),
-            AutoRunTransition::Paused
+            ctrl.update(101_000, Some(281.0), Some(30.0), true),
+            AutoRunTransition::None
         );
         assert_eq!(
             ctrl.update(103_000, None, Some(100.0), false),
@@ -2832,7 +2976,7 @@ mod tests {
     }
 
     #[test]
-    fn auto_run_completes_on_two_consecutive_zero_hp_frames_or_timer_missing_four_seconds() {
+    fn auto_run_completes_on_zero_hp_streak_or_anti_flaky_missing_timer_and_leave_modal() {
         // Case 1: Boss HP <= 0.5% for 2 consecutive frames.
         let mut ctrl = AutoRunController::new();
         let _ = ctrl.update(0, Some(300.0), Some(100.0), false);
@@ -2861,26 +3005,196 @@ mod tests {
         );
         assert_eq!(ctrl.phase(), AutoRunPhase::Waiting);
 
-        // Case 2: Timer disappears continuously for >= 4000 ms (e.g. WhiWa clear / exit screen).
+        // Case 2: Normal end/abandon requires BOTH >= 4000 ms AND >= 4 consecutive missing frames.
         let mut whiwa = AutoRunController::new();
         let _ = whiwa.update(0, Some(120.0), None, false);
         assert_eq!(
             whiwa.update(100, Some(119.9), None, false),
             AutoRunTransition::Started
         );
+        // Only 2 frames spanning 4500 ms (e.g. lag spike) must NOT complete (streak < 4).
         assert_eq!(
             whiwa.update(50_000, None, None, false),
             AutoRunTransition::None
         );
+        assert_eq!(whiwa.missing_timer_streak, 1);
         assert_eq!(
-            whiwa.update(53_900, None, None, false),
+            whiwa.update(54_500, None, None, false),
+            AutoRunTransition::None
+        );
+        assert_eq!(whiwa.missing_timer_streak, 2);
+        // Valid timer read resets both missing_timer_streak and timer_missing_since_ms!
+        assert_eq!(
+            whiwa.update(54_600, Some(65.4), None, false),
+            AutoRunTransition::None
+        );
+        assert_eq!(whiwa.missing_timer_streak, 0);
+        assert_eq!(whiwa.timer_missing_since_ms, None);
+
+        // Now 4 consecutive missing frames spanning >= 4000 ms cleanly completes the run.
+        assert_eq!(
+            whiwa.update(60_000, None, None, false),
             AutoRunTransition::None
         );
         assert_eq!(
-            whiwa.update(54_000, None, None, false),
+            whiwa.update(61_500, None, None, false),
+            AutoRunTransition::None
+        );
+        assert_eq!(
+            whiwa.update(63_000, None, None, false),
+            AutoRunTransition::None
+        );
+        assert_eq!(
+            whiwa.update(64_000, None, None, false),
             AutoRunTransition::Completed
         );
         assert_eq!(whiwa.phase(), AutoRunPhase::Waiting);
+
+        // Case 3: Escape/Leave modal recently seen -> >= 2500 ms AND >= 3 consecutive missing frames completes cleanly.
+        let mut leave = AutoRunController::new();
+        let _ = leave.update(0, Some(300.0), Some(100.0), false);
+        assert_eq!(
+            leave.update(200, Some(299.8), Some(98.0), false),
+            AutoRunTransition::Started
+        );
+        // Player opens Escape modal while timer still ticks -> stays Running.
+        assert_eq!(
+            leave.update(20_000, Some(280.0), Some(75.0), true),
+            AutoRunTransition::None
+        );
+        assert_eq!(leave.phase(), AutoRunPhase::Running);
+        // Player clicks Leave -> timer disappears across 3 frames spanning 2500 ms -> Completed!
+        assert_eq!(
+            leave.update(21_000, None, None, false),
+            AutoRunTransition::None
+        );
+        assert_eq!(
+            leave.update(22_200, None, None, false),
+            AutoRunTransition::None
+        );
+        assert_eq!(
+            leave.update(23_500, None, None, false),
+            AutoRunTransition::Completed
+        );
+        assert_eq!(leave.phase(), AutoRunPhase::Waiting);
+    }
+
+    #[test]
+    fn analyze_combat_run_populates_input_summary_counts_and_caps_action_log_at_200() {
+        let samples = vec![
+            sample(10_000, Some(100.0), Some(1), Some(0.0), 0.95),
+            sample(30_000, Some(60.0), Some(2), Some(50.0), 0.95),
+        ];
+        let mut inputs = vec![
+            InputEvent {
+                timestamp_ms: 10_500,
+                action: CombatAction::Swap(2),
+            },
+            InputEvent {
+                timestamp_ms: 11_000,
+                action: CombatAction::Skill,
+            },
+            InputEvent {
+                timestamp_ms: 11_500,
+                action: CombatAction::Liberation,
+            },
+            InputEvent {
+                timestamp_ms: 12_000,
+                action: CombatAction::Echo,
+            },
+            InputEvent {
+                timestamp_ms: 12_500,
+                action: CombatAction::HeavyAttack,
+            },
+            InputEvent {
+                timestamp_ms: 13_000,
+                action: CombatAction::Dodge,
+            },
+            InputEvent {
+                timestamp_ms: 13_500,
+                action: CombatAction::Jump,
+            },
+            InputEvent {
+                timestamp_ms: 14_000,
+                action: CombatAction::Swap(3),
+            },
+        ];
+        for i in 0..205u64 {
+            inputs.push(InputEvent {
+                timestamp_ms: 15_000 + i * 50,
+                action: CombatAction::BasicAttack,
+            });
+        }
+
+        let input = RunAnalysisInput {
+            mode: EndgameMode::Toa,
+            floor_name: "Input Summary Test".to_string(),
+            total_boss_hp: Some(1_000_000.0),
+            three_star_time_limit_secs: Some(120),
+            theoretical_team_dps: Some(30_000.0),
+            target_rotation_secs: 25.0,
+            member_names: default_members(),
+            samples,
+            inputs,
+            whiwa_target_s_score: None,
+        };
+
+        let report = analyze_combat_run(&input).expect("valid analysis");
+        assert_eq!(report.input_summary.total_inputs, 213);
+        assert_eq!(report.input_summary.swap_count, 2);
+        assert_eq!(report.input_summary.basic_attack_count, 205);
+        assert_eq!(report.input_summary.heavy_attack_count, 1);
+        assert_eq!(report.input_summary.skill_count, 1);
+        assert_eq!(report.input_summary.liberation_count, 1);
+        assert_eq!(report.input_summary.echo_count, 1);
+        assert_eq!(report.input_summary.dodge_count, 1);
+        assert_eq!(report.input_summary.jump_count, 1);
+        assert_eq!(report.input_summary.action_log.len(), 200);
+        assert_eq!(report.input_summary.action_log[0].action, "Swap P2");
+        assert!((report.input_summary.action_log[0].timestamp_secs - 0.5).abs() < 1e-6);
+        assert_eq!(report.input_summary.action_log[1].action, "Skill");
+        assert_eq!(report.input_summary.action_log[2].action, "Lib");
+        assert_eq!(report.input_summary.action_log[3].action, "Echo");
+        assert_eq!(report.input_summary.action_log[4].action, "Heavy");
+        assert_eq!(report.input_summary.action_log[5].action, "Dodge");
+        assert_eq!(report.input_summary.action_log[6].action, "Jump");
+        assert_eq!(report.input_summary.action_log[7].action, "Swap P3");
+        assert_eq!(report.input_summary.action_log[8].action, "Basic");
+    }
+
+    #[test]
+    fn live_overlay_tracker_tracks_last_action_elapsed_secs_and_whiwa_score() {
+        let mut tracker = LiveOverlayTracker::new(LiveOverlayConfig::default());
+        let s0 = tracker.ingest_sample(FrameTelemetrySample {
+            timestamp_ms: 5_000,
+            boss_hp_pct: None,
+            timer_remaining_secs: Some(120.0),
+            active_slot: Some(1),
+            concerto_pct: None,
+            whiwa_score: Some(640),
+            confidence: 0.9,
+        });
+        assert_eq!(s0.elapsed_secs, 0.0);
+        assert_eq!(s0.last_action, None);
+        assert_eq!(s0.whiwa_score, Some(640));
+
+        tracker.ingest_input(InputEvent {
+            timestamp_ms: 7_500,
+            action: CombatAction::Echo,
+        });
+        let s1 = tracker.ingest_sample(FrameTelemetrySample {
+            timestamp_ms: 10_000,
+            boss_hp_pct: None,
+            timer_remaining_secs: Some(115.0),
+            active_slot: Some(1),
+            concerto_pct: None,
+            whiwa_score: Some(1_840),
+            confidence: 0.9,
+        });
+        assert!((s1.elapsed_secs - 5.0).abs() < 1e-6);
+        assert_eq!(s1.input_count, 1);
+        assert_eq!(s1.last_action.as_deref(), Some("Echo"));
+        assert_eq!(s1.whiwa_score, Some(1_840));
     }
 
     #[test]

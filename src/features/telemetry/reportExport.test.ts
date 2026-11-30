@@ -138,6 +138,29 @@ describe("reportExport", () => {
     expect(md).toContain("_Aucune anomalie d'exécution majeure détectée sur ce run._");
   });
 
+  it("includes captured input summary counts in Markdown export when present", () => {
+    const md = formatRunReportMarkdown({
+      ...SAMPLE_TOA_REPORT,
+      input_summary: {
+        total_inputs: 42,
+        swap_count: 6,
+        basic_attack_count: 15,
+        heavy_attack_count: 3,
+        skill_count: 7,
+        liberation_count: 3,
+        echo_count: 4,
+        dodge_count: 3,
+        jump_count: 1,
+        action_log: [],
+      },
+    });
+
+    expect(md).toContain("## Inputs capturés");
+    expect(md).toContain("- **Total :** 42");
+    expect(md).toContain("- **Swaps :** 6 | **Skill :** 7 | **Libération :** 3 | **Écho :** 4");
+    expect(md).toContain("- **Esquive :** 3 | **Basique :** 15 | **Lourde :** 3 | **Saut :** 1");
+  });
+
   it("exports RFC-4180 CSV timeline rows with header and resolved active_slot", () => {
     const csv = formatRunReportCsv(SAMPLE_TOA_REPORT);
     const lines = csv.trim().split("\n");

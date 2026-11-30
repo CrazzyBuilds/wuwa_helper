@@ -109,8 +109,8 @@ describe("EchoInventoryPage", () => {
       main_stat_kind: "CritRate",
       main_stat_value: 0.22,
       substats: [
-        { kind: "CritRate", value: 0.084 },
-        { kind: "CritDmg", value: 0.168 },
+        { kind: "CritRate", value: 0.081 },
+        { kind: "CritDmg", value: 0.162 },
       ],
       locked_by_resonator: null,
     });
@@ -442,6 +442,9 @@ describe("EchoInventoryPage", () => {
     await user.click(screen.getByRole("button", { name: "Watch & Scan Passif" }));
     expect(mockStartWatch).toHaveBeenCalledTimes(1);
     expect(await screen.findByTestId("watch-scan-active-badge")).toHaveTextContent("Écoute active");
+    expect(screen.getByTestId("watch-scan-counters")).toHaveTextContent(
+      "0 ajoutés · 0 doublons ignorés",
+    );
 
     await user.click(screen.getByRole("button", { name: "Arrêter Watch & Scan Passif" }));
     await waitFor(() => {
@@ -721,7 +724,7 @@ describe("EchoInventoryPage", () => {
     ).toBeInTheDocument();
   });
 
-  it("edits an existing echo in-place across all 5 configurable substat slots including flat and elemental DMG% types", async () => {
+  it("edits an existing echo in a centered modal across all 5 substat slots using exact WuWa 5-star roll dropdowns and preserves out-of-tier values", async () => {
     const user = userEvent.setup();
     const original: Echo = {
       id: "echo-edit-1",
@@ -751,26 +754,31 @@ describe("EchoInventoryPage", () => {
     await screen.findByText("Jue");
     await user.click(screen.getByRole("button", { name: "Éditer Jue" }));
 
-    const editBanner = screen.getByTestId("manual-echo-edit-banner");
+    const dialog = screen.getByRole("dialog");
+    expect(dialog).toHaveAttribute("aria-modal", "true");
+    const editBanner = within(dialog).getByTestId("manual-echo-edit-banner");
     expect(editBanner).toHaveTextContent("Modification de l'écho Jue (echo-edit-1)");
-    expect(screen.getByLabelText("Nom de l'Écho")).toHaveValue("Jue");
-    expect(screen.getByLabelText("ID (optionnel)")).toBeDisabled();
+    expect(within(dialog).getByLabelText("Nom de l'Écho")).toHaveValue("Jue");
+    expect(within(dialog).getByLabelText("ID (optionnel)")).toBeDisabled();
 
-    // Existing substats are loaded into slots 1 and 2
-    expect(screen.getByLabelText("Substat 1 — Type")).toHaveValue("CritRate");
-    expect(screen.getByLabelText("Substat 1 — Valeur (%)")).toHaveValue(8.4);
-    expect(screen.getByLabelText("Substat 2 — Type")).toHaveValue("SkillDmgPct");
-    expect(screen.getByLabelText("Substat 2 — Valeur (%)")).toHaveValue(9.4);
+    // Existing substats are loaded into slots 1 and 2; out-of-tier 8.4% is preserved explicitly
+    expect(within(dialog).getByLabelText("Substat 1 — Type")).toHaveValue("CritRate");
+    const sub1Val = within(dialog).getByLabelText("Substat 1 — Valeur (%)");
+    expect(sub1Val).toHaveValue("8.4");
+    expect(within(sub1Val).getByText("8.4% (actuel — hors palier)")).toBeInTheDocument();
+    expect(within(sub1Val).getByText("10.5%")).toBeInTheDocument();
+    expect(within(dialog).getByLabelText("Substat 2 — Type")).toHaveValue("SkillDmgPct");
+    expect(within(dialog).getByLabelText("Substat 2 — Valeur (%)")).toHaveValue("9.4");
 
-    // Populate slots 3, 4, and 5 with CritDmg, LiberationDmgPct, and FlatHp
-    await user.selectOptions(screen.getByLabelText("Substat 3 — Type"), "CritDmg");
-    await user.type(screen.getByLabelText("Substat 3 — Valeur (%)"), "18.6");
-    await user.selectOptions(screen.getByLabelText("Substat 4 — Type"), "LiberationDmgPct");
-    await user.type(screen.getByLabelText("Substat 4 — Valeur (%)"), "8.6");
-    await user.selectOptions(screen.getByLabelText("Substat 5 — Type"), "FlatHp");
-    await user.type(screen.getByLabelText("Substat 5 — Valeur (flat)"), "320");
+    // Populate slots 3, 4, and 5 with exact WuWa roll options: CritDmg, LiberationDmgPct, and FlatHp
+    await user.selectOptions(within(dialog).getByLabelText("Substat 3 — Type"), "CritDmg");
+    await user.selectOptions(within(dialog).getByLabelText("Substat 3 — Valeur (%)"), "18.6");
+    await user.selectOptions(within(dialog).getByLabelText("Substat 4 — Type"), "LiberationDmgPct");
+    await user.selectOptions(within(dialog).getByLabelText("Substat 4 — Valeur (%)"), "8.6");
+    await user.selectOptions(within(dialog).getByLabelText("Substat 5 — Type"), "FlatHp");
+    await user.selectOptions(within(dialog).getByLabelText("Substat 5 — Valeur (flat)"), "320");
 
-    await user.click(screen.getByRole("button", { name: "Mettre à jour l'écho" }));
+    await user.click(within(dialog).getByRole("button", { name: "Mettre à jour l'écho" }));
 
     await waitFor(() => {
       expect(mockUpsert).toHaveBeenCalledTimes(1);
@@ -791,7 +799,37 @@ describe("EchoInventoryPage", () => {
       ],
       locked_by_resonator: "jinhsi",
     });
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     expect(screen.queryByTestId("manual-echo-edit-banner")).not.toBeInTheDocument();
+  });
+
+  it("closes the Echo editor modal on Escape key or backdrop click without saving", async () => {
+    const user = userEvent.setup();
+    const mockList = vi.fn<() => Promise<Echo[]>>().mockResolvedValue(SAMPLE_ECHOES);
+    const mockUpsert = vi.fn<(echo: Echo) => Promise<void>>().mockResolvedValue(undefined);
+
+    render(
+      <EchoInventoryPage
+        catalog={SAMPLE_CATALOG}
+        onListEchoes={mockList}
+        onUpsertEcho={mockUpsert}
+      />,
+    );
+
+    await screen.findByText("Jue");
+
+    // Open and close via Escape key
+    await user.click(screen.getByRole("button", { name: "Éditer Jue" }));
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+
+    // Open and close via backdrop scrim click
+    await user.click(screen.getByRole("button", { name: "Éditer Lightcrusher" }));
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
+    await user.click(screen.getByTestId("echo-edit-modal-scrim"));
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(mockUpsert).not.toHaveBeenCalled();
   });
 
   it("exports full profile JSON and imports a full profile backup with restored counts, inventory refresh, and error handling", async () => {

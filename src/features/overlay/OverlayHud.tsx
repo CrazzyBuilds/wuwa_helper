@@ -1,13 +1,15 @@
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { useEffect, useState } from "react";
+import { type MouseEvent, useEffect, useState } from "react";
 import {
   DEFAULT_OVERLAY_SETTINGS,
+  type EchoScanToastPayload,
   type LiveOverlaySnapshot,
   OVERLAY_LOCK_CHANGED_EVENT,
   type OverlayLockChangedPayload,
   type OverlaySettings,
   type OverlayStateResponse,
+  SCANNER_ECHO_TOAST_EVENT,
   SETTINGS_OVERLAY_CHANGED_EVENT,
   TELEMETRY_OVERLAY_TICK_EVENT,
   getOverlaySettings,
@@ -17,14 +19,29 @@ import {
 } from "../../shared/ipc";
 import { formatNumber } from "../../shared/wuwaHelpers";
 
+const OVERLAY_TOAST_AUTO_DISMISS_MS = 4000;
+
 export interface OverlayHudProps {
   initialSnapshot?: LiveOverlaySnapshot | null;
   initialLocked?: boolean;
   initialOverlaySettings?: OverlaySettings;
+  initialScanToast?: EchoScanToastPayload | null;
   onGetOverlayState?: () => Promise<OverlayStateResponse>;
   onGetOverlaySettings?: () => Promise<OverlaySettings>;
   onSavePosition?: (x: number, y: number) => Promise<void>;
   getWindowPosition?: () => Promise<{ x: number; y: number }>;
+}
+
+function normalizeScanToastStatus(status: string): "saved" | "partial" | "duplicate" | "error" {
+  switch (status) {
+    case "saved":
+    case "partial":
+    case "duplicate":
+    case "error":
+      return status;
+    default:
+      return "duplicate";
+  }
 }
 
 function formatPaceDelta(paceDeltaSecs: number | null | undefined): {
@@ -46,6 +63,16 @@ function formatRotationSeconds(secs: number | undefined): string {
     return "00:00.0";
   }
   return `${secs.toFixed(1)}s`;
+}
+
+function formatMmSs(secs: number | null | undefined, fallback: string): string {
+  if (secs === null || secs === undefined || !Number.isFinite(secs) || secs < 0) {
+    return fallback;
+  }
+  const totalSecs = Math.max(0, Math.floor(secs + 1e-6));
+  const minutes = Math.floor(totalSecs / 60);
+  const seconds = totalSecs % 60;
+  return `${String(minutes).padStart(2, "0")}:${String(seconds).padStart(2, "0")}`;
 }
 
 function clampPct(value: number | null | undefined): number {
@@ -88,6 +115,7 @@ export function OverlayHud({
   initialSnapshot = null,
   initialLocked,
   initialOverlaySettings,
+  initialScanToast = null,
   onGetOverlayState = getOverlayState,
   onGetOverlaySettings = getOverlaySettings,
   onSavePosition = saveOverlayPosition,
@@ -98,10 +126,29 @@ export function OverlayHud({
   const [overlaySettings, setOverlaySettings] = useState<OverlaySettings>(
     initialOverlaySettings ?? DEFAULT_OVERLAY_SETTINGS,
   );
+  const [scanToast, setScanToast] = useState<EchoScanToastPayload | null>(initialScanToast);
 
   useEffect(() => {
     setSnapshot(initialSnapshot);
   }, [initialSnapshot]);
+
+  useEffect(() => {
+    if (initialScanToast !== null) {
+      setScanToast(initialScanToast);
+    }
+  }, [initialScanToast]);
+
+  useEffect(() => {
+    if (!scanToast) {
+      return;
+    }
+    const timer = setTimeout(() => {
+      setScanToast(null);
+    }, OVERLAY_TOAST_AUTO_DISMISS_MS);
+    return () => {
+      clearTimeout(timer);
+    };
+  }, [scanToast]);
 
   useEffect(() => {
     if (initialLocked !== undefined) {
@@ -148,6 +195,7 @@ export function OverlayHud({
     let unlistenTick: (() => void) | null = null;
     let unlistenLock: (() => void) | null = null;
     let unlistenSettings: (() => void) | null = null;
+    let unlistenScanToast: (() => void) | null = null;
 
     if (initialLocked === undefined) {
       onGetOverlayState()
@@ -209,11 +257,28 @@ export function OverlayHud({
         // Ignore event subscription errors outside full Tauri runtime.
       });
 
+    void listen<EchoScanToastPayload>(SCANNER_ECHO_TOAST_EVENT, (event) => {
+      if (!cancelled) {
+        setScanToast(event.payload);
+      }
+    })
+      .then((unlisten) => {
+        if (cancelled) {
+          unlisten();
+        } else {
+          unlistenScanToast = unlisten;
+        }
+      })
+      .catch(() => {
+        // Ignore event subscription errors outside full Tauri runtime.
+      });
+
     return () => {
       cancelled = true;
       unlistenTick?.();
       unlistenLock?.();
       unlistenSettings?.();
+      unlistenScanToast?.();
     };
   }, [initialLocked, onGetOverlayState]);
 
@@ -261,6 +326,21 @@ export function OverlayHud({
     };
   }, [locked, onSavePosition]);
 
+  const handleMouseDown = (event: MouseEvent<HTMLElement>) => {
+    if (!locked && event.button === 0 && isTauriRuntime()) {
+      void getCurrentWindow()
+        .startDragging()
+        .catch(() => {
+          // Swallow native drag errors outside desktop runtime.
+        });
+    }
+  };
+
+  const handlePanelMouseDown = (event: MouseEvent<HTMLElement>) => {
+    event.stopPropagation();
+    handleMouseDown(event);
+  };
+
   const handleMouseUp = () => {
     if (locked) {
       return;
@@ -303,6 +383,16 @@ export function OverlayHud({
   const outroRemaining = snapshot?.outro_buff_remaining_secs ?? 0;
   const outroActive = Number.isFinite(outroRemaining) && outroRemaining > 0;
   const outroLabel = outroActive ? `${outroRemaining.toFixed(1)}s` : "--";
+  const stageTimerLabel = formatMmSs(snapshot?.timer_remaining_secs, "--:--");
+  const elapsedLabel = formatMmSs(snapshot?.elapsed_secs, "00:00");
+  const whiwaScore =
+    snapshot?.whiwa_score !== null &&
+    snapshot?.whiwa_score !== undefined &&
+    Number.isFinite(snapshot.whiwa_score)
+      ? snapshot.whiwa_score
+      : null;
+  const inputCount = snapshot?.input_count ?? 0;
+  const lastAction = snapshot?.last_action?.trim() ? snapshot.last_action.trim() : null;
 
   const hasVisibleGridMetrics =
     overlaySettings.show_pace ||
@@ -315,12 +405,14 @@ export function OverlayHud({
     <main
       className={`overlay-hud ${locked ? "" : "overlay-hud--unlocked"}`}
       aria-label="WuWa Helper Overlay HUD"
+      onMouseDown={handleMouseDown}
     >
       <section
         className={`overlay-panel ${overlaySettings.compact ? "overlay-card--compact" : ""}`}
         style={{ opacity: overlaySettings.opacity }}
         data-testid="overlay-panel"
         data-tauri-drag-region={locked ? undefined : ""}
+        onMouseDown={handlePanelMouseDown}
         onMouseUp={handleMouseUp}
       >
         {!locked && (
@@ -342,6 +434,41 @@ export function OverlayHud({
             </span>
           </div>
         </header>
+
+        <div className="overlay-run-strip" data-testid="overlay-run-strip">
+          <div className="overlay-run-chip">
+            <span className="overlay-run-chip-label">Chrono</span>
+            <strong className="overlay-run-chip-value" data-testid="overlay-timer">
+              {stageTimerLabel}
+            </strong>
+          </div>
+          <div className="overlay-run-chip">
+            <span className="overlay-run-chip-label">Écoulé</span>
+            <strong className="overlay-run-chip-value" data-testid="overlay-elapsed">
+              {elapsedLabel}
+            </strong>
+          </div>
+          {whiwaScore !== null && (
+            <div className="overlay-run-chip overlay-run-chip--whiwa">
+              <span className="overlay-run-chip-label">WhiWa</span>
+              <strong className="overlay-run-chip-value" data-testid="overlay-whiwa-score">
+                {formatNumber(whiwaScore, 0)} pts
+              </strong>
+            </div>
+          )}
+          <div className="overlay-run-chip overlay-run-chip--inputs">
+            <span className="overlay-run-chip-label">Inputs</span>
+            <strong className="overlay-run-chip-value" data-testid="overlay-inputs">
+              {lastAction ? (
+                <>
+                  {inputCount} · <span className="overlay-last-action">{lastAction}</span>
+                </>
+              ) : (
+                `${inputCount} inputs`
+              )}
+            </strong>
+          </div>
+        </div>
 
         {hasVisibleGridMetrics && (
           <div className="overlay-metrics">
@@ -402,6 +529,17 @@ export function OverlayHud({
               </div>
             )}
           </div>
+        )}
+
+        {scanToast && (
+          <output
+            className={`overlay-scan-toast overlay-scan-toast--${normalizeScanToastStatus(scanToast.status)}`}
+            aria-live="polite"
+            data-testid="overlay-scan-toast"
+          >
+            <span className="overlay-scan-toast-title">{scanToast.title}</span>
+            <span className="overlay-scan-toast-detail">{scanToast.detail}</span>
+          </output>
         )}
       </section>
     </main>

@@ -11,6 +11,7 @@ import {
   type OptimizeTeamEchoesRequest,
   type OverlaySettings,
   type RunAnalysisInput,
+  SCANNER_ECHO_TOAST_EVENT,
   SETTINGS_HOTKEYS_CHANGED_EVENT,
   SETTINGS_OVERLAY_CHANGED_EVENT,
   type SavedResonatorBuild,
@@ -306,6 +307,7 @@ describe("Phase 2 typed Tauri IPC client helpers", () => {
 
     expect(TELEMETRY_RUN_COMPLETED_EVENT).toBe("telemetry://run-completed");
     expect(TELEMETRY_STATUS_CHANGED_EVENT).toBe("telemetry://status-changed");
+    expect(SCANNER_ECHO_TOAST_EVENT).toBe("scanner://echo-toast");
     expect(SETTINGS_HOTKEYS_CHANGED_EVENT).toBe("settings://hotkeys-changed");
 
     const captureSettings: CaptureSettings = {

@@ -12,6 +12,7 @@ import {
   ALL_SUBSTATS,
   MAIN_STAT_OPTIONS,
   SUBSTAT_LABELS,
+  SUBSTAT_ROLL_OPTIONS,
   isFlatSubstat,
   mainStatKeyFromKind,
   mainStatKindFromKey,
@@ -42,8 +43,8 @@ interface ManualEchoFormState {
 }
 
 const DEFAULT_SUBSTAT_SLOTS: FiveSubstatSlots = [
-  { kind: "CritRate", value: "8.4" },
-  { kind: "CritDmg", value: "16.8" },
+  { kind: "CritRate", value: "8.1" },
+  { kind: "CritDmg", value: "16.2" },
   { kind: "AtkPct", value: "" },
   { kind: "EnergyRegen", value: "" },
   { kind: "", value: "" },
@@ -100,6 +101,7 @@ function defaultMainStatForCost(cost: EchoCost): { key: string; pct: string } {
 export interface EchoManualFormProps {
   sonataOptions: ReadonlyArray<SonataSetDefinition>;
   editingEcho: Echo | null;
+  isModal?: boolean;
   onUpsertEcho: (echo: Echo) => Promise<void>;
   onCancelEdit: () => void;
   onClearStatus: () => void;
@@ -109,6 +111,7 @@ export interface EchoManualFormProps {
 export function EchoManualForm({
   sonataOptions,
   editingEcho,
+  isModal = false,
   onUpsertEcho,
   onCancelEdit,
   onClearStatus,
@@ -163,9 +166,23 @@ export function EchoManualForm({
 
   const handleUpdateSubstatSlot = (index: number, patch: Partial<SubstatSlotInput>) => {
     setManualForm((prev) => {
-      const nextSlots = prev.substatSlots.map((slot, slotIdx) =>
-        slotIdx === index ? { ...slot, ...patch } : slot,
-      ) as FiveSubstatSlots;
+      const nextSlots = prev.substatSlots.map((slot, slotIdx) => {
+        if (slotIdx !== index) {
+          return slot;
+        }
+        const merged = { ...slot, ...patch };
+        if (patch.kind !== undefined && patch.value === undefined) {
+          if (patch.kind === "") {
+            merged.value = "";
+          } else {
+            const legal = SUBSTAT_ROLL_OPTIONS[patch.kind];
+            if (!legal.includes(merged.value.trim())) {
+              merged.value = "";
+            }
+          }
+        }
+        return merged;
+      }) as FiveSubstatSlots;
       return { ...prev, substatSlots: nextSlots };
     });
   };
@@ -286,14 +303,35 @@ export function EchoManualForm({
     }
   };
 
-  return (
-    <section className="card" aria-labelledby="manual-echo-heading">
-      <h2 id="manual-echo-heading" className="card-title">
-        {editingEchoId ? "Modification d'un Écho" : "Ajout rapide d'un Écho"}
-      </h2>
-      <p className="card-description">
-        Ajoutez ou mettez à jour une pièce manuellement dans votre base SQLite locale.
-      </p>
+  const hasCustomSonata =
+    sonataOptions.length > 0 &&
+    manualForm.sonataSet.trim() !== "" &&
+    !sonataOptions.some((set) => set.name === manualForm.sonataSet);
+
+  const formBody = (
+    <>
+      <div className={isModal ? "echo-modal-header" : undefined}>
+        <div>
+          <h2 id="manual-echo-heading" className="card-title">
+            {editingEchoId ? "Modification d'un Écho" : "Ajout rapide d'un Écho"}
+          </h2>
+          <p className="card-description">
+            {editingEchoId
+              ? "Sélectionnez les paliers officiels 5★ Wuthering Waves et enregistrez en un clic."
+              : "Ajoutez ou mettez à jour une pièce manuellement dans votre base SQLite locale."}
+          </p>
+        </div>
+        {isModal && (
+          <button
+            type="button"
+            className="btn btn-sm echo-modal-close"
+            aria-label="Fermer la fenêtre d'édition"
+            onClick={handleCancelClick}
+          >
+            ×
+          </button>
+        )}
+      </div>
 
       {editingEchoId && (
         <div className="edit-mode-banner" data-testid="manual-echo-edit-banner">
@@ -353,6 +391,9 @@ export function EchoManualForm({
                 value={manualForm.sonataSet}
                 onChange={(e) => setManualForm((prev) => ({ ...prev, sonataSet: e.target.value }))}
               >
+                {hasCustomSonata && (
+                  <option value={manualForm.sonataSet}>{manualForm.sonataSet}</option>
+                )}
                 {sonataOptions.map((set) => (
                   <option key={set.id} value={set.name}>
                     {set.name}
@@ -411,15 +452,19 @@ export function EchoManualForm({
 
         <div className="manual-substat-slots" data-testid="manual-substat-slots">
           <div className="manual-substat-slots-header">
-            <span className="capture-hotkeys-title">Substats (5 slots — tous les 13 types)</span>
+            <span className="capture-hotkeys-title">Substats (5 slots — paliers 5★ officiels)</span>
             <span className="text-muted">
-              Saisissez en <code>%</code> pour les stats en pourcentage, en entier pour Flat
-              ATK/HP/DEF
+              Choisissez directement un palier exact Wuthering Waves pour chaque substat
             </span>
           </div>
           {manualForm.substatSlots.map((slot, idx) => {
             const slotNum = idx + 1;
             const flat = slot.kind !== "" && isFlatSubstat(slot.kind);
+            const legalOptions = slot.kind !== "" ? SUBSTAT_ROLL_OPTIONS[slot.kind] : [];
+            const trimmedVal = slot.value.trim();
+            const isOutOfTier =
+              slot.kind !== "" && trimmedVal !== "" && !legalOptions.includes(trimmedVal);
+
             return (
               <div
                 key={`substat-slot-${slotNum}`}
@@ -449,14 +494,26 @@ export function EchoManualForm({
                   <label htmlFor={`manual-substat-val-${slotNum}`}>
                     Substat {slotNum} — Valeur ({flat ? "flat" : "%"})
                   </label>
-                  <input
+                  <select
                     id={`manual-substat-val-${slotNum}`}
-                    type="number"
-                    step={flat ? "1" : "any"}
-                    placeholder={flat ? "ex. 320" : "ex. 8.4"}
                     value={slot.value}
+                    disabled={slot.kind === ""}
                     onChange={(e) => handleUpdateSubstatSlot(idx, { value: e.target.value })}
-                  />
+                  >
+                    <option value="">
+                      {slot.kind === "" ? "(Sélectionner un type)" : "(Choisir un palier)"}
+                    </option>
+                    {isOutOfTier && (
+                      <option value={slot.value}>
+                        {flat ? slot.value : `${slot.value}%`} (actuel — hors palier)
+                      </option>
+                    )}
+                    {legalOptions.map((opt) => (
+                      <option key={opt} value={opt}>
+                        {flat ? opt : `${opt}%`}
+                      </option>
+                    ))}
+                  </select>
                 </div>
               </div>
             );
@@ -490,6 +547,16 @@ export function EchoManualForm({
           )}
         </div>
       </form>
+    </>
+  );
+
+  if (isModal) {
+    return <div className="echo-modal-content">{formBody}</div>;
+  }
+
+  return (
+    <section className="card" aria-labelledby="manual-echo-heading">
+      {formBody}
     </section>
   );
 }

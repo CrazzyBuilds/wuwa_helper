@@ -20,9 +20,9 @@ use wuwa_capture::roi::{
 use wuwa_data::storage::CombatRunRecord;
 use wuwa_domain::telemetry::{
     analyze_combat_run, AutoRunController, AutoRunPhase, AutoRunTransition, CombatAction,
-    DiagnosticVerdict, EndgameMode, ExecutionFinding, FrameTelemetrySample, InputEvent,
-    KeyboardLayout, LiveOverlayConfig, LiveOverlaySnapshot, LiveOverlayTracker, RunAnalysisInput,
-    RunDiagnosticReport,
+    DiagnosticVerdict, EndgameMode, ExecutionFinding, FrameTelemetrySample, InputActionSummary,
+    InputEvent, KeyboardLayout, LiveOverlayConfig, LiveOverlaySnapshot, LiveOverlayTracker,
+    RunAnalysisInput, RunDiagnosticReport,
 };
 
 use super::{
@@ -218,6 +218,7 @@ fn parse_stored_diagnostic_report(
                     verdict,
                     summary_message,
                     whiwa_summary: None,
+                    input_summary: InputActionSummary::default(),
                 });
             }
         }
@@ -453,6 +454,8 @@ fn run_demo_telemetry_simulation_with_snapshot(
         outro_buff_remaining_secs: 0.0,
         confidence: 0.0,
         input_count: 0,
+        last_action: None,
+        whiwa_score: None,
         timer_remaining_secs: None,
         raw_timer_ocr: None,
     };
@@ -546,6 +549,8 @@ fn waiting_overlay_snapshot(
         outro_buff_remaining_secs: 0.0,
         confidence,
         input_count,
+        last_action: None,
+        whiwa_score: None,
         timer_remaining_secs,
         raw_timer_ocr,
     }
@@ -555,6 +560,7 @@ fn paused_overlay_snapshot(
     last_snapshot: Option<&LiveOverlaySnapshot>,
     confidence: f64,
     input_count: u32,
+    last_action: Option<String>,
     timer_remaining_secs: Option<f64>,
     raw_timer_ocr: Option<String>,
 ) -> LiveOverlaySnapshot {
@@ -563,6 +569,9 @@ fn paused_overlay_snapshot(
         paused.status = "PAUSED".to_string();
         paused.confidence = confidence;
         paused.input_count = input_count;
+        if last_action.is_some() {
+            paused.last_action = last_action;
+        }
         if timer_remaining_secs.is_some() {
             paused.timer_remaining_secs = timer_remaining_secs;
         }
@@ -581,6 +590,8 @@ fn paused_overlay_snapshot(
             outro_buff_remaining_secs: 0.0,
             confidence,
             input_count,
+            last_action,
+            whiwa_score: None,
             timer_remaining_secs,
             raw_timer_ocr,
         }
@@ -657,9 +668,6 @@ pub(super) struct LiveTelemetryProcessor {
     overlay_config: LiveOverlayConfig,
     tracker: LiveOverlayTracker,
     auto_controller: AutoRunController,
-    manual_paused: bool,
-    manual_pause_started_ms: Option<u64>,
-    manual_accumulated_pause_ms: u64,
     last_snapshot: Option<LiveOverlaySnapshot>,
     pub(super) samples: Vec<FrameTelemetrySample>,
     pub(super) inputs: Vec<InputEvent>,
@@ -679,9 +687,6 @@ impl LiveTelemetryProcessor {
             overlay_config,
             tracker,
             auto_controller: AutoRunController::new(),
-            manual_paused: false,
-            manual_pause_started_ms: None,
-            manual_accumulated_pause_ms: 0,
             last_snapshot: None,
             samples: Vec::new(),
             inputs: Vec::new(),
@@ -697,11 +702,9 @@ impl LiveTelemetryProcessor {
                     self.inputs.push(ev);
                 }
             }
-        } else if !self.manual_paused {
-            for mut ev in events {
-                ev.timestamp_ms = ev
-                    .timestamp_ms
-                    .saturating_sub(self.manual_accumulated_pause_ms);
+        } else {
+            // Real WuWa rule: ToA/WhiWa runs continuously without pausing even if Escape modal is open.
+            for ev in events {
                 self.tracker.ingest_input(ev);
                 self.inputs.push(ev);
             }
@@ -762,6 +765,7 @@ impl LiveTelemetryProcessor {
                         self.last_snapshot.as_ref(),
                         safe_conf,
                         self.tracker.input_count(),
+                        self.tracker.last_action().map(str::to_owned),
                         sanitized_timer,
                         raw_timer_ocr,
                     ),
@@ -784,6 +788,7 @@ impl LiveTelemetryProcessor {
                             self.last_snapshot.as_ref(),
                             safe_conf,
                             self.tracker.input_count(),
+                            self.tracker.last_action().map(str::to_owned),
                             sanitized_timer,
                             raw_timer_ocr,
                         ),
@@ -804,38 +809,12 @@ impl LiveTelemetryProcessor {
                     }
                 },
             }
-        } else if pause_modal_visible {
-            if !self.manual_paused {
-                self.manual_paused = true;
-                self.manual_pause_started_ms = Some(frame.timestamp_ms);
-            }
-            LiveFrameStepOutput {
-                snapshot: paused_overlay_snapshot(
-                    self.last_snapshot.as_ref(),
-                    safe_conf,
-                    self.tracker.input_count(),
-                    sanitized_timer,
-                    raw_timer_ocr,
-                ),
-                completed_attempt: None,
-            }
         } else {
-            if self.manual_paused {
-                self.manual_paused = false;
-                if let Some(start_ms) = self.manual_pause_started_ms.take() {
-                    self.manual_accumulated_pause_ms = self
-                        .manual_accumulated_pause_ms
-                        .saturating_add(frame.timestamp_ms.saturating_sub(start_ms));
-                }
-            }
-            // User-confirmed manual combat session: prevent mob-wave / no-boss-bar frames
-            // from freezing LiveOverlayTracker in DEGRADED.
+            // User-confirmed manual combat session: never pause on Escape modal (real WuWa clock
+            // keeps ticking) and prevent mob-wave / no-boss-bar frames from freezing in DEGRADED.
             if !sample.confidence.is_finite() || sample.confidence < 0.5 {
                 sample.confidence = 0.6;
             }
-            sample.timestamp_ms = sample
-                .timestamp_ms
-                .saturating_sub(self.manual_accumulated_pause_ms);
             let mut snapshot = self.tracker.ingest_sample(sample.clone());
             snapshot.raw_timer_ocr = raw_timer_ocr;
             self.samples.push(sample);

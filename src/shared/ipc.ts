@@ -748,6 +748,24 @@ export interface WhiwaScoreSummary {
   grade: string;
 }
 
+export interface RecordedInputPoint {
+  timestamp_secs: number;
+  action: string;
+}
+
+export interface InputActionSummary {
+  total_inputs: number;
+  swap_count: number;
+  basic_attack_count: number;
+  heavy_attack_count: number;
+  skill_count: number;
+  liberation_count: number;
+  echo_count: number;
+  dodge_count: number;
+  jump_count: number;
+  action_log: RecordedInputPoint[];
+}
+
 export interface RunDiagnosticReport {
   mode: EndgameMode;
   floor_name: string;
@@ -770,6 +788,7 @@ export interface RunDiagnosticReport {
   verdict: DiagnosticVerdict;
   summary_message: string;
   whiwa_summary?: WhiwaScoreSummary | null;
+  input_summary?: InputActionSummary;
 }
 
 export interface LiveOverlaySnapshot {
@@ -784,6 +803,8 @@ export interface LiveOverlaySnapshot {
   outro_buff_remaining_secs: number;
   confidence: number;
   input_count?: number;
+  last_action?: string | null;
+  whiwa_score?: number | null;
   timer_remaining_secs?: number | null;
   raw_timer_ocr?: string | null;
 }
@@ -950,6 +971,20 @@ export interface TelemetryStatusChangedPayload {
   auto_mode: boolean;
 }
 
+export type EchoScanToastSource = "f10" | "watch_scan";
+export type EchoScanToastStatus = "saved" | "duplicate" | "partial" | "error";
+
+export interface EchoScanToastPayload {
+  source: EchoScanToastSource | string;
+  status: EchoScanToastStatus | string;
+  title: string;
+  detail: string;
+  echo_name: string | null;
+  substat_count: number;
+  saved_count: number;
+  duplicate_count: number;
+}
+
 export interface StartLiveTelemetryRequest {
   mode: EndgameMode;
   floor_id?: string | null;
@@ -970,6 +1005,7 @@ export const TELEMETRY_OVERLAY_TICK_EVENT = "telemetry://overlay-tick";
 export const TELEMETRY_RUN_COMPLETED_EVENT = "telemetry://run-completed";
 export const TELEMETRY_STATUS_CHANGED_EVENT = "telemetry://status-changed";
 export const SCANNER_ECHO_DETECTED_EVENT = "scanner://echo-detected";
+export const SCANNER_ECHO_TOAST_EVENT = "scanner://echo-toast";
 export const SETTINGS_HOTKEYS_CHANGED_EVENT = "settings://hotkeys-changed";
 export const SETTINGS_OVERLAY_CHANGED_EVENT = "settings://overlay-changed";
 

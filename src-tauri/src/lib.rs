@@ -53,7 +53,6 @@ fn restore_overlay_position(app: &tauri::App, state: &AppState) {
 /// application startup never crashes.
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 fn register_global_hotkeys(app: &tauri::App) {
-    use tauri::Emitter;
     use tauri_plugin_global_shortcut::{
         Builder as GlobalShortcutBuilder, GlobalShortcutExt, Shortcut, ShortcutState,
     };
@@ -100,35 +99,7 @@ fn register_global_hotkeys(app: &tauri::App) {
                 let _ = std::thread::Builder::new()
                     .name("wuwa-hotkey-scan-echo".to_string())
                     .spawn(move || {
-                        let payload = match handle.try_state::<AppState>() {
-                            Some(app_state) => {
-                                match commands::scan_screen_echo_once_impl(app_state.inner()) {
-                                    Ok(card) => card,
-                                    Err(err) => wuwa_data::import::ParsedDiscordCard {
-                                        resonator_name: None,
-                                        resonator_level: None,
-                                        weapon_name: None,
-                                        weapon_rank: None,
-                                        echoes: Vec::new(),
-                                        warnings: vec![format!("{}: {}", err.code, err.message)],
-                                        raw_ocr_text: None,
-                                    },
-                                }
-                            }
-                            None => wuwa_data::import::ParsedDiscordCard {
-                                resonator_name: None,
-                                resonator_level: None,
-                                weapon_name: None,
-                                weapon_rank: None,
-                                echoes: Vec::new(),
-                                warnings: vec![
-                                    "STATE_UNAVAILABLE: application state is not registered"
-                                        .to_string(),
-                                ],
-                                raw_ocr_text: None,
-                            },
-                        };
-                        let _ = handle.emit_to("dashboard", "scanner://echo-detected", &payload);
+                        commands::handle_hotkey_echo_scan(&handle);
                     });
             }
         })

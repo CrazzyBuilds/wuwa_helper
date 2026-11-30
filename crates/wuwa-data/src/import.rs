@@ -656,8 +656,36 @@ fn parse_numeric_json_value(val: &Value) -> Result<(f64, bool), String> {
     Err("stat value must be a number or numeric string".to_string())
 }
 
-/// Strips a trailing `%` or Windows OCR `%` misread (`0/0`, `o/o`, `O/O`, with optional spaces
-/// such as `0 / 0`) when preceded by an ASCII digit.
+/// Inspects the trailing ASCII numeric token of `text`, returning `(total_digits, digits_after_decimal)`.
+fn trailing_number_decimal_info(text: &str) -> (usize, Option<usize>) {
+    let bytes = text.as_bytes();
+    let mut idx = bytes.len();
+    let mut digits_before_sep = 0usize;
+    let mut digits_after_sep: Option<usize> = None;
+
+    while idx > 0 {
+        let b = bytes[idx - 1];
+        if b.is_ascii_digit() {
+            digits_before_sep += 1;
+            idx -= 1;
+        } else if (b == b'.' || b == b',') && digits_after_sep.is_none() {
+            digits_after_sep = Some(digits_before_sep);
+            digits_before_sep = 0;
+            idx -= 1;
+        } else {
+            break;
+        }
+    }
+
+    let total_digits = digits_before_sep + digits_after_sep.unwrap_or(0);
+    (total_digits, digits_after_sep)
+}
+
+/// Strips a trailing `%` or Windows OCR `%` misread (`0/0`, `o/o`, `O/O`, or bare `/0`, `/o`, `/O`,
+/// with optional spaces such as `0 / 0` or `7.9 /0`) when preceded by an ASCII digit.
+///
+/// Preserves the tenths zero in values like `10.0/0`, `15.0/0`, `9.0/0` (1 digit after `.`),
+/// while still stripping `0/0` in `10.50/0`, `7.90/0`, `4400/0`, or `10.0 0/0`.
 fn strip_percent_suffix(text: &str) -> (&str, bool) {
     let trimmed = text.trim_end();
     if let Some(rest) = trimmed.strip_suffix('%') {
@@ -668,13 +696,34 @@ fn strip_percent_suffix(text: &str) -> (&str, bool) {
     if let Some(&last) = bytes.last() {
         if matches!(last, b'0' | b'o' | b'O') {
             let before_second = trimmed[..trimmed.len() - 1].trim_end();
-            if let Some(before_slash) = before_second.strip_suffix('/') {
-                let before_slash = before_slash.trim_end();
+            if let Some(before_slash_raw) = before_second.strip_suffix('/') {
+                let before_slash = before_slash_raw.trim_end();
                 if let Some(&first) = before_slash.as_bytes().last() {
                     if matches!(first, b'0' | b'o' | b'O') {
-                        let prefix = before_slash[..before_slash.len() - 1].trim_end();
+                        let before_first_raw = &before_slash[..before_slash.len() - 1];
+                        let had_ws_before_first = before_first_raw
+                            .as_bytes()
+                            .last()
+                            .is_some_and(u8::is_ascii_whitespace);
+                        let prefix = before_first_raw.trim_end();
                         if prefix.as_bytes().last().is_some_and(u8::is_ascii_digit) {
-                            return (prefix, true);
+                            let (total_digits, digits_after_dec) =
+                                trailing_number_decimal_info(before_slash);
+                            let is_two_char_pct_misread = matches!(first, b'o' | b'O')
+                                || had_ws_before_first
+                                || digits_after_dec.is_some_and(|d| d >= 2)
+                                || (digits_after_dec.is_none() && total_digits >= 3);
+                            if is_two_char_pct_misread {
+                                return (prefix, true);
+                            }
+                        }
+                    }
+
+                    // Bare `/0`, `/o`, `/O` directly following a numeric stat value (e.g. `10.1/0`, `7.9 /0`, `10.0/0`).
+                    if first.is_ascii_digit() {
+                        let (total_digits, _) = trailing_number_decimal_info(before_slash);
+                        if total_digits >= 2 || first != b'0' {
+                            return (before_slash, true);
                         }
                     }
                 }
@@ -783,9 +832,8 @@ fn parse_main_stat_label_direct(label: &str) -> Result<MainStatKind, String> {
         | "degatsdecoupcritique" => Ok(MainStatKind::CritDmg),
         "atk" | "atkpct" | "atkpercent" | "atkpercentage" | "attack" | "atq" | "atqpct"
         | "attaque" => Ok(MainStatKind::AtkPct),
-        "hp" | "hppct" | "hppercent" | "hppercentage" | "health" | "pv" | "pvpct" | "vie" => {
-            Ok(MainStatKind::HpPct)
-        }
+        "hp" | "hppct" | "hppercent" | "hppercentage" | "health" | "pv" | "pvpct" | "vie"
+        | "iip" => Ok(MainStatKind::HpPct),
         "def" | "defpct" | "defpercent" | "defpercentage" | "defense" => Ok(MainStatKind::DefPct),
         "healingbonus" | "healbonus" | "healing" | "bonusdesoins" | "bonusdesoin"
         | "bonussoins" | "bonussoin" => Ok(MainStatKind::HealingBonus),
@@ -828,6 +876,24 @@ fn is_ocr_icon_noise_token(token: &str) -> bool {
     char_count <= 4 && !token.chars().all(char::is_alphabetic)
 }
 
+/// Strips a single leading icon-noise character attached directly to `HP`, `ATK`, or `DEF`
+/// (e.g. `oHP`, `OHP`, `BHP`, `QHP`, `WATK`, `oDEF`, `oHP%`).
+fn strip_attached_single_char_icon_prefix(token: &str) -> Option<&str> {
+    let trimmed = token.trim();
+    let mut chars = trimmed.chars();
+    let _first = chars.next()?;
+    let rest = chars.as_str();
+    let core = rest.trim_end_matches('%').trim_end();
+    if core.eq_ignore_ascii_case("hp")
+        || core.eq_ignore_ascii_case("atk")
+        || core.eq_ignore_ascii_case("def")
+    {
+        Some(rest)
+    } else {
+        None
+    }
+}
+
 /// Scans forward across up to 3 leading OCR icon noise tokens (e.g. `(. `, `W `, `N `, `3% `,
 /// `W% `, `% `, `9 `, `: + `, `[ + `) and returns the first remaining suffix that matches a
 /// known main stat or substat label.
@@ -864,6 +930,15 @@ fn strip_noise_prefix_to_stat_label(label: &str, for_main_stat: bool) -> Option<
         spans.push((tok_start, trimmed.len()));
     }
 
+    // Handle single-char icon noise fused directly onto HP / ATK / DEF (e.g. `oHP`, `BHP`, `WATK`).
+    if spans.len() == 1 {
+        if let Some(rest) = strip_attached_single_char_icon_prefix(trimmed) {
+            if matches_suffix(rest) {
+                return Some(rest);
+            }
+        }
+    }
+
     // Try dropping 1..=3 leading noise tokens separated by whitespace.
     let max_drop = spans.len().saturating_sub(1).min(3);
     for drop_count in 1..=max_drop {
@@ -875,8 +950,15 @@ fn strip_noise_prefix_to_stat_label(label: &str, for_main_stat: bool) -> Option<
         }
         let suffix_start = spans[drop_count].0;
         let suffix = trimmed[suffix_start..].trim_start();
-        if !suffix.is_empty() && matches_suffix(suffix) {
-            return Some(suffix);
+        if !suffix.is_empty() {
+            if matches_suffix(suffix) {
+                return Some(suffix);
+            }
+            if let Some(rest) = strip_attached_single_char_icon_prefix(suffix) {
+                if matches_suffix(rest) {
+                    return Some(rest);
+                }
+            }
         }
     }
 
@@ -890,6 +972,11 @@ fn strip_noise_prefix_to_stat_label(label: &str, for_main_stat: bool) -> Option<
                     let suffix = &trimmed[first_start + rel_idx..];
                     if matches_suffix(suffix) {
                         return Some(suffix);
+                    }
+                    if let Some(rest) = strip_attached_single_char_icon_prefix(suffix) {
+                        if matches_suffix(rest) {
+                            return Some(rest);
+                        }
                     }
                 }
             }
@@ -982,7 +1069,7 @@ fn parse_substat_from_label_direct(
         }
         "hppct" | "hppercent" | "hppercentage" | "pvpct" | "healthpct" => SubstatKind::HpPct,
         "flathp" | "hpflat" | "flatpv" | "pvflat" | "pvfixe" | "hpfixe" => SubstatKind::FlatHp,
-        "hp" | "pv" | "health" | "vie" => {
+        "hp" | "pv" | "health" | "vie" | "iip" => {
             if is_pct_value {
                 SubstatKind::HpPct
             } else {
@@ -2058,6 +2145,24 @@ fn has_substat_bullet_marker(line: &str) -> bool {
         .is_some_and(|c| matches!(c, '+' | '-' | '•' | '*' | '·' | '>' | '✦' | '✧' | '◇' | '◆'))
 }
 
+fn is_exact_legal_flat_hp(value: f64) -> bool {
+    SubstatKind::FlatHp
+        .legal_roll_values()
+        .iter()
+        .any(|&tier| (tier - value).abs() < 1e-9)
+}
+
+fn can_recover_flat_hp_substat(draft: &DiscordEchoDraft) -> bool {
+    draft.main_stat.is_some()
+        && !draft
+            .substats
+            .iter()
+            .any(|roll| roll.kind == SubstatKind::FlatHp)
+        && (draft.skipped_secondary_main
+            || !draft.substats.is_empty()
+            || draft.cost != Some(EchoCost::Cost1))
+}
+
 fn process_discord_echo_line(line: &str, draft: &mut DiscordEchoDraft, warnings: &mut Vec<String>) {
     let trimmed = line.trim();
     if trimmed.is_empty() || is_echo_metadata_line(trimmed) || is_ui_noise_line(trimmed) {
@@ -2158,24 +2263,22 @@ fn process_discord_echo_line(line: &str, draft: &mut DiscordEchoDraft, warnings:
     };
 
     let Some((label, number, had_percent)) = split_stat_label_and_value(stat_text) else {
-        // Recover bare Flat HP integer substats (300..=600, disjoint from Flat ATK/DEF 30..=70)
-        // when Windows OCR misses the tiny "HP" icon/label next to the value (e.g. `320`).
+        // Recover bare Flat HP integer substats (exact legal tier 320..=580, or 300..=600 after
+        // secondary main stat) when Windows OCR misses the tiny "HP" icon/label next to the value.
         if !explicit_main
-            && draft.main_stat.is_some()
-            && draft.skipped_secondary_main
             && !stat_text.trim_start().starts_with('+')
+            && can_recover_flat_hp_substat(draft)
         {
             if let Ok((value, false)) = parse_numeric_str(stat_text) {
-                if (300.0..=600.0).contains(&value)
-                    && (value - value.round()).abs() < 1e-9
-                    && !draft
-                        .substats
-                        .iter()
-                        .any(|roll| roll.kind == SubstatKind::FlatHp)
-                {
+                let is_recoverable_hp = is_exact_legal_flat_hp(value)
+                    || (draft.skipped_secondary_main
+                        && (300.0..=600.0).contains(&value)
+                        && (value - value.round()).abs() < 1e-9);
+                if is_recoverable_hp {
+                    let final_value = SubstatKind::FlatHp.snap_ocr_value(value).unwrap_or(value);
                     draft.substats.push(SubstatRoll {
                         kind: SubstatKind::FlatHp,
-                        value,
+                        value: final_value,
                     });
                     return;
                 }
@@ -2205,7 +2308,7 @@ fn process_discord_echo_line(line: &str, draft: &mut DiscordEchoDraft, warnings:
         }
     } else {
         match parse_substat_from_label(&label, number, had_percent) {
-            Ok(roll) => {
+            Ok(mut roll) => {
                 let is_pct_label = had_percent || label.trim_end().ends_with('%');
                 if !explicit_sub
                     && !has_leading_substat_marker
@@ -2229,31 +2332,33 @@ fn process_discord_echo_line(line: &str, draft: &mut DiscordEchoDraft, warnings:
                         }
                     }
                 }
+                if let Some(snapped) = roll.kind.snap_ocr_value(roll.value) {
+                    roll.value = snapped;
+                }
                 draft.substats.push(roll);
             }
             Err(err) => {
-                // Recover Flat HP (300..=600) when a short mangled OCR prefix precedes the integer
-                // (e.g. `‘ B P 320`, `I P 320`, `+ 320`) after main stat & secondary main stat.
+                // Recover Flat HP (320..=580) when a short mangled OCR prefix precedes the integer
+                // (e.g. `‘ B P 320`, `I P 320`, `4P 470`, `BP 430`, `+ 320`).
                 let compact_chars: Vec<char> =
                     label.chars().filter(|c| !c.is_whitespace()).collect();
                 let is_short_mangled_prefix = !compact_chars.is_empty()
                     && compact_chars.len() <= 5
-                    && !compact_chars.iter().any(char::is_ascii_digit);
+                    && compact_chars.iter().filter(|c| c.is_ascii_digit()).count() <= 1;
+                let is_recoverable_hp = is_exact_legal_flat_hp(number)
+                    || (draft.skipped_secondary_main
+                        && (300.0..=600.0).contains(&number)
+                        && (number - number.round()).abs() < 1e-9);
                 if !explicit_main
-                    && draft.main_stat.is_some()
-                    && draft.skipped_secondary_main
                     && !had_percent
                     && is_short_mangled_prefix
-                    && (300.0..=600.0).contains(&number)
-                    && (number - number.round()).abs() < 1e-9
-                    && !draft
-                        .substats
-                        .iter()
-                        .any(|roll| roll.kind == SubstatKind::FlatHp)
+                    && can_recover_flat_hp_substat(draft)
+                    && is_recoverable_hp
                 {
+                    let final_value = SubstatKind::FlatHp.snap_ocr_value(number).unwrap_or(number);
                     draft.substats.push(SubstatRoll {
                         kind: SubstatKind::FlatHp,
-                        value: number,
+                        value: final_value,
                     });
                     return;
                 }
@@ -3489,5 +3594,198 @@ I P 320
         assert_eq!(echo.substats[2].kind, SubstatKind::EnergyRegen);
         assert_eq!(echo.substats[3].kind, SubstatKind::FlatHp);
         assert!((echo.substats[3].value - 320.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn strip_percent_suffix_handles_bare_slash_zero_variants_without_truncating_tenths_zero() {
+        assert_eq!(strip_percent_suffix("10.1/0"), ("10.1", true));
+        assert_eq!(strip_percent_suffix("7.9 /0"), ("7.9", true));
+        assert_eq!(strip_percent_suffix("10.0/0"), ("10.0", true));
+        assert_eq!(strip_percent_suffix("15.0/0"), ("15.0", true));
+        assert_eq!(strip_percent_suffix("9.0/0"), ("9.0", true));
+        assert_eq!(strip_percent_suffix("10.50/0"), ("10.5", true));
+        assert_eq!(strip_percent_suffix("6.4/o"), ("6.4", true));
+        assert_eq!(strip_percent_suffix("16.2/O"), ("16.2", true));
+        assert_eq!(strip_percent_suffix("4400/0"), ("440", true));
+        assert_eq!(strip_percent_suffix("7.90/0"), ("7.9", true));
+        assert_eq!(strip_percent_suffix("10.0 0/0"), ("10.0", true));
+        assert_eq!(strip_percent_suffix("3/3"), ("3/3", false));
+        assert_eq!(strip_percent_suffix("0/0"), ("0/0", false));
+    }
+
+    #[test]
+    fn parses_inventory_echo_with_split_atk_label_and_slash_zero_percent_values() {
+        let ocr = r#"
+Havoc Dreadmane +25
+COST 3
+Havoc DMG Bonus 30.0/0
+ATK 100
+ATK
+10.1/0
+Crit. DMG 15.0/0
+Energy Regen 10.0/0
+Crit. Rate 10.50/0
+HP
+7.9 /0
+"#;
+
+        let parsed = parse_discord_card_ocr(ocr).expect("parse split /0 inventory echo");
+        assert!(
+            parsed.warnings.is_empty(),
+            "expected zero warnings, got {:?}",
+            parsed.warnings
+        );
+        assert_eq!(parsed.echoes.len(), 1);
+
+        let echo = &parsed.echoes[0];
+        assert_eq!(echo.name, "Havoc Dreadmane");
+        assert_eq!(echo.cost, EchoCost::Cost3);
+        assert!((echo.main_stat_value - 0.30).abs() < 1e-9);
+        assert_eq!(echo.substats.len(), 5);
+
+        let expected = [
+            (SubstatKind::AtkPct, 0.101),
+            (SubstatKind::CritDmg, 0.150),
+            (SubstatKind::EnergyRegen, 0.100),
+            (SubstatKind::CritRate, 0.105),
+            (SubstatKind::HpPct, 0.079),
+        ];
+        for (actual, (exp_kind, exp_val)) in echo.substats.iter().zip(expected) {
+            assert_eq!(actual.kind, exp_kind);
+            assert!(
+                (actual.value - exp_val).abs() < 1e-9,
+                "expected {exp_kind:?} = {exp_val}, got {}",
+                actual.value
+            );
+        }
+    }
+
+    #[test]
+    fn parses_mangled_hp_labels_orphan_flat_hp_tier_and_snaps_small_ocr_glitches() {
+        // Case 1: oHP 430, H P 7.9%, icon-fused WATK/BDEF, and small OCR glitches 8.0/0 -> 7.9%, 10.4/o -> 10.5%
+        let ocr_case_1 = r#"
+Reminiscence: Fenrico +25
+COST 4
+Crit. DMG 44.0%
+ATK 150
+oHP 430
+H P 7.9%
+WATK 8.0/0
+Crit. Rate 10.4/o
+BDEF 10.0/0
+"#;
+        let parsed1 = parse_discord_card_ocr(ocr_case_1).expect("parse mangled HP/ATK/DEF echo");
+        assert!(
+            parsed1.warnings.is_empty(),
+            "expected zero warnings, got {:?}",
+            parsed1.warnings
+        );
+        assert_eq!(parsed1.echoes.len(), 1);
+        let e1 = &parsed1.echoes[0];
+        assert_eq!(e1.substats.len(), 5);
+        assert_eq!(
+            e1.substats[0],
+            SubstatRoll {
+                kind: SubstatKind::FlatHp,
+                value: 430.0
+            }
+        );
+        assert_eq!(
+            e1.substats[1],
+            SubstatRoll {
+                kind: SubstatKind::HpPct,
+                value: 0.079
+            }
+        );
+        assert_eq!(
+            e1.substats[2],
+            SubstatRoll {
+                kind: SubstatKind::AtkPct,
+                value: 0.079
+            }
+        );
+        assert_eq!(
+            e1.substats[3],
+            SubstatRoll {
+                kind: SubstatKind::CritRate,
+                value: 0.105
+            }
+        );
+        assert_eq!(
+            e1.substats[4],
+            SubstatRoll {
+                kind: SubstatKind::DefPct,
+                value: 0.100
+            }
+        );
+
+        // Case 2: Missing label with orphan legal FlatHp tier `470` (even without secondary main stat line)
+        // plus `I-IP` HP% and `4P` / `OHP` / `BHP` / `QHP` variants
+        let ocr_orphan = r#"
+Nightmare: Hecate +25
+COST 4
+Crit. Rate 22.0%
+I-IP 6.4/o
+Crit. DMG 16.2/O
+Energy Regen 10.8%
+ATK 9.4%
+470
+"#;
+        let parsed2 = parse_discord_card_ocr(ocr_orphan).expect("parse orphan flat hp echo");
+        assert!(
+            parsed2.warnings.is_empty(),
+            "expected zero warnings, got {:?}",
+            parsed2.warnings
+        );
+        assert_eq!(parsed2.echoes.len(), 1);
+        let e2 = &parsed2.echoes[0];
+        assert_eq!(e2.substats.len(), 5);
+        assert_eq!(
+            e2.substats[0],
+            SubstatRoll {
+                kind: SubstatKind::HpPct,
+                value: 0.064
+            }
+        );
+        assert_eq!(
+            e2.substats[1],
+            SubstatRoll {
+                kind: SubstatKind::CritDmg,
+                value: 0.162
+            }
+        );
+        assert_eq!(
+            e2.substats[4],
+            SubstatRoll {
+                kind: SubstatKind::FlatHp,
+                value: 470.0
+            }
+        );
+
+        // Case 3: `4P 510`, `OHP`, `BHP`, `QHP`, `IIP`
+        let ocr_variants = r#"
+Crownless +25
+COST 4
+Crit. Rate 22.0%
+ATK 150
+4P 510
+QHP 8.6%
+"#;
+        let parsed3 = parse_discord_card_ocr(ocr_variants).expect("parse 4P/QHP echo");
+        assert!(parsed3.warnings.is_empty(), "{:?}", parsed3.warnings);
+        assert_eq!(
+            parsed3.echoes[0].substats[0],
+            SubstatRoll {
+                kind: SubstatKind::FlatHp,
+                value: 510.0
+            }
+        );
+        assert_eq!(
+            parsed3.echoes[0].substats[1],
+            SubstatRoll {
+                kind: SubstatKind::HpPct,
+                value: 0.086
+            }
+        );
     }
 }

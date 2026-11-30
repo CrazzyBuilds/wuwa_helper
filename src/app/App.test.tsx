@@ -312,4 +312,35 @@ describe("App tabbed dashboard shell", () => {
 
     expect(await screen.findByRole("status")).toHaveTextContent(/Mode aperçu navigateur détecté/);
   });
+
+  it("displays and dismisses global Echo scan notification pill in Dashboard header on any tab", async () => {
+    const user = userEvent.setup();
+    const mockListEchoes = vi.fn<() => Promise<Echo[]>>().mockResolvedValue([]);
+
+    render(
+      <App
+        initialTab="optimizer"
+        catalog={EMPTY_CATALOG}
+        onListEchoes={mockListEchoes}
+        initialScanToast={{
+          source: "f10",
+          status: "partial",
+          title: "Reminiscence: Fenrico",
+          detail: "4/5 substats (partiel) · ajouté à l'inventaire",
+          echo_name: "Reminiscence: Fenrico",
+          substat_count: 4,
+          saved_count: 1,
+          duplicate_count: 0,
+        }}
+      />,
+    );
+
+    const toast = screen.getByTestId("dashboard-scan-toast");
+    expect(toast).toHaveClass("dashboard-scan-toast--partial");
+    expect(toast).toHaveTextContent("Reminiscence: Fenrico");
+    expect(toast).toHaveTextContent("4/5 substats");
+
+    await user.click(screen.getByRole("button", { name: "Fermer la notification de scan" }));
+    expect(screen.queryByTestId("dashboard-scan-toast")).not.toBeInTheDocument();
+  });
 });

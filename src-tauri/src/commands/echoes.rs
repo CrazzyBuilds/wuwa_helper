@@ -9,7 +9,7 @@ use std::time::Duration;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use base64::Engine as _;
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 use wuwa_capture::platform::{default_frame_source_for_target, default_ocr_engine};
 use wuwa_capture::ports::{CaptureError, Frame, FrameSource, OcrEngine};
 use wuwa_capture::roi::{
@@ -32,6 +32,30 @@ use crate::state::{resolved_hud_profile, AppState, CaptureSettings};
 const WATCH_SCAN_CHANGE_THRESHOLD: f64 = 0.04;
 const WATCH_SCAN_POLL_INTERVAL: Duration = Duration::from_millis(250);
 pub(super) const ECHO_DIAG_PREVIEW_MAX_DIM: u32 = 480;
+
+/// Tauri event emitted to both `"overlay"` and `"dashboard"` windows after global F10 or Watch & Scan OCR.
+pub const SCANNER_ECHO_TOAST_EVENT: &str = "scanner://echo-toast";
+
+/// Compact toast notification emitted to the Overlay HUD and Dashboard after F10 or Watch & Scan OCR.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EchoScanToastPayload {
+    /// Trigger source: `"f10"` or `"watch_scan"`.
+    pub source: String,
+    /// Outcome status: `"saved"`, `"duplicate"`, `"partial"`, or `"error"`.
+    pub status: String,
+    /// Primary heading (e.g., `"Havoc Dreadmane"` or `"Scan Écho"`).
+    pub title: String,
+    /// Secondary detail line (e.g., `"5/5 substats · ajouté à l'inventaire"`).
+    pub detail: String,
+    /// Parsed Echo name when available.
+    pub echo_name: Option<String>,
+    /// Number of substats parsed on the primary scanned Echo (`0` on error/empty).
+    pub substat_count: usize,
+    /// Count of newly persisted Echoes in this scan event.
+    pub saved_count: usize,
+    /// Count of duplicate Echoes ignored in this scan event.
+    pub duplicate_count: usize,
+}
 
 /// Summary returned after importing Echoes from native or community JSON into SQLite.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -512,13 +536,23 @@ pub fn scan_screen_echo_once(state: State<'_, AppState>) -> Result<ParsedDiscord
     scan_screen_echo_once_impl(state.inner())
 }
 
+fn fnv1a_hex_32(input: &str) -> String {
+    let mut hash: u32 = 0x811c_9dc5;
+    for &byte in input.as_bytes() {
+        hash ^= u32::from(byte);
+        hash = hash.wrapping_mul(0x0100_0193);
+    }
+    format!("{hash:08x}")
+}
+
 fn echo_dedup_signature(echo: &Echo) -> String {
     let main_scaled = (echo.main_stat_value * 10_000.0).round() as i64;
-    let substats_sig: Vec<(String, i64)> = echo
+    let mut substats_sig: Vec<(String, i64)> = echo
         .substats
         .iter()
         .map(|s| (format!("{:?}", s.kind), (s.value * 10_000.0).round() as i64))
         .collect();
+    substats_sig.sort();
     format!(
         "{}|{:?}|{}|{:?}|{}|{:?}",
         echo.name.trim().to_ascii_lowercase(),
@@ -530,10 +564,224 @@ fn echo_dedup_signature(echo: &Echo) -> String {
     )
 }
 
+/// Persists unseen scanned Echoes into SQLite, deduplicating against all existing Echoes by
+/// normalized stat signature and assigning collision-free `scan-<hash>` IDs when needed.
+///
+/// Returns `(newly_saved_echoes, duplicate_count)`.
+pub fn persist_scanned_echoes_dedup(
+    state: &AppState,
+    echoes: &[Echo],
+) -> Result<(Vec<Echo>, usize), IpcError> {
+    let repo = state.lock_repo()?;
+    let existing = repo.list_echoes()?;
+    let mut seen_signatures: HashSet<String> = existing.iter().map(echo_dedup_signature).collect();
+    let mut used_ids: HashSet<String> = existing.into_iter().map(|e| e.id).collect();
+
+    let mut saved = Vec::new();
+    let mut duplicate_count = 0usize;
+
+    for echo in echoes {
+        let sig = echo_dedup_signature(echo);
+        if !seen_signatures.insert(sig.clone()) {
+            duplicate_count += 1;
+            continue;
+        }
+
+        let mut candidate = echo.clone();
+        let needs_generated_id = candidate.id.trim().is_empty()
+            || candidate.id.starts_with("discord-echo-")
+            || used_ids.contains(&candidate.id);
+        if needs_generated_id {
+            let base_id = format!("scan-{}", fnv1a_hex_32(&sig));
+            let mut final_id = base_id.clone();
+            let mut suffix = 2usize;
+            while used_ids.contains(&final_id) {
+                final_id = format!("{base_id}-{suffix}");
+                suffix += 1;
+            }
+            candidate.id = final_id;
+        }
+
+        repo.upsert_echo(&candidate)?;
+        used_ids.insert(candidate.id.clone());
+        saved.push(candidate);
+    }
+
+    Ok((saved, duplicate_count))
+}
+
+/// Builds a compact [`EchoScanToastPayload`] summarizing a global `F10` or Watch & Scan result.
+#[must_use]
+pub fn build_scan_toast_payload(
+    source: &str,
+    scan_result: Result<(&ParsedDiscordCard, &[Echo], usize), &IpcError>,
+) -> EchoScanToastPayload {
+    match scan_result {
+        Err(err) => EchoScanToastPayload {
+            source: source.to_string(),
+            status: "error".to_string(),
+            title: "Scan Écho — Erreur".to_string(),
+            detail: format!("{}: {}", err.code, err.message),
+            echo_name: None,
+            substat_count: 0,
+            saved_count: 0,
+            duplicate_count: 0,
+        },
+        Ok((card, saved, duplicate_count)) => {
+            if card.echoes.is_empty() {
+                let detail = card
+                    .warnings
+                    .first()
+                    .cloned()
+                    .unwrap_or_else(|| "Aucun Écho détecté dans la zone capturée".to_string());
+                return EchoScanToastPayload {
+                    source: source.to_string(),
+                    status: "error".to_string(),
+                    title: "Scan Écho".to_string(),
+                    detail,
+                    echo_name: None,
+                    substat_count: 0,
+                    saved_count: 0,
+                    duplicate_count: 0,
+                };
+            }
+
+            if saved.is_empty() && duplicate_count > 0 {
+                let first = &card.echoes[0];
+                let detail = if duplicate_count == 1 {
+                    "↺ Déjà en inventaire (doublon ignoré)".to_string()
+                } else {
+                    format!("↺ {duplicate_count} échos déjà en inventaire (doublons ignorés)")
+                };
+                return EchoScanToastPayload {
+                    source: source.to_string(),
+                    status: "duplicate".to_string(),
+                    title: first.name.clone(),
+                    detail,
+                    echo_name: Some(first.name.clone()),
+                    substat_count: first.substats.len(),
+                    saved_count: 0,
+                    duplicate_count,
+                };
+            }
+
+            let primary = saved.first().unwrap_or(&card.echoes[0]);
+            let substat_count = primary.substats.len();
+            let has_partial = saved.iter().any(|echo| echo.substats.len() < 5);
+            let status = if has_partial { "partial" } else { "saved" };
+            let detail = if saved.len() == 1 {
+                if has_partial {
+                    format!("{substat_count}/5 substats (partiel) · ajouté à l'inventaire")
+                } else {
+                    format!("{substat_count}/5 substats · ajouté à l'inventaire")
+                }
+            } else {
+                format!(
+                    "{} échos ajoutés ({substat_count}/5 substats sur {})",
+                    saved.len(),
+                    primary.name
+                )
+            };
+
+            EchoScanToastPayload {
+                source: source.to_string(),
+                status: status.to_string(),
+                title: primary.name.clone(),
+                detail,
+                echo_name: Some(primary.name.clone()),
+                substat_count,
+                saved_count: saved.len(),
+                duplicate_count,
+            }
+        }
+    }
+}
+
+/// Emits an [`EchoScanToastPayload`] to both the `"overlay"` HUD and `"dashboard"` windows.
+pub fn emit_echo_scan_toast(app: &AppHandle, toast: &EchoScanToastPayload) {
+    let _ = app.emit_to("overlay", SCANNER_ECHO_TOAST_EVENT, toast);
+    let _ = app.emit_to("dashboard", SCANNER_ECHO_TOAST_EVENT, toast);
+}
+
+/// Runs the global `F10` Echo scan pipeline: captures & parses the screen, immediately persists
+/// unseen Echoes into SQLite with deduplication, emits `"scanner://echo-detected"` to `"dashboard"`,
+/// and always emits `"scanner://echo-toast"` to both `"overlay"` and `"dashboard"`.
+pub fn handle_hotkey_echo_scan(handle: &AppHandle) {
+    let Some(app_state) = handle.try_state::<AppState>() else {
+        let err = IpcError::new("STATE_UNAVAILABLE", "application state is not registered");
+        let payload = ParsedDiscordCard {
+            resonator_name: None,
+            resonator_level: None,
+            weapon_name: None,
+            weapon_rank: None,
+            echoes: Vec::new(),
+            warnings: vec![format!("{}: {}", err.code, err.message)],
+            raw_ocr_text: None,
+        };
+        let toast = build_scan_toast_payload("f10", Err(&err));
+        let _ = handle.emit_to("dashboard", "scanner://echo-detected", &payload);
+        emit_echo_scan_toast(handle, &toast);
+        return;
+    };
+
+    match scan_screen_echo_once_impl(app_state.inner()) {
+        Ok(mut card) => {
+            if card.echoes.is_empty() {
+                let toast = build_scan_toast_payload("f10", Ok((&card, &[], 0)));
+                let _ = handle.emit_to("dashboard", "scanner://echo-detected", &card);
+                emit_echo_scan_toast(handle, &toast);
+                return;
+            }
+
+            match persist_scanned_echoes_dedup(app_state.inner(), &card.echoes) {
+                Ok((saved, duplicate_count)) => {
+                    let saved_ids_by_sig: HashMap<String, String> = saved
+                        .iter()
+                        .map(|echo| (echo_dedup_signature(echo), echo.id.clone()))
+                        .collect();
+                    for echo in &mut card.echoes {
+                        if let Some(persisted_id) =
+                            saved_ids_by_sig.get(&echo_dedup_signature(echo))
+                        {
+                            echo.id = persisted_id.clone();
+                        }
+                    }
+                    let toast =
+                        build_scan_toast_payload("f10", Ok((&card, &saved, duplicate_count)));
+                    let _ = handle.emit_to("dashboard", "scanner://echo-detected", &card);
+                    emit_echo_scan_toast(handle, &toast);
+                }
+                Err(err) => {
+                    card.warnings.push(format!("{}: {}", err.code, err.message));
+                    let toast = build_scan_toast_payload("f10", Err(&err));
+                    let _ = handle.emit_to("dashboard", "scanner://echo-detected", &card);
+                    emit_echo_scan_toast(handle, &toast);
+                }
+            }
+        }
+        Err(err) => {
+            let payload = ParsedDiscordCard {
+                resonator_name: None,
+                resonator_level: None,
+                weapon_name: None,
+                weapon_rank: None,
+                echoes: Vec::new(),
+                warnings: vec![format!("{}: {}", err.code, err.message)],
+                raw_ocr_text: None,
+            };
+            let toast = build_scan_toast_payload("f10", Err(&err));
+            let _ = handle.emit_to("dashboard", "scanner://echo-detected", &payload);
+            emit_echo_scan_toast(handle, &toast);
+        }
+    }
+}
+
 /// Starts a passive 4 Hz watch-and-scan worker monitoring the Echo details panel ROI.
 ///
-/// Whenever `detect_frame_change(prev, curr, roi) > 0.04` followed by 1 stabilization tick,
-/// runs OCR and emits `"scanner://echo-detected"` to `"dashboard"` for unseen Echoes.
+/// Pre-seeds deduplication signatures from SQLite at startup. Whenever
+/// `detect_frame_change(prev, curr, roi) > 0.04` followed by 1 stabilization tick, runs OCR,
+/// immediately persists unseen Echoes to SQLite, emits `"scanner://echo-detected"` to `"dashboard"`,
+/// and emits `"scanner://echo-toast"` to both `"overlay"` and `"dashboard"`.
 #[tauri::command]
 pub fn start_watch_and_scan_echoes(
     state: State<'_, AppState>,
@@ -545,6 +793,13 @@ pub fn start_watch_and_scan_echoes(
     let Some(stop_flag) = state.try_reserve_scanner_stop()? else {
         return Ok(false);
     };
+
+    let initial_seen_signatures: HashSet<String> = state
+        .lock_repo()
+        .ok()
+        .and_then(|repo| repo.list_echoes().ok())
+        .map(|echoes| echoes.iter().map(echo_dedup_signature).collect())
+        .unwrap_or_default();
 
     let mut frame_source =
         match default_frame_source_for_target(Some(capture_settings.capture_target.as_str())) {
@@ -571,7 +826,8 @@ pub fn start_watch_and_scan_echoes(
             let roi = echo_roi;
             let mut prev_frame: Option<Frame> = None;
             let mut pending_stable_scan = false;
-            let mut seen_signatures: HashSet<String> = HashSet::new();
+            let mut seen_signatures: HashSet<String> = initial_seen_signatures;
+            let mut last_screen_signature: Option<String> = None;
 
             while !worker_stop.load(Ordering::Relaxed) {
                 if let Ok(Some(curr_frame)) = frame_source.next_frame() {
@@ -589,15 +845,86 @@ pub fn start_watch_and_scan_echoes(
                                         curr_frame.timestamp_ms,
                                         ocr.as_ref(),
                                     ) {
-                                        parsed.echoes.retain(|echo| {
-                                            seen_signatures.insert(echo_dedup_signature(echo))
+                                        if parsed.echoes.is_empty() {
+                                            prev_frame = Some(curr_frame);
+                                            thread::sleep(WATCH_SCAN_POLL_INTERVAL);
+                                            continue;
+                                        }
+
+                                        let primary_sig = echo_dedup_signature(&parsed.echoes[0]);
+                                        let has_unseen = parsed.echoes.iter().any(|echo| {
+                                            !seen_signatures.contains(&echo_dedup_signature(echo))
                                         });
-                                        if !parsed.echoes.is_empty() {
-                                            let _ = worker_app.emit_to(
-                                                "dashboard",
-                                                "scanner://echo-detected",
-                                                &parsed,
-                                            );
+
+                                        if !has_unseen {
+                                            if last_screen_signature.as_deref()
+                                                != Some(primary_sig.as_str())
+                                            {
+                                                last_screen_signature = Some(primary_sig);
+                                                let toast = build_scan_toast_payload(
+                                                    "watch_scan",
+                                                    Ok((&parsed, &[], parsed.echoes.len())),
+                                                );
+                                                emit_echo_scan_toast(&worker_app, &toast);
+                                            }
+                                        } else {
+                                            let prev_screen_same = last_screen_signature.as_deref()
+                                                == Some(primary_sig.as_str());
+                                            last_screen_signature = Some(primary_sig);
+
+                                            for echo in &parsed.echoes {
+                                                seen_signatures.insert(echo_dedup_signature(echo));
+                                            }
+
+                                            if let Some(app_state) =
+                                                worker_app.try_state::<AppState>()
+                                            {
+                                                match persist_scanned_echoes_dedup(
+                                                    app_state.inner(),
+                                                    &parsed.echoes,
+                                                ) {
+                                                    Ok((saved, duplicate_count)) => {
+                                                        if !saved.is_empty() {
+                                                            let toast = build_scan_toast_payload(
+                                                                "watch_scan",
+                                                                Ok((
+                                                                    &parsed,
+                                                                    &saved,
+                                                                    duplicate_count,
+                                                                )),
+                                                            );
+                                                            parsed.echoes = saved;
+                                                            let _ = worker_app.emit_to(
+                                                                "dashboard",
+                                                                "scanner://echo-detected",
+                                                                &parsed,
+                                                            );
+                                                            emit_echo_scan_toast(
+                                                                &worker_app,
+                                                                &toast,
+                                                            );
+                                                        } else if duplicate_count > 0
+                                                            && !prev_screen_same
+                                                        {
+                                                            let toast = build_scan_toast_payload(
+                                                                "watch_scan",
+                                                                Ok((&parsed, &[], duplicate_count)),
+                                                            );
+                                                            emit_echo_scan_toast(
+                                                                &worker_app,
+                                                                &toast,
+                                                            );
+                                                        }
+                                                    }
+                                                    Err(err) => {
+                                                        let toast = build_scan_toast_payload(
+                                                            "watch_scan",
+                                                            Err(&err),
+                                                        );
+                                                        emit_echo_scan_toast(&worker_app, &toast);
+                                                    }
+                                                }
+                                            }
                                         }
                                     }
                                 }

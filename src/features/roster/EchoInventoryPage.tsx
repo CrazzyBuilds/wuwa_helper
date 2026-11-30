@@ -13,12 +13,14 @@ import {
   type Echo,
   type EchoCaptureDiagnosticsResult,
   type EchoCost,
+  type EchoScanToastPayload,
   type EchoTriageSummary,
   type FullProfileImportSummary,
   type ImportEchoesSummary,
   type IpcError,
   type ParsedDiscordCard,
   SCANNER_ECHO_DETECTED_EVENT,
+  SCANNER_ECHO_TOAST_EVENT,
   type StaticCatalogResponse,
   type SubstatRoll,
   deleteEcho,
@@ -270,6 +272,10 @@ export function EchoInventoryPage({
   const [isScanningScreen, setIsScanningScreen] = useState(false);
   const [isWatchScanning, setIsWatchScanning] = useState(false);
   const [isTogglingWatchScan, setIsTogglingWatchScan] = useState(false);
+  const [watchScanStats, setWatchScanStats] = useState<{ saved: number; duplicates: number }>({
+    saved: 0,
+    duplicates: 0,
+  });
   const [isTestingEchoDiag, setIsTestingEchoDiag] = useState(false);
   const [echoDiag, setEchoDiag] = useState<EchoCaptureDiagnosticsResult | null>(null);
   const [echoDiagError, setEchoDiagError] = useState<IpcError | null>(null);
@@ -321,6 +327,13 @@ export function EchoInventoryPage({
         setStatusMessage(
           "Scan F10 : aucun Écho détecté dans la zone capturée — vérifiez les avertissements ou le texte OCR brut ci-dessous.",
         );
+        return;
+      }
+
+      // Passive events from backend global F10 and Watch & Scan are already deduplicated and
+      // persisted directly to SQLite by Rust, so we only refresh the inventory list here.
+      if (source === "passive_event") {
+        await refreshEchoes();
         return;
       }
 
@@ -380,6 +393,7 @@ export function EchoInventoryPage({
 
     let cancelled = false;
     let unlistenDetected: (() => void) | null = null;
+    let unlistenToast: (() => void) | null = null;
 
     void listen<ParsedDiscordCard>(SCANNER_ECHO_DETECTED_EVENT, (event) => {
       if (cancelled) {
@@ -398,11 +412,54 @@ export function EchoInventoryPage({
         // Ignore event subscription errors outside Tauri runtime.
       });
 
+    void listen<EchoScanToastPayload>(SCANNER_ECHO_TOAST_EVENT, (event) => {
+      if (cancelled) {
+        return;
+      }
+      const toast = event.payload;
+      if (toast.source === "watch_scan") {
+        setWatchScanStats((prev) => ({
+          saved: prev.saved + toast.saved_count,
+          duplicates: prev.duplicates + toast.duplicate_count,
+        }));
+      }
+      setStatusMessage(`${toast.title} — ${toast.detail}`);
+      if (toast.saved_count > 0) {
+        void refreshEchoes();
+      }
+    })
+      .then((unlisten) => {
+        if (cancelled) {
+          unlisten();
+        } else {
+          unlistenToast = unlisten;
+        }
+      })
+      .catch(() => {
+        // Ignore event subscription errors outside Tauri runtime.
+      });
+
     return () => {
       cancelled = true;
       unlistenDetected?.();
+      unlistenToast?.();
     };
-  }, [ingestScannedCard]);
+  }, [ingestScannedCard, refreshEchoes]);
+
+  useEffect(() => {
+    if (!editingEcho) {
+      return;
+    }
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        setEditingEcho(null);
+      }
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => {
+      window.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [editingEcho]);
 
   const handleStartEdit = (echo: Echo) => {
     setStatusMessage(null);
@@ -672,8 +729,9 @@ export function EchoInventoryPage({
         const started = await onStartWatchAndScanEchoes();
         setIsWatchScanning(true);
         if (started) {
+          setWatchScanStats({ saved: 0, duplicates: 0 });
           setStatusMessage(
-            "Watch & Scan Passif activé : parcourez vos Échos en jeu, les nouveaux seront ajoutés à l'aperçu automatiquement.",
+            "Watch & Scan Passif activé : parcourez vos Échos en jeu, les nouveaux seront enregistrés et dédupliqués automatiquement.",
           );
         } else {
           setStatusMessage(
@@ -1109,14 +1167,23 @@ export function EchoInventoryPage({
       />
 
       <div className="two-col-grid">
-        <EchoManualForm
-          sonataOptions={sonataOptions}
-          editingEcho={editingEcho}
-          onUpsertEcho={onUpsertEcho}
-          onCancelEdit={handleCancelEdit}
-          onClearStatus={handleClearStatus}
-          onSaved={handleManualEchoSaved}
-        />
+        {editingEcho === null ? (
+          <EchoManualForm
+            sonataOptions={sonataOptions}
+            editingEcho={null}
+            onUpsertEcho={onUpsertEcho}
+            onCancelEdit={handleCancelEdit}
+            onClearStatus={handleClearStatus}
+            onSaved={handleManualEchoSaved}
+          />
+        ) : (
+          <section className="card" aria-label="Ajout rapide d'un Écho">
+            <h2 className="card-title">Ajout rapide d'un Écho</h2>
+            <p className="card-description">
+              Édition de <strong>{editingEcho.name}</strong> en cours dans la fenêtre modale.
+            </p>
+          </section>
+        )}
 
         <div className="page-stack">
           <section className="card" aria-labelledby="json-import-heading">
@@ -1290,11 +1357,20 @@ export function EchoInventoryPage({
             <div className="passive-scanner-bar" data-testid="passive-scanner-bar">
               <div className="passive-scanner-header">
                 <strong>Scanner Passif In-Game (0-Touch)</strong>
-                {isWatchScanning && (
-                  <span className="badge-zero-touch" data-testid="watch-scan-active-badge">
-                    Écoute active
-                  </span>
-                )}
+                <div className="passive-scanner-badges">
+                  {isWatchScanning && (
+                    <span className="badge-zero-touch" data-testid="watch-scan-active-badge">
+                      Écoute active
+                    </span>
+                  )}
+                  {(isWatchScanning ||
+                    watchScanStats.saved > 0 ||
+                    watchScanStats.duplicates > 0) && (
+                    <span className="watch-scan-counters" data-testid="watch-scan-counters">
+                      {watchScanStats.saved} ajoutés · {watchScanStats.duplicates} doublons ignorés
+                    </span>
+                  )}
+                </div>
               </div>
               <div className="action-group">
                 <button
@@ -1596,6 +1672,36 @@ export function EchoInventoryPage({
           </section>
         </div>
       </div>
+
+      {editingEcho && (
+        <div className="echo-modal-backdrop" data-testid="echo-edit-modal-backdrop">
+          <button
+            type="button"
+            className="echo-modal-scrim"
+            aria-label="Fermer la fenêtre d'édition"
+            tabIndex={-1}
+            data-testid="echo-edit-modal-scrim"
+            onClick={handleCancelEdit}
+          />
+          <dialog
+            open
+            className="echo-modal-dialog"
+            aria-modal="true"
+            aria-labelledby="manual-echo-heading"
+            data-testid="echo-edit-modal"
+          >
+            <EchoManualForm
+              sonataOptions={sonataOptions}
+              editingEcho={editingEcho}
+              isModal
+              onUpsertEcho={onUpsertEcho}
+              onCancelEdit={handleCancelEdit}
+              onClearStatus={handleClearStatus}
+              onSaved={handleManualEchoSaved}
+            />
+          </dialog>
+        </div>
+      )}
     </div>
   );
 }

@@ -226,6 +226,71 @@ impl SubstatKind {
             },
         }
     }
+
+    /// Returns the exact canonical Wuthering Waves 5-star Echo substat roll tiers
+    /// (percentages as decimals, flat stats as raw numbers).
+    #[must_use]
+    pub const fn legal_roll_values(self) -> &'static [f64] {
+        match self {
+            Self::CritRate => &[0.063, 0.069, 0.075, 0.081, 0.087, 0.093, 0.099, 0.105],
+            Self::CritDmg => &[0.126, 0.138, 0.150, 0.162, 0.174, 0.186, 0.198, 0.210],
+            Self::AtkPct
+            | Self::HpPct
+            | Self::BasicDmgPct
+            | Self::HeavyDmgPct
+            | Self::SkillDmgPct
+            | Self::LiberationDmgPct => &[0.064, 0.071, 0.079, 0.086, 0.094, 0.101, 0.109, 0.116],
+            Self::DefPct => &[0.081, 0.090, 0.100, 0.109, 0.118, 0.128, 0.138, 0.147],
+            Self::EnergyRegen => &[0.068, 0.076, 0.084, 0.092, 0.100, 0.108, 0.116, 0.124],
+            Self::FlatAtk => &[30.0, 40.0, 50.0, 60.0],
+            Self::FlatHp => &[320.0, 360.0, 390.0, 430.0, 470.0, 510.0, 540.0, 580.0],
+            Self::FlatDef => &[40.0, 50.0, 60.0, 70.0],
+        }
+    }
+
+    /// Conservatively snaps an OCR-parsed substat value to an exact canonical 5-star roll tier.
+    ///
+    /// - Values already within exact rounding tolerance (`0.0006` for `%`, `1.0` for flat) snap to
+    ///   their matching legal tier.
+    /// - Small single-digit OCR glitches within `0.003` (`0.3` percentage points) for `%` stats or
+    ///   `2.0` for flat stats snap only when a **unique** nearest legal roll exists.
+    /// - Ambiguous midpoints (e.g. `0.084` equidistant between `0.081` and `0.087`) or custom
+    ///   out-of-range values return `None` so caller data is never silently mangled.
+    #[must_use]
+    pub fn snap_ocr_value(self, raw_value: f64) -> Option<f64> {
+        if !raw_value.is_finite() {
+            return None;
+        }
+        let is_flat = matches!(self, Self::FlatAtk | Self::FlatHp | Self::FlatDef);
+        let exact_tol = if is_flat { 1.0 } else { 0.0006 };
+        let glitch_tol = if is_flat { 2.0 } else { 0.003 };
+        let eps = 1e-9;
+
+        let mut best_val = 0.0_f64;
+        let mut best_dist = f64::INFINITY;
+        let mut second_dist = f64::INFINITY;
+
+        for &tier in self.legal_roll_values() {
+            let dist = (raw_value - tier).abs();
+            if dist < best_dist {
+                second_dist = best_dist;
+                best_dist = dist;
+                best_val = tier;
+            } else if dist < second_dist {
+                second_dist = dist;
+            }
+        }
+
+        if best_dist <= exact_tol + eps {
+            return Some(best_val);
+        }
+
+        if best_dist <= glitch_tol + eps && (second_dist - best_dist) > 1e-6 {
+            return Some(best_val);
+        }
+
+        None
+    }
 }
 
 /// A single tuned substat roll on an Echo.
@@ -4240,5 +4305,75 @@ mod tests {
             .expect("healing on dps item");
         assert_eq!(heal_item.verdict, EchoTriageVerdict::Discard);
         assert!(!heal_item.main_stat_matches_sonata);
+    }
+
+    #[test]
+    fn substat_legal_roll_values_cover_all_13_kinds_and_snap_ocr_conservatively() {
+        let all_kinds = [
+            SubstatKind::CritRate,
+            SubstatKind::CritDmg,
+            SubstatKind::AtkPct,
+            SubstatKind::HpPct,
+            SubstatKind::DefPct,
+            SubstatKind::FlatAtk,
+            SubstatKind::FlatHp,
+            SubstatKind::FlatDef,
+            SubstatKind::EnergyRegen,
+            SubstatKind::BasicDmgPct,
+            SubstatKind::HeavyDmgPct,
+            SubstatKind::SkillDmgPct,
+            SubstatKind::LiberationDmgPct,
+        ];
+
+        for kind in all_kinds {
+            let tiers = kind.legal_roll_values();
+            assert!(!tiers.is_empty(), "{kind:?} must have legal roll tiers");
+            // Strictly ascending tiers, and every exact tier snaps to itself.
+            for pair in tiers.windows(2) {
+                assert!(
+                    pair[0] < pair[1],
+                    "{kind:?} tiers must be strictly ascending"
+                );
+            }
+            for &tier in tiers {
+                assert_eq!(
+                    kind.snap_ocr_value(tier),
+                    Some(tier),
+                    "{kind:?} exact tier {tier} must snap to itself"
+                );
+            }
+        }
+
+        // Exact tier counts match canonical 5-star WuWa tables.
+        assert_eq!(SubstatKind::CritRate.legal_roll_values().len(), 8);
+        assert_eq!(SubstatKind::CritDmg.legal_roll_values().len(), 8);
+        assert_eq!(
+            SubstatKind::FlatAtk.legal_roll_values(),
+            &[30.0, 40.0, 50.0, 60.0]
+        );
+        assert_eq!(
+            SubstatKind::FlatDef.legal_roll_values(),
+            &[40.0, 50.0, 60.0, 70.0]
+        );
+        assert_eq!(
+            SubstatKind::FlatHp.legal_roll_values(),
+            &[320.0, 360.0, 390.0, 430.0, 470.0, 510.0, 540.0, 580.0]
+        );
+
+        // Small unique OCR glitches snap cleanly.
+        assert_eq!(SubstatKind::CritRate.snap_ocr_value(0.082), Some(0.081));
+        assert_eq!(SubstatKind::CritRate.snap_ocr_value(0.104), Some(0.105));
+        assert_eq!(SubstatKind::AtkPct.snap_ocr_value(0.080), Some(0.079));
+        assert_eq!(SubstatKind::FlatHp.snap_ocr_value(321.0), Some(320.0));
+        assert_eq!(SubstatKind::FlatHp.snap_ocr_value(472.0), Some(470.0));
+        assert_eq!(SubstatKind::FlatAtk.snap_ocr_value(51.0), Some(50.0));
+
+        // Equidistant midpoints, custom values, and non-finite inputs must NOT be mangled.
+        assert_eq!(SubstatKind::CritRate.snap_ocr_value(0.084), None);
+        assert_eq!(SubstatKind::CritDmg.snap_ocr_value(0.168), None);
+        assert_eq!(SubstatKind::FlatHp.snap_ocr_value(450.0), None);
+        assert_eq!(SubstatKind::CritRate.snap_ocr_value(0.22), None);
+        assert_eq!(SubstatKind::CritRate.snap_ocr_value(f64::NAN), None);
+        assert_eq!(SubstatKind::CritRate.snap_ocr_value(f64::INFINITY), None);
     }
 }
