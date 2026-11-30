@@ -1135,4 +1135,202 @@ describe("TelemetryPage", () => {
       });
     });
   });
+
+  it("exports active post-run report as Markdown (.md) and Timeline CSV (.csv) with download and confirmation", async () => {
+    const user = userEvent.setup();
+    const originalCreateObjectUrl = URL.createObjectURL;
+    const originalRevokeObjectUrl = URL.revokeObjectURL;
+    const createdBlobs: Blob[] = [];
+    const mockCreateObjectUrl = vi.fn((blob: Blob) => {
+      createdBlobs.push(blob);
+      return `blob:mock-${createdBlobs.length}`;
+    });
+    const mockRevokeObjectUrl = vi.fn();
+    URL.createObjectURL = mockCreateObjectUrl;
+    URL.revokeObjectURL = mockRevokeObjectUrl;
+
+    const anchorClickSpy = vi
+      .spyOn(HTMLAnchorElement.prototype, "click")
+      .mockImplementation(() => {});
+
+    try {
+      render(
+        <TelemetryPage
+          catalog={SAMPLE_CATALOG}
+          initialReport={SAMPLE_REPORT}
+          onGetCaptureCapabilities={vi.fn().mockResolvedValue(LINUX_CAPABILITIES)}
+          onListCombatRuns={vi.fn().mockResolvedValue([])}
+          onListTeams={vi.fn().mockResolvedValue([])}
+        />,
+      );
+
+      const exportActions = await screen.findByTestId("report-export-actions");
+      await user.click(
+        within(exportActions).getByRole("button", { name: "Exporter Markdown (.md)" }),
+      );
+
+      expect(mockCreateObjectUrl).toHaveBeenCalledTimes(1);
+      expect(anchorClickSpy).toHaveBeenCalledTimes(1);
+      expect(screen.getByTestId("report-export-status")).toHaveTextContent(
+        /Rapport Markdown exporté \(wuwa-run-hazard-tower-f4-fallacy-of-no-return\.md\)/,
+      );
+      expect(createdBlobs[0]?.type).toContain("text/markdown");
+
+      await user.click(
+        within(exportActions).getByRole("button", { name: "Exporter Timeline (.csv)" }),
+      );
+
+      expect(mockCreateObjectUrl).toHaveBeenCalledTimes(2);
+      expect(anchorClickSpy).toHaveBeenCalledTimes(2);
+      expect(screen.getByTestId("report-export-status")).toHaveTextContent(
+        /Timeline CSV exportée \(wuwa-run-hazard-tower-f4-fallacy-of-no-return\.csv\)/,
+      );
+      expect(createdBlobs[1]?.type).toContain("text/csv");
+      expect(mockRevokeObjectUrl).toHaveBeenCalledTimes(2);
+    } finally {
+      anchorClickSpy.mockRestore();
+      URL.createObjectURL = originalCreateObjectUrl;
+      URL.revokeObjectURL = originalRevokeObjectUrl;
+    }
+  });
+
+  it("renders Progression Trends SVG panel with mode filters, metric selector, and chronological delta summary", async () => {
+    const user = userEvent.setup();
+    const trendRuns: CombatRunRecord[] = [
+      // Returned newest-first from SQLite
+      {
+        id: "whiwa-2",
+        mode: "whimpering_wastes",
+        floor_id: "infinite-torrents",
+        team_id: null,
+        duration_secs: 120,
+        boss_hp_remaining_pct: 0,
+        observed_dps: 38000,
+        theoretical_dps: 45000,
+        required_dps: null,
+        events: [
+          {
+            kind: "diagnostic_report_v1",
+            report: {
+              ...SAMPLE_REPORT,
+              mode: "WhiWa",
+              floor_name: "WhiWa — Run 2",
+              observed_dps: 38000,
+              measured_avg_rotation_secs: 25.5,
+              whiwa_summary: {
+                final_score: 5600,
+                target_s_score: 4500,
+                target_ss_score: 5490,
+                target_sss_score: 6480,
+                points_per_sec: 23.3,
+                projected_score: 5600,
+                grade: "SS",
+              },
+            },
+          },
+        ],
+        created_at: "2026-11-30T15:00:00Z",
+      },
+      {
+        id: "toa-2",
+        mode: "tower_of_adversity",
+        floor_id: "hazard-4",
+        team_id: null,
+        duration_secs: 85,
+        boss_hp_remaining_pct: 0,
+        observed_dps: 40000,
+        theoretical_dps: 45000,
+        required_dps: 38000,
+        events: [
+          {
+            ...SAMPLE_REPORT,
+            floor_name: "Hazard Tower F4 — Run 2",
+            observed_dps: 40000,
+            measured_avg_rotation_secs: 26.0,
+            verdict: "Cleared",
+          },
+        ],
+        created_at: "2026-11-30T12:00:00Z",
+      },
+      {
+        id: "whiwa-1",
+        mode: "whimpering_wastes",
+        floor_id: "infinite-torrents",
+        team_id: null,
+        duration_secs: 120,
+        boss_hp_remaining_pct: 0,
+        observed_dps: 32000,
+        theoretical_dps: 45000,
+        required_dps: null,
+        events: [
+          {
+            kind: "summary",
+            floor_name: "WhiWa — Run 1",
+            measured_avg_rotation_secs: 29.0,
+            whiwa_score: 4000,
+          },
+        ],
+        created_at: "2026-11-29T18:00:00Z",
+      },
+      {
+        id: "toa-1",
+        mode: "tower_of_adversity",
+        floor_id: "hazard-4",
+        team_id: null,
+        duration_secs: 96,
+        boss_hp_remaining_pct: 15,
+        observed_dps: 32000,
+        theoretical_dps: 45000,
+        required_dps: 38000,
+        events: [
+          {
+            kind: "summary",
+            floor_name: "Hazard Tower F4 — Run 1",
+            measured_avg_rotation_secs: 30.0,
+            verdict: "SkillIssueClearable",
+          },
+        ],
+        created_at: "2026-11-29T10:00:00Z",
+      },
+    ];
+
+    render(
+      <TelemetryPage
+        catalog={SAMPLE_CATALOG}
+        onGetCaptureCapabilities={vi.fn().mockResolvedValue(LINUX_CAPABILITIES)}
+        onListCombatRuns={vi.fn().mockResolvedValue(trendRuns)}
+        onListTeams={vi.fn().mockResolvedValue([])}
+      />,
+    );
+
+    const trends = await screen.findByTestId("progression-trends-panel");
+    expect(within(trends).getByText("Tendances de progression")).toBeInTheDocument();
+    expect(within(trends).getByTestId("progression-trends-svg")).toBeInTheDocument();
+    expect(within(trends).getByTestId("progression-trends-line")).toBeInTheDocument();
+
+    // Filter ToA only: 32,000 -> 40,000 DPS (+25.0%)
+    await user.click(within(trends).getByTestId("trend-filter-toa"));
+    expect(within(trends).getByTestId("trend-stat-min")).toHaveTextContent("32,000 DPS");
+    expect(within(trends).getByTestId("trend-stat-max")).toHaveTextContent("40,000 DPS");
+    expect(within(trends).getByTestId("trend-stat-delta")).toHaveTextContent(
+      "Dernier vs 1er : +25.0%",
+    );
+    expect(within(trends).getByTestId("trend-stat-delta")).toHaveClass("compare-delta--positive");
+
+    // Switch metric to avgRotationSecs on ToA: 30.0s -> 26.0s (-4.0s, positive improvement)
+    await user.selectOptions(within(trends).getByLabelText("Métrique"), "avgRotationSecs");
+    expect(within(trends).getByTestId("trend-stat-delta")).toHaveTextContent(
+      "Dernier vs 1er : -4.0s",
+    );
+    expect(within(trends).getByTestId("trend-stat-delta")).toHaveClass("compare-delta--positive");
+
+    // Switch filter to WhiWa & metric to whiwaScore: 4,000 -> 5,600 (+40.0%)
+    await user.click(within(trends).getByTestId("trend-filter-whiwa"));
+    await user.selectOptions(within(trends).getByLabelText("Métrique"), "whiwaScore");
+    expect(within(trends).getByTestId("trend-stat-min")).toHaveTextContent("4,000 pts");
+    expect(within(trends).getByTestId("trend-stat-max")).toHaveTextContent("5,600 pts");
+    expect(within(trends).getByTestId("trend-stat-delta")).toHaveTextContent(
+      "Dernier vs 1er : +40.0%",
+    );
+  });
 });

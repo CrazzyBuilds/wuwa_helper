@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import type {
@@ -966,5 +966,177 @@ describe("EchoInventoryPage", () => {
     const errBanner = await screen.findByTestId("echo-capture-diag-error");
     expect(errBanner).toHaveAttribute("role", "alert");
     expect(errBanner).toHaveTextContent("CAPTURE_UNAVAILABLE");
+  });
+
+  it("supports multi-file batch OCR selection with live progress, deduplication, and per-file error resilience", async () => {
+    const user = userEvent.setup();
+    const echoA: Echo = {
+      id: "discord-echo-1",
+      name: "Jue",
+      cost: "Cost4",
+      sonata_set: "Celestial Light",
+      main_stat_kind: "CritRate",
+      main_stat_value: 0.22,
+      substats: [{ kind: "CritDmg", value: 0.198 }],
+      locked_by_resonator: null,
+    };
+    const echoB: Echo = {
+      id: "discord-echo-1",
+      name: "Mourning Aix",
+      cost: "Cost4",
+      sonata_set: "Celestial Light",
+      main_stat_kind: "CritDmg",
+      main_stat_value: 0.44,
+      substats: [{ kind: "EnergyRegen", value: 0.116 }],
+      locked_by_resonator: null,
+    };
+
+    let releaseFirst!: () => void;
+    const firstGate = new Promise<void>((resolve) => {
+      releaseFirst = resolve;
+    });
+
+    const mockScanImage = vi
+      .fn<(imageBase64: string) => Promise<ParsedDiscordCard>>()
+      .mockImplementationOnce(async () => {
+        await firstGate;
+        return {
+          resonator_name: "Jinhsi",
+          resonator_level: 90,
+          weapon_name: "Ages of Harvest",
+          weapon_rank: 1,
+          echoes: [echoA],
+          warnings: ["Low contrast on substat 5"],
+        };
+      })
+      .mockRejectedValueOnce({ code: "OCR_ERROR", message: "corrupted screenshot" })
+      .mockResolvedValueOnce({
+        resonator_name: null,
+        resonator_level: null,
+        weapon_name: null,
+        weapon_rank: null,
+        // Contains a duplicate of echoA plus a brand-new echoB
+        echoes: [{ ...echoA }, echoB],
+        warnings: [],
+      });
+
+    render(
+      <EchoInventoryPage
+        catalog={SAMPLE_CATALOG}
+        onListEchoes={vi.fn().mockResolvedValue([])}
+        onScanImageBase64DiscordCard={mockScanImage}
+      />,
+    );
+
+    const fileInput = screen.getByLabelText(
+      "Importer une image de carte Discord (PNG / JPEG / WebP)",
+    );
+    expect(fileInput).toHaveAttribute("multiple");
+
+    const file1 = new File(["img-1"], "echo-1.png", { type: "image/png" });
+    const file2 = new File(["img-2"], "echo-2.jpg", { type: "image/jpeg" });
+    const file3 = new File(["img-3"], "echo-3.webp", { type: "image/webp" });
+
+    const uploadPromise = user.upload(fileInput, [file1, file2, file3]);
+
+    // Live batch progress indicator appears while first image is still pending
+    expect(await screen.findByTestId("batch-ocr-progress")).toHaveTextContent(
+      "OCR image 1 / 3 en cours...",
+    );
+    releaseFirst();
+    await uploadPromise;
+
+    await waitFor(() => {
+      expect(mockScanImage).toHaveBeenCalledTimes(3);
+    });
+
+    // Summary reflects 2 succeeded images, 2 unique new echoes (duplicate skipped), and 1 failed image
+    const summary = await screen.findByTestId("batch-ocr-summary");
+    expect(summary).toHaveTextContent("2 image(s) analysée(s) — 2 nouvel(s) écho(s) détecté(s)");
+    expect(summary).toHaveTextContent("1 erreur(s)");
+
+    const preview = screen.getByTestId("discord-ocr-preview");
+    expect(preview).toHaveTextContent("Jue");
+    expect(preview).toHaveTextContent("Mourning Aix");
+    expect(preview).toHaveTextContent("[echo-1.png] Low contrast on substat 5");
+    expect(preview).toHaveTextContent("echo-2.jpg (OCR_ERROR) : corrupted screenshot");
+  });
+
+  it("supports drag-and-drop multi-screenshot batch OCR with active visual highlight and deduplication", async () => {
+    const echo1: Echo = {
+      id: "discord-echo-1",
+      name: "Dreamless",
+      cost: "Cost4",
+      sonata_set: "Sun-sinking Eclipse",
+      main_stat_kind: "CritRate",
+      main_stat_value: 0.22,
+      substats: [{ kind: "CritDmg", value: 0.21 }],
+      locked_by_resonator: null,
+    };
+    const echo2: Echo = {
+      id: "discord-echo-1",
+      name: "Crownless",
+      cost: "Cost4",
+      sonata_set: "Sun-sinking Eclipse",
+      main_stat_kind: "CritDmg",
+      main_stat_value: 0.44,
+      substats: [{ kind: "AtkPct", value: 0.094 }],
+      locked_by_resonator: null,
+    };
+
+    const mockScanImage = vi
+      .fn<(imageBase64: string) => Promise<ParsedDiscordCard>>()
+      .mockResolvedValueOnce({
+        resonator_name: "Camellya",
+        resonator_level: 90,
+        weapon_name: null,
+        weapon_rank: null,
+        echoes: [echo1],
+        warnings: [],
+      })
+      .mockResolvedValueOnce({
+        resonator_name: null,
+        resonator_level: null,
+        weapon_name: null,
+        weapon_rank: null,
+        echoes: [echo2],
+        warnings: [],
+      });
+
+    render(
+      <EchoInventoryPage
+        catalog={SAMPLE_CATALOG}
+        onListEchoes={vi.fn().mockResolvedValue([])}
+        onScanImageBase64DiscordCard={mockScanImage}
+      />,
+    );
+
+    const dropzone = screen.getByTestId("discord-ocr-dropzone");
+    fireEvent.dragOver(dropzone);
+    expect(dropzone).toHaveClass("ocr-dropzone--active");
+
+    fireEvent.dragLeave(dropzone);
+    expect(dropzone).not.toHaveClass("ocr-dropzone--active");
+
+    const fileA = new File(["png-a"], "shot-a.png", { type: "image/png" });
+    const fileB = new File(["webp-b"], "shot-b.webp", { type: "image/webp" });
+
+    fireEvent.drop(dropzone, {
+      dataTransfer: {
+        files: [fileA, fileB],
+      },
+    });
+
+    await waitFor(() => {
+      expect(mockScanImage).toHaveBeenCalledTimes(2);
+    });
+
+    const summary = await screen.findByTestId("batch-ocr-summary");
+    expect(summary).toHaveTextContent("2 image(s) analysée(s) — 2 nouvel(s) écho(s) détecté(s)");
+
+    const preview = screen.getByTestId("discord-ocr-preview");
+    expect(preview).toHaveTextContent("Camellya Lv.90");
+    expect(preview).toHaveTextContent("Dreamless");
+    expect(preview).toHaveTextContent("Crownless");
   });
 });

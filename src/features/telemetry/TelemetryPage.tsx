@@ -1,5 +1,5 @@
 import { listen } from "@tauri-apps/api/event";
-import { useCallback, useEffect, useId, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import {
   type CaptureDiagnosticsResult,
   type CaptureSettings,
@@ -57,6 +57,15 @@ import {
   formatNumber,
   formatSignedPercent,
 } from "../../shared/wuwaHelpers";
+import {
+  type RunTrendPoint,
+  type TrendMetricKey,
+  type TrendModeFilter,
+  buildReportExportFilename,
+  extractRunTrendPoints,
+  formatRunReportCsv,
+  formatRunReportMarkdown,
+} from "./reportExport";
 
 export interface TelemetryPageProps {
   catalog?: StaticCatalogResponse | null;
@@ -485,6 +494,334 @@ function TelemetryTimelineChart({ timeline, requiredDps, theoreticalDps }: Timel
   );
 }
 
+function triggerTextFileDownload(filename: string, content: string, mimeType: string): boolean {
+  if (
+    typeof window === "undefined" ||
+    typeof document === "undefined" ||
+    typeof URL === "undefined" ||
+    typeof URL.createObjectURL !== "function"
+  ) {
+    return false;
+  }
+  const blob = new Blob([content], { type: mimeType });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  if (typeof URL.revokeObjectURL === "function") {
+    URL.revokeObjectURL(url);
+  }
+  return true;
+}
+
+const TREND_METRIC_META: Record<
+  TrendMetricKey,
+  {
+    label: string;
+    higherIsBetter: boolean;
+    stroke: string;
+    formatValue: (value: number) => string;
+    formatAxis: (value: number) => string;
+  }
+> = {
+  avgDps: {
+    label: "DPS moyen",
+    higherIsBetter: true,
+    stroke: "#38bdf8",
+    formatValue: (v) => `${formatNumber(v, 0)} DPS`,
+    formatAxis: (v) => (v >= 1000 ? `${(v / 1000).toFixed(1)}k` : `${Math.round(v)}`),
+  },
+  avgRotationSecs: {
+    label: "Durée de rotation (s)",
+    higherIsBetter: false,
+    stroke: "#a78bfa",
+    formatValue: (v) => `${v.toFixed(1)}s`,
+    formatAxis: (v) => `${v.toFixed(1)}s`,
+  },
+  whiwaScore: {
+    label: "Score WhiWa",
+    higherIsBetter: true,
+    stroke: "#34d399",
+    formatValue: (v) => `${formatNumber(v, 0)} pts`,
+    formatAxis: (v) => formatNumber(v, 0),
+  },
+};
+
+function formatTrendShortDate(iso: string, fallbackIndex: number): string {
+  const parsed = new Date(iso);
+  if (Number.isNaN(parsed.getTime())) {
+    return `#${fallbackIndex + 1}`;
+  }
+  return parsed.toLocaleDateString("fr-FR", { day: "2-digit", month: "2-digit" });
+}
+
+function ProgressionTrendsPanel({ runs }: { runs: ReadonlyArray<CombatRunRecord> }) {
+  const chartTitleId = useId();
+  const gradientId = useId();
+  const [modeFilter, setModeFilter] = useState<TrendModeFilter>("all");
+  const [metric, setMetric] = useState<TrendMetricKey>("avgDps");
+
+  const points = useMemo(() => extractRunTrendPoints(runs, modeFilter), [runs, modeFilter]);
+  const series = useMemo(
+    () =>
+      points
+        .map((point) => ({ point, value: point[metric] }))
+        .filter((item): item is { point: RunTrendPoint; value: number } => item.value !== null),
+    [points, metric],
+  );
+
+  const meta = TREND_METRIC_META[metric];
+
+  const stats = useMemo(() => {
+    if (series.length < 2) {
+      return null;
+    }
+    const values = series.map((item) => item.value);
+    const minVal = Math.min(...values);
+    const maxVal = Math.max(...values);
+    const firstVal = values[0];
+    const latestVal = values[values.length - 1];
+    const rawDelta = latestVal - firstVal;
+
+    let deltaLabel: string;
+    if (metric === "avgRotationSecs") {
+      deltaLabel = `${formatSignedNumber(rawDelta, 1)}s`;
+    } else if (firstVal > 0) {
+      const pct = (rawDelta / firstVal) * 100;
+      deltaLabel = formatSignedPercent(pct, 1);
+    } else {
+      deltaLabel = formatSignedNumber(rawDelta, 0);
+    }
+
+    return {
+      minVal,
+      maxVal,
+      firstVal,
+      latestVal,
+      rawDelta,
+      deltaLabel,
+      toneClass: getDeltaToneClass(rawDelta, meta.higherIsBetter),
+    };
+  }, [series, metric, meta.higherIsBetter]);
+
+  const width = 680;
+  const height = 180;
+  const padLeft = 56;
+  const padRight = 22;
+  const padTop = 18;
+  const padBottom = 30;
+  const plotW = width - padLeft - padRight;
+  const plotH = height - padTop - padBottom;
+
+  return (
+    <div className="progression-trends-panel" data-testid="progression-trends-panel">
+      <div className="progression-trends-header">
+        <div>
+          <h3 className="subsection-title progression-trends-title">Tendances de progression</h3>
+          <p className="card-description">
+            Évolution chronologique de vos runs sauvegardés (du plus ancien au plus récent).
+          </p>
+        </div>
+
+        <div className="progression-trends-controls">
+          <fieldset className="trend-filter-pills" aria-label="Filtrer par mode">
+            {(
+              [
+                { key: "all", label: "Tous" },
+                { key: "toa", label: "ToA" },
+                { key: "whiwa", label: "WhiWa" },
+              ] as const
+            ).map((opt) => (
+              <button
+                key={opt.key}
+                type="button"
+                className={`trend-filter-pill ${modeFilter === opt.key ? "trend-filter-pill--active" : ""}`}
+                aria-pressed={modeFilter === opt.key}
+                data-testid={`trend-filter-${opt.key}`}
+                onClick={() => setModeFilter(opt.key)}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </fieldset>
+
+          <div className="field trend-metric-field">
+            <label htmlFor="trend-metric-select">Métrique</label>
+            <select
+              id="trend-metric-select"
+              value={metric}
+              onChange={(e) => setMetric(e.target.value as TrendMetricKey)}
+            >
+              <option value="avgDps">DPS moyen</option>
+              <option value="avgRotationSecs">Durée de rotation (s)</option>
+              <option value="whiwaScore">Score WhiWa</option>
+            </select>
+          </div>
+        </div>
+      </div>
+
+      {!stats ? (
+        <p className="empty-state" data-testid="progression-trends-empty">
+          Au moins 2 runs contenant la métrique « {meta.label} » sont nécessaires pour afficher la
+          courbe de tendance.
+        </p>
+      ) : (
+        (() => {
+          const span = stats.maxVal - stats.minVal;
+          const domainMin =
+            span > 1e-6 ? Math.max(0, stats.minVal - span * 0.12) : stats.minVal * 0.9;
+          const domainMax =
+            span > 1e-6 ? stats.maxVal + span * 0.12 : stats.maxVal > 0 ? stats.maxVal * 1.1 : 1;
+          const domainSpan = Math.max(1e-6, domainMax - domainMin);
+
+          const coords = series.map((item, idx) => {
+            const x =
+              series.length === 1
+                ? padLeft + plotW / 2
+                : padLeft + (idx / (series.length - 1)) * plotW;
+            const y = padTop + plotH - ((item.value - domainMin) / domainSpan) * plotH;
+            return { ...item, x, y, idx };
+          });
+
+          const linePoints = coords.map((pt) => `${pt.x.toFixed(1)},${pt.y.toFixed(1)}`).join(" ");
+          const areaPoints = `${coords[0].x.toFixed(1)},${(padTop + plotH).toFixed(1)} ${linePoints} ${coords[coords.length - 1].x.toFixed(1)},${(padTop + plotH).toFixed(1)}`;
+          const midVal = (domainMin + domainMax) / 2;
+
+          return (
+            <>
+              <div className="trend-summary-strip" data-testid="trend-summary-stats">
+                <div className="trend-stat-chip">
+                  <span className="trend-stat-label">Min</span>
+                  <strong data-testid="trend-stat-min">{meta.formatValue(stats.minVal)}</strong>
+                </div>
+                <div className="trend-stat-chip">
+                  <span className="trend-stat-label">Max</span>
+                  <strong data-testid="trend-stat-max">{meta.formatValue(stats.maxVal)}</strong>
+                </div>
+                <div className="trend-stat-chip">
+                  <span className="trend-stat-label">Dernier ({series.length} runs)</span>
+                  <strong data-testid="trend-stat-latest">
+                    {meta.formatValue(stats.latestVal)}
+                  </strong>
+                </div>
+                <div className="trend-stat-chip">
+                  <span className="trend-stat-label">Progression</span>
+                  <span
+                    className={`compare-delta-badge ${stats.toneClass}`}
+                    data-testid="trend-stat-delta"
+                  >
+                    Dernier vs 1er : {stats.deltaLabel}
+                  </span>
+                </div>
+              </div>
+
+              <div className="telemetry-chart-wrapper">
+                <svg
+                  viewBox={`0 0 ${width} ${height}`}
+                  className="telemetry-chart-svg progression-trends-svg"
+                  role="img"
+                  aria-labelledby={chartTitleId}
+                  data-testid="progression-trends-svg"
+                >
+                  <title id={chartTitleId}>
+                    Tendances de progression — {meta.label} ({series.length} runs)
+                  </title>
+                  <defs>
+                    <linearGradient id={gradientId} x1="0" y1="0" x2="0" y2="1">
+                      <stop offset="0%" stopColor={meta.stroke} stopOpacity="0.28" />
+                      <stop offset="100%" stopColor={meta.stroke} stopOpacity="0.02" />
+                    </linearGradient>
+                  </defs>
+
+                  {[
+                    { ratio: 0, val: domainMin },
+                    { ratio: 0.5, val: midVal },
+                    { ratio: 1, val: domainMax },
+                  ].map((grid) => {
+                    const y = padTop + plotH * (1 - grid.ratio);
+                    return (
+                      <g key={`trend-grid-${grid.ratio}`}>
+                        <line
+                          x1={padLeft}
+                          y1={y}
+                          x2={width - padRight}
+                          y2={y}
+                          stroke="rgba(148, 163, 184, 0.16)"
+                          strokeWidth="1"
+                        />
+                        <text
+                          x={padLeft - 8}
+                          y={y + 4}
+                          textAnchor="end"
+                          className="telemetry-chart-axis-text"
+                        >
+                          {meta.formatAxis(grid.val)}
+                        </text>
+                      </g>
+                    );
+                  })}
+
+                  <polygon points={areaPoints} fill={`url(#${gradientId})`} />
+
+                  <polyline
+                    fill="none"
+                    stroke={meta.stroke}
+                    strokeWidth="2.4"
+                    strokeLinejoin="round"
+                    strokeLinecap="round"
+                    points={linePoints}
+                    data-testid="progression-trends-line"
+                  />
+
+                  {coords.map((pt) => (
+                    <circle
+                      key={`trend-pt-${pt.point.id}`}
+                      cx={pt.x}
+                      cy={pt.y}
+                      r={4}
+                      fill={meta.stroke}
+                      stroke="#0f172a"
+                      strokeWidth="1.5"
+                      data-testid={`trend-point-${pt.point.id}`}
+                    >
+                      <title>
+                        {`${formatRunTimestamp(pt.point.createdAt)} · ${pt.point.label} : ${meta.formatValue(pt.value)}`}
+                      </title>
+                    </circle>
+                  ))}
+
+                  <text
+                    x={padLeft}
+                    y={height - 8}
+                    textAnchor="start"
+                    className="telemetry-chart-axis-text"
+                  >
+                    {formatTrendShortDate(coords[0].point.createdAt, 0)}
+                  </text>
+                  <text
+                    x={width - padRight}
+                    y={height - 8}
+                    textAnchor="end"
+                    className="telemetry-chart-axis-text"
+                  >
+                    {formatTrendShortDate(
+                      coords[coords.length - 1].point.createdAt,
+                      coords.length - 1,
+                    )}
+                  </text>
+                </svg>
+              </div>
+            </>
+          );
+        })()
+      )}
+    </div>
+  );
+}
+
 export function TelemetryPage({
   catalog = null,
   activeTeamPreset = null,
@@ -572,6 +909,7 @@ export function TelemetryPage({
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
 
   const [report, setReport] = useState<RunDiagnosticReport | null>(initialReport);
+  const [exportStatus, setExportStatus] = useState<string | null>(null);
   const [activeRunId, setActiveRunId] = useState<string | null>(null);
   const [openingRunId, setOpeningRunId] = useState<string | null>(null);
   const [deletingRunId, setDeletingRunId] = useState<string | null>(null);
@@ -657,8 +995,37 @@ export function TelemetryPage({
     [onGetCombatRunReport],
   );
 
+  const handleExportMarkdown = () => {
+    if (!report) {
+      return;
+    }
+    const filename = buildReportExportFilename(report, "md");
+    const markdown = formatRunReportMarkdown(report);
+    const downloaded = triggerTextFileDownload(filename, markdown, "text/markdown;charset=utf-8");
+    setExportStatus(
+      downloaded
+        ? `Rapport Markdown exporté (${filename}).`
+        : `Rapport Markdown généré (${filename}) — téléchargement indisponible dans cet environnement.`,
+    );
+  };
+
+  const handleExportCsv = () => {
+    if (!report) {
+      return;
+    }
+    const filename = buildReportExportFilename(report, "csv");
+    const csv = formatRunReportCsv(report);
+    const downloaded = triggerTextFileDownload(filename, csv, "text/csv;charset=utf-8");
+    setExportStatus(
+      downloaded
+        ? `Timeline CSV exportée (${filename}).`
+        : `Timeline CSV générée (${filename}) — téléchargement indisponible dans cet environnement.`,
+    );
+  };
+
   const handleOpenRun = async (run: CombatRunRecord) => {
     setRunsError(null);
+    setExportStatus(null);
     setOpeningRunId(run.id);
     try {
       const loaded = await loadRunReportCached(run.id);
@@ -2209,13 +2576,32 @@ export function TelemetryPage({
                 </h2>
                 <p className="telemetry-verdict-summary">{report.summary_message}</p>
               </div>
-              <span
-                className={`telemetry-verdict-pill ${verdictMeta.pillClass}`}
-                data-testid="telemetry-verdict-badge"
-              >
-                {verdictMeta.badge}
-              </span>
+              <div className="telemetry-verdict-right">
+                <span
+                  className={`telemetry-verdict-pill ${verdictMeta.pillClass}`}
+                  data-testid="telemetry-verdict-badge"
+                >
+                  {verdictMeta.badge}
+                </span>
+                <div className="telemetry-export-actions" data-testid="report-export-actions">
+                  <button type="button" className="btn btn-sm" onClick={handleExportMarkdown}>
+                    Exporter Markdown (.md)
+                  </button>
+                  <button type="button" className="btn btn-sm" onClick={handleExportCsv}>
+                    Exporter Timeline (.csv)
+                  </button>
+                </div>
+              </div>
             </div>
+            {exportStatus && (
+              <div
+                className="report-export-status"
+                aria-live="polite"
+                data-testid="report-export-status"
+              >
+                {exportStatus}
+              </div>
+            )}
           </div>
 
           {report.whiwa_summary && (
@@ -2504,6 +2890,8 @@ export function TelemetryPage({
             </table>
           </div>
         )}
+
+        {combatRuns.length >= 2 && <ProgressionTrendsPanel runs={combatRuns} />}
       </section>
 
       {combatRuns.length >= 2 && (

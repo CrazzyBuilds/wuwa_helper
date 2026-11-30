@@ -1,6 +1,7 @@
 import { listen } from "@tauri-apps/api/event";
 import {
   type ChangeEvent,
+  type DragEvent,
   type FormEvent,
   useCallback,
   useEffect,
@@ -188,6 +189,16 @@ function readFileAsBase64(file: File): Promise<string> {
   });
 }
 
+const SUPPORTED_OCR_IMAGE_TYPES = new Set(["image/png", "image/jpeg", "image/webp"]);
+
+function isSupportedOcrImageFile(file: File): boolean {
+  const mime = file.type.trim().toLowerCase();
+  if (mime) {
+    return SUPPORTED_OCR_IMAGE_TYPES.has(mime);
+  }
+  return /\.(png|jpe?g|webp)$/i.test(file.name);
+}
+
 function fnv1aHex(input: string): string {
   let hash = 0x811c9dc5;
   for (let i = 0; i < input.length; i += 1) {
@@ -339,6 +350,12 @@ export function EchoInventoryPage({
   const [discordText, setDiscordText] = useState("");
   const [isParsingOcr, setIsParsingOcr] = useState(false);
   const [isScanningImage, setIsScanningImage] = useState(false);
+  const [imageScanProgress, setImageScanProgress] = useState<{
+    current: number;
+    total: number;
+  } | null>(null);
+  const [isDropzoneActive, setIsDropzoneActive] = useState(false);
+  const [batchImageSummary, setBatchImageSummary] = useState<string | null>(null);
   const [isScanningScreen, setIsScanningScreen] = useState(false);
   const [isWatchScanning, setIsWatchScanning] = useState(false);
   const [isTogglingWatchScan, setIsTogglingWatchScan] = useState(false);
@@ -729,28 +746,135 @@ export function EchoInventoryPage({
     }
   };
 
-  const handleDiscordImageFileChange = async (event: ChangeEvent<HTMLInputElement>) => {
-    const input = event.target;
-    const file = input.files?.[0];
-    if (!file) {
+  const processDiscordImageFiles = async (rawFiles: File[]) => {
+    if (rawFiles.length === 0) {
+      return;
+    }
+
+    const validFiles: File[] = [];
+    const skippedWarnings: string[] = [];
+    for (const file of rawFiles) {
+      if (isSupportedOcrImageFile(file)) {
+        validFiles.push(file);
+      } else {
+        skippedWarnings.push(`Fichier ignoré (format non supporté) : ${file.name}`);
+      }
+    }
+
+    if (validFiles.length === 0) {
+      setOcrError({
+        code: "INVALID_INPUT",
+        message: "Aucun fichier image PNG, JPEG ou WebP valide sélectionné.",
+      });
       return;
     }
 
     setOcrError(null);
     setStatusMessage(null);
+    setBatchImageSummary(null);
     setIsScanningImage(true);
+
+    let workingCard: ParsedDiscordCard | null = parsedCardRef.current;
+    let analyzedCount = 0;
+    let totalNewEchoes = 0;
+    const perFileErrors: string[] = [];
+    const isMultiFile = validFiles.length > 1;
+
     try {
-      const base64 = await readFileAsBase64(file);
-      const parsed = await onScanImageBase64DiscordCard(base64);
-      updateParsedCard(parsed);
-      setStatusMessage(
-        `Image « ${file.name} » analysée par OCR (${parsed.echoes.length} écho(s) détecté(s)).`,
-      );
-    } catch (err) {
-      setOcrError(parseIpcError(err));
+      for (let idx = 0; idx < validFiles.length; idx += 1) {
+        const file = validFiles[idx];
+        setImageScanProgress({ current: idx + 1, total: validFiles.length });
+        try {
+          const base64 = await readFileAsBase64(file);
+          const parsed = await onScanImageBase64DiscordCard(base64);
+          const normalizedCard: ParsedDiscordCard = isMultiFile
+            ? {
+                ...parsed,
+                warnings: parsed.warnings.map((warning) => `[${file.name}] ${warning}`),
+              }
+            : parsed;
+          const { merged, addedEchoes } = mergeParsedCardsWithDelta(workingCard, normalizedCard);
+          workingCard = merged;
+          updateParsedCard(merged);
+          analyzedCount += 1;
+          totalNewEchoes += addedEchoes.length;
+        } catch (err) {
+          const parsedErr = parseIpcError(err);
+          perFileErrors.push(`${file.name} (${parsedErr.code}) : ${parsedErr.message}`);
+        }
+      }
+
+      const trailingWarnings = [...skippedWarnings, ...perFileErrors];
+      if (trailingWarnings.length > 0 && workingCard) {
+        workingCard = {
+          ...workingCard,
+          warnings: [...workingCard.warnings, ...trailingWarnings],
+        };
+        updateParsedCard(workingCard);
+      }
+
+      if (perFileErrors.length > 0) {
+        setOcrError({
+          code: analyzedCount === 0 ? "OCR_IMAGE_ERROR" : "OCR_PARTIAL_ERROR",
+          message:
+            analyzedCount === 0
+              ? perFileErrors.join(" ; ")
+              : `${perFileErrors.length} image(s) en erreur : ${perFileErrors.join(" ; ")}`,
+        });
+      }
+
+      if (analyzedCount > 0) {
+        const errorSuffix = perFileErrors.length > 0 ? ` · ${perFileErrors.length} erreur(s)` : "";
+        const summaryText = `${analyzedCount} image(s) analysée(s) — ${totalNewEchoes} nouvel(s) écho(s) détecté(s)${errorSuffix}`;
+        setBatchImageSummary(summaryText);
+        setStatusMessage(summaryText);
+      }
     } finally {
       setIsScanningImage(false);
+      setImageScanProgress(null);
+    }
+  };
+
+  const handleDiscordImageFileChange = async (event: ChangeEvent<HTMLInputElement>) => {
+    const input = event.target;
+    const files = input.files ? Array.from(input.files) : [];
+    if (files.length === 0) {
+      return;
+    }
+    try {
+      await processDiscordImageFiles(files);
+    } finally {
       input.value = "";
+    }
+  };
+
+  const handleDiscordImageDragOver = (event: DragEvent<HTMLDivElement>) => {
+    event.preventDefault();
+    event.stopPropagation();
+    if (!isScanningImage && !isDropzoneActive) {
+      setIsDropzoneActive(true);
+    }
+  };
+
+  const handleDiscordImageDragLeave = (event: DragEvent<HTMLDivElement>) => {
+    event.preventDefault();
+    event.stopPropagation();
+    const related = event.relatedTarget as Node | null;
+    if (!event.currentTarget.contains(related)) {
+      setIsDropzoneActive(false);
+    }
+  };
+
+  const handleDiscordImageDrop = (event: DragEvent<HTMLDivElement>) => {
+    event.preventDefault();
+    event.stopPropagation();
+    setIsDropzoneActive(false);
+    if (isScanningImage) {
+      return;
+    }
+    const droppedFiles = event.dataTransfer?.files ? Array.from(event.dataTransfer.files) : [];
+    if (droppedFiles.length > 0) {
+      void processDiscordImageFiles(droppedFiles);
     }
   };
 
@@ -1761,18 +1885,40 @@ export function EchoInventoryPage({
               )}
             </div>
 
-            <div className="field field-spaced">
+            <div
+              className={`field field-spaced ocr-dropzone ${isDropzoneActive ? "ocr-dropzone--active" : ""}`}
+              data-testid="discord-ocr-dropzone"
+              onDragOver={handleDiscordImageDragOver}
+              onDragLeave={handleDiscordImageDragLeave}
+              onDrop={handleDiscordImageDrop}
+            >
               <label htmlFor="discord-ocr-image-file">
                 Importer une image de carte Discord (PNG / JPEG / WebP)
               </label>
+              <p className="ocr-dropzone-hint">
+                Glissez-déposez 1 ou plusieurs captures d'Échos / cartes Discord ici ou sélectionnez
+                un lot de fichiers — déduplication automatique.
+              </p>
               <input
                 id="discord-ocr-image-file"
                 type="file"
                 accept="image/png,image/jpeg,image/webp"
+                multiple
                 disabled={isScanningImage}
                 onChange={(e) => void handleDiscordImageFileChange(e)}
               />
-              {isScanningImage && <span className="text-muted">OCR image en cours...</span>}
+              {isScanningImage && (
+                <span className="ocr-batch-progress" data-testid="batch-ocr-progress">
+                  {imageScanProgress
+                    ? `OCR image ${imageScanProgress.current} / ${imageScanProgress.total} en cours...`
+                    : "OCR image en cours..."}
+                </span>
+              )}
+              {batchImageSummary && !isScanningImage && (
+                <span className="ocr-batch-summary" data-testid="batch-ocr-summary">
+                  {batchImageSummary}
+                </span>
+              )}
             </div>
 
             <form onSubmit={handleParseDiscordCard} className="field-spaced">
