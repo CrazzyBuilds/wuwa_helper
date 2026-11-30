@@ -66,6 +66,7 @@ import {
   stopWatchAndScanEchoes,
   testCaptureDiagnostics,
   testEchoCaptureDiagnostics,
+  triageEchoInventory,
   updateCaptureSettings,
   updateOverlaySettings,
   upsertCustomStageBuff,
@@ -715,5 +716,17 @@ describe("Phase 2 typed Tauri IPC client helpers", () => {
       { cmd: "compare_weapons_ab", args: { request: compareReq } },
       { cmd: "evaluate_team_rotation_cmd", args: { input: teamRotInput } },
     ]);
+  });
+
+  it("dispatches smart echo triage command with exact Tauri command name", async () => {
+    const calls: Array<{ cmd: string; args?: Record<string, unknown> }> = [];
+    const invoker: CommandInvoker = async <T>(cmd: string, args?: Record<string, unknown>) => {
+      calls.push({ cmd, args });
+      return {} as T;
+    };
+
+    await triageEchoInventory(invoker);
+
+    expect(calls).toEqual([{ cmd: "triage_echo_inventory", args: undefined }]);
   });
 });

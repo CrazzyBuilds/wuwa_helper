@@ -7,7 +7,7 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 
 use crate::error::DomainError;
-use crate::model::Element;
+use crate::model::{DamageKind, Element, ScalingStat};
 
 /// Maximum number of substat lines a 5-star Echo can hold.
 const MAX_ECHO_SUBSTATS: usize = 5;
@@ -1432,6 +1432,915 @@ pub fn evaluate_echo_tuning_advice(
         verdict,
         rationale,
     })
+}
+
+/// High-level inventory triage verdict for an Echo piece (Data Merge / Keep / Upgrade Advisor).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum EchoTriageVerdict {
+    /// Excellente pièce — à garder / équiper.
+    Keep,
+    /// Pas encore +25 — bon socle main stat + set, à monter/tester.
+    UpgradeCandidate,
+    /// Pièce correcte / 2p flex / utile en dépannage.
+    Situational,
+    /// Recyclable au Data Merge (main stat incompatible avec le set Sonata ou +25 faible sans Crit).
+    Discard,
+}
+
+impl EchoTriageVerdict {
+    const fn sort_priority(self) -> u8 {
+        match self {
+            Self::Keep => 0,
+            Self::UpgradeCandidate => 1,
+            Self::Situational => 2,
+            Self::Discard => 3,
+        }
+    }
+}
+
+/// Lightweight Resonator profile consumed by [`triage_echo_inventory`] so `wuwa-domain` stays pure
+/// with zero dependency on `wuwa-data`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EchoResonatorProfile {
+    /// Stable unique Resonator ID (e.g., `"phrolova"`).
+    pub id: String,
+    /// Display name (e.g., `"Phrolova"`).
+    pub name: String,
+    /// Resonator's elemental attribute.
+    pub element: Element,
+    /// Primary stat scaling this Resonator's kit (`Atk`, `Hp`, or `Def`).
+    pub scaling_stat: ScalingStat,
+    /// Primary damage classification of this Resonator's main damage profile.
+    pub primary_damage_kind: DamageKind,
+    /// Whether this Resonator plays a Support / Healer role.
+    pub is_support: bool,
+    /// Preferred Sonata set display names (primary + optional secondary).
+    pub preferred_sonata_names: Vec<String>,
+    /// Priority substat kinds recommended for this Resonator.
+    pub preferred_substats: Vec<SubstatKind>,
+}
+
+/// Per-Resonator compatibility score for a single Echo piece.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct EchoResonatorFit {
+    /// Stable Resonator ID.
+    pub resonator_id: String,
+    /// Resonator display name.
+    pub resonator_name: String,
+    /// Compatibility score in `0.0..=100.0`.
+    pub fit_score: f64,
+    /// Concise French tag summarizing why this Resonator matches.
+    pub reason: String,
+}
+
+/// Smart triage evaluation for a single Echo in the player's inventory.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct EchoTriageItem {
+    /// Unique Echo inventory identifier.
+    pub echo_id: String,
+    /// Echo species display name.
+    pub echo_name: String,
+    /// Recommended inventory action (`Keep`, `UpgradeCandidate`, `Situational`, `Discard`).
+    pub verdict: EchoTriageVerdict,
+    /// Overall Echo quality score in `0.0..=100.0`.
+    pub quality_score: f64,
+    /// Whether the Echo's main stat is coherent with its Sonata set.
+    pub main_stat_matches_sonata: bool,
+    /// Whether the Echo has both `CritRate` and `CritDmg` substats unlocked.
+    pub has_double_crit: bool,
+    /// Up to top 3 matching Resonators sorted descending by `fit_score`.
+    pub top_fits: Vec<EchoResonatorFit>,
+    /// Concise French explanation of the Keep/Upgrade/Situational/Discard verdict.
+    pub reason: String,
+}
+
+/// Aggregated smart triage report across the player's Echo inventory.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct EchoTriageSummary {
+    /// Total number of Echoes evaluated.
+    pub total_evaluated: usize,
+    /// Number of Echoes marked [`EchoTriageVerdict::Keep`].
+    pub keep_count: usize,
+    /// Number of Echoes marked [`EchoTriageVerdict::UpgradeCandidate`].
+    pub upgrade_count: usize,
+    /// Number of Echoes marked [`EchoTriageVerdict::Situational`].
+    pub situational_count: usize,
+    /// Number of Echoes marked [`EchoTriageVerdict::Discard`].
+    pub discard_count: usize,
+    /// Evaluated Echo items sorted by `(verdict_priority, -quality_score, echo_name)`.
+    pub items: Vec<EchoTriageItem>,
+}
+
+fn round_one_decimal(value: f64) -> f64 {
+    if !value.is_finite() {
+        return 0.0;
+    }
+    ((value.clamp(0.0, 100.0)) * 10.0).round() / 10.0
+}
+
+fn element_label(element: Element) -> &'static str {
+    match element {
+        Element::Glacio => "Glacio",
+        Element::Fusion => "Fusion",
+        Element::Electro => "Electro",
+        Element::Aero => "Aero",
+        Element::Spectro => "Spectro",
+        Element::Havoc => "Havoc",
+    }
+}
+
+fn lookup_sonata_element(
+    sonata_elements: &HashMap<String, Option<Element>>,
+    sonata_name: &str,
+) -> Option<Element> {
+    let trimmed = sonata_name.trim();
+    if let Some(&el) = sonata_elements.get(trimmed) {
+        return el;
+    }
+    sonata_elements
+        .iter()
+        .find(|(name, _)| name.trim().eq_ignore_ascii_case(trimmed))
+        .and_then(|(_, &el)| el)
+}
+
+fn is_healing_sonata(sonata_name: &str) -> bool {
+    let trimmed = sonata_name.trim();
+    trimmed.eq_ignore_ascii_case("Rejuvenating Glow")
+        || trimmed.eq_ignore_ascii_case("Halo of Starry Radiance")
+}
+
+fn is_universal_2p_sonata(sonata_name: &str) -> bool {
+    let trimmed = sonata_name.trim();
+    trimmed.eq_ignore_ascii_case("Moonlit Clouds")
+        || trimmed.eq_ignore_ascii_case("Empyrean Anthem")
+        || trimmed.eq_ignore_ascii_case("Tidebreaking Courage")
+}
+
+fn profile_prefers_sonata(profile: &EchoResonatorProfile, sonata_name: &str) -> bool {
+    let trimmed = sonata_name.trim();
+    profile
+        .preferred_sonata_names
+        .iter()
+        .any(|preferred| preferred.trim().eq_ignore_ascii_case(trimmed))
+}
+
+const fn scaling_substat_pct(stat: ScalingStat) -> SubstatKind {
+    match stat {
+        ScalingStat::Atk => SubstatKind::AtkPct,
+        ScalingStat::Hp => SubstatKind::HpPct,
+        ScalingStat::Def => SubstatKind::DefPct,
+    }
+}
+
+const fn scaling_substat_flat(stat: ScalingStat) -> SubstatKind {
+    match stat {
+        ScalingStat::Atk => SubstatKind::FlatAtk,
+        ScalingStat::Hp => SubstatKind::FlatHp,
+        ScalingStat::Def => SubstatKind::FlatDef,
+    }
+}
+
+const fn scaling_main_stat(stat: ScalingStat) -> MainStatKind {
+    match stat {
+        ScalingStat::Atk => MainStatKind::AtkPct,
+        ScalingStat::Hp => MainStatKind::HpPct,
+        ScalingStat::Def => MainStatKind::DefPct,
+    }
+}
+
+const fn damage_kind_substat(kind: DamageKind) -> Option<SubstatKind> {
+    match kind {
+        DamageKind::Basic => Some(SubstatKind::BasicDmgPct),
+        DamageKind::Heavy => Some(SubstatKind::HeavyDmgPct),
+        DamageKind::Skill => Some(SubstatKind::SkillDmgPct),
+        DamageKind::Liberation => Some(SubstatKind::LiberationDmgPct),
+        DamageKind::Intro | DamageKind::Outro | DamageKind::Echo | DamageKind::Coordinated => None,
+    }
+}
+
+fn check_main_stat_sonata_coherence(
+    echo: &Echo,
+    resonators: &[EchoResonatorProfile],
+    sonata_element: Option<Element>,
+) -> (bool, Option<String>) {
+    match echo.main_stat_kind {
+        MainStatKind::ElementalDmg(el) => {
+            if let Some(set_el) = sonata_element {
+                if set_el != el {
+                    return (
+                        false,
+                        Some(format!(
+                            "Main stat {} DMG incompatible avec le set {} ({})",
+                            element_label(el),
+                            element_label(set_el),
+                            echo.sonata_set
+                        )),
+                    );
+                }
+            }
+            if echo.cost == EchoCost::Cost4 || echo.cost == EchoCost::Cost1 {
+                return (
+                    false,
+                    Some(format!(
+                        "Main stat {} DMG inhabituelle pour un Cost {}",
+                        element_label(el),
+                        echo.cost.cost_value()
+                    )),
+                );
+            }
+        }
+        MainStatKind::HealingBonus => {
+            if !is_healing_sonata(&echo.sonata_set) {
+                return (
+                    false,
+                    Some(format!(
+                        "Bonus Soin incompatible avec le set offensif {}",
+                        echo.sonata_set
+                    )),
+                );
+            }
+        }
+        MainStatKind::DefPct => {
+            if !resonators.is_empty()
+                && !resonators.iter().any(|r| {
+                    r.scaling_stat == ScalingStat::Def
+                        && profile_prefers_sonata(r, &echo.sonata_set)
+                })
+            {
+                return (
+                    false,
+                    Some(format!(
+                        "Main stat DEF% (Cost {}) sans Résonateur DEF compatible sur {}",
+                        echo.cost.cost_value(),
+                        echo.sonata_set
+                    )),
+                );
+            }
+        }
+        MainStatKind::HpPct => {
+            let has_hp_user = resonators.iter().any(|r| {
+                r.scaling_stat == ScalingStat::Hp && profile_prefers_sonata(r, &echo.sonata_set)
+            });
+            if !resonators.is_empty() && !has_hp_user && !is_healing_sonata(&echo.sonata_set) {
+                return (
+                    false,
+                    Some(format!(
+                        "Main stat HP% (Cost {}) sans Résonateur HP compatible sur {}",
+                        echo.cost.cost_value(),
+                        echo.sonata_set
+                    )),
+                );
+            }
+        }
+        MainStatKind::CritRate
+        | MainStatKind::CritDmg
+        | MainStatKind::AtkPct
+        | MainStatKind::EnergyRegen => {}
+    }
+
+    (true, None)
+}
+
+struct ResonatorFitEvaluation<'a> {
+    profile: &'a EchoResonatorProfile,
+    fit: EchoResonatorFit,
+    sonata_score: f64,
+    main_stat_score: f64,
+}
+
+fn score_echo_for_resonator<'a>(
+    echo: &Echo,
+    profile: &'a EchoResonatorProfile,
+    sonata_element: Option<Element>,
+    has_cr: bool,
+    has_cd: bool,
+) -> Option<ResonatorFitEvaluation<'a>> {
+    // Hard element mismatch on Cost-3 Elemental DMG main stat.
+    if let MainStatKind::ElementalDmg(el) = echo.main_stat_kind {
+        if el != profile.element {
+            return None;
+        }
+    }
+
+    let is_preferred_sonata = profile_prefers_sonata(profile, &echo.sonata_set);
+
+    // Hard element mismatch on elemental Sonata set (unless explicitly preferred).
+    if let Some(set_el) = sonata_element {
+        if set_el != profile.element && !is_preferred_sonata {
+            return None;
+        }
+    }
+
+    // 1. Sonata match (0..=35).
+    let (sonata_score, sonata_tag) = if is_preferred_sonata {
+        (35.0, Some("Set BiS"))
+    } else if let Some(set_el) = sonata_element {
+        if set_el == profile.element {
+            (18.0, Some("Set 2p élément"))
+        } else {
+            (0.0, None)
+        }
+    } else if is_healing_sonata(&echo.sonata_set) {
+        if profile.is_support {
+            (15.0, Some("Set Support"))
+        } else {
+            (0.0, None)
+        }
+    } else if is_universal_2p_sonata(&echo.sonata_set) {
+        (10.0, Some("Set 2p flex"))
+    } else {
+        (5.0, None)
+    };
+
+    if sonata_score <= 0.0 {
+        return None;
+    }
+
+    // 2. Main stat match (0..=30).
+    let expected_scaling_main = scaling_main_stat(profile.scaling_stat);
+    let prefers_cr = profile.preferred_substats.contains(&SubstatKind::CritRate);
+    let prefers_cd = profile.preferred_substats.contains(&SubstatKind::CritDmg);
+    let er_is_top_priority = profile.preferred_substats.first() == Some(&SubstatKind::EnergyRegen);
+    let prefers_er = profile
+        .preferred_substats
+        .contains(&SubstatKind::EnergyRegen);
+
+    let main_stat_score: f64 = match echo.cost {
+        EchoCost::Cost4 => {
+            if profile.is_support {
+                match echo.main_stat_kind {
+                    MainStatKind::HealingBonus => 30.0,
+                    MainStatKind::CritDmg if prefers_cd => 28.0,
+                    MainStatKind::CritRate if prefers_cr => 28.0,
+                    kind if kind == expected_scaling_main => 26.0,
+                    MainStatKind::CritRate | MainStatKind::CritDmg => 14.0,
+                    _ => 0.0,
+                }
+            } else {
+                match echo.main_stat_kind {
+                    MainStatKind::CritRate | MainStatKind::CritDmg => 30.0,
+                    kind if kind == expected_scaling_main => 15.0,
+                    _ => 0.0,
+                }
+            }
+        }
+        EchoCost::Cost3 => {
+            if profile.is_support {
+                match echo.main_stat_kind {
+                    MainStatKind::EnergyRegen => 30.0,
+                    kind if kind == expected_scaling_main => 24.0,
+                    MainStatKind::ElementalDmg(el) if el == profile.element => 18.0,
+                    _ => 0.0,
+                }
+            } else {
+                match echo.main_stat_kind {
+                    MainStatKind::ElementalDmg(el) if el == profile.element => 30.0,
+                    MainStatKind::EnergyRegen if er_is_top_priority => 30.0,
+                    kind if kind == expected_scaling_main => 24.0,
+                    MainStatKind::EnergyRegen if prefers_er => 20.0,
+                    MainStatKind::EnergyRegen => 8.0,
+                    _ => 0.0,
+                }
+            }
+        }
+        EchoCost::Cost1 => {
+            if echo.main_stat_kind == expected_scaling_main {
+                30.0
+            } else {
+                0.0
+            }
+        }
+    };
+
+    if main_stat_score <= 0.0 {
+        return None;
+    }
+
+    // 3. Substat quality (0..=35).
+    let scaling_pct = scaling_substat_pct(profile.scaling_stat);
+    let scaling_flat = scaling_substat_flat(profile.scaling_stat);
+    let dmg_kind_sub = damage_kind_substat(profile.primary_damage_kind);
+    let has_double_crit = has_cr && has_cd;
+    let has_er = echo
+        .substats
+        .iter()
+        .any(|roll| roll.kind == SubstatKind::EnergyRegen);
+    let has_scaling_pct = echo.substats.iter().any(|roll| roll.kind == scaling_pct);
+
+    let mut weighted_sum = 0.0_f64;
+    let mut matched_preferred_count = 0usize;
+
+    for roll in &echo.substats {
+        let in_preferred = profile.preferred_substats.contains(&roll.kind);
+        let weight = if profile.is_support {
+            if roll.kind == SubstatKind::EnergyRegen {
+                1.40
+            } else if roll.kind == scaling_pct {
+                1.20
+            } else if in_preferred {
+                1.00
+            } else if roll.kind == scaling_flat {
+                0.40
+            } else if Some(roll.kind) == dmg_kind_sub {
+                0.45
+            } else {
+                0.0
+            }
+        } else if roll.kind == SubstatKind::CritRate || roll.kind == SubstatKind::CritDmg {
+            1.35
+        } else if roll.kind == SubstatKind::EnergyRegen && er_is_top_priority {
+            1.30
+        } else if roll.kind == scaling_pct || Some(roll.kind) == dmg_kind_sub {
+            1.00
+        } else if roll.kind == SubstatKind::EnergyRegen && prefers_er {
+            0.95
+        } else if in_preferred {
+            0.85
+        } else if roll.kind == scaling_flat {
+            0.35
+        } else {
+            0.0
+        };
+
+        if weight > 0.0 {
+            if weight >= 0.85 {
+                matched_preferred_count += 1;
+            }
+            weighted_sum += weight * (0.45 + 0.55 * roll.roll_quality());
+        }
+    }
+
+    let mut substat_score = (weighted_sum / 3.6).clamp(0.0, 1.0) * 28.0;
+    if !profile.is_support && has_double_crit {
+        substat_score += 7.0;
+    } else if profile.is_support {
+        if has_er {
+            substat_score += 4.0;
+        }
+        if has_scaling_pct {
+            substat_score += 3.0;
+        }
+    }
+    substat_score = substat_score.clamp(0.0, 35.0);
+
+    let fit_score = round_one_decimal((sonata_score + main_stat_score + substat_score).min(100.0));
+    if fit_score < 30.0 {
+        return None;
+    }
+
+    let mut tags: Vec<String> = Vec::with_capacity(3);
+    if let Some(tag) = sonata_tag {
+        tags.push(tag.to_string());
+    }
+    if main_stat_score >= 28.0 {
+        tags.push("Main Stat idéale".to_string());
+    } else if main_stat_score >= 15.0 {
+        tags.push("Main Stat viable".to_string());
+    }
+    if !profile.is_support && has_double_crit {
+        tags.push("Double Crit".to_string());
+    } else if profile.is_support && has_er && has_scaling_pct {
+        tags.push("ER + Stat clé".to_string());
+    } else if !profile.is_support && (has_cr || has_cd) {
+        tags.push("1 Crit".to_string());
+    } else if profile.is_support && has_er {
+        tags.push("Energy Regen".to_string());
+    } else if matched_preferred_count >= 2 {
+        tags.push(format!("{matched_preferred_count} substats utiles"));
+    }
+
+    let reason = if tags.is_empty() {
+        "Compatibilité partielle".to_string()
+    } else {
+        tags.join(" + ")
+    };
+
+    Some(ResonatorFitEvaluation {
+        profile,
+        fit: EchoResonatorFit {
+            resonator_id: profile.id.clone(),
+            resonator_name: profile.name.clone(),
+            fit_score,
+            reason,
+        },
+        sonata_score,
+        main_stat_score,
+    })
+}
+
+fn compute_completed_quality_score(
+    echo: &Echo,
+    best_profile: Option<&EchoResonatorProfile>,
+    sonata_score: f64,
+    main_stat_score: f64,
+    has_cr: bool,
+    has_cd: bool,
+) -> f64 {
+    let has_double_crit = has_cr && has_cd;
+    let is_support = best_profile.is_some_and(|p| p.is_support);
+    let base_ratio = ((sonata_score + main_stat_score) / 65.0).clamp(0.0, 1.0);
+
+    if is_support {
+        let Some(profile) = best_profile else {
+            return round_one_decimal(base_ratio * 30.0);
+        };
+        let base_score = base_ratio * 30.0;
+        let scaling_pct = scaling_substat_pct(profile.scaling_stat);
+        let scaling_flat = scaling_substat_flat(profile.scaling_stat);
+
+        let er_score = echo
+            .substats
+            .iter()
+            .find(|r| r.kind == SubstatKind::EnergyRegen)
+            .map_or(0.0, |r| 24.0 + 11.0 * r.roll_quality());
+        let scaling_score = echo
+            .substats
+            .iter()
+            .find(|r| r.kind == scaling_pct)
+            .map_or(0.0, |r| 16.0 + 9.0 * r.roll_quality());
+        let other_score: f64 = echo
+            .substats
+            .iter()
+            .filter(|r| r.kind != SubstatKind::EnergyRegen && r.kind != scaling_pct)
+            .map(|r| {
+                if profile.preferred_substats.contains(&r.kind) {
+                    6.0 + 5.0 * r.roll_quality()
+                } else if r.kind == scaling_flat {
+                    2.5 + 2.0 * r.roll_quality()
+                } else {
+                    0.0
+                }
+            })
+            .sum::<f64>()
+            .min(20.0);
+
+        let substat_total = (er_score + scaling_score + other_score).min(70.0);
+        return round_one_decimal(base_score + substat_total);
+    }
+
+    let base_score = if best_profile.is_some() {
+        base_ratio * 25.0
+    } else {
+        15.0
+    };
+
+    let cr_quality = echo
+        .substats
+        .iter()
+        .find(|r| r.kind == SubstatKind::CritRate)
+        .map(SubstatRoll::roll_quality);
+    let cd_quality = echo
+        .substats
+        .iter()
+        .find(|r| r.kind == SubstatKind::CritDmg)
+        .map(SubstatRoll::roll_quality);
+
+    let crit_score = match (cr_quality, cd_quality) {
+        (Some(q_cr), Some(q_cd)) => 28.0 + 17.0 * ((q_cr + q_cd) * 0.5),
+        (Some(q), None) | (None, Some(q)) => 12.0 + 8.0 * q,
+        (None, None) => 0.0,
+    };
+
+    let other_score: f64 = echo
+        .substats
+        .iter()
+        .filter(|r| r.kind != SubstatKind::CritRate && r.kind != SubstatKind::CritDmg)
+        .map(|r| {
+            if let Some(profile) = best_profile {
+                let scaling_pct = scaling_substat_pct(profile.scaling_stat);
+                let scaling_flat = scaling_substat_flat(profile.scaling_stat);
+                let dmg_kind_sub = damage_kind_substat(profile.primary_damage_kind);
+                if r.kind == scaling_pct || Some(r.kind) == dmg_kind_sub {
+                    6.5 + 4.5 * r.roll_quality()
+                } else if profile.preferred_substats.contains(&r.kind) {
+                    5.5 + 4.0 * r.roll_quality()
+                } else if r.kind == scaling_flat {
+                    2.0 + 1.5 * r.roll_quality()
+                } else {
+                    0.0
+                }
+            } else if matches!(
+                r.kind,
+                SubstatKind::AtkPct
+                    | SubstatKind::EnergyRegen
+                    | SubstatKind::BasicDmgPct
+                    | SubstatKind::HeavyDmgPct
+                    | SubstatKind::SkillDmgPct
+                    | SubstatKind::LiberationDmgPct
+            ) {
+                5.5 + 4.0 * r.roll_quality()
+            } else {
+                0.0
+            }
+        })
+        .sum::<f64>()
+        .min(30.0);
+
+    let mut total = base_score + crit_score + other_score;
+    // A +25 DPS piece with 0 Crit rolls cannot cross the Keep threshold unless it is an extreme outlier,
+    // and with weak/dead substats remains below 45 (Discard).
+    if !has_double_crit && !has_cr && !has_cd {
+        total = total.min(44.0);
+    }
+    round_one_decimal(total)
+}
+
+fn triage_single_echo(
+    echo: &Echo,
+    resonators: &[EchoResonatorProfile],
+    sonata_elements: &HashMap<String, Option<Element>>,
+) -> EchoTriageItem {
+    let sonata_element = lookup_sonata_element(sonata_elements, &echo.sonata_set);
+    let (main_stat_matches_sonata, mismatch_reason) =
+        check_main_stat_sonata_coherence(echo, resonators, sonata_element);
+
+    let is_locked = echo
+        .locked_by_resonator
+        .as_deref()
+        .is_some_and(|owner| !owner.trim().is_empty());
+    let has_cr = echo
+        .substats
+        .iter()
+        .any(|roll| roll.kind == SubstatKind::CritRate);
+    let has_cd = echo
+        .substats
+        .iter()
+        .any(|roll| roll.kind == SubstatKind::CritDmg);
+    let has_double_crit = has_cr && has_cd;
+    let is_maxed = echo.substats.len() >= MAX_ECHO_SUBSTATS;
+
+    let mut evaluations: Vec<ResonatorFitEvaluation<'_>> = resonators
+        .iter()
+        .filter_map(|profile| {
+            score_echo_for_resonator(echo, profile, sonata_element, has_cr, has_cd)
+        })
+        .collect();
+
+    evaluations.sort_by(|a, b| {
+        b.fit
+            .fit_score
+            .total_cmp(&a.fit.fit_score)
+            .then_with(|| a.fit.resonator_name.cmp(&b.fit.resonator_name))
+            .then_with(|| a.fit.resonator_id.cmp(&b.fit.resonator_id))
+    });
+
+    let best_eval = evaluations.first();
+    let best_profile = best_eval.map(|eval| eval.profile);
+    let best_fit_score = best_eval.map_or(0.0, |eval| eval.fit.fit_score);
+    let best_sonata_score = best_eval.map_or(0.0, |eval| eval.sonata_score);
+    let best_main_stat_score = best_eval.map_or(0.0, |eval| eval.main_stat_score);
+    let best_is_support = best_profile.is_some_and(|profile| profile.is_support);
+
+    let top_fits: Vec<EchoResonatorFit> = evaluations
+        .iter()
+        .take(3)
+        .map(|eval| eval.fit.clone())
+        .collect();
+
+    let (verdict, quality_score, reason) = if !main_stat_matches_sonata {
+        let base_msg = mismatch_reason
+            .unwrap_or_else(|| format!("Main stat incompatible avec le set {}", echo.sonata_set));
+        let score = round_one_decimal((best_fit_score * 0.25).clamp(0.0, 20.0));
+        if is_locked {
+            (
+                EchoTriageVerdict::Situational,
+                score,
+                format!("{base_msg} (verrouillé sur un Résonateur — vérifier avant de recycler)."),
+            )
+        } else {
+            (
+                EchoTriageVerdict::Discard,
+                score,
+                format!("{base_msg} — recyclable au Data Merge."),
+            )
+        }
+    } else if is_maxed {
+        let score = compute_completed_quality_score(
+            echo,
+            best_profile,
+            best_sonata_score,
+            best_main_stat_score,
+            has_cr,
+            has_cd,
+        );
+        if has_double_crit || score >= 70.0 {
+            let reason = if has_double_crit {
+                format!("+25 Double Crit solide ({score:.0}/100) — à garder / équiper.")
+            } else if best_is_support {
+                format!("+25 excellent pour Support ({score:.0}/100, ER / stat clé) — à garder.")
+            } else {
+                format!("+25 haute qualité ({score:.0}/100) — à garder.")
+            };
+            (EchoTriageVerdict::Keep, score, reason)
+        } else if score >= 45.0 {
+            let crit_count = usize::from(has_cr) + usize::from(has_cd);
+            let reason = if best_is_support {
+                format!("+25 correct pour Support ({score:.0}/100) — utile en dépannage.")
+            } else {
+                format!(
+                    "+25 correct ({crit_count}/2 Crit, {score:.0}/100) — utile en 2p flex ou dépannage."
+                )
+            };
+            (EchoTriageVerdict::Situational, score, reason)
+        } else if is_locked {
+            (
+                EchoTriageVerdict::Situational,
+                score,
+                format!(
+                    "+25 faible ({score:.0}/100) mais verrouillé sur un Résonateur — à remplacer dès que possible."
+                ),
+            )
+        } else {
+            let reason = if best_is_support {
+                format!(
+                    "+25 faible sans ER/stats clés ({score:.0}/100) — recyclable au Data Merge."
+                )
+            } else {
+                format!("+25 faible sans Crit ({score:.0}/100) — recyclable au Data Merge.")
+            };
+            (EchoTriageVerdict::Discard, score, reason)
+        }
+    } else {
+        // Partially tuned Echo (+0..+20, < 5 substats).
+        let level = echo.substats.len() * 5;
+        let remaining = MAX_ECHO_SUBSTATS.saturating_sub(echo.substats.len());
+        let desired_substats = best_profile
+            .map(|profile| profile.preferred_substats.clone())
+            .unwrap_or_default();
+
+        let tuning_advice = evaluate_echo_tuning_advice(&EchoTuningAdviceInput {
+            current_substats: echo.substats.clone(),
+            desired_substats,
+            target_min_roll_value: None,
+        })
+        .ok();
+        let tuning_verdict = tuning_advice.as_ref().map(|advice| advice.verdict);
+        let double_crit_pct = tuning_advice
+            .as_ref()
+            .map_or(0.0, |advice| advice.double_crit_probability_pct);
+
+        let is_pure_support = best_profile.is_some_and(|profile| {
+            profile.is_support && !profile.preferred_substats.contains(&SubstatKind::CritRate)
+        });
+
+        if is_pure_support {
+            let scaling_pct =
+                best_profile.map_or(SubstatKind::HpPct, |p| scaling_substat_pct(p.scaling_stat));
+            let has_er = echo
+                .substats
+                .iter()
+                .any(|r| r.kind == SubstatKind::EnergyRegen);
+            let has_scaling_pct = echo.substats.iter().any(|r| r.kind == scaling_pct);
+            let support_is_trash = remaining <= 1 && !has_er && !has_scaling_pct;
+
+            if best_fit_score >= 55.0 && !support_is_trash {
+                let score = round_one_decimal(
+                    (best_fit_score + if has_er && has_scaling_pct { 10.0 } else { 0.0 }).min(95.0),
+                );
+                let reason = if has_er && has_scaling_pct {
+                    format!("+{level} Support déjà ER + stat clé — terminer jusqu'à +25.")
+                } else {
+                    format!(
+                        "+{level} bon socle Support (set + main stat) — à monter/tester ({remaining} slot(s) restant(s))."
+                    )
+                };
+                (EchoTriageVerdict::UpgradeCandidate, score, reason)
+            } else if support_is_trash {
+                let score = round_one_decimal((best_fit_score * 0.5).clamp(0.0, 35.0));
+                if is_locked {
+                    (
+                        EchoTriageVerdict::Situational,
+                        score,
+                        format!(
+                            "+{level} sans ER ni stat clé mais verrouillé — envisager de recycler."
+                        ),
+                    )
+                } else {
+                    (
+                        EchoTriageVerdict::Discard,
+                        score,
+                        format!(
+                            "+{level} sans ER ni stat clé avec {remaining} slot restant — recyclable au Data Merge."
+                        ),
+                    )
+                }
+            } else {
+                let score = round_one_decimal(best_fit_score.clamp(0.0, 65.0));
+                (
+                    EchoTriageVerdict::Situational,
+                    score,
+                    format!(
+                        "+{level} Support correct en dépannage ({remaining} slot(s) restant(s))."
+                    ),
+                )
+            }
+        } else if best_fit_score >= 55.0 && tuning_verdict != Some(TuningAdviceVerdict::Trash) {
+            let bonus = if has_double_crit {
+                12.0
+            } else if has_cr || has_cd {
+                5.0
+            } else {
+                0.0
+            };
+            let score = round_one_decimal((best_fit_score + bonus).min(95.0));
+            let reason = if has_double_crit {
+                format!(
+                    "+{level} déjà Double Crit ({remaining} slot(s) restant(s)) — terminer jusqu'à +25 !"
+                )
+            } else {
+                format!(
+                    "+{level} bon socle set + main stat ({double_crit_pct:.1}% Double Crit) — à monter/tester."
+                )
+            };
+            (EchoTriageVerdict::UpgradeCandidate, score, reason)
+        } else if tuning_verdict == Some(TuningAdviceVerdict::Trash) {
+            let score = round_one_decimal((best_fit_score * 0.5).clamp(0.0, 38.0));
+            if is_locked {
+                (
+                    EchoTriageVerdict::Situational,
+                    score,
+                    format!(
+                        "+{level} faibles chances de Double Crit ({double_crit_pct:.1}%) mais verrouillé — éviter d'investir davantage."
+                    ),
+                )
+            } else {
+                (
+                    EchoTriageVerdict::Discard,
+                    score,
+                    format!(
+                        "+{level} faibles chances de Double Crit ({double_crit_pct:.1}%) — recycler au Data Merge pour économiser vos Tuners."
+                    ),
+                )
+            }
+        } else {
+            let score = round_one_decimal(best_fit_score.clamp(0.0, 65.0));
+            (
+                EchoTriageVerdict::Situational,
+                score,
+                format!(
+                    "+{level} pièce correcte / 2p flex ({remaining} slot(s) restant(s)) — à garder en dépannage."
+                ),
+            )
+        }
+    };
+
+    EchoTriageItem {
+        echo_id: echo.id.clone(),
+        echo_name: echo.name.clone(),
+        verdict,
+        quality_score,
+        main_stat_matches_sonata,
+        has_double_crit,
+        top_fits,
+        reason,
+    }
+}
+
+/// Evaluates an entire Echo inventory for Data Merge / Keep / Upgrade triage and ranks top
+/// matching Resonators (up to 3 per Echo) across the provided Resonator profiles and Sonata set
+/// element mappings.
+#[must_use]
+pub fn triage_echo_inventory(
+    echoes: &[Echo],
+    resonators: &[EchoResonatorProfile],
+    sonata_elements: &HashMap<String, Option<Element>>,
+) -> EchoTriageSummary {
+    let mut items: Vec<EchoTriageItem> = echoes
+        .iter()
+        .map(|echo| triage_single_echo(echo, resonators, sonata_elements))
+        .collect();
+
+    items.sort_by(|a, b| {
+        a.verdict
+            .sort_priority()
+            .cmp(&b.verdict.sort_priority())
+            .then_with(|| b.quality_score.total_cmp(&a.quality_score))
+            .then_with(|| a.echo_name.cmp(&b.echo_name))
+            .then_with(|| a.echo_id.cmp(&b.echo_id))
+    });
+
+    let mut keep_count = 0usize;
+    let mut upgrade_count = 0usize;
+    let mut situational_count = 0usize;
+    let mut discard_count = 0usize;
+
+    for item in &items {
+        match item.verdict {
+            EchoTriageVerdict::Keep => keep_count += 1,
+            EchoTriageVerdict::UpgradeCandidate => upgrade_count += 1,
+            EchoTriageVerdict::Situational => situational_count += 1,
+            EchoTriageVerdict::Discard => discard_count += 1,
+        }
+    }
+
+    EchoTriageSummary {
+        total_evaluated: items.len(),
+        keep_count,
+        upgrade_count,
+        situational_count,
+        discard_count,
+        items,
+    }
 }
 
 #[cfg(test)]
@@ -2916,5 +3825,420 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    fn sample_triage_resonators() -> Vec<EchoResonatorProfile> {
+        vec![
+            EchoResonatorProfile {
+                id: "jinhsi".to_string(),
+                name: "Jinhsi".to_string(),
+                element: Element::Spectro,
+                scaling_stat: ScalingStat::Atk,
+                primary_damage_kind: DamageKind::Skill,
+                is_support: false,
+                preferred_sonata_names: vec!["Celestial Light".to_string()],
+                preferred_substats: vec![
+                    SubstatKind::CritRate,
+                    SubstatKind::CritDmg,
+                    SubstatKind::AtkPct,
+                    SubstatKind::SkillDmgPct,
+                    SubstatKind::EnergyRegen,
+                ],
+            },
+            EchoResonatorProfile {
+                id: "phrolova".to_string(),
+                name: "Phrolova".to_string(),
+                element: Element::Havoc,
+                scaling_stat: ScalingStat::Atk,
+                primary_damage_kind: DamageKind::Skill,
+                is_support: false,
+                preferred_sonata_names: vec![
+                    "Dream of the Lost".to_string(),
+                    "Sun-sinking Eclipse".to_string(),
+                ],
+                preferred_substats: vec![
+                    SubstatKind::CritRate,
+                    SubstatKind::CritDmg,
+                    SubstatKind::AtkPct,
+                    SubstatKind::SkillDmgPct,
+                ],
+            },
+            EchoResonatorProfile {
+                id: "cartethyia".to_string(),
+                name: "Cartethyia".to_string(),
+                element: Element::Aero,
+                scaling_stat: ScalingStat::Hp,
+                primary_damage_kind: DamageKind::Basic,
+                is_support: false,
+                preferred_sonata_names: vec!["Windward Pilgrimage".to_string()],
+                preferred_substats: vec![
+                    SubstatKind::CritRate,
+                    SubstatKind::CritDmg,
+                    SubstatKind::HpPct,
+                    SubstatKind::BasicDmgPct,
+                    SubstatKind::EnergyRegen,
+                ],
+            },
+            EchoResonatorProfile {
+                id: "mornye".to_string(),
+                name: "Mornye".to_string(),
+                element: Element::Fusion,
+                scaling_stat: ScalingStat::Def,
+                primary_damage_kind: DamageKind::Liberation,
+                is_support: true,
+                preferred_sonata_names: vec!["Halo of Starry Radiance".to_string()],
+                preferred_substats: vec![
+                    SubstatKind::EnergyRegen,
+                    SubstatKind::DefPct,
+                    SubstatKind::CritDmg,
+                ],
+            },
+            EchoResonatorProfile {
+                id: "changli".to_string(),
+                name: "Changli".to_string(),
+                element: Element::Fusion,
+                scaling_stat: ScalingStat::Atk,
+                primary_damage_kind: DamageKind::Skill,
+                is_support: false,
+                preferred_sonata_names: vec!["Molten Rift".to_string()],
+                preferred_substats: vec![
+                    SubstatKind::CritRate,
+                    SubstatKind::CritDmg,
+                    SubstatKind::AtkPct,
+                    SubstatKind::SkillDmgPct,
+                    SubstatKind::EnergyRegen,
+                ],
+            },
+            EchoResonatorProfile {
+                id: "shorekeeper".to_string(),
+                name: "Shorekeeper".to_string(),
+                element: Element::Spectro,
+                scaling_stat: ScalingStat::Hp,
+                primary_damage_kind: DamageKind::Intro,
+                is_support: true,
+                preferred_sonata_names: vec!["Rejuvenating Glow".to_string()],
+                preferred_substats: vec![
+                    SubstatKind::EnergyRegen,
+                    SubstatKind::HpPct,
+                    SubstatKind::CritDmg,
+                ],
+            },
+        ]
+    }
+
+    fn sample_sonata_elements() -> HashMap<String, Option<Element>> {
+        HashMap::from([
+            ("Celestial Light".to_string(), Some(Element::Spectro)),
+            ("Molten Rift".to_string(), Some(Element::Fusion)),
+            ("Dream of the Lost".to_string(), None),
+            ("Sun-sinking Eclipse".to_string(), Some(Element::Havoc)),
+            ("Windward Pilgrimage".to_string(), Some(Element::Aero)),
+            ("Halo of Starry Radiance".to_string(), None),
+            ("Rejuvenating Glow".to_string(), None),
+        ])
+    }
+
+    #[test]
+    fn triage_discards_off_element_cost3_and_warns_if_locked() {
+        let resonators = sample_triage_resonators();
+        let sonata_elements = sample_sonata_elements();
+
+        let unlocked_mismatch = make_echo(
+            "off-elem-1",
+            "Violet-Feathered Heron",
+            EchoCost::Cost3,
+            "Molten Rift",
+            MainStatKind::ElementalDmg(Element::Aero),
+            0.30,
+            vec![
+                SubstatRoll {
+                    kind: SubstatKind::CritRate,
+                    value: 0.093,
+                },
+                SubstatRoll {
+                    kind: SubstatKind::CritDmg,
+                    value: 0.186,
+                },
+            ],
+        );
+
+        let mut locked_mismatch = unlocked_mismatch.clone();
+        locked_mismatch.id = "off-elem-locked".to_string();
+        locked_mismatch.locked_by_resonator = Some("changli".to_string());
+
+        let summary = triage_echo_inventory(
+            &[unlocked_mismatch, locked_mismatch],
+            &resonators,
+            &sonata_elements,
+        );
+
+        assert_eq!(summary.total_evaluated, 2);
+        assert_eq!(summary.discard_count, 1);
+        assert_eq!(summary.situational_count, 1);
+
+        let discarded = summary
+            .items
+            .iter()
+            .find(|item| item.echo_id == "off-elem-1")
+            .expect("unlocked mismatch item");
+        assert_eq!(discarded.verdict, EchoTriageVerdict::Discard);
+        assert!(!discarded.main_stat_matches_sonata);
+        assert!(discarded.top_fits.is_empty());
+
+        let locked = summary
+            .items
+            .iter()
+            .find(|item| item.echo_id == "off-elem-locked")
+            .expect("locked mismatch item");
+        assert_eq!(locked.verdict, EchoTriageVerdict::Situational);
+        assert!(!locked.main_stat_matches_sonata);
+        assert!(locked.reason.contains("verrouillé"));
+    }
+
+    #[test]
+    fn triage_keeps_double_crit_dream_of_the_lost_for_phrolova() {
+        let resonators = sample_triage_resonators();
+        let sonata_elements = sample_sonata_elements();
+
+        let phrolova_piece = make_echo(
+            "hecate-1",
+            "Hecate",
+            EchoCost::Cost4,
+            "Dream of the Lost",
+            MainStatKind::CritDmg,
+            0.44,
+            vec![
+                SubstatRoll {
+                    kind: SubstatKind::CritRate,
+                    value: 0.093,
+                },
+                SubstatRoll {
+                    kind: SubstatKind::CritDmg,
+                    value: 0.198,
+                },
+                SubstatRoll {
+                    kind: SubstatKind::AtkPct,
+                    value: 0.094,
+                },
+                SubstatRoll {
+                    kind: SubstatKind::SkillDmgPct,
+                    value: 0.101,
+                },
+                SubstatRoll {
+                    kind: SubstatKind::FlatAtk,
+                    value: 50.0,
+                },
+            ],
+        );
+
+        let summary = triage_echo_inventory(&[phrolova_piece], &resonators, &sonata_elements);
+        assert_eq!(summary.keep_count, 1);
+        let item = &summary.items[0];
+        assert_eq!(item.verdict, EchoTriageVerdict::Keep);
+        assert!(item.has_double_crit);
+        assert!(item.main_stat_matches_sonata);
+        assert!(item.quality_score >= 80.0);
+        assert!(!item.top_fits.is_empty());
+        assert_eq!(item.top_fits[0].resonator_id, "phrolova");
+        assert!(item.top_fits[0].fit_score >= 90.0);
+    }
+
+    #[test]
+    fn triage_matches_hp_cost1_windward_to_cartethyia_and_def_cost1_halo_to_mornye() {
+        let resonators = sample_triage_resonators();
+        let sonata_elements = sample_sonata_elements();
+
+        let cartethyia_base = make_echo(
+            "cart-hp-0",
+            "Whisperin Core",
+            EchoCost::Cost1,
+            "Windward Pilgrimage",
+            MainStatKind::HpPct,
+            0.228,
+            vec![],
+        );
+
+        let cartethyia_maxed = make_echo(
+            "cart-hp-25",
+            "Galespirit",
+            EchoCost::Cost1,
+            "Windward Pilgrimage",
+            MainStatKind::HpPct,
+            0.228,
+            vec![
+                SubstatRoll {
+                    kind: SubstatKind::CritRate,
+                    value: 0.087,
+                },
+                SubstatRoll {
+                    kind: SubstatKind::CritDmg,
+                    value: 0.174,
+                },
+                SubstatRoll {
+                    kind: SubstatKind::HpPct,
+                    value: 0.094,
+                },
+                SubstatRoll {
+                    kind: SubstatKind::BasicDmgPct,
+                    value: 0.094,
+                },
+                SubstatRoll {
+                    kind: SubstatKind::FlatHp,
+                    value: 430.0,
+                },
+            ],
+        );
+
+        let mornye_piece = make_echo(
+            "mornye-def-25",
+            "Starlight Sprite",
+            EchoCost::Cost1,
+            "Halo of Starry Radiance",
+            MainStatKind::DefPct,
+            0.18,
+            vec![
+                SubstatRoll {
+                    kind: SubstatKind::EnergyRegen,
+                    value: 0.124,
+                },
+                SubstatRoll {
+                    kind: SubstatKind::DefPct,
+                    value: 0.128,
+                },
+                SubstatRoll {
+                    kind: SubstatKind::CritDmg,
+                    value: 0.162,
+                },
+                SubstatRoll {
+                    kind: SubstatKind::FlatDef,
+                    value: 50.0,
+                },
+                SubstatRoll {
+                    kind: SubstatKind::FlatHp,
+                    value: 390.0,
+                },
+            ],
+        );
+
+        let orphan_def = make_echo(
+            "orphan-def-1",
+            "Fusion Prism",
+            EchoCost::Cost1,
+            "Molten Rift",
+            MainStatKind::DefPct,
+            0.18,
+            vec![],
+        );
+
+        let summary = triage_echo_inventory(
+            &[cartethyia_base, cartethyia_maxed, mornye_piece, orphan_def],
+            &resonators,
+            &sonata_elements,
+        );
+
+        assert_eq!(summary.total_evaluated, 4);
+        assert_eq!(summary.keep_count, 2);
+        assert_eq!(summary.upgrade_count, 1);
+        assert_eq!(summary.discard_count, 1);
+
+        let cart_upgrade = summary
+            .items
+            .iter()
+            .find(|i| i.echo_id == "cart-hp-0")
+            .expect("cartethyia +0 item");
+        assert_eq!(cart_upgrade.verdict, EchoTriageVerdict::UpgradeCandidate);
+        assert_eq!(cart_upgrade.top_fits[0].resonator_id, "cartethyia");
+
+        let cart_keep = summary
+            .items
+            .iter()
+            .find(|i| i.echo_id == "cart-hp-25")
+            .expect("cartethyia +25 item");
+        assert_eq!(cart_keep.verdict, EchoTriageVerdict::Keep);
+        assert_eq!(cart_keep.top_fits[0].resonator_id, "cartethyia");
+
+        let mornye_item = summary
+            .items
+            .iter()
+            .find(|i| i.echo_id == "mornye-def-25")
+            .expect("mornye +25 item");
+        assert_eq!(mornye_item.verdict, EchoTriageVerdict::Keep);
+        assert_eq!(mornye_item.top_fits[0].resonator_id, "mornye");
+
+        let orphan_item = summary
+            .items
+            .iter()
+            .find(|i| i.echo_id == "orphan-def-1")
+            .expect("orphan def item");
+        assert_eq!(orphan_item.verdict, EchoTriageVerdict::Discard);
+        assert!(!orphan_item.main_stat_matches_sonata);
+    }
+
+    #[test]
+    fn triage_discards_weak_maxed_zero_crit_dps_piece_and_healing_on_offensive_set() {
+        let resonators = sample_triage_resonators();
+        let sonata_elements = sample_sonata_elements();
+
+        let weak_dps = make_echo(
+            "weak-jue-25",
+            "Jue",
+            EchoCost::Cost4,
+            "Celestial Light",
+            MainStatKind::CritRate,
+            0.22,
+            vec![
+                SubstatRoll {
+                    kind: SubstatKind::HpPct,
+                    value: 0.086,
+                },
+                SubstatRoll {
+                    kind: SubstatKind::DefPct,
+                    value: 0.109,
+                },
+                SubstatRoll {
+                    kind: SubstatKind::FlatHp,
+                    value: 390.0,
+                },
+                SubstatRoll {
+                    kind: SubstatKind::FlatDef,
+                    value: 40.0,
+                },
+                SubstatRoll {
+                    kind: SubstatKind::BasicDmgPct,
+                    value: 0.079,
+                },
+            ],
+        );
+
+        let healing_on_dps = make_echo(
+            "heal-molten",
+            "Inferno Rider",
+            EchoCost::Cost4,
+            "Molten Rift",
+            MainStatKind::HealingBonus,
+            0.264,
+            vec![],
+        );
+
+        let summary =
+            triage_echo_inventory(&[weak_dps, healing_on_dps], &resonators, &sonata_elements);
+        assert_eq!(summary.discard_count, 2);
+
+        let weak_item = summary
+            .items
+            .iter()
+            .find(|i| i.echo_id == "weak-jue-25")
+            .expect("weak dps item");
+        assert_eq!(weak_item.verdict, EchoTriageVerdict::Discard);
+        assert!(!weak_item.has_double_crit);
+        assert!(weak_item.quality_score < 45.0);
+
+        let heal_item = summary
+            .items
+            .iter()
+            .find(|i| i.echo_id == "heal-molten")
+            .expect("healing on dps item");
+        assert_eq!(heal_item.verdict, EchoTriageVerdict::Discard);
+        assert!(!heal_item.main_stat_matches_sonata);
     }
 }

@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import type {
   Echo,
+  EchoTriageSummary,
   FullProfileImportSummary,
   ImportEchoesSummary,
   ParsedDiscordCard,
@@ -1138,5 +1139,133 @@ describe("EchoInventoryPage", () => {
     expect(preview).toHaveTextContent("Camellya Lv.90");
     expect(preview).toHaveTextContent("Dreamless");
     expect(preview).toHaveTextContent("Crownless");
+  });
+
+  it("runs Smart Echo Triage, filters by verdict pill, and deletes Discard items via quick Data Merge button", async () => {
+    const user = userEvent.setup();
+    const initialSummary: EchoTriageSummary = {
+      total_evaluated: 3,
+      keep_count: 1,
+      upgrade_count: 1,
+      situational_count: 0,
+      discard_count: 1,
+      items: [
+        {
+          echo_id: "echo-phrolova-1",
+          echo_name: "Hecate",
+          verdict: "Keep",
+          quality_score: 92.4,
+          main_stat_matches_sonata: true,
+          has_double_crit: true,
+          top_fits: [
+            {
+              resonator_id: "phrolova",
+              resonator_name: "Phrolova",
+              fit_score: 95.2,
+              reason: "Set BiS + Main Stat idéale + Double Crit",
+            },
+          ],
+          reason: "+25 Double Crit solide (92/100) — à garder / équiper.",
+        },
+        {
+          echo_id: "echo-cart-1",
+          echo_name: "Galespirit",
+          verdict: "UpgradeCandidate",
+          quality_score: 70.0,
+          main_stat_matches_sonata: true,
+          has_double_crit: false,
+          top_fits: [
+            {
+              resonator_id: "cartethyia",
+              resonator_name: "Cartethyia",
+              fit_score: 88.0,
+              reason: "Set BiS + Main Stat idéale",
+            },
+          ],
+          reason: "+0 bon socle set + main stat (12.8% Double Crit) — à monter/tester.",
+        },
+        {
+          echo_id: "echo-trash-1",
+          echo_name: "Violet-Feathered Heron",
+          verdict: "Discard",
+          quality_score: 0.0,
+          main_stat_matches_sonata: false,
+          has_double_crit: false,
+          top_fits: [],
+          reason:
+            "Main stat Aero DMG incompatible avec le set Fusion (Molten Rift) — recyclable au Data Merge.",
+        },
+      ],
+    };
+
+    const postDeleteSummary: EchoTriageSummary = {
+      total_evaluated: 2,
+      keep_count: 1,
+      upgrade_count: 1,
+      situational_count: 0,
+      discard_count: 0,
+      items: initialSummary.items.slice(0, 2),
+    };
+
+    const mockList = vi.fn<() => Promise<Echo[]>>().mockResolvedValue(SAMPLE_ECHOES);
+    const mockTriage = vi
+      .fn<() => Promise<EchoTriageSummary>>()
+      .mockResolvedValueOnce(initialSummary)
+      .mockResolvedValueOnce(postDeleteSummary);
+    const mockDelete = vi.fn<(id: string) => Promise<boolean>>().mockResolvedValue(true);
+
+    render(
+      <EchoInventoryPage
+        catalog={SAMPLE_CATALOG}
+        onListEchoes={mockList}
+        onDeleteEcho={mockDelete}
+        onTriageEchoInventory={mockTriage}
+      />,
+    );
+
+    await screen.findByTestId("echo-inventory-list");
+
+    const triageSection = screen.getByTestId("echo-triage-section");
+    expect(within(triageSection).getByTestId("triage-empty-prompt")).toBeInTheDocument();
+
+    // Collapse & expand toggle
+    await user.click(within(triageSection).getByTestId("triage-toggle-btn"));
+    expect(within(triageSection).queryByTestId("triage-empty-prompt")).not.toBeInTheDocument();
+
+    // Clicking "Analyser mon inventaire" expands and populates results
+    await user.click(within(triageSection).getByTestId("triage-analyze-btn"));
+
+    const list = await within(triageSection).findByTestId("triage-items-list");
+    expect(mockTriage).toHaveBeenCalledTimes(1);
+    expect(within(triageSection).getByTestId("triage-pill-ALL")).toHaveTextContent("3");
+    expect(within(triageSection).getByTestId("triage-pill-Keep")).toHaveTextContent("1");
+    expect(within(triageSection).getByTestId("triage-pill-UpgradeCandidate")).toHaveTextContent(
+      "1",
+    );
+    expect(within(triageSection).getByTestId("triage-pill-Discard")).toHaveTextContent("1");
+
+    expect(within(list).getByTestId("triage-card-echo-phrolova-1")).toHaveTextContent(
+      "Phrolova 95%",
+    );
+    expect(within(list).getByTestId("triage-score-echo-phrolova-1")).toHaveTextContent("92/100");
+    expect(within(list).getByTestId("triage-card-echo-cart-1")).toHaveTextContent("Cartethyia 88%");
+    expect(within(list).queryByTestId("triage-delete-echo-phrolova-1")).not.toBeInTheDocument();
+
+    // Filter to Discard only
+    await user.click(within(triageSection).getByTestId("triage-pill-Discard"));
+    expect(
+      within(triageSection).queryByTestId("triage-card-echo-phrolova-1"),
+    ).not.toBeInTheDocument();
+    const discardCard = within(triageSection).getByTestId("triage-card-echo-trash-1");
+    expect(discardCard).toHaveTextContent("Stat / Set incohérent");
+
+    // Quick delete Discard item refreshes both inventory and triage
+    await user.click(within(discardCard).getByTestId("triage-delete-echo-trash-1"));
+    await waitFor(() => {
+      expect(mockDelete).toHaveBeenCalledWith("echo-trash-1");
+      expect(mockTriage).toHaveBeenCalledTimes(2);
+    });
+    expect(within(triageSection).getByTestId("triage-pill-Discard")).toHaveTextContent("0");
+    expect(within(triageSection).getByTestId("triage-filter-empty")).toBeInTheDocument();
   });
 });

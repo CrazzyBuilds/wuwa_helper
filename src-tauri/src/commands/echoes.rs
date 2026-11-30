@@ -1,6 +1,6 @@
 //! Echo inventory CRUD, JSON import/export, Discord card OCR, and screen/passive Echo scanning commands.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::thread;
@@ -20,7 +20,10 @@ use wuwa_data::import::{
     export_inventory_snapshot, import_echoes_from_json, parse_discord_card_ocr, ImportItemIssue,
     ParsedDiscordCard,
 };
-use wuwa_domain::echo::Echo;
+use wuwa_domain::echo::{
+    triage_echo_inventory as evaluate_echo_triage, Echo, EchoResonatorProfile, EchoTriageSummary,
+};
+use wuwa_domain::model::Element;
 
 use super::{compute_frame_mean_brightness, encode_rgba_preview_png_data_url};
 use crate::error::IpcError;
@@ -104,6 +107,71 @@ pub fn delete_echo_impl(state: &AppState, id: &str) -> Result<bool, IpcError> {
 #[tauri::command]
 pub fn delete_echo(state: State<'_, AppState>, id: String) -> Result<bool, IpcError> {
     delete_echo_impl(state.inner(), &id)
+}
+
+/// Pure implementation evaluating every stored Echo in SQLite across all static Resonators
+/// and Sonata sets to produce Data Merge / Keep / Upgrade verdicts and Top 3 Resonator fits.
+pub fn triage_echo_inventory_impl(state: &AppState) -> Result<EchoTriageSummary, IpcError> {
+    let echoes = {
+        let repo = state.lock_repo()?;
+        repo.list_echoes()?
+    };
+
+    let dataset = state.dataset();
+    let sonata_elements: HashMap<String, Option<Element>> = dataset
+        .sonata_sets
+        .iter()
+        .map(|set| (set.name.clone(), set.element_bonus))
+        .collect();
+    let sonata_name_by_id: HashMap<&str, &str> = dataset
+        .sonata_sets
+        .iter()
+        .map(|set| (set.id.as_str(), set.name.as_str()))
+        .collect();
+
+    let resonator_profiles: Vec<EchoResonatorProfile> = dataset
+        .resonators
+        .iter()
+        .map(|res| {
+            let mut preferred_sonata_names = Vec::new();
+            if let Some(ref primary_id) = res.recommended_sonata_id {
+                if let Some(&name) = sonata_name_by_id.get(primary_id.as_str()) {
+                    preferred_sonata_names.push(name.to_string());
+                }
+            }
+            if let Some(ref secondary_id) = res.recommended_secondary_sonata_id {
+                if let Some(&name) = sonata_name_by_id.get(secondary_id.as_str()) {
+                    preferred_sonata_names.push(name.to_string());
+                }
+            }
+
+            let role_lower = res.role.trim().to_ascii_lowercase();
+            let is_support = role_lower.contains("support") || role_lower.contains("heal");
+
+            EchoResonatorProfile {
+                id: res.id.clone(),
+                name: res.name.clone(),
+                element: res.element,
+                scaling_stat: res.scaling_stat,
+                primary_damage_kind: res.primary_damage_kind,
+                is_support,
+                preferred_sonata_names,
+                preferred_substats: res.recommended_substats.clone(),
+            }
+        })
+        .collect();
+
+    Ok(evaluate_echo_triage(
+        &echoes,
+        &resonator_profiles,
+        &sonata_elements,
+    ))
+}
+
+/// Tauri command wrapper for Smart Echo Triage & Best-Fit Resonator Matcher across the inventory.
+#[tauri::command]
+pub fn triage_echo_inventory(state: State<'_, AppState>) -> Result<EchoTriageSummary, IpcError> {
+    triage_echo_inventory_impl(state.inner())
 }
 
 /// Pure implementation for atomically equipping an Echo loadout onto a Resonator in SQLite.

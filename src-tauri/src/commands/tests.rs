@@ -3243,3 +3243,146 @@ fn compare_weapons_ab_and_team_rotation_apply_resonator_sequences_s0_to_s6() {
         .expect_err("team seq 8 must fail");
     assert_eq!(team_err.code, "INVALID_INPUT");
 }
+
+#[test]
+fn triage_echo_inventory_command_evaluates_sqlite_echoes_against_all_static_resonators() {
+    use wuwa_domain::echo::EchoTriageVerdict;
+
+    let state = test_state();
+
+    // Empty inventory returns clean zeroed summary.
+    let empty_summary = triage_echo_inventory_impl(&state).expect("empty triage");
+    assert_eq!(empty_summary.total_evaluated, 0);
+    assert!(empty_summary.items.is_empty());
+
+    let echoes = vec![
+        // Double-Crit Cost-4 on Dream of the Lost -> Keep, top fit Phrolova
+        Echo {
+            id: "tri-phrolova".to_string(),
+            name: "Hecate".to_string(),
+            cost: EchoCost::Cost4,
+            sonata_set: "Dream of the Lost".to_string(),
+            main_stat_kind: MainStatKind::CritDmg,
+            main_stat_value: 0.44,
+            substats: vec![
+                SubstatRoll {
+                    kind: SubstatKind::CritRate,
+                    value: 0.093,
+                },
+                SubstatRoll {
+                    kind: SubstatKind::CritDmg,
+                    value: 0.198,
+                },
+                SubstatRoll {
+                    kind: SubstatKind::AtkPct,
+                    value: 0.094,
+                },
+                SubstatRoll {
+                    kind: SubstatKind::SkillDmgPct,
+                    value: 0.101,
+                },
+                SubstatRoll {
+                    kind: SubstatKind::FlatAtk,
+                    value: 50.0,
+                },
+            ],
+            locked_by_resonator: None,
+        },
+        // +0 HP% Cost-1 on Windward Pilgrimage -> UpgradeCandidate, top fit Cartethyia
+        Echo {
+            id: "tri-cartethyia".to_string(),
+            name: "Galespirit".to_string(),
+            cost: EchoCost::Cost1,
+            sonata_set: "Windward Pilgrimage".to_string(),
+            main_stat_kind: MainStatKind::HpPct,
+            main_stat_value: 0.228,
+            substats: vec![],
+            locked_by_resonator: None,
+        },
+        // +25 DEF% Cost-1 on Halo of Starry Radiance -> Keep, top fit Mornye
+        Echo {
+            id: "tri-mornye".to_string(),
+            name: "Starlight Sprite".to_string(),
+            cost: EchoCost::Cost1,
+            sonata_set: "Halo of Starry Radiance".to_string(),
+            main_stat_kind: MainStatKind::DefPct,
+            main_stat_value: 0.18,
+            substats: vec![
+                SubstatRoll {
+                    kind: SubstatKind::EnergyRegen,
+                    value: 0.124,
+                },
+                SubstatRoll {
+                    kind: SubstatKind::DefPct,
+                    value: 0.128,
+                },
+                SubstatRoll {
+                    kind: SubstatKind::CritDmg,
+                    value: 0.162,
+                },
+                SubstatRoll {
+                    kind: SubstatKind::FlatDef,
+                    value: 50.0,
+                },
+                SubstatRoll {
+                    kind: SubstatKind::FlatHp,
+                    value: 390.0,
+                },
+            ],
+            locked_by_resonator: None,
+        },
+        // Off-element Cost-3 Aero DMG on Molten Rift -> Discard
+        Echo {
+            id: "tri-off-elem".to_string(),
+            name: "Violet-Feathered Heron".to_string(),
+            cost: EchoCost::Cost3,
+            sonata_set: "Molten Rift".to_string(),
+            main_stat_kind: MainStatKind::ElementalDmg(Element::Aero),
+            main_stat_value: 0.30,
+            substats: vec![],
+            locked_by_resonator: None,
+        },
+    ];
+
+    for echo in &echoes {
+        upsert_echo_impl(&state, echo).expect("upsert triage echo");
+    }
+
+    let summary = triage_echo_inventory_impl(&state).expect("triage inventory");
+    assert_eq!(summary.total_evaluated, 4);
+    assert_eq!(summary.keep_count, 2);
+    assert_eq!(summary.upgrade_count, 1);
+    assert_eq!(summary.discard_count, 1);
+
+    let phrolova_item = summary
+        .items
+        .iter()
+        .find(|item| item.echo_id == "tri-phrolova")
+        .expect("phrolova item");
+    assert_eq!(phrolova_item.verdict, EchoTriageVerdict::Keep);
+    assert_eq!(phrolova_item.top_fits[0].resonator_id, "phrolova");
+
+    let cart_item = summary
+        .items
+        .iter()
+        .find(|item| item.echo_id == "tri-cartethyia")
+        .expect("cartethyia item");
+    assert_eq!(cart_item.verdict, EchoTriageVerdict::UpgradeCandidate);
+    assert_eq!(cart_item.top_fits[0].resonator_id, "cartethyia");
+
+    let mornye_item = summary
+        .items
+        .iter()
+        .find(|item| item.echo_id == "tri-mornye")
+        .expect("mornye item");
+    assert_eq!(mornye_item.verdict, EchoTriageVerdict::Keep);
+    assert_eq!(mornye_item.top_fits[0].resonator_id, "mornye");
+
+    let off_elem_item = summary
+        .items
+        .iter()
+        .find(|item| item.echo_id == "tri-off-elem")
+        .expect("off-element item");
+    assert_eq!(off_elem_item.verdict, EchoTriageVerdict::Discard);
+    assert!(!off_elem_item.main_stat_matches_sonata);
+}

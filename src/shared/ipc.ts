@@ -234,6 +234,35 @@ export interface EchoTuningAdvice {
   rationale: string;
 }
 
+export type EchoTriageVerdict = "Keep" | "UpgradeCandidate" | "Situational" | "Discard";
+
+export interface EchoResonatorFit {
+  resonator_id: string;
+  resonator_name: string;
+  fit_score: number;
+  reason: string;
+}
+
+export interface EchoTriageItem {
+  echo_id: string;
+  echo_name: string;
+  verdict: EchoTriageVerdict;
+  quality_score: number;
+  main_stat_matches_sonata: boolean;
+  has_double_crit: boolean;
+  top_fits: EchoResonatorFit[];
+  reason: string;
+}
+
+export interface EchoTriageSummary {
+  total_evaluated: number;
+  keep_count: number;
+  upgrade_count: number;
+  situational_count: number;
+  discard_count: number;
+  items: EchoTriageItem[];
+}
+
 export interface ResonatorStats {
   id: string;
   name: string;
@@ -1033,6 +1062,10 @@ export function upsertEcho(echo: Echo, invoker?: CommandInvoker): Promise<void> 
 
 export function deleteEcho(id: string, invoker?: CommandInvoker): Promise<boolean> {
   return invokeCommand<boolean>("delete_echo", { id }, invoker);
+}
+
+export function triageEchoInventory(invoker?: CommandInvoker): Promise<EchoTriageSummary> {
+  return invokeCommand<EchoTriageSummary>("triage_echo_inventory", undefined, invoker);
 }
 
 export function equipEchoLoadout(

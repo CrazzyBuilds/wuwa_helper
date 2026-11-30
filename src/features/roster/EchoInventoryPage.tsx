@@ -13,6 +13,7 @@ import {
   type Echo,
   type EchoCaptureDiagnosticsResult,
   type EchoCost,
+  type EchoTriageSummary,
   type FullProfileImportSummary,
   type ImportEchoesSummary,
   type IpcError,
@@ -34,16 +35,19 @@ import {
   startWatchAndScanEchoes,
   stopWatchAndScanEchoes,
   testEchoCaptureDiagnostics,
+  triageEchoInventory,
   upsertEcho,
 } from "../../shared/ipc";
 import { formatEchoCost, formatMainStat, formatSubstatRoll } from "../../shared/wuwaHelpers";
 import { EchoManualForm } from "./EchoManualForm";
+import { EchoTriageSection } from "./EchoTriageSection";
 
 export interface EchoInventoryPageProps {
   catalog?: StaticCatalogResponse | null;
   onListEchoes?: () => Promise<Echo[]>;
   onUpsertEcho?: (echo: Echo) => Promise<void>;
   onDeleteEcho?: (id: string) => Promise<boolean>;
+  onTriageEchoInventory?: () => Promise<EchoTriageSummary>;
   onImportEchoesJson?: (rawJson: string) => Promise<ImportEchoesSummary>;
   onExportInventoryJson?: () => Promise<string>;
   onExportFullProfileJson?: () => Promise<string>;
@@ -222,6 +226,7 @@ export function EchoInventoryPage({
   onListEchoes = listEchoes,
   onUpsertEcho = upsertEcho,
   onDeleteEcho = deleteEcho,
+  onTriageEchoInventory = triageEchoInventory,
   onImportEchoesJson = importEchoesJson,
   onExportInventoryJson = exportInventoryJson,
   onExportFullProfileJson = exportFullProfileJson,
@@ -1094,6 +1099,14 @@ export function EchoInventoryPage({
           </div>
         )}
       </section>
+
+      <EchoTriageSection
+        echoes={echoes}
+        onTriageEchoInventory={onTriageEchoInventory}
+        onDeleteEcho={onDeleteEcho}
+        onRefreshEchoes={refreshEchoes}
+        onStatusMessage={setStatusMessage}
+      />
 
       <div className="two-col-grid">
         <EchoManualForm
