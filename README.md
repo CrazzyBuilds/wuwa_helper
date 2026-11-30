@@ -68,7 +68,7 @@ A **0-Touch** desktop companion, Echo/build optimizer, and combat rotation telem
    ```powershell
    npm run tauri build
    ```
-   Bundles are generated in `src-tauri/target/release/bundle/`.
+   Bundles are generated in `target/release/bundle/`.
 
 ---
 
