@@ -621,6 +621,41 @@ pub fn compare_weapon_options_with_passives(
     min_energy_regen: f64,
     apply_loadout_passives: bool,
 ) -> Result<WeaponComparisonResult, DomainError> {
+    let empty_buffs = ActiveBuffs::default();
+    compare_weapon_options_extended(
+        resonator,
+        inventory,
+        constraints,
+        option_a,
+        option_b,
+        &empty_buffs,
+        &empty_buffs,
+        steps,
+        duration_secs,
+        enemy,
+        min_energy_regen,
+        apply_loadout_passives,
+    )
+}
+
+/// Fair A/B Weapon + Sequence Comparator with independent per-option extra buffs
+/// (e.g., comparing **Weapon R1 + S0** vs **F2P Weapon R1 + S1/S2**), independent Echo
+/// re-optimization, and optional automatic Sonata / Main-Slot Echo passive scoring.
+#[allow(clippy::too_many_arguments)]
+pub fn compare_weapon_options_extended(
+    resonator: &ResonatorStats,
+    inventory: &[Echo],
+    constraints: &OptimizerConstraints,
+    option_a: &WeaponOption,
+    option_b: &WeaponOption,
+    option_a_extra_buffs: &ActiveBuffs,
+    option_b_extra_buffs: &ActiveBuffs,
+    steps: &[RotationStep],
+    duration_secs: f64,
+    enemy: &EnemyProfile,
+    min_energy_regen: f64,
+    apply_loadout_passives: bool,
+) -> Result<WeaponComparisonResult, DomainError> {
     validate_positive_duration("duration_secs", duration_secs)?;
     if !min_energy_regen.is_finite() || min_energy_regen < 0.0 {
         return Err(DomainError::InvalidStat {
@@ -635,12 +670,15 @@ pub fn compare_weapon_options_with_passives(
         });
     }
     enemy.validate()?;
+    option_a_extra_buffs.validate()?;
+    option_b_extra_buffs.validate()?;
 
     let eval_a = evaluate_weapon_option(
         resonator,
         inventory,
         constraints,
         option_a,
+        option_a_extra_buffs,
         steps,
         duration_secs,
         enemy,
@@ -652,6 +690,7 @@ pub fn compare_weapon_options_with_passives(
         inventory,
         constraints,
         option_b,
+        option_b_extra_buffs,
         steps,
         duration_secs,
         enemy,
@@ -1331,14 +1370,31 @@ fn evaluate_weapon_option(
     inventory: &[Echo],
     constraints: &OptimizerConstraints,
     option: &WeaponOption,
+    option_extra_buffs: &ActiveBuffs,
     steps: &[RotationStep],
     duration_secs: f64,
     enemy: &EnemyProfile,
     min_energy_regen: f64,
     apply_loadout_passives: bool,
 ) -> Result<WeaponEvaluation, DomainError> {
+    let option_er_bonus = option_extra_buffs.energy_regen;
+    let merged_steps: Vec<RotationStep>;
+    let effective_steps: &[RotationStep] = if option_extra_buffs.is_zero() {
+        steps
+    } else {
+        merged_steps = steps
+            .iter()
+            .map(|step| {
+                let mut cloned = step.clone();
+                cloned.step_buffs.merge_add(option_extra_buffs);
+                cloned
+            })
+            .collect();
+        &merged_steps
+    };
+
     // Upfront validation of resonator, weapon, and all rotation steps before optimizer search.
-    evaluate_solo_rotation_damage(resonator, &option.weapon, &[], None, steps, enemy)?;
+    evaluate_solo_rotation_damage(resonator, &option.weapon, &[], None, effective_steps, enemy)?;
 
     let score_base = |echoes: &[&Echo]| -> f64 {
         let totals = UnbuffedStatTotals::from_loadout_unchecked(resonator, &option.weapon, echoes);
@@ -1347,7 +1403,7 @@ fn evaluate_weapon_option(
                 evaluate_echo_loadout_passives(
                     echoes,
                     resonator.element,
-                    totals.energy_regen,
+                    totals.energy_regen + option_er_bonus,
                     Some(&resonator.id),
                 )
                 .combined_buffs,
@@ -1359,15 +1415,18 @@ fn evaluate_weapon_option(
             resonator.level,
             &totals,
             extra.as_ref(),
-            steps,
+            effective_steps,
             enemy,
         )
         .map(|damage| damage / duration_secs)
         .unwrap_or(0.0)
     };
 
-    let required_echo_er =
-        (min_energy_regen - resonator.base_energy_regen - option.weapon.energy_regen).max(0.0);
+    let required_echo_er = (min_energy_regen
+        - resonator.base_energy_regen
+        - option.weapon.energy_regen
+        - option_er_bonus)
+        .max(0.0);
 
     let loadouts = if apply_loadout_passives && required_echo_er > THRESHOLD_EPSILON {
         // Allow passive ER from Sonata sets / Main-Slot Echoes to help meet `min_energy_regen`,
@@ -1384,10 +1443,11 @@ fn evaluate_weapon_option(
             let breakdown = evaluate_echo_loadout_passives(
                 echoes,
                 resonator.element,
-                totals.energy_regen,
+                totals.energy_regen + option_er_bonus,
                 Some(&resonator.id),
             );
-            let effective_er = totals.energy_regen + breakdown.combined_buffs.energy_regen;
+            let effective_er =
+                totals.energy_regen + option_er_bonus + breakdown.combined_buffs.energy_regen;
             if effective_er + THRESHOLD_EPSILON < min_energy_regen {
                 return f64::NEG_INFINITY;
             }
@@ -1395,7 +1455,7 @@ fn evaluate_weapon_option(
                 resonator.level,
                 &totals,
                 Some(&breakdown.combined_buffs),
-                steps,
+                effective_steps,
                 enemy,
             )
             .map(|damage| damage / duration_secs)
@@ -1441,6 +1501,7 @@ fn evaluate_weapon_option(
 
     let unbuffed_er = resonator.base_energy_regen
         + option.weapon.energy_regen
+        + option_er_bonus
         + best_loadout.total_energy_regen_bonus;
     let active_passives = if apply_loadout_passives {
         Some(evaluate_echo_loadout_passives(
@@ -1461,7 +1522,7 @@ fn evaluate_weapon_option(
         &option.weapon,
         &selected_echoes,
         extra_buffs,
-        steps,
+        effective_steps,
         enemy,
     )?;
     let team_dps = total_damage / duration_secs;
@@ -1678,6 +1739,8 @@ mod tests {
             name: "Ages of Harvest".to_string(),
             base_atk: 588.0,
             atk_pct: 0.12,
+            hp_pct: 0.0,
+            def_pct: 0.0,
             crit_rate: 0.243,
             crit_dmg: 0.0,
             energy_regen: 0.0,
@@ -1691,6 +1754,8 @@ mod tests {
             name: "Verdant Summit".to_string(),
             base_atk: 588.0,
             atk_pct: 0.12,
+            hp_pct: 0.0,
+            def_pct: 0.0,
             crit_rate: 0.0,
             crit_dmg: 0.486,
             energy_regen: 0.0,
@@ -1791,6 +1856,8 @@ mod tests {
                     name: "Rime-Draped Sprouts".to_string(),
                     base_atk: 500.0,
                     atk_pct: 0.12,
+                    hp_pct: 0.0,
+                    def_pct: 0.0,
                     crit_rate: 0.0,
                     crit_dmg: 0.72,
                     energy_regen: 0.0,
@@ -1806,6 +1873,8 @@ mod tests {
                     name: "Variation".to_string(),
                     base_atk: 337.0,
                     atk_pct: 0.0,
+                    hp_pct: 0.0,
+                    def_pct: 0.0,
                     crit_rate: 0.0,
                     crit_dmg: 0.0,
                     energy_regen: 0.518,
@@ -2117,6 +2186,8 @@ mod tests {
                 name: "High CR".to_string(),
                 base_atk: 588.0,
                 atk_pct: 0.12,
+                hp_pct: 0.0,
+                def_pct: 0.0,
                 crit_rate: 0.36,
                 crit_dmg: 0.0,
                 energy_regen: 0.0,
@@ -2132,6 +2203,8 @@ mod tests {
                 name: "High CD".to_string(),
                 base_atk: 588.0,
                 atk_pct: 0.12,
+                hp_pct: 0.0,
+                def_pct: 0.0,
                 crit_rate: 0.0,
                 crit_dmg: 0.72,
                 energy_regen: 0.0,
@@ -2460,6 +2533,8 @@ mod tests {
                 name: "ER Blade".to_string(),
                 base_atk: 500.0,
                 atk_pct: 0.0,
+                hp_pct: 0.0,
+                def_pct: 0.0,
                 crit_rate: 0.0,
                 crit_dmg: 0.0,
                 energy_regen: 0.35,
@@ -2732,6 +2807,8 @@ mod tests {
                 name: "Unflickering Valor".to_string(),
                 base_atk: 412.5,
                 atk_pct: 0.0,
+                hp_pct: 0.0,
+                def_pct: 0.0,
                 crit_rate: 0.08,
                 crit_dmg: 0.0,
                 energy_regen: 0.77,
@@ -2745,6 +2822,8 @@ mod tests {
                 name: "Plain Sword".to_string(),
                 base_atk: 412.5,
                 atk_pct: 0.0,
+                hp_pct: 0.0,
+                def_pct: 0.0,
                 crit_rate: 0.08,
                 crit_dmg: 0.0,
                 energy_regen: 0.0,
@@ -2978,6 +3057,8 @@ mod tests {
             name: "High CD Blade".to_string(),
             base_atk: 588.0,
             atk_pct: 0.12,
+            hp_pct: 0.0,
+            def_pct: 0.0,
             crit_rate: 0.0,
             crit_dmg: 0.72,
             energy_regen: 0.0,
@@ -3128,6 +3209,8 @@ mod tests {
             name: "Defier's Thorn".to_string(),
             base_atk: 412.5,
             atk_pct: 0.0,
+            hp_pct: 0.0,
+            def_pct: 0.0,
             crit_rate: 0.0,
             crit_dmg: 0.0,
             energy_regen: 0.0,
@@ -3247,6 +3330,8 @@ mod tests {
             name: "CD Stick".to_string(),
             base_atk: 500.0,
             atk_pct: 0.0,
+            hp_pct: 0.0,
+            def_pct: 0.0,
             crit_rate: 0.0,
             crit_dmg: 0.86,
             energy_regen: 0.0,
@@ -3345,6 +3430,8 @@ mod tests {
             name: "CR Stick".to_string(),
             base_atk: 500.0,
             atk_pct: 0.0,
+            hp_pct: 0.0,
+            def_pct: 0.0,
             crit_rate: 0.40,
             crit_dmg: 0.0,
             energy_regen: 0.0,
@@ -3477,6 +3564,8 @@ mod tests {
             name: "Havoc Rectifier".to_string(),
             base_atk: 500.0,
             atk_pct: 0.12,
+            hp_pct: 0.0,
+            def_pct: 0.0,
             crit_rate: 0.12,
             crit_dmg: 0.0,
             energy_regen: 0.0,
@@ -3669,6 +3758,8 @@ mod tests {
             name: "Ages of Harvest".to_string(),
             base_atk: 587.5,
             atk_pct: 0.0,
+            hp_pct: 0.0,
+            def_pct: 0.0,
             crit_rate: 0.243,
             crit_dmg: 0.0,
             energy_regen: 0.0,
@@ -3836,5 +3927,83 @@ mod tests {
             },
         );
         assert!(matches!(err_dup, Err(DomainError::InvalidEchoConstraint(_))));
+    }
+
+    #[test]
+    fn compare_weapon_options_extended_applies_independent_extra_buffs_and_er_bonus() {
+        let jinhsi = jinhsi();
+        let echo = make_echo(
+            "e1",
+            "Jue",
+            EchoCost::Cost4,
+            "Celestial Light",
+            MainStatKind::CritDmg,
+            0.44,
+            vec![
+                (SubstatKind::CritRate, 0.084),
+                (SubstatKind::CritDmg, 0.168),
+            ],
+        );
+
+        let opt_a = WeaponOption {
+            label: "Ages R1 + S0".to_string(),
+            weapon: weapon_crit_rate(),
+        };
+        let opt_b = WeaponOption {
+            label: "Ages R1 + S2".to_string(),
+            weapon: weapon_crit_rate(),
+        };
+
+        let seq_a = ActiveBuffs::default();
+        let seq_b = ActiveBuffs {
+            skill_dmg_bonus: 0.40,
+            atk_pct: 0.12,
+            energy_regen: 0.20,
+            ..ActiveBuffs::default()
+        };
+
+        let steps = vec![RotationStep {
+            resonator_id: "jinhsi".to_string(),
+            label: "Illuminous Epiphany".to_string(),
+            damage_kind: DamageKind::Skill,
+            scaling_stat: ScalingStat::Atk,
+            skill_multiplier: 12.0,
+            hits: 1,
+            flat_damage_bonus: 0.0,
+            step_buffs: ActiveBuffs::default(),
+            negative_status: None,
+        }];
+
+        let constraints = OptimizerConstraints {
+            max_cost: 12,
+            max_slots: 5,
+            required_sonata: None,
+            min_energy_regen_bonus: 0.0,
+            resonator_id: None,
+            top_n: 1,
+            ..OptimizerConstraints::default()
+        };
+
+        let result = compare_weapon_options_extended(
+            &jinhsi,
+            &[echo],
+            &constraints,
+            &opt_a,
+            &opt_b,
+            &seq_a,
+            &seq_b,
+            &steps,
+            20.0,
+            &EnemyProfile::standard(90, 0.10),
+            1.20,
+            true,
+        )
+        .expect("extended weapon comparison");
+
+        assert_eq!(result.winner, ComparisonWinner::OptionB);
+        assert!(result.option_b.team_dps > result.option_a.team_dps);
+        // Option A has 1.00 ER (< 1.20 required => 0.20 deficit), Option B gets +0.20 ER from seq_b => 0.0 deficit!
+        assert!(approx_eq(result.option_a.er_deficit, 0.20, 1e-9));
+        assert!(approx_eq(result.option_b.er_deficit, 0.0, 1e-9));
     }
 }

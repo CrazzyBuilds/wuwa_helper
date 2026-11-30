@@ -798,4 +798,124 @@ describe("WeaponComparatorPage", () => {
     });
     expect(mockCompare.mock.calls[1][0].apply_loadout_passives).toBe(false);
   });
+
+  it("compares Weapon R1 + S0 vs Weapon B R1 + S2, renders sequence summary pills, and forwards member_sequences to winner breakdown", async () => {
+    const user = userEvent.setup();
+    const seqCatalog: StaticCatalogResponse = {
+      ...SAMPLE_CATALOG,
+      resonators: [
+        {
+          ...SAMPLE_CATALOG.resonators[0],
+          sequence_notes: {
+            "1": "+40% Skill DMG (Illuminous Epiphany)",
+            "2": "+12% ATK & Incandescence pleine",
+          },
+        },
+      ],
+    };
+
+    const comparisonResult: WeaponComparisonResult = {
+      option_a: {
+        label: "Ages of Harvest R1",
+        weapon_id: "ages_of_harvest",
+        best_loadout: {
+          echo_ids: ["echo-cd-4"],
+          total_cost: 4,
+          total_energy_regen_bonus: 0.1,
+          score: 18500,
+        },
+        team_dps: 18500,
+        total_damage: 462500,
+        er_deficit: 0,
+      },
+      option_b: {
+        label: "Verdant Summit R1 + S2",
+        weapon_id: "verdant_summit",
+        best_loadout: {
+          echo_ids: ["echo-cr-4"],
+          total_cost: 4,
+          total_energy_regen_bonus: 0.1,
+          score: 23100,
+        },
+        team_dps: 23100,
+        total_damage: 577500,
+        er_deficit: 0,
+      },
+      dps_delta: 4600,
+      dps_delta_pct: 24.86,
+      winner: "OptionB",
+    };
+
+    const rotationSummary: RotationSummary = {
+      rotation_name: "Jinhsi — Verdant Summit R1 + S2",
+      duration_secs: 25,
+      total_damage: 577500,
+      team_dps: 23100,
+      member_contributions: [],
+      step_breakdown: [
+        {
+          label: "Incarnation Epiphany Base",
+          resonator_id: "jinhsi",
+          average_damage: 577500,
+          crit_damage: 640000,
+          non_crit_damage: 250000,
+        },
+      ],
+      er_alerts: [],
+      clearability: null,
+    };
+
+    const mockCompare = vi
+      .fn<(req: CompareWeaponsRequest) => Promise<WeaponComparisonResult>>()
+      .mockResolvedValue(comparisonResult);
+    const mockEvaluate = vi
+      .fn<(input: TeamRotationInput) => Promise<RotationSummary>>()
+      .mockResolvedValue(rotationSummary);
+
+    render(
+      <WeaponComparatorPage
+        catalog={seqCatalog}
+        echoes={SAMPLE_ECHOES}
+        onCompareWeaponsAb={mockCompare}
+        onEvaluateTeamRotation={mockEvaluate}
+      />,
+    );
+
+    // Select S0 on Option A (default) and S2 on Option B
+    expect(screen.getByLabelText("Séquence Option A")).toHaveValue("0");
+    await user.selectOptions(screen.getByLabelText("Séquence Option B"), "2");
+
+    // Sequence summary pill displays S1 & S2 notes live
+    const seqSummaryB = await screen.findByTestId("sequence-summary-b");
+    expect(seqSummaryB).toHaveTextContent("Option B · S2");
+    expect(seqSummaryB).toHaveTextContent("S1: +40% Skill DMG");
+    expect(seqSummaryB).toHaveTextContent("S2: +12% ATK");
+    expect(screen.queryByTestId("sequence-summary-a")).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Comparer A/B & Vérifier ToA" }));
+
+    await waitFor(() => {
+      expect(mockCompare).toHaveBeenCalledTimes(1);
+    });
+    const req = mockCompare.mock.calls[0][0];
+    expect(req.option_a_sequence).toBe(0);
+    expect(req.option_b_sequence).toBe(2);
+    expect(req.option_a.label).toBe("Ages of Harvest R1");
+    expect(req.option_b.label).toBe("Verdant Summit R1 + S2");
+
+    // Active sequence pill appears on Option B card
+    const activeSeqB = await screen.findByTestId("active-sequence-b");
+    expect(activeSeqB).toHaveTextContent("S2");
+    expect(activeSeqB).toHaveTextContent("S1: +40% Skill DMG");
+    expect(screen.queryByTestId("active-sequence-a")).not.toBeInTheDocument();
+
+    // Evaluate winner breakdown -> forwards member_sequences: [2]
+    await user.click(
+      screen.getByRole("button", { name: "Détail complet de la rotation (Gagnant)" }),
+    );
+    await waitFor(() => {
+      expect(mockEvaluate).toHaveBeenCalledTimes(1);
+    });
+    expect(mockEvaluate.mock.calls[0][0].member_sequences).toEqual([2]);
+  });
 });

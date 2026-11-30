@@ -159,7 +159,7 @@ pub struct ResonatorStats {
 }
 
 /// Statistics of an equipped Weapon.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct WeaponStats {
     /// Stable unique identifier (e.g., `"ages_of_harvest"`).
     pub id: String,
@@ -169,6 +169,12 @@ pub struct WeaponStats {
     pub base_atk: f64,
     /// Bonus ATK% as a decimal.
     pub atk_pct: f64,
+    /// Bonus HP% as a decimal (e.g., `0.89` for +89% HP on HP-scaling weapons).
+    #[serde(default)]
+    pub hp_pct: f64,
+    /// Bonus DEF% as a decimal.
+    #[serde(default)]
+    pub def_pct: f64,
     /// Bonus Crit Rate as a decimal.
     pub crit_rate: f64,
     /// Bonus Crit DMG as a decimal.

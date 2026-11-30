@@ -215,11 +215,11 @@ pub struct UnbuffedStatTotals {
     pub atk_pct: f64,
     /// Summed Flat ATK from Echoes.
     pub flat_atk: f64,
-    /// Summed HP% from Echoes.
+    /// Summed HP% from Weapon and Echoes.
     pub hp_pct: f64,
     /// Summed Flat HP from Echoes.
     pub flat_hp: f64,
-    /// Summed DEF% from Echoes.
+    /// Summed DEF% from Weapon and Echoes.
     pub def_pct: f64,
     /// Summed Flat DEF from Echoes.
     pub flat_def: f64,
@@ -266,9 +266,9 @@ impl UnbuffedStatTotals {
     ) -> Self {
         let mut atk_pct = weapon.atk_pct;
         let mut flat_atk = 0.0;
-        let mut hp_pct = 0.0;
+        let mut hp_pct = weapon.hp_pct;
         let mut flat_hp = 0.0;
-        let mut def_pct = 0.0;
+        let mut def_pct = weapon.def_pct;
         let mut flat_def = 0.0;
         let mut echo_cr = 0.0;
         let mut echo_cd = 0.0;
@@ -1062,6 +1062,8 @@ pub(crate) fn validate_resonator(resonator: &ResonatorStats) -> Result<(), Domai
 pub(crate) fn validate_weapon(weapon: &WeaponStats) -> Result<(), DomainError> {
     validate_non_negative("weapon.base_atk", weapon.base_atk)?;
     validate_finite("weapon.atk_pct", weapon.atk_pct)?;
+    validate_finite("weapon.hp_pct", weapon.hp_pct)?;
+    validate_finite("weapon.def_pct", weapon.def_pct)?;
     validate_finite("weapon.crit_rate", weapon.crit_rate)?;
     validate_finite("weapon.crit_dmg", weapon.crit_dmg)?;
     validate_finite("weapon.energy_regen", weapon.energy_regen)?;
@@ -1115,6 +1117,8 @@ mod tests {
             name: "Ages of Harvest".to_string(),
             base_atk: 588.0,
             atk_pct: 0.12,
+            hp_pct: 0.0,
+            def_pct: 0.0,
             crit_rate: 0.243,
             crit_dmg: 0.0,
             energy_regen: 0.10,
@@ -1427,6 +1431,8 @@ mod tests {
             name: "Flat Weapon".to_string(),
             base_atk: 588.0,
             atk_pct: 0.0,
+            hp_pct: 0.0,
+            def_pct: 0.0,
             crit_rate: 0.0,
             crit_dmg: 0.0,
             energy_regen: 0.0,
@@ -1759,5 +1765,67 @@ mod tests {
             evaluate_echo_loadout_passives(&[&filler, &cap], Element::Spectro, 1.0, Some("zani"));
         assert!(approx_eq(breakdown.combined_buffs.elemental_dmg_bonus, 0.22, 1e-9)); // 10% 2p + 12% Capitaneus
         assert!(approx_eq(breakdown.combined_buffs.heavy_dmg_bonus, 0.12, 1e-9));
+    }
+
+    #[test]
+    fn weapon_hp_pct_and_def_pct_boost_aggregated_hp_and_def_and_validate_finiteness() {
+        let cartethyia = ResonatorStats {
+            id: "cartethyia".to_string(),
+            name: "Cartethyia".to_string(),
+            element: Element::Aero,
+            level: 90,
+            base_atk: 312.5,
+            base_hp: 14800.0,
+            base_def: 611.0,
+            base_crit_rate: 0.05,
+            base_crit_dmg: 1.50,
+            base_energy_regen: 1.00,
+        };
+
+        let defiers_thorn = WeaponStats {
+            id: "defiers_thorn".to_string(),
+            name: "Defier's Thorn".to_string(),
+            base_atk: 412.5,
+            atk_pct: 0.0,
+            hp_pct: 0.89,
+            def_pct: 0.15,
+            crit_rate: 0.0,
+            crit_dmg: 0.0,
+            energy_regen: 0.0,
+            dmg_bonus: 0.28,
+        };
+
+        let stats = aggregate_character_stats(
+            &cartethyia,
+            &defiers_thorn,
+            &[],
+            &ActiveBuffs::default(),
+        )
+        .expect("valid HP% weapon");
+
+        // HP = 14800 * (1 + 0.89) = 27972.0
+        assert!(approx_eq(stats.hp, 14800.0 * 1.89, 1e-9));
+        // DEF = 611 * (1 + 0.15) = 702.65
+        assert!(approx_eq(stats.def, 611.0 * 1.15, 1e-9));
+
+        let mut bad_hp_wpn = defiers_thorn.clone();
+        bad_hp_wpn.hp_pct = f64::NAN;
+        assert!(matches!(
+            aggregate_character_stats(&cartethyia, &bad_hp_wpn, &[], &ActiveBuffs::default()),
+            Err(DomainError::InvalidStat {
+                field: "weapon.hp_pct",
+                ..
+            })
+        ));
+
+        let mut bad_def_wpn = defiers_thorn;
+        bad_def_wpn.def_pct = f64::INFINITY;
+        assert!(matches!(
+            aggregate_character_stats(&cartethyia, &bad_def_wpn, &[], &ActiveBuffs::default()),
+            Err(DomainError::InvalidStat {
+                field: "weapon.def_pct",
+                ..
+            })
+        ));
     }
 }

@@ -30,7 +30,28 @@
     "recommended_sonata_id": "celestial_light",
     "recommended_sonata_pieces": 5,
     "recommended_substats": ["CritRate", "CritDmg", "AtkPct", "SkillDmgPct", "EnergyRegen"],
-    "outro_is_teamwide": false
+    "outro_is_teamwide": false,
+    "sequence_bonuses": {
+      "1": {
+        "skill_dmg_bonus": 0.4
+      },
+      "2": {
+        "atk_pct": 0.12
+      },
+      "3": {
+        "atk_pct": 0.25
+      },
+      "6": {
+        "skill_dmg_bonus": 0.45,
+        "amplification_bonus": 0.2
+      }
+    },
+    "sequence_notes": {
+      "1": "+40% Skill DMG (Illuminous Epiphany)",
+      "2": "+12% ATK & Incandescence pleine hors combat",
+      "3": "+25% ATK après Intro",
+      "6": "+45% Skill DMG & +20% Amp Incandescence"
+    }
   },
   {
     "id": "camellya",
@@ -63,7 +84,27 @@
     "recommended_sonata_id": "sun_sinking_eclipse",
     "recommended_sonata_pieces": 5,
     "recommended_substats": ["CritRate", "CritDmg", "AtkPct", "BasicDmgPct", "EnergyRegen"],
-    "outro_is_teamwide": false
+    "outro_is_teamwide": false,
+    "sequence_bonuses": {
+      "1": {
+        "crit_dmg": 0.28
+      },
+      "2": {
+        "basic_dmg_bonus": 0.35
+      },
+      "3": {
+        "atk_pct": 0.58
+      },
+      "6": {
+        "amplification_bonus": 0.4
+      }
+    },
+    "sequence_notes": {
+      "1": "+28% Crit DMG (Intro)",
+      "2": "+35% Basic / Ephemeral DMG",
+      "3": "+58% ATK (Budding Mode)",
+      "6": "+40% Amp (double burst Ephemeral)"
+    }
   },
   {
     "id": "shorekeeper",
@@ -102,7 +143,29 @@
     "recommended_sonata_id": "rejuvenating_glow",
     "recommended_sonata_pieces": 5,
     "recommended_substats": ["EnergyRegen", "HpPct", "CritDmg"],
-    "outro_is_teamwide": true
+    "outro_is_teamwide": true,
+    "sequence_bonuses": {
+      "1": {
+        "hp_pct": 0.1,
+        "energy_regen": 0.1
+      },
+      "2": {
+        "atk_pct": 0.4
+      },
+      "3": {
+        "energy_regen": 0.15
+      },
+      "6": {
+        "crit_dmg": 0.5,
+        "hp_pct": 0.25
+      }
+    },
+    "sequence_notes": {
+      "1": "Stellarealm étendu +10s, +10% HP & +10% ER",
+      "2": "+40% ATK (Stellarealm niveau 2)",
+      "3": "+20 Concerto & +15% ER fluide",
+      "6": "+50% Crit DMG & +25% HP (Discernment)"
+    }
   },
   {
     "id": "sanhua",
@@ -139,7 +202,27 @@
     "recommended_sonata_id": "moonlit_clouds",
     "recommended_sonata_pieces": 5,
     "recommended_substats": ["CritRate", "CritDmg", "AtkPct", "EnergyRegen", "LiberationDmgPct"],
-    "outro_is_teamwide": false
+    "outro_is_teamwide": false,
+    "sequence_bonuses": {
+      "1": {
+        "crit_rate": 0.15
+      },
+      "3": {
+        "elemental_dmg_bonus": 0.2
+      },
+      "5": {
+        "crit_dmg": 0.3
+      },
+      "6": {
+        "atk_pct": 0.2
+      }
+    },
+    "sequence_notes": {
+      "1": "+15% Crit Rate après Basic V",
+      "3": "+20% Glacio DMG (cibles <70% PV)",
+      "5": "+30% Crit DMG (Ice Burst)",
+      "6": "+20% ATK équipe (2 stacks Ice Prism)"
+    }
   },
   {
     "id": "carlotta",
@@ -172,7 +255,28 @@
     "recommended_sonata_id": "frosty_resolve",
     "recommended_sonata_pieces": 5,
     "recommended_substats": ["CritRate", "CritDmg", "AtkPct", "SkillDmgPct", "EnergyRegen"],
-    "outro_is_teamwide": false
+    "outro_is_teamwide": false,
+    "sequence_bonuses": {
+      "1": {
+        "crit_rate": 0.125
+      },
+      "2": {
+        "liberation_dmg_bonus": 0.36
+      },
+      "3": {
+        "skill_dmg_bonus": 0.4
+      },
+      "6": {
+        "amplification_bonus": 0.35,
+        "crit_dmg": 0.25
+      }
+    },
+    "sequence_notes": {
+      "1": "+12.5% Crit Rate (Deconstruction)",
+      "2": "+36% Fatal Finale / Liberation DMG",
+      "3": "+40% Skill DMG & Finale renforcé",
+      "6": "+35% Amp & +25% Crit DMG (Death Knell)"
+    }
   },
   {
     "id": "changli",
@@ -210,7 +314,27 @@
     "recommended_sonata_id": "molten_rift",
     "recommended_sonata_pieces": 5,
     "recommended_substats": ["CritRate", "CritDmg", "AtkPct", "SkillDmgPct", "EnergyRegen"],
-    "outro_is_teamwide": false
+    "outro_is_teamwide": false,
+    "sequence_bonuses": {
+      "1": {
+        "elemental_dmg_bonus": 0.1
+      },
+      "2": {
+        "crit_rate": 0.25
+      },
+      "3": {
+        "liberation_dmg_bonus": 0.4
+      },
+      "6": {
+        "def_ignore": 0.4
+      }
+    },
+    "sequence_notes": {
+      "1": "+10% Fusion DMG & résistance interruption",
+      "2": "+25% Crit Rate (Enflamement)",
+      "3": "+40% Liberation DMG",
+      "6": "Ignore 40% DEF (Skill / Forte / Lib)"
+    }
   },
   {
     "id": "jiyan",
@@ -243,7 +367,30 @@
     "recommended_sonata_id": "sierra_gale",
     "recommended_sonata_pieces": 5,
     "recommended_substats": ["CritRate", "CritDmg", "AtkPct", "HeavyDmgPct", "EnergyRegen"],
-    "outro_is_teamwide": false
+    "outro_is_teamwide": false,
+    "sequence_bonuses": {
+      "1": {
+        "energy_regen": 0.1,
+        "heavy_dmg_bonus": 0.12
+      },
+      "2": {
+        "atk_pct": 0.28
+      },
+      "3": {
+        "crit_rate": 0.16,
+        "crit_dmg": 0.32
+      },
+      "6": {
+        "heavy_dmg_bonus": 0.5,
+        "amplification_bonus": 0.2
+      }
+    },
+    "sequence_notes": {
+      "1": "+1 charge Skill, +10% ER & +12% Heavy DMG",
+      "2": "+28% ATK après Intro",
+      "3": "+16% Crit Rate & +32% Crit DMG",
+      "6": "+50% Heavy DMG & +20% Amp (Momentum)"
+    }
   },
   {
     "id": "xiangli_yao",
@@ -276,7 +423,27 @@
     "recommended_sonata_id": "void_thunder",
     "recommended_sonata_pieces": 5,
     "recommended_substats": ["CritRate", "CritDmg", "AtkPct", "LiberationDmgPct", "EnergyRegen"],
-    "outro_is_teamwide": false
+    "outro_is_teamwide": false,
+    "sequence_bonuses": {
+      "1": {
+        "liberation_dmg_bonus": 0.18
+      },
+      "2": {
+        "crit_dmg": 0.3
+      },
+      "3": {
+        "liberation_dmg_bonus": 0.3
+      },
+      "6": {
+        "amplification_bonus": 0.35
+      }
+    },
+    "sequence_notes": {
+      "1": "+18% Liberation DMG (extra Law of Reigns)",
+      "2": "+30% Crit DMG (Skill / Liberation)",
+      "3": "+30% Liberation DMG (Hyper-Cube)",
+      "6": "+35% Amp (Law of Reigns renforcé)"
+    }
   },
   {
     "id": "yinlin",
@@ -314,7 +481,29 @@
     "recommended_sonata_id": "empyrean_anthem",
     "recommended_sonata_pieces": 5,
     "recommended_substats": ["CritRate", "CritDmg", "AtkPct", "SkillDmgPct", "EnergyRegen"],
-    "outro_is_teamwide": false
+    "outro_is_teamwide": false,
+    "sequence_bonuses": {
+      "1": {
+        "skill_dmg_bonus": 0.35
+      },
+      "2": {
+        "energy_regen": 0.12,
+        "elemental_dmg_bonus": 0.12
+      },
+      "3": {
+        "elemental_dmg_bonus": 0.25
+      },
+      "6": {
+        "atk_pct": 0.3,
+        "crit_dmg": 0.3
+      }
+    },
+    "sequence_notes": {
+      "1": "+35% Skill DMG (Magnetic Roar)",
+      "2": "+12% ER & +12% Electro DMG",
+      "3": "+25% Electro DMG (Judgment Strike)",
+      "6": "+30% ATK & +30% Crit DMG (Furious Thunder)"
+    }
   },
   {
     "id": "zhezhi",
@@ -352,7 +541,28 @@
     "recommended_sonata_id": "empyrean_anthem",
     "recommended_sonata_pieces": 5,
     "recommended_substats": ["CritRate", "CritDmg", "AtkPct", "BasicDmgPct", "EnergyRegen"],
-    "outro_is_teamwide": false
+    "outro_is_teamwide": false,
+    "sequence_bonuses": {
+      "1": {
+        "crit_rate": 0.1,
+        "energy_regen": 0.15
+      },
+      "2": {
+        "elemental_dmg_bonus": 0.2
+      },
+      "3": {
+        "atk_pct": 0.3
+      },
+      "6": {
+        "amplification_bonus": 0.3
+      }
+    },
+    "sequence_notes": {
+      "1": "+10% Crit Rate & +15% ER (15 Énergie)",
+      "2": "+20% Glacio DMG (+6 Inklit Spirits)",
+      "3": "+30% ATK (3 stacks Skill)",
+      "6": "+30% Amp (Ivory Herald extra hit)"
+    }
   },
   {
     "id": "verina",
@@ -390,7 +600,27 @@
     "recommended_sonata_id": "rejuvenating_glow",
     "recommended_sonata_pieces": 5,
     "recommended_substats": ["EnergyRegen", "AtkPct", "FlatAtk"],
-    "outro_is_teamwide": true
+    "outro_is_teamwide": true,
+    "sequence_bonuses": {
+      "1": {
+        "atk_pct": 0.1
+      },
+      "2": {
+        "energy_regen": 0.15
+      },
+      "4": {
+        "elemental_dmg_bonus": 0.15
+      },
+      "6": {
+        "amplification_bonus": 0.2
+      }
+    },
+    "sequence_notes": {
+      "1": "Soin continu & +10% ATK",
+      "2": "+10 Concerto & +15% ER (rotation rapide)",
+      "4": "+15% Spectro DMG équipe",
+      "6": "+20% Amp (Starflower Blooms)"
+    }
   },
   {
     "id": "mortefi",
@@ -427,7 +657,27 @@
     "recommended_sonata_id": "empyrean_anthem",
     "recommended_sonata_pieces": 5,
     "recommended_substats": ["CritRate", "CritDmg", "AtkPct", "LiberationDmgPct", "EnergyRegen"],
-    "outro_is_teamwide": false
+    "outro_is_teamwide": false,
+    "sequence_bonuses": {
+      "1": {
+        "liberation_dmg_bonus": 0.15
+      },
+      "2": {
+        "energy_regen": 0.15
+      },
+      "3": {
+        "crit_dmg": 0.3
+      },
+      "6": {
+        "atk_pct": 0.2
+      }
+    },
+    "sequence_notes": {
+      "1": "+15% Liberation DMG (extra Marcato)",
+      "2": "+15% ER (10 Énergie sur Echo)",
+      "3": "+30% Crit DMG (Marcato)",
+      "6": "+20% ATK équipe (Liberation)"
+    }
   },
   {
     "id": "phoebe",
@@ -465,7 +715,29 @@
     "recommended_sonata_id": "eternal_radiance",
     "recommended_sonata_pieces": 5,
     "recommended_substats": ["CritRate", "CritDmg", "AtkPct", "HeavyDmgPct", "EnergyRegen"],
-    "outro_is_teamwide": false
+    "outro_is_teamwide": false,
+    "sequence_bonuses": {
+      "1": {
+        "liberation_dmg_bonus": 0.35,
+        "elemental_dmg_bonus": 0.15
+      },
+      "2": {
+        "amplification_bonus": 0.25
+      },
+      "3": {
+        "heavy_dmg_bonus": 0.45
+      },
+      "6": {
+        "res_shred": 0.1,
+        "crit_dmg": 0.35
+      }
+    },
+    "sequence_notes": {
+      "1": "+35% Lib DMG & +15% Spectro DMG",
+      "2": "+25% Amp Spectro Frazzle",
+      "3": "+45% Heavy DMG (Starflash)",
+      "6": "-10% Spectro RES & +35% Crit DMG"
+    }
   },
   {
     "id": "encore",
@@ -498,7 +770,28 @@
     "recommended_sonata_id": "molten_rift",
     "recommended_sonata_pieces": 5,
     "recommended_substats": ["CritRate", "CritDmg", "AtkPct", "BasicDmgPct", "EnergyRegen"],
-    "outro_is_teamwide": false
+    "outro_is_teamwide": false,
+    "sequence_bonuses": {
+      "1": {
+        "elemental_dmg_bonus": 0.12
+      },
+      "2": {
+        "energy_regen": 0.15
+      },
+      "3": {
+        "heavy_dmg_bonus": 0.25,
+        "basic_dmg_bonus": 0.15
+      },
+      "6": {
+        "atk_pct": 0.25
+      }
+    },
+    "sequence_notes": {
+      "1": "+12% Fusion DMG (4 stacks Basic)",
+      "2": "+15% ER (10 Énergie sur Skill)",
+      "3": "+25% Heavy & +15% Basic DMG",
+      "6": "+25% ATK (5 stacks Cosmos)"
+    }
   },
   {
     "id": "phrolova",
@@ -537,7 +830,28 @@
     "recommended_secondary_sonata_id": "sun_sinking_eclipse",
     "recommended_sonata_pieces": 3,
     "recommended_substats": ["CritRate", "CritDmg", "AtkPct", "SkillDmgPct"],
-    "outro_is_teamwide": false
+    "outro_is_teamwide": false,
+    "sequence_bonuses": {
+      "1": {
+        "skill_dmg_bonus": 0.3
+      },
+      "2": {
+        "crit_dmg": 0.32
+      },
+      "3": {
+        "amplification_bonus": 0.24
+      },
+      "6": {
+        "def_ignore": 0.25,
+        "elemental_dmg_bonus": 0.25
+      }
+    },
+    "sequence_notes": {
+      "1": "+30% Skill / Echo DMG",
+      "2": "+32% Crit DMG (Scarlet Coda)",
+      "3": "+24% Amp (Hecate Finale)",
+      "6": "Ignore 25% DEF & +25% Havoc DMG"
+    }
   },
   {
     "id": "rover_havoc",
@@ -570,7 +884,27 @@
     "recommended_sonata_id": "sun_sinking_eclipse",
     "recommended_sonata_pieces": 5,
     "recommended_substats": ["CritRate", "CritDmg", "AtkPct", "BasicDmgPct", "LiberationDmgPct"],
-    "outro_is_teamwide": false
+    "outro_is_teamwide": false,
+    "sequence_bonuses": {
+      "1": {
+        "skill_dmg_bonus": 0.3
+      },
+      "2": {
+        "elemental_dmg_bonus": 0.12
+      },
+      "4": {
+        "res_shred": 0.1
+      },
+      "6": {
+        "crit_rate": 0.25
+      }
+    },
+    "sequence_notes": {
+      "1": "+30% Skill DMG",
+      "2": "Reset Skill CD & +12% Havoc DMG",
+      "4": "-10% Havoc RES ennemi",
+      "6": "+25% Crit Rate (Dark Surge)"
+    }
   },
   {
     "id": "rover_spectro",
@@ -607,7 +941,28 @@
     "recommended_sonata_id": "eternal_radiance",
     "recommended_sonata_pieces": 5,
     "recommended_substats": ["CritRate", "CritDmg", "AtkPct", "SkillDmgPct", "EnergyRegen"],
-    "outro_is_teamwide": false
+    "outro_is_teamwide": false,
+    "sequence_bonuses": {
+      "1": {
+        "crit_rate": 0.15
+      },
+      "2": {
+        "elemental_dmg_bonus": 0.2
+      },
+      "3": {
+        "energy_regen": 0.2
+      },
+      "6": {
+        "res_shred": 0.1,
+        "skill_dmg_bonus": 0.2
+      }
+    },
+    "sequence_notes": {
+      "1": "+15% Crit Rate après Skill",
+      "2": "+20% Spectro DMG",
+      "3": "+20% Energy Regen",
+      "6": "-10% Spectro RES & +20% Skill DMG"
+    }
   },
   {
     "id": "brant",
@@ -645,7 +1000,28 @@
     "recommended_sonata_id": "tidebreaking_courage",
     "recommended_sonata_pieces": 5,
     "recommended_substats": ["EnergyRegen", "CritRate", "CritDmg", "BasicDmgPct", "AtkPct"],
-    "outro_is_teamwide": false
+    "outro_is_teamwide": false,
+    "sequence_bonuses": {
+      "1": {
+        "elemental_dmg_bonus": 0.2
+      },
+      "2": {
+        "crit_rate": 0.3
+      },
+      "3": {
+        "basic_dmg_bonus": 0.42
+      },
+      "6": {
+        "amplification_bonus": 0.3,
+        "crit_dmg": 0.25
+      }
+    },
+    "sequence_notes": {
+      "1": "+20% Fusion DMG (2 stacks)",
+      "2": "+30% Crit Rate (Mid-Air / Forte)",
+      "3": "+42% Basic / Forte DMG",
+      "6": "+30% Amp & +25% Crit DMG"
+    }
   },
   {
     "id": "cantarella",
@@ -683,7 +1059,28 @@
     "recommended_sonata_id": "midnight_veil",
     "recommended_sonata_pieces": 5,
     "recommended_substats": ["CritRate", "CritDmg", "AtkPct", "BasicDmgPct", "EnergyRegen"],
-    "outro_is_teamwide": false
+    "outro_is_teamwide": false,
+    "sequence_bonuses": {
+      "1": {
+        "skill_dmg_bonus": 0.25
+      },
+      "2": {
+        "liberation_dmg_bonus": 0.35
+      },
+      "3": {
+        "elemental_dmg_bonus": 0.24
+      },
+      "6": {
+        "def_ignore": 0.3,
+        "basic_dmg_bonus": 0.3
+      }
+    },
+    "sequence_notes": {
+      "1": "+25% Skill / Forte DMG",
+      "2": "+35% Liberation DMG (Hazy Dream)",
+      "3": "+24% Havoc DMG",
+      "6": "Ignore 30% DEF & +30% Basic DMG"
+    }
   },
   {
     "id": "roccia",
@@ -721,7 +1118,30 @@
     "recommended_sonata_id": "midnight_veil",
     "recommended_sonata_pieces": 5,
     "recommended_substats": ["CritRate", "CritDmg", "AtkPct", "HeavyDmgPct", "EnergyRegen"],
-    "outro_is_teamwide": false
+    "outro_is_teamwide": false,
+    "sequence_bonuses": {
+      "1": {
+        "energy_regen": 0.15,
+        "heavy_dmg_bonus": 0.15
+      },
+      "2": {
+        "elemental_dmg_bonus": 0.3
+      },
+      "3": {
+        "crit_rate": 0.1,
+        "crit_dmg": 0.3
+      },
+      "6": {
+        "def_ignore": 0.3,
+        "heavy_dmg_bonus": 0.35
+      }
+    },
+    "sequence_notes": {
+      "1": "+15% ER & +15% Heavy DMG",
+      "2": "+30% Havoc DMG équipe (3 stacks)",
+      "3": "+10% Crit Rate & +30% Crit DMG",
+      "6": "Ignore 30% DEF & +35% Heavy DMG"
+    }
   },
   {
     "id": "zani",
@@ -754,7 +1174,29 @@
     "recommended_sonata_id": "eternal_radiance",
     "recommended_sonata_pieces": 5,
     "recommended_substats": ["CritRate", "CritDmg", "AtkPct", "HeavyDmgPct", "EnergyRegen"],
-    "outro_is_teamwide": false
+    "outro_is_teamwide": false,
+    "sequence_bonuses": {
+      "1": {
+        "elemental_dmg_bonus": 0.3
+      },
+      "2": {
+        "crit_rate": 0.2,
+        "heavy_dmg_bonus": 0.2
+      },
+      "3": {
+        "liberation_dmg_bonus": 0.4
+      },
+      "6": {
+        "amplification_bonus": 0.35,
+        "crit_dmg": 0.25
+      }
+    },
+    "sequence_notes": {
+      "1": "+30% Spectro DMG (Inferno Mode)",
+      "2": "+20% Crit Rate & +20% Heavy DMG",
+      "3": "+40% Liberation / Nightfall DMG",
+      "6": "+35% Amp & +25% Crit DMG (Blaze)"
+    }
   },
   {
     "id": "ciaccona",
@@ -792,7 +1234,28 @@
     "recommended_sonata_id": "gusts_of_welkin",
     "recommended_sonata_pieces": 5,
     "recommended_substats": ["CritRate", "CritDmg", "AtkPct", "EnergyRegen", "LiberationDmgPct"],
-    "outro_is_teamwide": true
+    "outro_is_teamwide": true,
+    "sequence_bonuses": {
+      "1": {
+        "atk_pct": 0.25
+      },
+      "2": {
+        "elemental_dmg_bonus": 0.4
+      },
+      "3": {
+        "energy_regen": 0.15,
+        "liberation_dmg_bonus": 0.25
+      },
+      "6": {
+        "amplification_bonus": 0.3
+      }
+    },
+    "sequence_notes": {
+      "1": "+25% ATK & résistance interruption",
+      "2": "+40% Aero DMG (Solo Concert)",
+      "3": "+15% ER & +25% Lib DMG",
+      "6": "+30% Amp Aero Erosion"
+    }
   },
   {
     "id": "cartethyia",
@@ -825,7 +1288,29 @@
     "recommended_sonata_id": "windward_pilgrimage",
     "recommended_sonata_pieces": 5,
     "recommended_substats": ["CritRate", "CritDmg", "HpPct", "BasicDmgPct", "EnergyRegen"],
-    "outro_is_teamwide": false
+    "outro_is_teamwide": false,
+    "sequence_bonuses": {
+      "1": {
+        "crit_dmg": 0.3
+      },
+      "2": {
+        "hp_pct": 0.2,
+        "basic_dmg_bonus": 0.3
+      },
+      "3": {
+        "amplification_bonus": 0.3
+      },
+      "6": {
+        "res_shred": 0.15,
+        "amplification_bonus": 0.35
+      }
+    },
+    "sequence_notes": {
+      "1": "+30% Crit DMG (Zeal stacks)",
+      "2": "+20% HP & +30% Basic / Sword DMG",
+      "3": "+30% Amp (Aero Erosion / Fleurdelys)",
+      "6": "-15% Aero RES & +35% Amp Finale"
+    }
   },
   {
     "id": "calcharo",
@@ -858,6 +1343,27 @@
     "recommended_sonata_id": "void_thunder",
     "recommended_sonata_pieces": 5,
     "recommended_substats": ["CritRate", "CritDmg", "AtkPct", "LiberationDmgPct", "EnergyRegen"],
-    "outro_is_teamwide": false
+    "outro_is_teamwide": false,
+    "sequence_bonuses": {
+      "1": {
+        "energy_regen": 0.12
+      },
+      "2": {
+        "skill_dmg_bonus": 0.3
+      },
+      "3": {
+        "elemental_dmg_bonus": 0.25
+      },
+      "6": {
+        "liberation_dmg_bonus": 0.35,
+        "atk_pct": 0.2
+      }
+    },
+    "sequence_notes": {
+      "1": "+12% ER (10 Énergie sur Skill)",
+      "2": "+30% Skill DMG après Intro",
+      "3": "+25% Electro DMG (Deathblade Gear)",
+      "6": "+35% Lib DMG & +20% ATK (Phantoms)"
+    }
   }
 ]

@@ -338,6 +338,33 @@ function validateResonators(resonators, sonataSetIds) {
     ) {
       addError(file, `${id}: 'outro_is_teamwide' must be a boolean when present`);
     }
+    if (resonator.sequence_bonuses !== undefined) {
+      if (!isPlainObject(resonator.sequence_bonuses)) {
+        addError(file, `${id}: 'sequence_bonuses' must be an object when present`);
+      } else {
+        for (const [nodeKey, buffs] of Object.entries(resonator.sequence_bonuses)) {
+          if (!/^[1-6]$/.test(nodeKey)) {
+            addError(file, `${id}: sequence_bonuses key '${nodeKey}' must be an integer in 1..=6`);
+            continue;
+          }
+          validateOptionalActiveBuffs(file, id, `sequence_bonuses.${nodeKey}`, buffs);
+        }
+      }
+    }
+    if (resonator.sequence_notes !== undefined) {
+      if (!isPlainObject(resonator.sequence_notes)) {
+        addError(file, `${id}: 'sequence_notes' must be an object when present`);
+      } else {
+        for (const [nodeKey, note] of Object.entries(resonator.sequence_notes)) {
+          if (!/^[1-6]$/.test(nodeKey)) {
+            addError(file, `${id}: sequence_notes key '${nodeKey}' must be an integer in 1..=6`);
+          }
+          if (!isNonEmptyString(note)) {
+            addError(file, `${id}: sequence_notes.${nodeKey} must be a non-empty string`);
+          }
+        }
+      }
+    }
   }
 }
 
@@ -404,6 +431,11 @@ function validateWeapons(weapons) {
       }
       for (const field of ["atk_pct", "crit_rate", "crit_dmg", "energy_regen", "dmg_bonus"]) {
         if (!isFiniteNumber(stats[field]) || stats[field] < 0) {
+          addError(file, `${id}: rank ${expectedRank} stats.${field} must be finite and >= 0`);
+        }
+      }
+      for (const field of ["hp_pct", "def_pct"]) {
+        if (stats[field] !== undefined && (!isFiniteNumber(stats[field]) || stats[field] < 0)) {
           addError(file, `${id}: rank ${expectedRank} stats.${field} must be finite and >= 0`);
         }
       }

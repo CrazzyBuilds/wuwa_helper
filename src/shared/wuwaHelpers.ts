@@ -404,3 +404,37 @@ export function getWeaponStatsForRank(
 export function indexEchoesById(echoes: ReadonlyArray<Echo>): Map<string, Echo> {
   return new Map(echoes.map((echo) => [echo.id, echo]));
 }
+
+export interface SequenceNoteEntry {
+  node: number;
+  note: string;
+}
+
+export function getActiveSequenceNotes(
+  resonator: Pick<ResonatorDefinition, "sequence_notes"> | null | undefined,
+  sequenceNode: number,
+): SequenceNoteEntry[] {
+  const capped = Math.min(6, Math.max(0, Math.floor(sequenceNode)));
+  if (capped <= 0 || !resonator?.sequence_notes) {
+    return [];
+  }
+  const entries: SequenceNoteEntry[] = [];
+  for (let node = 1; node <= capped; node += 1) {
+    const note = resonator.sequence_notes[String(node)];
+    if (typeof note === "string" && note.trim().length > 0) {
+      entries.push({ node, note: note.trim() });
+    }
+  }
+  return entries;
+}
+
+export function formatSequenceSummary(
+  resonator: Pick<ResonatorDefinition, "sequence_notes"> | null | undefined,
+  sequenceNode: number,
+): string {
+  const entries = getActiveSequenceNotes(resonator, sequenceNode);
+  if (entries.length === 0) {
+    return `S${Math.min(6, Math.max(0, Math.floor(sequenceNode)))}`;
+  }
+  return entries.map((entry) => `S${entry.node}: ${entry.note}`).join(" · ");
+}

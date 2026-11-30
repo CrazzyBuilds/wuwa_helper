@@ -1566,4 +1566,119 @@ describe("TeamsRosterPage", () => {
     );
     expect(mockEchoesChanged).toHaveBeenCalledWith(refreshedEchoes);
   });
+
+  it("passes saved build sequence_node as member_sequences in team simulation and renders S0-S6 badges", async () => {
+    const user = userEvent.setup();
+
+    const seqCatalog: StaticCatalogResponse = {
+      ...SAMPLE_CATALOG,
+      resonators: SAMPLE_CATALOG.resonators.map((res) =>
+        res.id === "phrolova"
+          ? {
+              ...res,
+              sequence_notes: {
+                "1": "+30% Skill / Echo DMG",
+                "2": "+32% Crit DMG (Scarlet Coda)",
+              },
+            }
+          : res,
+      ),
+    };
+
+    const savedBuilds: SavedResonatorBuild[] = [
+      {
+        id: "build-phrolova",
+        resonator_id: "phrolova",
+        level: 90,
+        sequence_node: 2,
+        weapon_id: "lethean_elegy",
+        weapon_rank: 1,
+        updated_at: "2026-11-30T10:00:00Z",
+      },
+      {
+        id: "build-cantarella",
+        resonator_id: "cantarella",
+        level: 90,
+        sequence_node: 1,
+        weapon_id: "stellar_symphony",
+        weapon_rank: 1,
+        updated_at: "2026-11-30T10:00:00Z",
+      },
+    ];
+
+    const simSummary: RotationSummary = {
+      rotation_name: "Équipe Principale",
+      duration_secs: 25,
+      total_damage: 900000,
+      team_dps: 36000,
+      member_contributions: [
+        {
+          resonator_id: "phrolova",
+          total_damage: 630000,
+          dps: 25200,
+          share_pct: 70,
+          energy_regen: 1.25,
+          min_energy_regen: 1.2,
+        },
+        {
+          resonator_id: "cantarella",
+          total_damage: 216000,
+          dps: 8640,
+          share_pct: 24,
+          energy_regen: 1.4,
+          min_energy_regen: 1.35,
+        },
+        {
+          resonator_id: "shorekeeper",
+          total_damage: 54000,
+          dps: 2160,
+          share_pct: 6,
+          energy_regen: 2.5,
+          min_energy_regen: 1.5,
+        },
+      ],
+      step_breakdown: [],
+      er_alerts: [],
+      clearability: {
+        required_dps: 25000,
+        theoretical_dps: 36000,
+        margin_pct: 44,
+        is_clearable: true,
+      },
+    };
+
+    const mockEvaluate = vi
+      .fn<(input: TeamRotationInput) => Promise<RotationSummary>>()
+      .mockResolvedValue(simSummary);
+
+    render(
+      <TeamsRosterPage
+        catalog={seqCatalog}
+        echoes={SAMPLE_ECHOES}
+        onListResonatorBuilds={vi.fn().mockResolvedValue(savedBuilds)}
+        onListTeams={vi.fn().mockResolvedValue([])}
+        onEvaluateTeamRotation={mockEvaluate}
+      />,
+    );
+
+    await screen.findByTestId("build-card-phrolova");
+    await user.selectOptions(screen.getByLabelText("Slot 1 (Main DPS)"), "phrolova");
+    await user.selectOptions(screen.getByLabelText("Slot 2 (Sub-DPS)"), "cantarella");
+    await user.selectOptions(screen.getByLabelText("Slot 3 (Support)"), "shorekeeper");
+
+    await user.click(screen.getByRole("button", { name: "Simuler DPS de l'Équipe" }));
+
+    await waitFor(() => {
+      expect(mockEvaluate).toHaveBeenCalledTimes(1);
+    });
+    expect(mockEvaluate.mock.calls[0][0].member_sequences).toEqual([2, 1, 0]);
+
+    expect(await screen.findByTestId("member-seq-badge-phrolova")).toHaveTextContent("S2");
+    expect(screen.getByTestId("member-seq-badge-phrolova")).toHaveAttribute(
+      "title",
+      expect.stringContaining("S1: +30% Skill / Echo DMG"),
+    );
+    expect(screen.getByTestId("member-seq-badge-cantarella")).toHaveTextContent("S1");
+    expect(screen.getByTestId("member-seq-badge-shorekeeper")).toHaveTextContent("S0");
+  });
 });

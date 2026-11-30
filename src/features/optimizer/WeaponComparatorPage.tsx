@@ -31,7 +31,9 @@ import {
   formatMainStat,
   formatNumber,
   formatPercentFromDecimal,
+  formatSequenceSummary,
   formatSignedPercent,
+  getActiveSequenceNotes,
   getWeaponStatsForRank,
   indexEchoesById,
   mergeActiveBuffs,
@@ -49,11 +51,14 @@ export interface WeaponComparatorPageProps {
 }
 
 const RANKS = [1, 2, 3, 4, 5] as const;
+const SEQUENCE_NODES = [0, 1, 2, 3, 4, 5, 6] as const;
 
 interface ComparisonSnapshot {
   resonator: ResonatorDefinition;
   weaponA: WeaponStats;
   weaponB: WeaponStats;
+  optionASequence: number;
+  optionBSequence: number;
   durationSecs: number;
   minEnergyRegen: number;
   steps: RotationStep[];
@@ -145,8 +150,10 @@ export function WeaponComparatorPage({
   );
   const [weaponAId, setWeaponAId] = useState<string>(() => weapons[0]?.id ?? "");
   const [weaponARank, setWeaponARank] = useState<number>(1);
+  const [optionASequence, setOptionASequence] = useState<number>(0);
   const [weaponBId, setWeaponBId] = useState<string>(() => weapons[1]?.id ?? weapons[0]?.id ?? "");
   const [weaponBRank, setWeaponBRank] = useState<number>(1);
+  const [optionBSequence, setOptionBSequence] = useState<number>(0);
   const [selectedSonata, setSelectedSonata] = useState<string>("");
   const [sonataPieces, setSonataPieces] = useState<"2" | "3" | "5">("5");
   const [minErTotalPct, setMinErTotalPct] = useState<string>("120");
@@ -417,6 +424,8 @@ export function WeaponComparatorPage({
       resonator: selectedResonator,
       weaponA: statsA,
       weaponB: statsB,
+      optionASequence,
+      optionBSequence,
       durationSecs: parsedDuration,
       minEnergyRegen,
       steps,
@@ -424,6 +433,9 @@ export function WeaponComparatorPage({
       selectedFloor,
       applyLoadoutPassives,
     };
+
+    const optionALabel = `${weaponA.name} R${weaponARank}${optionASequence > 0 ? ` + S${optionASequence}` : ""}`;
+    const optionBLabel = `${weaponB.name} R${weaponBRank}${optionBSequence > 0 ? ` + S${optionBSequence}` : ""}`;
 
     const request: CompareWeaponsRequest = {
       resonator: selectedResonator.base_stats_lvl90,
@@ -436,11 +448,11 @@ export function WeaponComparatorPage({
         top_n: 3,
       },
       option_a: {
-        label: `${weaponA.name} R${weaponARank}`,
+        label: optionALabel,
         weapon: statsA,
       },
       option_b: {
-        label: `${weaponB.name} R${weaponBRank}`,
+        label: optionBLabel,
         weapon: statsB,
       },
       steps,
@@ -448,6 +460,8 @@ export function WeaponComparatorPage({
       enemy,
       min_energy_regen: minEnergyRegen,
       apply_loadout_passives: applyLoadoutPassives,
+      option_a_sequence: optionASequence,
+      option_b_sequence: optionBSequence,
     };
 
     setIsComparing(true);
@@ -495,6 +509,10 @@ export function WeaponComparatorPage({
       return;
     }
 
+    const winningSequence = winningIsB
+      ? lastCompareSnapshot.optionBSequence
+      : lastCompareSnapshot.optionASequence;
+
     const input: TeamRotationInput = {
       name: `${lastCompareSnapshot.resonator.name} — ${winningEval.label}`,
       target_duration_secs: lastCompareSnapshot.durationSecs,
@@ -515,6 +533,7 @@ export function WeaponComparatorPage({
           }
         : null,
       apply_loadout_passives: lastCompareSnapshot.applyLoadoutPassives,
+      member_sequences: [winningSequence],
     };
 
     setIsEvaluatingBreakdown(true);
@@ -539,6 +558,12 @@ export function WeaponComparatorPage({
     const clearability = comparedFloor
       ? computeClearability(evaluation.team_dps, comparedFloor)
       : null;
+    const optionSeq = lastCompareSnapshot
+      ? optionKey === "OptionA"
+        ? lastCompareSnapshot.optionASequence
+        : lastCompareSnapshot.optionBSequence
+      : 0;
+    const comparedResonator = lastCompareSnapshot?.resonator ?? selectedResonator;
 
     return (
       <article
@@ -553,6 +578,16 @@ export function WeaponComparatorPage({
           </div>
           {isWinner && <span className="badge-winner">Gagnant</span>}
         </div>
+
+        {optionSeq > 0 && (
+          <div
+            className="sequence-pill sequence-pill--active"
+            data-testid={`active-sequence-${optionKey === "OptionA" ? "a" : "b"}`}
+          >
+            <strong>S{optionSeq}</strong>
+            <span>{formatSequenceSummary(comparedResonator, optionSeq)}</span>
+          </div>
+        )}
 
         <div className="result-grid result-grid-two">
           <div className="result-tile">
@@ -630,11 +665,12 @@ export function WeaponComparatorPage({
     <div className="page-stack">
       <section className="card card-wide" aria-labelledby="weapon-comparator-heading">
         <h2 id="weapon-comparator-heading" className="card-title">
-          Comparateur d'Armes A/B Équitable &amp; Clearability ToA
+          Comparateur d'Armes A/B Équitable · Séquences (Pull Value) &amp; Clearability ToA
         </h2>
         <p className="card-description">
-          Ré-optimise indépendamment vos Échos pour chaque arme candidate (ex. rééquilibrage Crit
-          Rate vs Crit DMG &amp; seuil ER), puis vérifie l'objectif 3★ Tower of Adversity.
+          Comparez directement la valeur d'invocation (ex. « Arme signature R1 + S0 » vs « Arme F2P
+          R1 + S1/S2 ») en ré-optimisant indépendamment vos Échos pour chaque option, puis vérifiez
+          l'objectif 3★ Tower of Adversity.
         </p>
 
         <form onSubmit={handleCompare}>
@@ -693,6 +729,21 @@ export function WeaponComparatorPage({
             </div>
 
             <div className="field">
+              <label htmlFor="cmp-seq-a">Séquence Option A</label>
+              <select
+                id="cmp-seq-a"
+                value={optionASequence}
+                onChange={(e) => setOptionASequence(Number(e.target.value))}
+              >
+                {SEQUENCE_NODES.map((node) => (
+                  <option key={node} value={node}>
+                    S{node}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="field">
               <label htmlFor="cmp-weapon-b">Arme B</label>
               <select
                 id="cmp-weapon-b"
@@ -721,6 +772,21 @@ export function WeaponComparatorPage({
                 {RANKS.map((rank) => (
                   <option key={rank} value={rank}>
                     R{rank}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="field">
+              <label htmlFor="cmp-seq-b">Séquence Option B</label>
+              <select
+                id="cmp-seq-b"
+                value={optionBSequence}
+                onChange={(e) => setOptionBSequence(Number(e.target.value))}
+              >
+                {SEQUENCE_NODES.map((node) => (
+                  <option key={node} value={node}>
+                    S{node}
                   </option>
                 ))}
               </select>
@@ -799,6 +865,37 @@ export function WeaponComparatorPage({
               </select>
             </div>
           </div>
+
+          {(optionASequence > 0 || optionBSequence > 0) && (
+            <div className="sequence-summary-bar" data-testid="sequence-summary-bar">
+              {optionASequence > 0 && (
+                <div
+                  className="sequence-pill sequence-pill--active"
+                  data-testid="sequence-summary-a"
+                >
+                  <strong>Option A · S{optionASequence}</strong>
+                  <span>
+                    {getActiveSequenceNotes(selectedResonator, optionASequence).length > 0
+                      ? formatSequenceSummary(selectedResonator, optionASequence)
+                      : "Bonus de séquence cumulés actifs"}
+                  </span>
+                </div>
+              )}
+              {optionBSequence > 0 && (
+                <div
+                  className="sequence-pill sequence-pill--active"
+                  data-testid="sequence-summary-b"
+                >
+                  <strong>Option B · S{optionBSequence}</strong>
+                  <span>
+                    {getActiveSequenceNotes(selectedResonator, optionBSequence).length > 0
+                      ? formatSequenceSummary(selectedResonator, optionBSequence)
+                      : "Bonus de séquence cumulés actifs"}
+                  </span>
+                </div>
+              )}
+            </div>
+          )}
 
           {selectedFloor && (
             <div className="toa-summary-bar" data-testid="toa-floor-summary">

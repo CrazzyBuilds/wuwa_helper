@@ -252,6 +252,8 @@ export interface WeaponStats {
   name: string;
   base_atk: number;
   atk_pct: number;
+  hp_pct?: number;
+  def_pct?: number;
   crit_rate: number;
   crit_dmg: number;
   energy_regen: number;
@@ -285,6 +287,8 @@ export interface ResonatorDefinition {
   recommended_sonata_pieces?: number | null;
   recommended_substats?: SubstatKind[];
   outro_is_teamwide?: boolean;
+  sequence_bonuses?: Record<string, ActiveBuffs>;
+  sequence_notes?: Record<string, string>;
 }
 
 export interface WeaponRankStats {
@@ -421,6 +425,7 @@ export interface TeamRotationInput {
   enemy: EnemyProfile;
   toa_target: ToaClearTarget | null;
   apply_loadout_passives?: boolean;
+  member_sequences?: number[];
 }
 
 export interface MemberContribution {
@@ -501,6 +506,8 @@ export interface CompareWeaponsRequest {
   enemy: EnemyProfile;
   min_energy_regen: number;
   apply_loadout_passives?: boolean;
+  option_a_sequence?: number;
+  option_b_sequence?: number;
 }
 
 export interface RefarmSlotEstimate {

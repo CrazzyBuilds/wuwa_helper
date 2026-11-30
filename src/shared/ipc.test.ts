@@ -613,4 +613,107 @@ describe("Phase 2 typed Tauri IPC client helpers", () => {
       { cmd: "equip_team_echo_loadouts", args: { assignments } },
     ]);
   });
+
+  it("dispatches Lot 10.4 HP%/DEF% weapon stats and S0-S6 sequence fields in compareWeaponsAb and evaluateTeamRotation", async () => {
+    const calls: Array<{ cmd: string; args?: Record<string, unknown> }> = [];
+    const invoker: CommandInvoker = async <T>(cmd: string, args?: Record<string, unknown>) => {
+      calls.push({ cmd, args });
+      return {} as T;
+    };
+
+    const cartethyia = {
+      id: "cartethyia",
+      name: "Cartethyia",
+      element: "Aero" as const,
+      level: 90,
+      base_atk: 312.5,
+      base_hp: 14800,
+      base_def: 611,
+      base_crit_rate: 0.05,
+      base_crit_dmg: 1.5,
+      base_energy_regen: 1.0,
+    };
+    const defiersThorn = {
+      id: "defiers_thorn",
+      name: "Defier's Thorn",
+      base_atk: 412.5,
+      atk_pct: 0,
+      hp_pct: 0.89,
+      def_pct: 0,
+      crit_rate: 0,
+      crit_dmg: 0,
+      energy_regen: 0,
+      dmg_bonus: 0.28,
+    };
+    const guardianSword = {
+      id: "guardian_sword",
+      name: "Guardian Sword",
+      base_atk: 300,
+      atk_pct: 0,
+      hp_pct: 0.304,
+      def_pct: 0,
+      crit_rate: 0,
+      crit_dmg: 0,
+      energy_regen: 0,
+      dmg_bonus: 0.12,
+    };
+    const step = {
+      resonator_id: "cartethyia",
+      label: "Fleurdelys Sword Combo",
+      damage_kind: "Basic" as const,
+      scaling_stat: "Hp" as const,
+      skill_multiplier: 7.645,
+      hits: 1,
+      flat_damage_bonus: 0,
+      step_buffs: EMPTY_BUFFS,
+      negative_status: null,
+    };
+    const enemy = {
+      level: 100,
+      base_resistance: 0.1,
+      resistance_shred: 0,
+      def_ignore: 0,
+      def_reduction: 0,
+    };
+
+    const compareReq: CompareWeaponsRequest = {
+      resonator: cartethyia,
+      constraints: {
+        max_cost: 12,
+        max_slots: 5,
+        required_sonata: null,
+        min_energy_regen_bonus: 0,
+        resonator_id: "cartethyia",
+        top_n: 3,
+      },
+      option_a: { label: "Defier's Thorn R1", weapon: defiersThorn },
+      option_b: { label: "Guardian Sword R5 + S2", weapon: guardianSword },
+      steps: [step],
+      duration_secs: 25,
+      enemy,
+      min_energy_regen: 1.2,
+      apply_loadout_passives: true,
+      option_a_sequence: 0,
+      option_b_sequence: 2,
+    };
+
+    const teamRotInput: TeamRotationInput = {
+      name: "Cartethyia S2 Team",
+      target_duration_secs: 25,
+      members: [{ resonator: cartethyia, weapon: defiersThorn, echoes: [], min_energy_regen: 1.2 }],
+      steps: [step],
+      enemy,
+      toa_target: null,
+      apply_loadout_passives: true,
+      member_sequences: [2],
+    };
+
+    await compareWeaponsAb(compareReq, invoker);
+    await evaluateTeamRotation(teamRotInput, invoker);
+
+    expect(calls).toEqual([
+      { cmd: "compare_weapons_ab", args: { request: compareReq } },
+      { cmd: "evaluate_team_rotation_cmd", args: { input: teamRotInput } },
+    ]);
+  });
 });

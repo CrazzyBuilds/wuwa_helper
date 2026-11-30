@@ -105,6 +105,28 @@ pub struct ResonatorDefinition {
     /// Whether this Resonator's Outro buff persists team-wide across swaps (`true`) or ends on swap (`false`).
     #[serde(default)]
     pub outro_is_teamwide: bool,
+    /// Incremental combat buffs granted by Resonance Chain sequence nodes (`1..=6`).
+    #[serde(default)]
+    pub sequence_bonuses: BTreeMap<u8, ActiveBuffs>,
+    /// Concise summary notes for key Resonance Chain sequence nodes (`1..=6`).
+    #[serde(default)]
+    pub sequence_notes: BTreeMap<u8, String>,
+}
+
+impl ResonatorDefinition {
+    /// Returns the cumulative combat buffs from all Resonance Chain sequence nodes `1..=sequence_node`
+    /// (clamped to `0..=6`).
+    #[must_use]
+    pub fn cumulative_sequence_buffs(&self, sequence_node: u8) -> ActiveBuffs {
+        let capped = sequence_node.min(6);
+        let mut total = ActiveBuffs::default();
+        for (&node, buffs) in &self.sequence_bonuses {
+            if (1..=capped).contains(&node) {
+                total.merge_add(buffs);
+            }
+        }
+        total
+    }
 }
 
 /// Weapon statistics for a specific Syntonization rank (`1..=5`).
@@ -477,6 +499,26 @@ fn validate_resonators(
             validate_non_empty(&resonator.id, "outro_buff_note", note)?;
         }
         resonator.outro_buffs.validate()?;
+
+        for (&node, buffs) in &resonator.sequence_bonuses {
+            if !(1..=6).contains(&node) {
+                return Err(DataError::Validation(format!(
+                    "resonator '{}': sequence_bonuses key must be in 1..=6 (got {node})",
+                    resonator.id
+                )));
+            }
+            buffs.validate()?;
+        }
+
+        for (&node, note) in &resonator.sequence_notes {
+            if !(1..=6).contains(&node) {
+                return Err(DataError::Validation(format!(
+                    "resonator '{}': sequence_notes key must be in 1..=6 (got {node})",
+                    resonator.id
+                )));
+            }
+            validate_non_empty(&resonator.id, "sequence_notes", note)?;
+        }
     }
     Ok(())
 }
@@ -525,6 +567,8 @@ fn validate_weapons(weapons: &[WeaponDefinition]) -> Result<(), DataError> {
 
             validate_positive_finite(&weapon.id, "base_atk", stats.base_atk)?;
             validate_non_negative_finite(&weapon.id, "atk_pct", stats.atk_pct)?;
+            validate_non_negative_finite(&weapon.id, "hp_pct", stats.hp_pct)?;
+            validate_non_negative_finite(&weapon.id, "def_pct", stats.def_pct)?;
             validate_non_negative_finite(&weapon.id, "crit_rate", stats.crit_rate)?;
             validate_non_negative_finite(&weapon.id, "crit_dmg", stats.crit_dmg)?;
             validate_non_negative_finite(&weapon.id, "energy_regen", stats.energy_regen)?;
@@ -635,7 +679,7 @@ mod tests {
         assert_eq!(dataset.schema_version, "v1");
         assert_eq!(dataset.sonata_sets.len(), 17);
         assert_eq!(dataset.resonators.len(), 24);
-        assert_eq!(dataset.weapons.len(), 20);
+        assert_eq!(dataset.weapons.len(), 27);
         assert_eq!(dataset.toa_floors.len(), 6);
 
         let jinhsi = dataset.resonator("jinhsi").expect("jinhsi exists");
@@ -981,5 +1025,101 @@ mod tests {
         assert!((partial.stage_buffs.def_ignore - 0.1).abs() < 1e-9);
         assert_eq!(partial.stage_buffs.atk_pct, 0.0);
         assert_eq!(partial.stage_buffs.res_shred, 0.0);
+    }
+
+    #[test]
+    fn validates_hp_weapons_7_staples_and_cumulative_sequence_bonuses() {
+        let dataset =
+            StaticDataset::load_from_dir(&real_v1_dir()).expect("real data/v1 should load cleanly");
+
+        // HP% weapons: Defier's Thorn & Stellar Symphony
+        let defiers = dataset.require_weapon("defiers_thorn").expect("defiers_thorn");
+        assert!((defiers.stats_for_rank(1).expect("r1").hp_pct - 0.89).abs() < 1e-9);
+        assert!((defiers.stats_for_rank(5).expect("r5").hp_pct - 1.01).abs() < 1e-9);
+
+        let stellar = dataset
+            .require_weapon("stellar_symphony")
+            .expect("stellar_symphony");
+        assert!((stellar.stats_for_rank(1).expect("r1").hp_pct - 0.12).abs() < 1e-9);
+        assert!((stellar.stats_for_rank(5).expect("r5").hp_pct - 0.24).abs() < 1e-9);
+
+        // 7 F2P / Standard / 4-star ER staple weapons
+        for id in [
+            "guardian_sword",
+            "lustrous_razor",
+            "cosmic_ripples",
+            "abyss_surges",
+            "discord",
+            "marcato",
+            "cadenza",
+        ] {
+            let weapon = dataset.require_weapon(id).expect("staple weapon exists");
+            assert_eq!(weapon.ranks.len(), 5);
+        }
+        let guardian = dataset.require_weapon("guardian_sword").expect("guardian_sword");
+        assert_eq!(guardian.rarity, 3);
+        assert!((guardian.stats_for_rank(1).expect("r1").hp_pct - 0.304).abs() < 1e-9);
+
+        // Cumulative sequence buffs on Jinhsi & Cartethyia
+        let jinhsi = dataset.require_resonator("jinhsi").expect("jinhsi");
+        assert!(jinhsi.cumulative_sequence_buffs(0).is_zero());
+        let jinhsi_s1 = jinhsi.cumulative_sequence_buffs(1);
+        let jinhsi_s2 = jinhsi.cumulative_sequence_buffs(2);
+        let jinhsi_s6 = jinhsi.cumulative_sequence_buffs(6);
+        assert!(jinhsi_s1.skill_dmg_bonus > 0.0);
+        assert!(jinhsi_s2.atk_pct > jinhsi_s1.atk_pct);
+        assert!(jinhsi_s6.skill_dmg_bonus > jinhsi_s2.skill_dmg_bonus);
+        assert_eq!(jinhsi.cumulative_sequence_buffs(99), jinhsi_s6);
+
+        let cartethyia = dataset.require_resonator("cartethyia").expect("cartethyia");
+        let cart_s2 = cartethyia.cumulative_sequence_buffs(2);
+        assert!(cart_s2.crit_dmg > 0.0);
+        assert!(cart_s2.hp_pct > 0.0);
+
+        // Validation rejects invalid sequence_bonuses key (0 or 7) and negative def_ignore
+        let temp_bad_seq_key = copy_v1_to_temp("bad_seq_key");
+        let mut resonators: Vec<ResonatorDefinition> = serde_json::from_str(
+            &fs::read_to_string(temp_bad_seq_key.path().join(RESONATORS_FILE))
+                .expect("read resonators"),
+        )
+        .expect("parse resonators");
+        resonators[0]
+            .sequence_bonuses
+            .insert(7, ActiveBuffs::default());
+        fs::write(
+            temp_bad_seq_key.path().join(RESONATORS_FILE),
+            serde_json::to_string_pretty(&resonators).expect("serialize resonators"),
+        )
+        .expect("write bad seq key");
+        assert!(matches!(
+            StaticDataset::load_from_dir(temp_bad_seq_key.path()),
+            Err(DataError::Validation(msg)) if msg.contains("sequence_bonuses key must be in 1..=6")
+        ));
+
+        let temp_bad_seq_buff = copy_v1_to_temp("bad_seq_buff");
+        let mut resonators: Vec<ResonatorDefinition> = serde_json::from_str(
+            &fs::read_to_string(temp_bad_seq_buff.path().join(RESONATORS_FILE))
+                .expect("read resonators"),
+        )
+        .expect("parse resonators");
+        resonators[0].sequence_bonuses.insert(
+            1,
+            ActiveBuffs {
+                def_ignore: -0.1,
+                ..ActiveBuffs::default()
+            },
+        );
+        fs::write(
+            temp_bad_seq_buff.path().join(RESONATORS_FILE),
+            serde_json::to_string_pretty(&resonators).expect("serialize resonators"),
+        )
+        .expect("write bad seq buff");
+        assert!(matches!(
+            StaticDataset::load_from_dir(temp_bad_seq_buff.path()),
+            Err(DataError::Domain(DomainError::InvalidStat {
+                field: "def_ignore",
+                ..
+            }))
+        ));
     }
 }

@@ -54,6 +54,7 @@ import {
   formatMainStatKind,
   formatNumber,
   formatPercentFromDecimal,
+  formatSequenceSummary,
   formatSignedPercent,
   getLockedEchoesForResonator,
   getWeaponStatsForRank,
@@ -335,6 +336,7 @@ interface SimulationContext {
   teamName: string;
   floorId: string | null;
   memberNames: [string, string, string];
+  memberSequences: Record<string, number>;
 }
 
 function slugifyTeamName(name: string): string {
@@ -1188,6 +1190,14 @@ export function TeamsRosterPage({
       def_reduction: 0,
     };
 
+    const memberSequencesList = chosenMembers.map(
+      ({ res }) => buildByResonatorId.get(res.id)?.sequence_node ?? 0,
+    );
+    const memberSequencesMap: Record<string, number> = {};
+    chosenMembers.forEach(({ res }, idx) => {
+      memberSequencesMap[res.id] = memberSequencesList[idx];
+    });
+
     const input: TeamRotationInput = {
       name: activeTeamName,
       target_duration_secs: parsedRotation,
@@ -1201,6 +1211,7 @@ export function TeamsRosterPage({
           }
         : null,
       apply_loadout_passives: applyLoadoutPassives,
+      member_sequences: memberSequencesList,
     };
 
     const memberNames: [string, string, string] = [
@@ -1218,6 +1229,7 @@ export function TeamsRosterPage({
         teamName: activeTeamName,
         floorId: selectedFloorId || null,
         memberNames,
+        memberSequences: memberSequencesMap,
       });
     } catch (err) {
       setSimulationError(parseIpcError(err));
@@ -2476,8 +2488,14 @@ export function TeamsRosterPage({
             <h3 className="subsection-title">Contribution par Membre &amp; Energy Regen</h3>
             <div className="member-contrib-list" data-testid="member-contributions-list">
               {simulationSummary.member_contributions.map((contrib) => {
-                const resName =
-                  resonatorById.get(contrib.resonator_id)?.name ?? contrib.resonator_id;
+                const resDef = resonatorById.get(contrib.resonator_id);
+                const resName = resDef?.name ?? contrib.resonator_id;
+                const memberSeq =
+                  simulationContext?.memberSequences[contrib.resonator_id] ??
+                  buildByResonatorId.get(contrib.resonator_id)?.sequence_node ??
+                  0;
+                const seqTooltip =
+                  memberSeq > 0 ? formatSequenceSummary(resDef, memberSeq) : "Séquence S0 (base)";
                 const erAlert = simulationSummary.er_alerts.find(
                   (alert) => alert.resonator_id === contrib.resonator_id,
                 );
@@ -2495,8 +2513,15 @@ export function TeamsRosterPage({
                     data-testid={`member-contrib-${contrib.resonator_id}`}
                   >
                     <div className="member-contrib-top">
-                      <div>
-                        <strong>{resName}</strong>{" "}
+                      <div className="member-contrib-identity">
+                        <strong>{resName}</strong>
+                        <span
+                          className={`badge-sequence ${memberSeq > 0 ? "badge-sequence--active" : ""}`}
+                          title={seqTooltip}
+                          data-testid={`member-seq-badge-${contrib.resonator_id}`}
+                        >
+                          S{memberSeq}
+                        </span>
                         <span className="text-muted">
                           — {formatNumber(contrib.dps, 1)} DPS ({contrib.share_pct.toFixed(1)}%)
                         </span>

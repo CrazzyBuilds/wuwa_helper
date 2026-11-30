@@ -43,7 +43,7 @@ use wuwa_domain::echo::{
 };
 use wuwa_domain::model::{Element, EnemyProfile, ResonatorStats, WeaponStats};
 use wuwa_domain::rotation::{
-    compare_weapon_options_with_passives, estimate_refarm_gains, evaluate_team_rotation,
+    compare_weapon_options_extended, estimate_refarm_gains, evaluate_team_rotation,
     optimize_echoes_for_dps, optimize_team_echoes_conflict_free, DpsOptimizeEchoesInput,
     DpsOptimizeEchoesResult, RefarmSlotEstimate, RotationStep, RotationSummary,
     TeamEchoAllocationInput, TeamEchoAllocationMemberInput, TeamEchoAllocationResult,
@@ -255,6 +255,9 @@ pub struct EvaluateTeamRotationRequest {
     /// Automatically evaluate & apply Sonata set bonuses and Main-Slot Echo passives (defaults to `true`).
     #[serde(default = "default_true")]
     pub apply_loadout_passives: bool,
+    /// Optional per-member Resonance Chain sequence nodes (`0..=6`, indexed by member; defaults to `0`).
+    #[serde(default)]
+    pub member_sequences: Vec<u8>,
 }
 
 impl From<EvaluateTeamRotationRequest> for TeamRotationInput {
@@ -293,6 +296,12 @@ pub struct CompareWeaponsRequest {
     /// Automatically evaluate & apply Sonata set bonuses and Main-Slot Echo passives (defaults to `true`).
     #[serde(default = "default_true")]
     pub apply_loadout_passives: bool,
+    /// Resonance Chain sequence node (`0..=6`) evaluated for Option A (defaults to `0`).
+    #[serde(default)]
+    pub option_a_sequence: u8,
+    /// Resonance Chain sequence node (`0..=6`) evaluated for Option B (defaults to `0`).
+    #[serde(default)]
+    pub option_b_sequence: u8,
 }
 
 /// Request payload for estimating expected solo rotation DPS gain from re-farming equipped Echoes.
@@ -827,31 +836,112 @@ pub fn evaluate_team_rotation_impl(input: &TeamRotationInput) -> Result<Rotation
     evaluate_team_rotation(input).map_err(IpcError::from)
 }
 
+/// Pure implementation for evaluating a full multi-character team rotation with optional
+/// per-member Resonance Chain sequence bonuses (`S0..=S6`) resolved from the static dataset.
+pub fn evaluate_team_rotation_request_impl(
+    state: &AppState,
+    request: &EvaluateTeamRotationRequest,
+) -> Result<RotationSummary, IpcError> {
+    for (idx, &seq) in request.member_sequences.iter().enumerate() {
+        if seq > 6 {
+            return Err(IpcError::invalid_input(format!(
+                "member_sequences[{idx}] must be in 0..=6 (got {seq})"
+            )));
+        }
+    }
+
+    let mut domain_input: TeamRotationInput = request.clone().into();
+    if !request.member_sequences.is_empty() {
+        let dataset = state.dataset();
+        let mut seq_buffs_by_resonator: HashMap<String, ActiveBuffs> =
+            HashMap::with_capacity(domain_input.members.len());
+
+        for (idx, member) in domain_input.members.iter_mut().enumerate() {
+            let seq = request.member_sequences.get(idx).copied().unwrap_or(0);
+            if seq == 0 {
+                continue;
+            }
+            if let Some(resonator_def) = dataset.resonator(member.resonator.id.trim()) {
+                let mut seq_buffs = resonator_def.cumulative_sequence_buffs(seq);
+                if seq_buffs.energy_regen.abs() > 0.0 {
+                    member.resonator.base_energy_regen += seq_buffs.energy_regen;
+                    seq_buffs.energy_regen = 0.0;
+                }
+                if !seq_buffs.is_zero() {
+                    seq_buffs_by_resonator.insert(member.resonator.id.clone(), seq_buffs);
+                }
+            }
+        }
+
+        if !seq_buffs_by_resonator.is_empty() {
+            for step in &mut domain_input.steps {
+                if let Some(seq_buffs) = seq_buffs_by_resonator.get(&step.resonator_id) {
+                    step.step_buffs.merge_add(seq_buffs);
+                }
+            }
+        }
+    }
+
+    evaluate_team_rotation(&domain_input).map_err(IpcError::from)
+}
+
 /// Tauri command wrapper for evaluating a multi-character team rotation.
 #[tauri::command]
 pub fn evaluate_team_rotation_cmd(
+    state: State<'_, AppState>,
     input: EvaluateTeamRotationRequest,
 ) -> Result<RotationSummary, IpcError> {
-    let domain_input: TeamRotationInput = input.into();
-    evaluate_team_rotation_impl(&domain_input)
+    evaluate_team_rotation_request_impl(state.inner(), &input)
 }
 
-/// Pure implementation for fair A/B weapon comparison with independent Echo re-optimization.
+/// Pure implementation for fair A/B weapon + sequence comparison with independent Echo re-optimization.
 pub fn compare_weapons_ab_impl(
     state: &AppState,
     request: &CompareWeaponsRequest,
 ) -> Result<WeaponComparisonResult, IpcError> {
+    if request.option_a_sequence > 6 {
+        return Err(IpcError::invalid_input(format!(
+            "option_a_sequence must be in 0..=6 (got {})",
+            request.option_a_sequence
+        )));
+    }
+    if request.option_b_sequence > 6 {
+        return Err(IpcError::invalid_input(format!(
+            "option_b_sequence must be in 0..=6 (got {})",
+            request.option_b_sequence
+        )));
+    }
+
+    let dataset = state.dataset();
+    let resonator_def = dataset.resonator(request.resonator.id.trim());
+    let option_a_seq_buffs = if request.option_a_sequence > 0 {
+        resonator_def.map_or_else(ActiveBuffs::default, |res| {
+            res.cumulative_sequence_buffs(request.option_a_sequence)
+        })
+    } else {
+        ActiveBuffs::default()
+    };
+    let option_b_seq_buffs = if request.option_b_sequence > 0 {
+        resonator_def.map_or_else(ActiveBuffs::default, |res| {
+            res.cumulative_sequence_buffs(request.option_b_sequence)
+        })
+    } else {
+        ActiveBuffs::default()
+    };
+
     let inventory = {
         let repo = state.lock_repo()?;
         repo.list_echoes()?
     };
 
-    compare_weapon_options_with_passives(
+    compare_weapon_options_extended(
         &request.resonator,
         &inventory,
         &request.constraints,
         &request.option_a,
         &request.option_b,
+        &option_a_seq_buffs,
+        &option_b_seq_buffs,
         &request.steps,
         request.duration_secs,
         &request.enemy,
@@ -3978,6 +4068,8 @@ mod tests {
             name: "High CR Broadblade".to_string(),
             base_atk: 588.0,
             atk_pct: 0.12,
+            hp_pct: 0.0,
+            def_pct: 0.0,
             crit_rate: 0.40,
             crit_dmg: 0.0,
             energy_regen: 0.0,
@@ -3988,6 +4080,8 @@ mod tests {
             name: "High CD Broadblade".to_string(),
             base_atk: 588.0,
             atk_pct: 0.12,
+            hp_pct: 0.0,
+            def_pct: 0.0,
             crit_rate: 0.0,
             crit_dmg: 0.72,
             energy_regen: 0.0,
@@ -4028,6 +4122,8 @@ mod tests {
             enemy: EnemyProfile::standard(90, 0.10),
             min_energy_regen: 1.0,
             apply_loadout_passives: true,
+            option_a_sequence: 0,
+            option_b_sequence: 0,
         };
 
         let result = compare_weapons_ab_impl(&state, &request).expect("compare weapons");
@@ -6367,5 +6463,205 @@ ATK% +9.4%
         )
         .expect_err("invalid weapon rank must fail");
         assert_eq!(bad_rank.code, "INVALID_INPUT");
+    }
+
+    #[test]
+    fn compare_weapons_ab_and_team_rotation_apply_resonator_sequences_s0_to_s6() {
+        use wuwa_domain::model::{DamageKind, ScalingStat};
+        use wuwa_domain::rotation::ComparisonWinner;
+        use wuwa_domain::stats::ActiveBuffs;
+
+        let state = test_state();
+        let dataset = state.dataset();
+        let camellya = dataset
+            .require_resonator("camellya")
+            .expect("camellya")
+            .base_stats_lvl90
+            .clone();
+        let zhezhi = dataset
+            .require_resonator("zhezhi")
+            .expect("zhezhi")
+            .base_stats_lvl90
+            .clone();
+        let red_spring = dataset
+            .require_weapon("red_spring")
+            .expect("red_spring")
+            .stats_for_rank(1)
+            .expect("r1")
+            .clone();
+        let emerald = dataset
+            .require_weapon("emerald_of_genesis")
+            .expect("emerald_of_genesis")
+            .stats_for_rank(1)
+            .expect("r1")
+            .clone();
+        let cosmic = dataset
+            .require_weapon("cosmic_ripples")
+            .expect("cosmic_ripples")
+            .stats_for_rank(1)
+            .expect("r1")
+            .clone();
+
+        let echo = Echo {
+            id: "cam-c4".to_string(),
+            name: "Nightmare: Crownless".to_string(),
+            cost: EchoCost::Cost4,
+            sonata_set: "Sun-sinking Eclipse".to_string(),
+            main_stat_kind: MainStatKind::CritDmg,
+            main_stat_value: 0.44,
+            substats: vec![
+                SubstatRoll {
+                    kind: SubstatKind::CritRate,
+                    value: 0.084,
+                },
+                SubstatRoll {
+                    kind: SubstatKind::CritDmg,
+                    value: 0.168,
+                },
+            ],
+            locked_by_resonator: None,
+        };
+        upsert_echo_impl(&state, &echo).expect("seed echo");
+
+        let camellya_steps = vec![RotationStep {
+            resonator_id: "camellya".to_string(),
+            label: "Sweet Dream Spin".to_string(),
+            damage_kind: DamageKind::Basic,
+            scaling_stat: ScalingStat::Atk,
+            skill_multiplier: 12.0,
+            hits: 2,
+            flat_damage_bonus: 0.0,
+            step_buffs: ActiveBuffs::default(),
+            negative_status: None,
+        }];
+
+        // 1. Same weapon: S2 strictly beats S0
+        let s0_vs_s2_req = CompareWeaponsRequest {
+            resonator: camellya.clone(),
+            constraints: OptimizerConstraints {
+                max_cost: 12,
+                max_slots: 5,
+                required_sonata: None,
+                min_energy_regen_bonus: 0.0,
+                resonator_id: None,
+                top_n: 1,
+                ..OptimizerConstraints::default()
+            },
+            option_a: WeaponOption {
+                label: "Emerald R1 + S0".to_string(),
+                weapon: emerald.clone(),
+            },
+            option_b: WeaponOption {
+                label: "Emerald R1 + S2".to_string(),
+                weapon: emerald.clone(),
+            },
+            steps: camellya_steps.clone(),
+            duration_secs: 25.0,
+            enemy: EnemyProfile::standard(100, 0.10),
+            min_energy_regen: 1.0,
+            apply_loadout_passives: true,
+            option_a_sequence: 0,
+            option_b_sequence: 2,
+        };
+        let s0_vs_s2 = compare_weapons_ab_impl(&state, &s0_vs_s2_req).expect("s0 vs s2");
+        assert_eq!(s0_vs_s2.winner, ComparisonWinner::OptionB);
+        assert!(s0_vs_s2.option_b.team_dps > s0_vs_s2.option_a.team_dps);
+        assert!(s0_vs_s2.dps_delta_pct > 15.0);
+
+        // 2. Pull value comparison: Red Spring R1 + S0 vs Emerald of Genesis R1 + S2
+        let pull_value_req = CompareWeaponsRequest {
+            option_a: WeaponOption {
+                label: "Red Spring R1 + S0".to_string(),
+                weapon: red_spring.clone(),
+            },
+            option_b: WeaponOption {
+                label: "Emerald R1 + S2".to_string(),
+                weapon: emerald.clone(),
+            },
+            option_a_sequence: 0,
+            option_b_sequence: 2,
+            ..s0_vs_s2_req.clone()
+        };
+        let pull_value = compare_weapons_ab_impl(&state, &pull_value_req).expect("pull value");
+        assert!(pull_value.option_a.team_dps > 0.0);
+        assert!(pull_value.option_b.team_dps > 0.0);
+        // Emerald R1 + S2 (CR+ER+28%CD+35%Basic) matches or exceeds Red Spring R1 + S0 on Basic hits
+        assert_ne!(pull_value.winner, ComparisonWinner::Tie);
+
+        // 3. Rejects sequence > 6 with INVALID_INPUT
+        let bad_seq = CompareWeaponsRequest {
+            option_b_sequence: 7,
+            ..s0_vs_s2_req
+        };
+        let err = compare_weapons_ab_impl(&state, &bad_seq).expect_err("seq 7 must fail");
+        assert_eq!(err.code, "INVALID_INPUT");
+
+        // 4. evaluate_team_rotation_request_impl applies member_sequences (DPS + sequence ER)
+        let base_rot_req = EvaluateTeamRotationRequest {
+            name: "Camellya + Zhezhi".to_string(),
+            target_duration_secs: 25.0,
+            members: vec![
+                TeamMemberBuild {
+                    resonator: camellya.clone(),
+                    weapon: red_spring,
+                    echoes: vec![echo],
+                    min_energy_regen: 1.0,
+                },
+                TeamMemberBuild {
+                    resonator: zhezhi,
+                    weapon: cosmic,
+                    echoes: vec![],
+                    min_energy_regen: 1.25,
+                },
+            ],
+            steps: vec![
+                RotationStep {
+                    resonator_id: "camellya".to_string(),
+                    label: "Sweet Dream Spin".to_string(),
+                    damage_kind: DamageKind::Basic,
+                    scaling_stat: ScalingStat::Atk,
+                    skill_multiplier: 12.0,
+                    hits: 2,
+                    flat_damage_bonus: 0.0,
+                    step_buffs: ActiveBuffs::default(),
+                    negative_status: None,
+                },
+                RotationStep {
+                    resonator_id: "zhezhi".to_string(),
+                    label: "Stroke of Genius".to_string(),
+                    damage_kind: DamageKind::Basic,
+                    scaling_stat: ScalingStat::Atk,
+                    skill_multiplier: 4.5,
+                    hits: 1,
+                    flat_damage_bonus: 0.0,
+                    step_buffs: ActiveBuffs::default(),
+                    negative_status: None,
+                },
+            ],
+            enemy: EnemyProfile::standard(100, 0.10),
+            toa_target: None,
+            apply_loadout_passives: true,
+            member_sequences: vec![0, 0],
+        };
+
+        let s0_team =
+            evaluate_team_rotation_request_impl(&state, &base_rot_req).expect("s0 team rotation");
+        let mut seq_team_req = base_rot_req.clone();
+        seq_team_req.member_sequences = vec![2, 1]; // Camellya S2, Zhezhi S1 (+10% CR, +15% ER)
+        let s2_team =
+            evaluate_team_rotation_request_impl(&state, &seq_team_req).expect("s2 team rotation");
+
+        assert!(s2_team.team_dps > s0_team.team_dps);
+        // Zhezhi S1 adds +15% ER, raising her effective ER and clearing any deficit
+        assert!(
+            s2_team.member_contributions[1].energy_regen
+                > s0_team.member_contributions[1].energy_regen + 0.14
+        );
+
+        let mut bad_team_seq = base_rot_req;
+        bad_team_seq.member_sequences = vec![0, 8];
+        let team_err = evaluate_team_rotation_request_impl(&state, &bad_team_seq)
+            .expect_err("team seq 8 must fail");
+        assert_eq!(team_err.code, "INVALID_INPUT");
     }
 }
