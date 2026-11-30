@@ -316,10 +316,9 @@ impl AppState {
     /// Creates a new [`AppState`] wrapping a local SQLite repository and loaded static dataset.
     #[must_use]
     pub fn new(repo: SqliteRepository, dataset: StaticDataset) -> Self {
-        let initial_hotkeys = parse_persisted_capture_settings(
-            repo.get_setting(CAPTURE_SETTINGS_KEY).ok().flatten(),
-        )
-        .hotkeys;
+        let initial_hotkeys =
+            parse_persisted_capture_settings(repo.get_setting(CAPTURE_SETTINGS_KEY).ok().flatten())
+                .hotkeys;
 
         Self {
             repo: Mutex::new(repo),

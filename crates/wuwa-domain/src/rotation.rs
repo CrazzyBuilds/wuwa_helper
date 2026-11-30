@@ -1211,7 +1211,8 @@ fn reference_direct_hit_damage(
     scaling_stat: ScalingStat,
     primary_damage_kind: DamageKind,
 ) -> Result<f64, DomainError> {
-    let mut enemy = EnemyProfile::standard(DPS_OPT_REFERENCE_ENEMY_LEVEL, DPS_OPT_REFERENCE_ENEMY_RES);
+    let mut enemy =
+        EnemyProfile::standard(DPS_OPT_REFERENCE_ENEMY_LEVEL, DPS_OPT_REFERENCE_ENEMY_RES);
     enemy.def_ignore += stats.def_ignore;
     enemy.resistance_shred += stats.res_shred;
 
@@ -1433,9 +1434,8 @@ fn evaluate_weapon_option(
         // while rejecting loadouts whose post-passive total ER still falls short.
         let mut er_aware_constraints = constraints.clone();
         let relaxed_echo_er = (required_echo_er - MAX_LOADOUT_PASSIVE_ER_BONUS).max(0.0);
-        er_aware_constraints.min_energy_regen_bonus = constraints
-            .min_energy_regen_bonus
-            .max(relaxed_echo_er);
+        er_aware_constraints.min_energy_regen_bonus =
+            constraints.min_energy_regen_bonus.max(relaxed_echo_er);
 
         let strict_er_score_fn = |echoes: &[&Echo]| -> f64 {
             let totals =
@@ -1471,9 +1471,8 @@ fn evaluate_weapon_option(
         }
     } else {
         let mut er_aware_constraints = constraints.clone();
-        er_aware_constraints.min_energy_regen_bonus = constraints
-            .min_energy_regen_bonus
-            .max(required_echo_er);
+        er_aware_constraints.min_energy_regen_bonus =
+            constraints.min_energy_regen_bonus.max(required_echo_er);
 
         match optimize_echoes(inventory, &er_aware_constraints, score_base) {
             Ok(results) => results,
@@ -1965,15 +1964,27 @@ mod tests {
         assert_eq!(summary.step_breakdown.len(), 4);
         assert_eq!(summary.member_contributions.len(), 3);
         assert!(summary.total_damage > 0.0);
-        assert!(approx_eq(summary.team_dps, summary.total_damage / 25.0, 1e-9));
+        assert!(approx_eq(
+            summary.team_dps,
+            summary.total_damage / 25.0,
+            1e-9
+        ));
 
         // Share percentages sum to 100%
-        let share_sum: f64 = summary.member_contributions.iter().map(|m| m.share_pct).sum();
+        let share_sum: f64 = summary
+            .member_contributions
+            .iter()
+            .map(|m| m.share_pct)
+            .sum();
         assert!(approx_eq(share_sum, 100.0, 1e-9));
 
         // Jinhsi is the primary carry
-        assert!(summary.member_contributions[0].share_pct > summary.member_contributions[1].share_pct);
-        assert!(summary.member_contributions[1].share_pct > summary.member_contributions[2].share_pct);
+        assert!(
+            summary.member_contributions[0].share_pct > summary.member_contributions[1].share_pct
+        );
+        assert!(
+            summary.member_contributions[1].share_pct > summary.member_contributions[2].share_pct
+        );
 
         // Exactly Zhezhi triggers ER deficit alert (1.10 vs 1.30 => 0.20 deficit)
         assert_eq!(summary.er_alerts.len(), 1);
@@ -2249,13 +2260,21 @@ mod tests {
 
         // Weapon A (Crit Rate) MUST pick Crit DMG Cost-4 (`c4_cd`)
         assert!(
-            comparison.option_a.best_loadout.echo_ids.contains(&"c4_cd".to_string()),
+            comparison
+                .option_a
+                .best_loadout
+                .echo_ids
+                .contains(&"c4_cd".to_string()),
             "expected CR weapon to pick CD Cost-4, got {:?}",
             comparison.option_a.best_loadout.echo_ids
         );
         // Weapon B (Crit DMG) MUST pick Crit Rate Cost-4 (`c4_cr`)
         assert!(
-            comparison.option_b.best_loadout.echo_ids.contains(&"c4_cr".to_string()),
+            comparison
+                .option_b
+                .best_loadout
+                .echo_ids
+                .contains(&"c4_cr".to_string()),
             "expected CD weapon to pick CR Cost-4, got {:?}",
             comparison.option_b.best_loadout.echo_ids
         );
@@ -2582,11 +2601,17 @@ mod tests {
         .expect("valid comparison");
 
         // ER weapon already meets 1.30 ER => picks Spectro DMG Cost-3
-        assert_eq!(res.option_a.best_loadout.echo_ids, vec!["c3_dmg".to_string()]);
+        assert_eq!(
+            res.option_a.best_loadout.echo_ids,
+            vec!["c3_dmg".to_string()]
+        );
         assert_eq!(res.option_a.er_deficit, 0.0);
 
         // Crit weapon needs +0.30 ER from echoes => picks ER Cost-3 to satisfy 1.30 ER fairly
-        assert_eq!(res.option_b.best_loadout.echo_ids, vec!["c3_er".to_string()]);
+        assert_eq!(
+            res.option_b.best_loadout.echo_ids,
+            vec!["c3_er".to_string()]
+        );
         assert_eq!(res.option_b.er_deficit, 0.0);
     }
 
@@ -2901,7 +2926,11 @@ mod tests {
             0.30 + 0.12, // 30% Tidebreaking + 12% Dragon of Dirge (Fusion)
             1e-9
         ));
-        assert!(approx_eq(passives_a.combined_buffs.basic_dmg_bonus, 0.12, 1e-9));
+        assert!(approx_eq(
+            passives_a.combined_buffs.basic_dmg_bonus,
+            0.12,
+            1e-9
+        ));
         assert!(passives_a.sonata_bonuses[0]
             .description
             .contains("≥250% ER actif"));
@@ -3101,7 +3130,10 @@ mod tests {
             "Celestial Light",
             MainStatKind::ElementalDmg(Element::Spectro),
             0.30,
-            vec![(SubstatKind::CritRate, 0.075), (SubstatKind::CritDmg, 0.150)],
+            vec![
+                (SubstatKind::CritRate, 0.075),
+                (SubstatKind::CritDmg, 0.150),
+            ],
         );
         let c3_b = make_echo(
             "c3_b",
@@ -3110,7 +3142,10 @@ mod tests {
             "Celestial Light",
             MainStatKind::ElementalDmg(Element::Spectro),
             0.30,
-            vec![(SubstatKind::CritRate, 0.075), (SubstatKind::CritDmg, 0.150)],
+            vec![
+                (SubstatKind::CritRate, 0.075),
+                (SubstatKind::CritDmg, 0.150),
+            ],
         );
         let c1_a = make_echo(
             "c1_a",
@@ -3119,7 +3154,10 @@ mod tests {
             "Celestial Light",
             MainStatKind::AtkPct,
             0.18,
-            vec![(SubstatKind::CritRate, 0.075), (SubstatKind::CritDmg, 0.150)],
+            vec![
+                (SubstatKind::CritRate, 0.075),
+                (SubstatKind::CritDmg, 0.150),
+            ],
         );
         let c1_b = make_echo(
             "c1_b",
@@ -3128,7 +3166,10 @@ mod tests {
             "Celestial Light",
             MainStatKind::AtkPct,
             0.18,
-            vec![(SubstatKind::CritRate, 0.075), (SubstatKind::CritDmg, 0.150)],
+            vec![
+                (SubstatKind::CritRate, 0.075),
+                (SubstatKind::CritDmg, 0.150),
+            ],
         );
 
         let rv_substats = [
@@ -3224,7 +3265,10 @@ mod tests {
             "Windward Pilgrimage",
             MainStatKind::CritRate,
             0.22,
-            vec![(SubstatKind::CritRate, 0.084), (SubstatKind::CritDmg, 0.168)],
+            vec![
+                (SubstatKind::CritRate, 0.084),
+                (SubstatKind::CritDmg, 0.168),
+            ],
         );
         let c3_a = make_echo(
             "c3_aero1",
@@ -3750,7 +3794,8 @@ mod tests {
     }
 
     #[test]
-    fn optimize_team_echoes_respects_external_locks_ignores_team_locks_and_warns_when_unsatisfied() {
+    fn optimize_team_echoes_respects_external_locks_ignores_team_locks_and_warns_when_unsatisfied()
+    {
         let m1 = jinhsi();
         let m2 = zhezhi();
         let weapon = WeaponStats {
@@ -3773,10 +3818,7 @@ mod tests {
             "Celestial Light",
             MainStatKind::CritRate,
             0.22,
-            vec![
-                (SubstatKind::CritRate, 0.105),
-                (SubstatKind::CritDmg, 0.21),
-            ],
+            vec![(SubstatKind::CritRate, 0.105), (SubstatKind::CritDmg, 0.21)],
         );
         // Locked by teammate Zhezhi (using capitalized display name like OCR import)
         team_locked_god.locked_by_resonator = Some("Zhezhi".to_string());
@@ -3788,10 +3830,7 @@ mod tests {
             "Celestial Light",
             MainStatKind::CritDmg,
             0.44,
-            vec![
-                (SubstatKind::CritRate, 0.105),
-                (SubstatKind::CritDmg, 0.21),
-            ],
+            vec![(SubstatKind::CritRate, 0.105), (SubstatKind::CritDmg, 0.21)],
         );
         // Locked by external non-team Resonator Changli -> MUST NEVER be stolen!
         external_locked_god.locked_by_resonator = Some("changli".to_string());
@@ -3866,8 +3905,9 @@ mod tests {
             apply_loadout_passives: false,
             ignore_existing_team_locks: false,
         };
-        let res_strict = optimize_team_echoes_conflict_free(&inventory_exact_lock, &input_strict_locks)
-            .expect("strict lock allocation");
+        let res_strict =
+            optimize_team_echoes_conflict_free(&inventory_exact_lock, &input_strict_locks)
+                .expect("strict lock allocation");
         assert_eq!(
             res_strict.allocations[0]
                 .loadout
@@ -3914,7 +3954,10 @@ mod tests {
                 ignore_existing_team_locks: true,
             },
         );
-        assert!(matches!(err_empty, Err(DomainError::InvalidEchoConstraint(_))));
+        assert!(matches!(
+            err_empty,
+            Err(DomainError::InvalidEchoConstraint(_))
+        ));
 
         let mut m1_upper = m1.clone();
         m1_upper.id = "JINHSI".to_string();
@@ -3926,7 +3969,10 @@ mod tests {
                 ignore_existing_team_locks: true,
             },
         );
-        assert!(matches!(err_dup, Err(DomainError::InvalidEchoConstraint(_))));
+        assert!(matches!(
+            err_dup,
+            Err(DomainError::InvalidEchoConstraint(_))
+        ));
     }
 
     #[test]

@@ -242,7 +242,9 @@ impl AutoRunController {
                 if let Some(t) = timer_secs {
                     self.timer_missing_since_ms = None;
                     match self.last_timer_secs {
-                        Some(prev) if prev - t + FLOAT_EPSILON >= AUTO_RUN_START_TIMER_DROP_SECS => {
+                        Some(prev)
+                            if prev - t + FLOAT_EPSILON >= AUTO_RUN_START_TIMER_DROP_SECS =>
+                        {
                             self.phase = AutoRunPhase::Running;
                             self.last_timer_secs = Some(t);
                             self.timer_stuck_since_ms = Some(timestamp_ms);
@@ -871,7 +873,10 @@ fn reconstruct_field_time(
             sorted_inputs
                 .iter()
                 .rev()
-                .find(|e| e.timestamp_ms <= start_ts_ms && matches!(e.action, CombatAction::Swap(s) if is_valid_slot(s)))
+                .find(|e| {
+                    e.timestamp_ms <= start_ts_ms
+                        && matches!(e.action, CombatAction::Swap(s) if is_valid_slot(s))
+                })
                 .and_then(|e| match e.action {
                     CombatAction::Swap(slot) => Some(slot),
                     _ => None,
@@ -949,7 +954,9 @@ fn reconstruct_field_time(
             if last.slot == slot {
                 last.end_secs = end_secs;
                 last.duration_secs = (last.end_secs - last.start_secs).max(0.0);
-                if let Some(slot_total) = slot_totals_secs.get_mut(usize::from(slot.saturating_sub(1))) {
+                if let Some(slot_total) =
+                    slot_totals_secs.get_mut(usize::from(slot.saturating_sub(1)))
+                {
                     *slot_total += duration_secs;
                 }
                 continue;
@@ -1059,9 +1066,8 @@ fn analyze_input_cadence(sorted_inputs: &[InputEvent], dodge_count: u32) -> Inpu
         if event.action == CombatAction::Liberation {
             if let Some(prev_lib_ms) = prev_liberation_ms {
                 let gap_secs = event.timestamp_ms.saturating_sub(prev_lib_ms) as f64 / 1000.0;
-                max_liberation_gap_secs = Some(
-                    max_liberation_gap_secs.map_or(gap_secs, |cur| cur.max(gap_secs)),
-                );
+                max_liberation_gap_secs =
+                    Some(max_liberation_gap_secs.map_or(gap_secs, |cur| cur.max(gap_secs)));
             }
             prev_liberation_ms = Some(event.timestamp_ms);
         }
@@ -1112,7 +1118,11 @@ fn collect_execution_findings(
         } else {
             0.0
         };
-        let severity = if downtime_pct > 25.0 { "high" } else { "medium" };
+        let severity = if downtime_pct > 25.0 {
+            "high"
+        } else {
+            "medium"
+        };
         findings.push(ExecutionFinding {
             kind: ExecutionFindingKind::ExcessiveDowntime,
             severity: severity.to_string(),
@@ -1941,20 +1951,50 @@ mod tests {
             } else {
                 3
             };
-            samples.push(sample(sec * 1_000, Some(hp), Some(active_slot), Some(50.0), 0.95));
+            samples.push(sample(
+                sec * 1_000,
+                Some(hp),
+                Some(active_slot),
+                Some(50.0),
+                0.95,
+            ));
         }
 
         // Sparse offensive inputs with several 6s dead gaps => > 15% downtime (> 14.4s).
         // Also 2 Liberation casts spaced 40s apart (> 25 * 1.35 = 33.75s) => PotentialErDeficit.
         let mut inputs = vec![
-            InputEvent { timestamp_ms: 0, action: CombatAction::Liberation },
-            InputEvent { timestamp_ms: 1_000, action: CombatAction::BasicAttack },
-            InputEvent { timestamp_ms: 7_000, action: CombatAction::Skill }, // 6s gap
-            InputEvent { timestamp_ms: 8_000, action: CombatAction::BasicAttack },
-            InputEvent { timestamp_ms: 14_000, action: CombatAction::BasicAttack }, // 6s gap
-            InputEvent { timestamp_ms: 15_000, action: CombatAction::Echo },
-            InputEvent { timestamp_ms: 21_000, action: CombatAction::BasicAttack }, // 6s gap
-            InputEvent { timestamp_ms: 40_000, action: CombatAction::Liberation }, // 19s gap & 40s Lib gap
+            InputEvent {
+                timestamp_ms: 0,
+                action: CombatAction::Liberation,
+            },
+            InputEvent {
+                timestamp_ms: 1_000,
+                action: CombatAction::BasicAttack,
+            },
+            InputEvent {
+                timestamp_ms: 7_000,
+                action: CombatAction::Skill,
+            }, // 6s gap
+            InputEvent {
+                timestamp_ms: 8_000,
+                action: CombatAction::BasicAttack,
+            },
+            InputEvent {
+                timestamp_ms: 14_000,
+                action: CombatAction::BasicAttack,
+            }, // 6s gap
+            InputEvent {
+                timestamp_ms: 15_000,
+                action: CombatAction::Echo,
+            },
+            InputEvent {
+                timestamp_ms: 21_000,
+                action: CombatAction::BasicAttack,
+            }, // 6s gap
+            InputEvent {
+                timestamp_ms: 40_000,
+                action: CombatAction::Liberation,
+            }, // 19s gap & 40s Lib gap
         ];
         // Add 6 dodges to trigger ExcessiveDodging (6 / 8 offensive = 75% > 25%).
         for i in 0..6u64 {
@@ -1982,7 +2022,10 @@ mod tests {
         assert!((report.duration_secs - 96.0).abs() < 1e-6);
         assert!((report.required_dps.expect("req dps") - 30_000.0).abs() < 1e-6);
         assert!((report.observed_dps - 24_000.0).abs() < 1e-3);
-        assert!((report.execution_efficiency_pct.expect("eff") - (24_000.0 / 38_000.0 * 100.0)).abs() < 1e-3);
+        assert!(
+            (report.execution_efficiency_pct.expect("eff") - (24_000.0 / 38_000.0 * 100.0)).abs()
+                < 1e-3
+        );
         assert!(report.pace_delta_secs.expect("pace") < 0.0);
         assert!((report.measured_avg_rotation_secs.expect("avg rot") - 32.0).abs() < 1e-6);
         assert!(report.downtime_secs > 15.0);
@@ -2066,7 +2109,7 @@ mod tests {
             sample(2_000, Some(5.0), Some(3), Some(99.0), 0.20), // degraded!
             sample(5_000, Some(90.0), Some(1), Some(45.0), 0.90),
             sample(7_000, Some(0.0), Some(2), Some(100.0), f64::NAN), // NaN confidence!
-            sample(8_000, Some(0.0), Some(2), Some(100.0), 0.49), // just below 0.5!
+            sample(8_000, Some(0.0), Some(2), Some(100.0), 0.49),     // just below 0.5!
             sample(10_000, Some(80.0), Some(1), Some(80.0), 0.92),
         ];
 
@@ -2180,11 +2223,26 @@ mod tests {
             sample(30_000, Some(70.0), Some(1), None, 0.95),
         ];
         let inputs = vec![
-            InputEvent { timestamp_ms: 3_000, action: CombatAction::Swap(2) },
-            InputEvent { timestamp_ms: 5_000, action: CombatAction::Swap(1) },
-            InputEvent { timestamp_ms: 12_000, action: CombatAction::Swap(2) },
-            InputEvent { timestamp_ms: 19_000, action: CombatAction::Swap(3) },
-            InputEvent { timestamp_ms: 26_000, action: CombatAction::Swap(1) },
+            InputEvent {
+                timestamp_ms: 3_000,
+                action: CombatAction::Swap(2),
+            },
+            InputEvent {
+                timestamp_ms: 5_000,
+                action: CombatAction::Swap(1),
+            },
+            InputEvent {
+                timestamp_ms: 12_000,
+                action: CombatAction::Swap(2),
+            },
+            InputEvent {
+                timestamp_ms: 19_000,
+                action: CombatAction::Swap(3),
+            },
+            InputEvent {
+                timestamp_ms: 26_000,
+                action: CombatAction::Swap(1),
+            },
         ];
         let input = RunAnalysisInput {
             mode: EndgameMode::Toa,
@@ -2838,20 +2896,51 @@ mod tests {
     }
 
     #[test]
-    fn input_only_run_without_confident_visual_frames_computes_duration_field_shares_and_findings() {
+    fn input_only_run_without_confident_visual_frames_computes_duration_field_shares_and_findings()
+    {
         // 0 confident visual frames (e.g. manual run on mob wave without boss HP/timer),
         // 10 combat inputs spanning 20s with swaps (heavy slot 2 share > 38%) and 5 dodges.
         let inputs = vec![
-            InputEvent { timestamp_ms: 0, action: CombatAction::Skill },
-            InputEvent { timestamp_ms: 2_000, action: CombatAction::Swap(2) },
-            InputEvent { timestamp_ms: 4_000, action: CombatAction::BasicAttack },
-            InputEvent { timestamp_ms: 5_000, action: CombatAction::Dodge },
-            InputEvent { timestamp_ms: 6_000, action: CombatAction::Dodge },
-            InputEvent { timestamp_ms: 7_000, action: CombatAction::Dodge },
-            InputEvent { timestamp_ms: 10_000, action: CombatAction::Dodge },
-            InputEvent { timestamp_ms: 12_000, action: CombatAction::Dodge },
-            InputEvent { timestamp_ms: 14_000, action: CombatAction::Swap(3) },
-            InputEvent { timestamp_ms: 20_000, action: CombatAction::Liberation },
+            InputEvent {
+                timestamp_ms: 0,
+                action: CombatAction::Skill,
+            },
+            InputEvent {
+                timestamp_ms: 2_000,
+                action: CombatAction::Swap(2),
+            },
+            InputEvent {
+                timestamp_ms: 4_000,
+                action: CombatAction::BasicAttack,
+            },
+            InputEvent {
+                timestamp_ms: 5_000,
+                action: CombatAction::Dodge,
+            },
+            InputEvent {
+                timestamp_ms: 6_000,
+                action: CombatAction::Dodge,
+            },
+            InputEvent {
+                timestamp_ms: 7_000,
+                action: CombatAction::Dodge,
+            },
+            InputEvent {
+                timestamp_ms: 10_000,
+                action: CombatAction::Dodge,
+            },
+            InputEvent {
+                timestamp_ms: 12_000,
+                action: CombatAction::Dodge,
+            },
+            InputEvent {
+                timestamp_ms: 14_000,
+                action: CombatAction::Swap(3),
+            },
+            InputEvent {
+                timestamp_ms: 20_000,
+                action: CombatAction::Liberation,
+            },
         ];
         assert_eq!(inputs.len(), 10);
 

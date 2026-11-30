@@ -42,10 +42,7 @@ impl NormalizedRect {
             return Err(invalid());
         }
 
-        if !self.x.is_finite()
-            || !self.y.is_finite()
-            || !self.w.is_finite()
-            || !self.h.is_finite()
+        if !self.x.is_finite() || !self.y.is_finite() || !self.w.is_finite() || !self.h.is_finite()
         {
             return Err(invalid());
         }
@@ -465,7 +462,8 @@ pub fn threshold_hud_timer_to_bw_padded(
             let r_u8 = rgba[src_idx];
             let g_u8 = rgba[src_idx + 1];
             let b_u8 = rgba[src_idx + 2];
-            let luma = 0.2126 * f64::from(r_u8) + 0.7152 * f64::from(g_u8) + 0.0722 * f64::from(b_u8);
+            let luma =
+                0.2126 * f64::from(r_u8) + 0.7152 * f64::from(g_u8) + 0.0722 * f64::from(b_u8);
             if luma >= threshold {
                 let max_ch = r_u8.max(g_u8).max(b_u8);
                 let min_ch = r_u8.min(g_u8).min(b_u8);
@@ -1015,7 +1013,10 @@ pub fn parse_timer_text(ocr_text: &str) -> Option<f64> {
             while next_ws_start < len && is_timer_horizontal_space(chars[next_ws_start]) {
                 next_ws_start += 1;
             }
-            if next_ws_start > right_end && next_ws_start < len && chars[next_ws_start].is_ascii_digit() {
+            if next_ws_start > right_end
+                && next_ws_start < len
+                && chars[next_ws_start].is_ascii_digit()
+            {
                 let mut post_end = next_ws_start;
                 while post_end < len && chars[post_end].is_ascii_digit() {
                     post_end += 1;
@@ -1531,7 +1532,9 @@ mod tests {
         let different_size = SyntheticHudBuilder::new(320, 180, profile.clone())
             .build()
             .expect("small frame");
-        assert!(detect_frame_change(&frame_a, &different_size, profile.echo_details_panel).is_err());
+        assert!(
+            detect_frame_change(&frame_a, &different_size, profile.echo_details_panel).is_err()
+        );
     }
 
     #[test]
@@ -1633,8 +1636,7 @@ mod tests {
             .build()
             .expect("hud frame");
 
-        let (cw, ch, bytes) =
-            crop_roi_rgba(&frame, profile.stage_timer).expect("crop stage timer");
+        let (cw, ch, bytes) = crop_roi_rgba(&frame, profile.stage_timer).expect("crop stage timer");
         let (_, _, exp_w, exp_h) = profile
             .stage_timer
             .to_pixel_bounds(1280, 720)
@@ -1656,7 +1658,9 @@ mod tests {
 
         let sample = extract_telemetry_sample(&frame, &profile, Some(&ocr));
         assert_eq!(sample.timestamp_ms, 12_500);
-        assert!(sample.boss_hp_pct.is_some_and(|hp| (hp - 62.0).abs() <= 1.5));
+        assert!(sample
+            .boss_hp_pct
+            .is_some_and(|hp| (hp - 62.0).abs() <= 1.5));
         assert_eq!(sample.active_slot, Some(2));
         assert_eq!(sample.timer_remaining_secs, Some(165.0));
         assert_eq!(sample.whiwa_score, Some(4250));
@@ -1767,7 +1771,10 @@ mod tests {
 
         // Border corners must be pure white.
         assert_eq!(pixel_at(0, 0), [255, 255, 255, 255]);
-        assert_eq!(pixel_at(out.width() - 1, out.height() - 1), [255, 255, 255, 255]);
+        assert_eq!(
+            pixel_at(out.width() - 1, out.height() - 1),
+            [255, 255, 255, 255]
+        );
 
         // Inner pixels offset by border.
         assert_eq!(pixel_at(border, border), [255, 255, 255, 255]); // dark pill -> white
@@ -1889,7 +1896,8 @@ mod tests {
     }
 
     #[test]
-    fn threshold_hud_timer_to_bw_padded_keeps_white_and_whiwa_cyan_while_rejecting_damage_numbers() {
+    fn threshold_hud_timer_to_bw_padded_keeps_white_and_whiwa_cyan_while_rejecting_damage_numbers()
+    {
         // 5x1 RGBA:
         // (0,0) pure white ToA digit     (245, 245, 245) -> black ink
         // (1,0) WhiWa cyan-white digit   (165, 240, 255) -> black ink

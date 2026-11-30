@@ -14,10 +14,8 @@ use windows::Graphics::Imaging::{BitmapPixelFormat, SoftwareBitmap};
 use windows::Media::Ocr::OcrEngine as WinRtOcrEngine;
 use windows::Storage::Streams::DataWriter;
 use windows::Win32::Foundation::{CloseHandle, HANDLE, RPC_E_CHANGED_MODE, S_FALSE, S_OK};
-use windows::Win32::Security::{
-    GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY,
-};
-use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize};
+use windows::Win32::Security::{GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY};
+use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_MULTITHREADED};
 use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, VK_LBUTTON, VK_LSHIFT, VK_RBUTTON, VK_SPACE,
@@ -238,11 +236,18 @@ impl WindowsScreenCapturer {
             window.width(),
             window.height(),
         ) {
-            (Ok(mon_x), Ok(mon_y), Ok(mon_w), Ok(mon_h), Ok(win_x), Ok(win_y), Ok(win_w), Ok(win_h)) => {
-                compute_monitor_relative_region(
-                    mon_x, mon_y, mon_w, mon_h, win_x, win_y, win_w, win_h,
-                )
-            }
+            (
+                Ok(mon_x),
+                Ok(mon_y),
+                Ok(mon_w),
+                Ok(mon_h),
+                Ok(win_x),
+                Ok(win_y),
+                Ok(win_w),
+                Ok(win_h),
+            ) => compute_monitor_relative_region(
+                mon_x, mon_y, mon_w, mon_h, win_x, win_y, win_w, win_h,
+            ),
             _ => None,
         };
 

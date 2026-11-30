@@ -239,7 +239,11 @@ impl SyntheticHudBuilder {
     pub fn build(self) -> Result<Frame, CaptureError> {
         let pixel_count = usize::try_from(self.width)
             .ok()
-            .and_then(|w| usize::try_from(self.height).ok().and_then(|h| w.checked_mul(h)))
+            .and_then(|w| {
+                usize::try_from(self.height)
+                    .ok()
+                    .and_then(|h| w.checked_mul(h))
+            })
             .ok_or(CaptureError::InvalidFrame {
                 width: self.width,
                 height: self.height,
@@ -252,10 +256,12 @@ impl SyntheticHudBuilder {
             });
         }
 
-        let byte_len = pixel_count.checked_mul(4).ok_or(CaptureError::InvalidFrame {
-            width: self.width,
-            height: self.height,
-        })?;
+        let byte_len = pixel_count
+            .checked_mul(4)
+            .ok_or(CaptureError::InvalidFrame {
+                width: self.width,
+                height: self.height,
+            })?;
 
         let mut rgba = Vec::with_capacity(byte_len);
         for _ in 0..pixel_count {

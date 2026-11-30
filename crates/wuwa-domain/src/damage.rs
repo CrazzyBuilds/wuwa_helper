@@ -84,9 +84,8 @@ pub struct NegativeStatusInput {
 #[must_use]
 pub fn defense_multiplier(attacker_level: u8, enemy: &EnemyProfile) -> f64 {
     let attacker_term = 800.0 + 8.0 * f64::from(attacker_level);
-    let effective_def = enemy.defense()
-        * (1.0 - enemy.def_reduction).max(0.0)
-        * (1.0 - enemy.def_ignore).max(0.0);
+    let effective_def =
+        enemy.defense() * (1.0 - enemy.def_reduction).max(0.0) * (1.0 - enemy.def_ignore).max(0.0);
     attacker_term / (attacker_term + effective_def)
 }
 
@@ -125,7 +124,8 @@ pub fn calculate_direct_hit(input: &DirectHitInput) -> Result<DamageResult, Doma
         });
     }
 
-    let base = (input.total_scaling_stat * input.skill_multiplier + input.flat_damage_bonus).max(0.0);
+    let base =
+        (input.total_scaling_stat * input.skill_multiplier + input.flat_damage_bonus).max(0.0);
     let dmg_bonus = (1.0 + input.elemental_dmg_bonus + input.skill_type_dmg_bonus).max(0.0);
     let amp = (1.0 + input.amplification_bonus).max(0.0);
     let def_mult = defense_multiplier(input.attacker_level, &input.enemy);
@@ -352,7 +352,10 @@ mod tests {
     fn direct_hit_rejects_invalid_inputs() {
         let mut bad_lvl = base_direct_input();
         bad_lvl.attacker_level = 0;
-        assert_eq!(calculate_direct_hit(&bad_lvl), Err(DomainError::InvalidLevel(0)));
+        assert_eq!(
+            calculate_direct_hit(&bad_lvl),
+            Err(DomainError::InvalidLevel(0))
+        );
 
         let mut bad_enemy_lvl = base_direct_input();
         bad_enemy_lvl.enemy.level = 121;

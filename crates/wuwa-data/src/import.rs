@@ -138,14 +138,11 @@ pub fn import_echoes_from_json(raw: &str) -> Result<ImportEchoesResult, DataErro
                         "unsupported inventory snapshot schema_version {version} (expected {INVENTORY_SCHEMA_VERSION})"
                     )));
                 }
-                let items = map
-                    .get("echoes")
-                    .and_then(Value::as_array)
-                    .ok_or_else(|| {
-                        DataError::Validation(
-                            "inventory snapshot must contain an 'echoes' array".to_string(),
-                        )
-                    })?;
+                let items = map.get("echoes").and_then(Value::as_array).ok_or_else(|| {
+                    DataError::Validation(
+                        "inventory snapshot must contain an 'echoes' array".to_string(),
+                    )
+                })?;
 
                 return Ok(import_native_echo_values("wuwa_helper_v1", items));
             }
@@ -164,7 +161,8 @@ pub fn import_echoes_from_json(raw: &str) -> Result<ImportEchoesResult, DataErro
             ))
         }
         Value::Array(items) => {
-            if let Ok(native_echoes) = serde_json::from_value::<Vec<Echo>>(Value::Array(items.clone()))
+            if let Ok(native_echoes) =
+                serde_json::from_value::<Vec<Echo>>(Value::Array(items.clone()))
             {
                 if native_echoes.iter().all(echo_uses_decimal_percentages) {
                     let mut imported = Vec::with_capacity(native_echoes.len());
@@ -529,8 +527,7 @@ fn parse_echo_cost_value(val: &Value) -> Result<EchoCost, String> {
         return echo_cost_from_u64(num);
     }
     if let Some(num) = val.as_i64() {
-        let positive =
-            u64::try_from(num).map_err(|_| format!("invalid echo cost: {num}"))?;
+        let positive = u64::try_from(num).map_err(|_| format!("invalid echo cost: {num}"))?;
         return echo_cost_from_u64(positive);
     }
     if let Some(raw) = val.as_str() {
@@ -773,14 +770,8 @@ fn normalize_stat_key(raw: &str) -> String {
 fn parse_main_stat_label_direct(label: &str) -> Result<MainStatKind, String> {
     let key = normalize_stat_key(label);
     match key.as_str() {
-        "critrate"
-        | "cr"
-        | "critratepct"
-        | "tauxcrit"
-        | "tauxcritique"
-        | "tauxdecrit"
-        | "tauxdecoupcritique"
-        | "chancecrit" => Ok(MainStatKind::CritRate),
+        "critrate" | "cr" | "critratepct" | "tauxcrit" | "tauxcritique" | "tauxdecrit"
+        | "tauxdecoupcritique" | "chancecrit" => Ok(MainStatKind::CritRate),
         "critdmg"
         | "critdamage"
         | "critdmgpct"
@@ -796,13 +787,8 @@ fn parse_main_stat_label_direct(label: &str) -> Result<MainStatKind, String> {
             Ok(MainStatKind::HpPct)
         }
         "def" | "defpct" | "defpercent" | "defpercentage" | "defense" => Ok(MainStatKind::DefPct),
-        "healingbonus"
-        | "healbonus"
-        | "healing"
-        | "bonusdesoins"
-        | "bonusdesoin"
-        | "bonussoins"
-        | "bonussoin" => Ok(MainStatKind::HealingBonus),
+        "healingbonus" | "healbonus" | "healing" | "bonusdesoins" | "bonusdesoin"
+        | "bonussoins" | "bonussoin" => Ok(MainStatKind::HealingBonus),
         "energyregen"
         | "energyregeneration"
         | "energyrecharge"
@@ -972,14 +958,8 @@ fn parse_substat_from_label_direct(
     let key = normalize_stat_key(label);
 
     let kind = match key.as_str() {
-        "critrate"
-        | "cr"
-        | "critratepct"
-        | "tauxcrit"
-        | "tauxcritique"
-        | "tauxdecrit"
-        | "tauxdecoupcritique"
-        | "chancecrit" => SubstatKind::CritRate,
+        "critrate" | "cr" | "critratepct" | "tauxcrit" | "tauxcritique" | "tauxdecrit"
+        | "tauxdecoupcritique" | "chancecrit" => SubstatKind::CritRate,
         "critdmg"
         | "critdamage"
         | "critdmgpct"
@@ -1132,9 +1112,7 @@ fn levenshtein_distance(a: &str, b: &str) -> usize {
         curr[0] = i + 1;
         for (j, &b_ch) in b_bytes.iter().enumerate() {
             let cost = usize::from(a_ch != b_ch);
-            curr[j + 1] = (prev[j + 1] + 1)
-                .min(curr[j] + 1)
-                .min(prev[j] + cost);
+            curr[j + 1] = (prev[j + 1] + 1).min(curr[j] + 1).min(prev[j] + cost);
         }
         std::mem::swap(&mut prev, &mut curr);
     }
@@ -1171,8 +1149,14 @@ fn fuzzy_match_substat_key(key: &str) -> Option<SubstatKind> {
         ("regenerationdenergie", SubstatKind::EnergyRegen),
         ("bonusdedgtdattaquenormale", SubstatKind::BasicDmgPct),
         ("bonusdedgtdattaquelourde", SubstatKind::HeavyDmgPct),
-        ("bonusdedgtdecompetenceresonatrice", SubstatKind::SkillDmgPct),
-        ("bonusdedgtdeliberationresonatrice", SubstatKind::LiberationDmgPct),
+        (
+            "bonusdedgtdecompetenceresonatrice",
+            SubstatKind::SkillDmgPct,
+        ),
+        (
+            "bonusdedgtdeliberationresonatrice",
+            SubstatKind::LiberationDmgPct,
+        ),
     ];
 
     for &(canonical, kind) in CANONICAL_KEYS {
@@ -1341,8 +1325,7 @@ fn is_truncated_cost_header(line: &str) -> bool {
     let Some(&first) = tokens.first() else {
         return false;
     };
-    let first_clean =
-        first.trim_matches(|c: char| matches!(c, '[' | ']' | '(' | ')' | ':' | '-'));
+    let first_clean = first.trim_matches(|c: char| matches!(c, '[' | ']' | '(' | ')' | ':' | '-'));
     let is_cost_word = first_clean.eq_ignore_ascii_case("cos")
         || first_clean.eq_ignore_ascii_case("cost")
         || first_clean.eq_ignore_ascii_case("cout")
@@ -1363,12 +1346,7 @@ fn looks_like_main_stat_line(line: &str) -> bool {
     let stripped = strip_bullet_prefix(line);
     let stat_text = strip_prefix_ci(
         stripped,
-        &[
-            "main stat:",
-            "main:",
-            "stat principale:",
-            "principale:",
-        ],
+        &["main stat:", "main:", "stat principale:", "principale:"],
     )
     .unwrap_or(stripped);
     if let Some((label, _, _)) = split_stat_label_and_value(stat_text) {
@@ -1425,8 +1403,7 @@ fn is_known_stat_label(label: &str) -> bool {
     if trimmed.is_empty() {
         return false;
     }
-    parse_main_stat_label(trimmed).is_ok()
-        || parse_substat_from_label(trimmed, 10.0, true).is_ok()
+    parse_main_stat_label(trimmed).is_ok() || parse_substat_from_label(trimmed, 10.0, true).is_ok()
 }
 
 fn is_bare_stat_value(line: &str) -> bool {
@@ -1450,19 +1427,20 @@ fn strip_trailing_echo_icons(text: &str) -> &str {
 
 fn strip_trailing_enhancement_badge(text: &str) -> &str {
     let without_trailing_icons = strip_trailing_echo_icons(text);
-    let without_level = if let Some((head, tail)) = without_trailing_icons.rsplit_once(char::is_whitespace) {
-        if let Some(digits) = tail.strip_prefix('+') {
-            if (1..=2).contains(&digits.len()) && digits.bytes().all(|b| b.is_ascii_digit()) {
-                head.trim_end()
+    let without_level =
+        if let Some((head, tail)) = without_trailing_icons.rsplit_once(char::is_whitespace) {
+            if let Some(digits) = tail.strip_prefix('+') {
+                if (1..=2).contains(&digits.len()) && digits.bytes().all(|b| b.is_ascii_digit()) {
+                    head.trim_end()
+                } else {
+                    without_trailing_icons
+                }
             } else {
                 without_trailing_icons
             }
         } else {
             without_trailing_icons
-        }
-    } else {
-        without_trailing_icons
-    };
+        };
     strip_trailing_echo_icons(without_level)
 }
 
@@ -1654,10 +1632,7 @@ fn find_level_token(text: &str) -> Option<(usize, usize, u32)> {
                         break;
                     }
                 }
-                let digit_len = rest
-                    .bytes()
-                    .take_while(u8::is_ascii_digit)
-                    .count();
+                let digit_len = rest.bytes().take_while(u8::is_ascii_digit).count();
                 if digit_len > 0 {
                     let num_str = &rest[..digit_len];
                     if let Ok(num) = num_str.parse::<u32>() {
@@ -1665,10 +1640,8 @@ fn find_level_token(text: &str) -> Option<(usize, usize, u32)> {
                         // Consume optional `/90` cap suffix
                         let tail = &lower[end..];
                         if let Some(after_slash) = tail.strip_prefix('/') {
-                            let cap_digits = after_slash
-                                .bytes()
-                                .take_while(u8::is_ascii_digit)
-                                .count();
+                            let cap_digits =
+                                after_slash.bytes().take_while(u8::is_ascii_digit).count();
                             if cap_digits > 0 {
                                 end += 1 + cap_digits;
                             }
@@ -1708,9 +1681,7 @@ fn find_weapon_rank_token(text: &str) -> Option<(usize, usize, u32)> {
                 let digit_len = rest.bytes().take_while(u8::is_ascii_digit).count();
                 if digit_len > 0 {
                     let end = idx + offset + digit_len;
-                    let next_is_alnum = bytes
-                        .get(end)
-                        .is_some_and(u8::is_ascii_alphanumeric);
+                    let next_is_alnum = bytes.get(end).is_some_and(u8::is_ascii_alphanumeric);
                     if !next_is_alnum {
                         if let Ok(rank) = rest[..digit_len].parse::<u32>() {
                             return Some((idx, end, rank));
@@ -1725,9 +1696,7 @@ fn find_weapon_rank_token(text: &str) -> Option<(usize, usize, u32)> {
             let digit_len = after_r.bytes().take_while(u8::is_ascii_digit).count();
             if digit_len == 1 {
                 let end = idx + 1 + digit_len;
-                let next_is_alnum = bytes
-                    .get(end)
-                    .is_some_and(u8::is_ascii_alphanumeric);
+                let next_is_alnum = bytes.get(end).is_some_and(u8::is_ascii_alphanumeric);
                 if !next_is_alnum {
                     if let Ok(rank) = after_r[..digit_len].parse::<u32>() {
                         return Some((idx, end, rank));
@@ -1822,9 +1791,7 @@ fn find_echo_cost_tag(line: &str) -> Option<(u32, usize, usize)> {
             let digit_len = rest.bytes().take_while(u8::is_ascii_digit).count();
             if digit_len > 0 {
                 let raw_end = idx + offset + digit_len;
-                let next_is_alnum = bytes
-                    .get(raw_end)
-                    .is_some_and(u8::is_ascii_alphanumeric);
+                let next_is_alnum = bytes.get(raw_end).is_some_and(u8::is_ascii_alphanumeric);
                 if !next_is_alnum {
                     if let Ok(num) = rest[..digit_len].parse::<u32>() {
                         let (span_start, span_end) = expand_enclosing_parens(line, idx, raw_end);
@@ -1843,7 +1810,10 @@ fn parse_bracket_cost_inner(inner: &str) -> Option<u32> {
         return inner.parse::<u32>().ok();
     }
     let key = normalize_stat_key(inner);
-    if let Some(digits) = key.strip_prefix("cost").or_else(|| key.strip_prefix("cout")) {
+    if let Some(digits) = key
+        .strip_prefix("cost")
+        .or_else(|| key.strip_prefix("cout"))
+    {
         if !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()) {
             return digits.parse::<u32>().ok();
         }
@@ -1924,7 +1894,21 @@ fn is_fraction_count(token: &str) -> bool {
 fn is_sonata_icon_noise_char(c: char) -> bool {
     matches!(
         c,
-        '@' | '©' | '®' | '♦' | '★' | '☆' | '✦' | '✧' | '◇' | '◆' | '●' | '○' | '•' | '¤' | '°' | '™'
+        '@' | '©'
+            | '®'
+            | '♦'
+            | '★'
+            | '☆'
+            | '✦'
+            | '✧'
+            | '◇'
+            | '◆'
+            | '●'
+            | '○'
+            | '•'
+            | '¤'
+            | '°'
+            | '™'
     )
 }
 
@@ -2074,11 +2058,7 @@ fn has_substat_bullet_marker(line: &str) -> bool {
         .is_some_and(|c| matches!(c, '+' | '-' | '•' | '*' | '·' | '>' | '✦' | '✧' | '◇' | '◆'))
 }
 
-fn process_discord_echo_line(
-    line: &str,
-    draft: &mut DiscordEchoDraft,
-    warnings: &mut Vec<String>,
-) {
+fn process_discord_echo_line(line: &str, draft: &mut DiscordEchoDraft, warnings: &mut Vec<String>) {
     let trimmed = line.trim();
     if trimmed.is_empty() || is_echo_metadata_line(trimmed) || is_ui_noise_line(trimmed) {
         return;
@@ -2164,25 +2144,18 @@ fn process_discord_echo_line(
         return;
     }
 
-    let (explicit_main, explicit_sub, stat_text) =
-        if let Some(rest) = strip_prefix_ci(
-            stripped,
-            &[
-                "main stat:",
-                "main:",
-                "stat principale:",
-                "principale:",
-            ],
-        ) {
-            (true, false, rest)
-        } else if let Some(rest) = strip_prefix_ci(
-            stripped,
-            &["substat:", "sub stat:", "sub:", "sous-stat:"],
-        ) {
-            (false, true, rest)
-        } else {
-            (false, false, stripped)
-        };
+    let (explicit_main, explicit_sub, stat_text) = if let Some(rest) = strip_prefix_ci(
+        stripped,
+        &["main stat:", "main:", "stat principale:", "principale:"],
+    ) {
+        (true, false, rest)
+    } else if let Some(rest) =
+        strip_prefix_ci(stripped, &["substat:", "sub stat:", "sub:", "sous-stat:"])
+    {
+        (false, true, rest)
+    } else {
+        (false, false, stripped)
+    };
 
     let Some((label, number, had_percent)) = split_stat_label_and_value(stat_text) else {
         // Recover bare Flat HP integer substats (300..=600, disjoint from Flat ATK/DEF 30..=70)
@@ -2261,7 +2234,8 @@ fn process_discord_echo_line(
             Err(err) => {
                 // Recover Flat HP (300..=600) when a short mangled OCR prefix precedes the integer
                 // (e.g. `‘ B P 320`, `I P 320`, `+ 320`) after main stat & secondary main stat.
-                let compact_chars: Vec<char> = label.chars().filter(|c| !c.is_whitespace()).collect();
+                let compact_chars: Vec<char> =
+                    label.chars().filter(|c| !c.is_whitespace()).collect();
                 let is_short_mangled_prefix = !compact_chars.is_empty()
                     && compact_chars.len() <= 5
                     && !compact_chars.iter().any(char::is_ascii_digit);
@@ -2476,10 +2450,7 @@ fn clean_header_fragment(text: &str) -> String {
     }
     // Strip unbalanced empty parentheses left behind after removing `(Lv. 90)` or `(R1)`
     let cleaned = current.replace("()", "");
-    cleaned
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
+    cleaned.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 fn remove_span(text: &str, start: usize, end: usize) -> String {
@@ -2617,7 +2588,10 @@ mod tests {
         assert_eq!(partial_snapshot.imported.len(), 1);
         assert_eq!(partial_snapshot.skipped.len(), 1);
         assert_eq!(partial_snapshot.skipped[0].index, 1);
-        assert_eq!(partial_snapshot.skipped[0].echo_id.as_deref(), Some("echo-bad"));
+        assert_eq!(
+            partial_snapshot.skipped[0].echo_id.as_deref(),
+            Some("echo-bad")
+        );
     }
 
     #[test]
@@ -3053,7 +3027,10 @@ Energy Regen 10,0%
         assert_eq!(arr_res.imported.len(), 1);
         assert_eq!(arr_res.imported[0].id, "arr-valid");
         assert_eq!(arr_res.skipped.len(), 1);
-        assert_eq!(arr_res.skipped[0].echo_id.as_deref(), Some("arr-blank-name"));
+        assert_eq!(
+            arr_res.skipped[0].echo_id.as_deref(),
+            Some("arr-blank-name")
+        );
     }
 
     #[test]
@@ -3353,7 +3330,8 @@ Dream of the Lost @ (3/3)
 (Ç) Equipped by Phrolova
 "#;
 
-        let parsed = parse_discord_card_ocr(ocr).expect("parse real Windows OCR Reminiscence: Fenrico");
+        let parsed =
+            parse_discord_card_ocr(ocr).expect("parse real Windows OCR Reminiscence: Fenrico");
         assert_eq!(parsed.echoes.len(), 1);
 
         let echo = &parsed.echoes[0];

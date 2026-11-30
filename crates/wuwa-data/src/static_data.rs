@@ -687,7 +687,9 @@ mod tests {
         assert_eq!(jinhsi.base_stats_lvl90.level, 90);
         assert_eq!(jinhsi.scaling_stat, ScalingStat::Atk);
         assert_eq!(jinhsi.primary_damage_kind, DamageKind::Skill);
-        assert!(jinhsi.skill_multipliers.contains_key("incarnation_epiphany_base"));
+        assert!(jinhsi
+            .skill_multipliers
+            .contains_key("incarnation_epiphany_base"));
 
         let cartethyia = dataset.resonator("cartethyia").expect("cartethyia exists");
         assert_eq!(cartethyia.element, Element::Aero);
@@ -974,8 +976,7 @@ mod tests {
         // recommended_er_pct < 100.0 rejected
         let temp_bad_er = copy_v1_to_temp("bad_rec_er");
         let mut resonators: Vec<ResonatorDefinition> = serde_json::from_str(
-            &fs::read_to_string(temp_bad_er.path().join(RESONATORS_FILE))
-                .expect("read resonators"),
+            &fs::read_to_string(temp_bad_er.path().join(RESONATORS_FILE)).expect("read resonators"),
         )
         .expect("parse resonators");
         resonators[0].recommended_er_pct = 90.0;
@@ -1033,7 +1034,9 @@ mod tests {
             StaticDataset::load_from_dir(&real_v1_dir()).expect("real data/v1 should load cleanly");
 
         // HP% weapons: Defier's Thorn & Stellar Symphony
-        let defiers = dataset.require_weapon("defiers_thorn").expect("defiers_thorn");
+        let defiers = dataset
+            .require_weapon("defiers_thorn")
+            .expect("defiers_thorn");
         assert!((defiers.stats_for_rank(1).expect("r1").hp_pct - 0.89).abs() < 1e-9);
         assert!((defiers.stats_for_rank(5).expect("r5").hp_pct - 1.01).abs() < 1e-9);
 
@@ -1056,7 +1059,9 @@ mod tests {
             let weapon = dataset.require_weapon(id).expect("staple weapon exists");
             assert_eq!(weapon.ranks.len(), 5);
         }
-        let guardian = dataset.require_weapon("guardian_sword").expect("guardian_sword");
+        let guardian = dataset
+            .require_weapon("guardian_sword")
+            .expect("guardian_sword");
         assert_eq!(guardian.rarity, 3);
         assert!((guardian.stats_for_rank(1).expect("r1").hp_pct - 0.304).abs() < 1e-9);
 

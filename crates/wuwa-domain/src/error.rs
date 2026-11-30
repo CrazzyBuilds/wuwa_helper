@@ -72,9 +72,12 @@ mod tests {
 
         assert!(DomainError::InvalidLevel(0).to_string().contains("0"));
         assert!(DomainError::InvalidStacks(0).to_string().contains("0"));
-        assert!(DomainError::CostBudgetExceeded { actual: 13, max: 12 }
-            .to_string()
-            .contains("13 > 12"));
+        assert!(DomainError::CostBudgetExceeded {
+            actual: 13,
+            max: 12
+        }
+        .to_string()
+        .contains("13 > 12"));
         assert!(DomainError::DuplicateSubstat {
             echo_id: "e1".to_string(),
             substat: "CritRate".to_string(),

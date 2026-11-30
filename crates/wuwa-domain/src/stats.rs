@@ -477,8 +477,7 @@ pub fn evaluate_sonata_set_bonuses(
 
     for (set_key, species_set) in species_by_set {
         let pieces = u8::try_from(species_set.len()).unwrap_or(u8::MAX);
-        if let Some(summary) =
-            evaluate_single_sonata_set(&set_key, pieces, element, base_total_er)
+        if let Some(summary) = evaluate_single_sonata_set(&set_key, pieces, element, base_total_er)
         {
             total_buffs.merge_add(&summary.buffs);
             summaries.push(summary);
@@ -665,8 +664,7 @@ fn evaluate_single_sonata_set(
                 (
                     "Midnight Veil",
                     5,
-                    "5p: +10% Havoc DMG + Outro (+15% Havoc DMG au Résonateur entrant)"
-                        .to_string(),
+                    "5p: +10% Havoc DMG + Outro (+15% Havoc DMG au Résonateur entrant)".to_string(),
                 )
             } else if pieces >= 2 {
                 if element == Element::Havoc {
@@ -800,11 +798,7 @@ fn evaluate_single_sonata_set(
                     "5p: +10% Healing Bonus, +15% ATK (équipe)".to_string(),
                 )
             } else if pieces >= 2 {
-                (
-                    "Rejuvenating Glow",
-                    2,
-                    "2p: +10% Healing Bonus".to_string(),
-                )
+                ("Rejuvenating Glow", 2, "2p: +10% Healing Bonus".to_string())
             } else {
                 return None;
             }
@@ -1235,13 +1229,9 @@ mod tests {
             res_shred: 0.10,
         };
 
-        let stats = aggregate_character_stats(
-            &resonator,
-            &weapon,
-            &[&echo_4, &echo_3, &echo_1],
-            &buffs,
-        )
-        .expect("valid inputs");
+        let stats =
+            aggregate_character_stats(&resonator, &weapon, &[&echo_4, &echo_3, &echo_1], &buffs)
+                .expect("valid inputs");
 
         // Base ATK = 412 + 588 = 1000
         // ATK% = 0.12 (weapon) + 0.09 (e4 sub) + 0.18 (e1 main) + 0.25 (buff) = 0.64
@@ -1281,14 +1271,42 @@ mod tests {
         assert!(approx_eq(stats.res_shred, 0.10, 1e-9));
 
         // Helpers
-        assert!(approx_eq(stats.scaling_stat_value(ScalingStat::Atk), stats.atk, 1e-9));
-        assert!(approx_eq(stats.scaling_stat_value(ScalingStat::Hp), stats.hp, 1e-9));
-        assert!(approx_eq(stats.scaling_stat_value(ScalingStat::Def), stats.def, 1e-9));
+        assert!(approx_eq(
+            stats.scaling_stat_value(ScalingStat::Atk),
+            stats.atk,
+            1e-9
+        ));
+        assert!(approx_eq(
+            stats.scaling_stat_value(ScalingStat::Hp),
+            stats.hp,
+            1e-9
+        ));
+        assert!(approx_eq(
+            stats.scaling_stat_value(ScalingStat::Def),
+            stats.def,
+            1e-9
+        ));
 
-        assert!(approx_eq(stats.skill_type_dmg_bonus(DamageKind::Basic), 0.12, 1e-9));
-        assert!(approx_eq(stats.skill_type_dmg_bonus(DamageKind::Heavy), 0.14, 1e-9));
-        assert!(approx_eq(stats.skill_type_dmg_bonus(DamageKind::Skill), 0.30, 1e-9));
-        assert!(approx_eq(stats.skill_type_dmg_bonus(DamageKind::Liberation), 0.20, 1e-9));
+        assert!(approx_eq(
+            stats.skill_type_dmg_bonus(DamageKind::Basic),
+            0.12,
+            1e-9
+        ));
+        assert!(approx_eq(
+            stats.skill_type_dmg_bonus(DamageKind::Heavy),
+            0.14,
+            1e-9
+        ));
+        assert!(approx_eq(
+            stats.skill_type_dmg_bonus(DamageKind::Skill),
+            0.30,
+            1e-9
+        ));
+        assert!(approx_eq(
+            stats.skill_type_dmg_bonus(DamageKind::Liberation),
+            0.20,
+            1e-9
+        ));
         assert_eq!(stats.skill_type_dmg_bonus(DamageKind::Intro), 0.0);
         assert_eq!(stats.skill_type_dmg_bonus(DamageKind::Outro), 0.0);
         assert_eq!(stats.skill_type_dmg_bonus(DamageKind::Echo), 0.0);
@@ -1560,10 +1578,20 @@ mod tests {
 
     #[test]
     fn sonata_3p_dream_of_the_lost_plus_2p_sun_sinking_eclipse() {
-        let e1 = test_echo("e1", "Nightmare: Hecate", EchoCost::Cost4, "Dream of the Lost");
+        let e1 = test_echo(
+            "e1",
+            "Nightmare: Hecate",
+            EchoCost::Cost4,
+            "Dream of the Lost",
+        );
         let e2 = test_echo("e2", "Tambourinist", EchoCost::Cost3, "dream_of_the_lost");
         let e3 = test_echo("e3", "Havoc Warrior", EchoCost::Cost1, "Dream of the Lost");
-        let e4 = test_echo("e4", "Havoc Dreadmane", EchoCost::Cost3, "Sun-sinking Eclipse");
+        let e4 = test_echo(
+            "e4",
+            "Havoc Dreadmane",
+            EchoCost::Cost3,
+            "Sun-sinking Eclipse",
+        );
         let e5 = test_echo("e5", "Roseshroom", EchoCost::Cost1, "sun_sinking_eclipse");
 
         let (buffs, summaries) =
@@ -1585,7 +1613,12 @@ mod tests {
     fn sonata_distinct_species_rule_ignores_duplicate_echo_names() {
         let dup1 = test_echo("e1", "Tambourinist", EchoCost::Cost3, "Dream of the Lost");
         let dup2 = test_echo("e2", "tambourinist", EchoCost::Cost3, "Dream of the Lost");
-        let dup3 = test_echo("e3", "  TAMBOURINIST ", EchoCost::Cost3, "Dream of the Lost");
+        let dup3 = test_echo(
+            "e3",
+            "  TAMBOURINIST ",
+            EchoCost::Cost3,
+            "Dream of the Lost",
+        );
 
         let (buffs, summaries) =
             evaluate_sonata_set_bonuses(&[&dup1, &dup2, &dup3], Element::Havoc, 1.00);
@@ -1597,11 +1630,26 @@ mod tests {
 
     #[test]
     fn sonata_tidebreaking_courage_5p_er_250_threshold_activation() {
-        let e1 = test_echo("e1", "Dragon of Dirge", EchoCost::Cost4, "Tidebreaking Courage");
+        let e1 = test_echo(
+            "e1",
+            "Dragon of Dirge",
+            EchoCost::Cost4,
+            "Tidebreaking Courage",
+        );
         let e2 = test_echo("e2", "Hurriclaw", EchoCost::Cost3, "Tidebreaking Courage");
-        let e3 = test_echo("e3", "Questless Knight", EchoCost::Cost3, "Tidebreaking Courage");
+        let e3 = test_echo(
+            "e3",
+            "Questless Knight",
+            EchoCost::Cost3,
+            "Tidebreaking Courage",
+        );
         let e4 = test_echo("e4", "Fae Ignis", EchoCost::Cost1, "Tidebreaking Courage");
-        let e5 = test_echo("e5", "Nimbus Wraith", EchoCost::Cost1, "Tidebreaking Courage");
+        let e5 = test_echo(
+            "e5",
+            "Nimbus Wraith",
+            EchoCost::Cost1,
+            "Tidebreaking Courage",
+        );
         let loadout = [&e1, &e2, &e3, &e4, &e5];
 
         // Below 250% ER after +10% 2p bonus (239% + 10% = 249% < 250%)
@@ -1712,8 +1760,9 @@ mod tests {
             .expect("fleurdelys passive");
         assert!(approx_eq(cart.buffs.elemental_dmg_bonus, 0.20, 1e-9));
 
-        let rover = evaluate_main_slot_echo_passive(Some(&fleur), Element::Aero, Some("rover_aero"))
-            .expect("fleurdelys passive on rover_aero");
+        let rover =
+            evaluate_main_slot_echo_passive(Some(&fleur), Element::Aero, Some("rover_aero"))
+                .expect("fleurdelys passive on rover_aero");
         assert!(approx_eq(rover.buffs.elemental_dmg_bonus, 0.20, 1e-9));
 
         let jiyan = evaluate_main_slot_echo_passive(Some(&fleur), Element::Aero, Some("jiyan"))
@@ -1729,15 +1778,26 @@ mod tests {
 
     #[test]
     fn main_slot_fenrico_sentry_construct_and_selector_priorities() {
-        let fenrico = test_echo("e_fen", "Reminiscence: Fenrico", EchoCost::Cost4, "Sierra Gale");
+        let fenrico = test_echo(
+            "e_fen",
+            "Reminiscence: Fenrico",
+            EchoCost::Cost4,
+            "Sierra Gale",
+        );
         let fen_p = evaluate_main_slot_echo_passive(Some(&fenrico), Element::Aero, Some("jiyan"))
             .expect("fenrico passive");
         assert!(approx_eq(fen_p.buffs.elemental_dmg_bonus, 0.12, 1e-9));
         assert!(approx_eq(fen_p.buffs.heavy_dmg_bonus, 0.12, 1e-9));
 
-        let sentry = test_echo("e_sen", "Sentry Construct", EchoCost::Cost4, "Frosty Resolve");
-        let sen_p = evaluate_main_slot_echo_passive(Some(&sentry), Element::Glacio, Some("carlotta"))
-            .expect("sentry passive");
+        let sentry = test_echo(
+            "e_sen",
+            "Sentry Construct",
+            EchoCost::Cost4,
+            "Frosty Resolve",
+        );
+        let sen_p =
+            evaluate_main_slot_echo_passive(Some(&sentry), Element::Glacio, Some("carlotta"))
+                .expect("sentry passive");
         assert!(approx_eq(sen_p.buffs.elemental_dmg_bonus, 0.12, 1e-9));
         assert!(approx_eq(sen_p.buffs.skill_dmg_bonus, 0.12, 1e-9));
 
@@ -1747,7 +1807,12 @@ mod tests {
             .expect("jue passive");
         assert!(approx_eq(jue_p.buffs.skill_dmg_bonus, 0.16, 1e-9));
 
-        let kelpie = test_echo("e_kelp", "Nightmare: Kelpie", EchoCost::Cost4, "Gusts of Welkin");
+        let kelpie = test_echo(
+            "e_kelp",
+            "Nightmare: Kelpie",
+            EchoCost::Cost4,
+            "Gusts of Welkin",
+        );
         let kelp_glacio = evaluate_main_slot_echo_passive(Some(&kelpie), Element::Glacio, None)
             .expect("kelpie glacio");
         assert!(approx_eq(kelp_glacio.buffs.elemental_dmg_bonus, 0.12, 1e-9));
@@ -1763,8 +1828,16 @@ mod tests {
 
         let breakdown =
             evaluate_echo_loadout_passives(&[&filler, &cap], Element::Spectro, 1.0, Some("zani"));
-        assert!(approx_eq(breakdown.combined_buffs.elemental_dmg_bonus, 0.22, 1e-9)); // 10% 2p + 12% Capitaneus
-        assert!(approx_eq(breakdown.combined_buffs.heavy_dmg_bonus, 0.12, 1e-9));
+        assert!(approx_eq(
+            breakdown.combined_buffs.elemental_dmg_bonus,
+            0.22,
+            1e-9
+        )); // 10% 2p + 12% Capitaneus
+        assert!(approx_eq(
+            breakdown.combined_buffs.heavy_dmg_bonus,
+            0.12,
+            1e-9
+        ));
     }
 
     #[test]
@@ -1795,13 +1868,9 @@ mod tests {
             dmg_bonus: 0.28,
         };
 
-        let stats = aggregate_character_stats(
-            &cartethyia,
-            &defiers_thorn,
-            &[],
-            &ActiveBuffs::default(),
-        )
-        .expect("valid HP% weapon");
+        let stats =
+            aggregate_character_stats(&cartethyia, &defiers_thorn, &[], &ActiveBuffs::default())
+                .expect("valid HP% weapon");
 
         // HP = 14800 * (1 + 0.89) = 27972.0
         assert!(approx_eq(stats.hp, 14800.0 * 1.89, 1e-9));

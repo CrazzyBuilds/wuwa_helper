@@ -460,8 +460,16 @@ mod tests {
                 assignment("echoing_f2", None, &["jiyan", "mortefi"]),
                 assignment("echoing_f3", None, &["jiyan", "mortefi"]),
                 assignment("echoing_f4", None, &["jiyan", "mortefi", "verina"]),
-                assignment("hazard_f1", None, &["phrolova", "cantarella", "shorekeeper"]),
-                assignment("hazard_f2", None, &["phrolova", "cantarella", "shorekeeper"]),
+                assignment(
+                    "hazard_f1",
+                    None,
+                    &["phrolova", "cantarella", "shorekeeper"],
+                ),
+                assignment(
+                    "hazard_f2",
+                    None,
+                    &["phrolova", "cantarella", "shorekeeper"],
+                ),
                 assignment("hazard_f3", None, &["cartethyia", "ciaccona", "baizhi"]),
                 assignment("hazard_f4", None, &["cartethyia", "ciaccona", "baizhi"]),
             ],
@@ -491,7 +499,11 @@ mod tests {
             assignments: vec![
                 assignment("resonant_f4", None, &["jinhsi", "zhezhi", "shorekeeper"]),
                 assignment("echoing_f4", None, &["carlotta", "sanhua", "shorekeeper"]),
-                assignment("hazard_f1", None, &["phrolova", "cantarella", "shorekeeper"]),
+                assignment(
+                    "hazard_f1",
+                    None,
+                    &["phrolova", "cantarella", "shorekeeper"],
+                ),
             ],
         };
 

@@ -10,3 +10,6 @@ serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 wuwa-domain = { path = "../wuwa-domain" }
+
+[lints]
+workspace = true

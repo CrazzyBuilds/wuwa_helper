@@ -398,7 +398,11 @@ impl SqliteRepository {
 
         for (resonator_id, echo_ids) in assignments {
             let trimmed_resonator = resonator_id.trim();
-            validate_non_empty("equip_team_echo_loadouts", "resonator_id", trimmed_resonator)?;
+            validate_non_empty(
+                "equip_team_echo_loadouts",
+                "resonator_id",
+                trimmed_resonator,
+            )?;
             let normalized_resonator = trimmed_resonator.to_ascii_lowercase();
             if !seen_resonators.insert(normalized_resonator) {
                 return Err(DataError::Validation(format!(
@@ -612,9 +616,7 @@ impl SqliteRepository {
 
     /// Deletes a saved team preset by ID. Returns `true` if a row was deleted, `false` otherwise.
     pub fn delete_team(&self, id: &str) -> Result<bool, DataError> {
-        let affected = self
-            .conn
-            .execute("DELETE FROM teams WHERE id = ?1", [id])?;
+        let affected = self.conn.execute("DELETE FROM teams WHERE id = ?1", [id])?;
         Ok(affected > 0)
     }
 
@@ -1014,10 +1016,7 @@ mod tests {
         }
         {
             let reopened = SqliteRepository::open(&db_path).expect("reopen file db");
-            assert_eq!(
-                reopened.applied_migrations().expect("reopened"),
-                vec![1, 2]
-            );
+            assert_eq!(reopened.applied_migrations().expect("reopened"), vec![1, 2]);
         }
         let _ = fs::remove_file(&db_path);
     }
@@ -1191,7 +1190,10 @@ mod tests {
             .expect("update jinhsi build");
 
         let builds = repo.list_resonator_builds().expect("list builds");
-        assert_eq!(builds, vec![jinhsi_build.clone(), shorekeeper_build.clone()]);
+        assert_eq!(
+            builds,
+            vec![jinhsi_build.clone(), shorekeeper_build.clone()]
+        );
 
         assert!(repo
             .delete_resonator_build("build-jinhsi")
@@ -1238,7 +1240,10 @@ mod tests {
         assert!(!repo
             .delete_team("team-jinhsi-hyper")
             .expect("delete already deleted team"));
-        assert!(repo.list_teams().expect("list teams after delete").is_empty());
+        assert!(repo
+            .list_teams()
+            .expect("list teams after delete")
+            .is_empty());
 
         // Reject invalid teams (4 members)
         let mut invalid_team = team;
@@ -1331,11 +1336,11 @@ mod tests {
         assert!(!repo
             .delete_combat_run("run-2")
             .expect("delete already deleted run"));
+        assert_eq!(repo.get_combat_run("run-2").expect("get deleted run"), None);
         assert_eq!(
-            repo.get_combat_run("run-2").expect("get deleted run"),
-            None
+            repo.list_combat_runs(10).expect("list after delete").len(),
+            2
         );
-        assert_eq!(repo.list_combat_runs(10).expect("list after delete").len(), 2);
 
         // Empty created_at is auto-populated with a UTC ISO-8601 timestamp.
         let auto_ts_run = CombatRunRecord {
@@ -1392,7 +1397,10 @@ mod tests {
         let e2 = sample_echo("batch-2");
         repo.upsert_echoes_batch(&[e1.clone(), e2.clone()])
             .expect("valid batch upsert succeeds");
-        assert_eq!(repo.list_echoes().expect("list"), vec![e1.clone(), e2.clone()]);
+        assert_eq!(
+            repo.list_echoes().expect("list"),
+            vec![e1.clone(), e2.clone()]
+        );
 
         // Batch containing a valid echo followed by an invalid blank-name echo must fail atomically
         // without committing the valid echo.
@@ -1407,7 +1415,8 @@ mod tests {
             Err(DataError::Validation(_))
         ));
         assert_eq!(
-            repo.list_echoes().expect("list after failed validation batch"),
+            repo.list_echoes()
+                .expect("list after failed validation batch"),
             vec![e1.clone(), e2.clone()]
         );
 

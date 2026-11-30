@@ -190,13 +190,15 @@ impl SubstatKind {
                 median: 0.168,
                 max: 0.210,
             },
-            Self::AtkPct | Self::HpPct | Self::HeavyDmgPct | Self::SkillDmgPct | Self::LiberationDmgPct => {
-                SubstatRollBounds {
-                    min: 0.064,
-                    median: 0.090,
-                    max: 0.116,
-                }
-            }
+            Self::AtkPct
+            | Self::HpPct
+            | Self::HeavyDmgPct
+            | Self::SkillDmgPct
+            | Self::LiberationDmgPct => SubstatRollBounds {
+                min: 0.064,
+                median: 0.090,
+                max: 0.116,
+            },
             Self::DefPct => SubstatRollBounds {
                 min: 0.081,
                 median: 0.114,
@@ -656,8 +658,7 @@ where
         let inc_primary = u8::from(candidates[i].primary_sonata_name_id.is_some());
         suffix_primary_matches[i] = suffix_primary_matches[i + 1].saturating_add(inc_primary);
         let inc_secondary = u8::from(candidates[i].secondary_sonata_name_id.is_some());
-        suffix_secondary_matches[i] =
-            suffix_secondary_matches[i + 1].saturating_add(inc_secondary);
+        suffix_secondary_matches[i] = suffix_secondary_matches[i + 1].saturating_add(inc_secondary);
 
         let er = candidates[i].er_bonus.max(0.0);
         let pos = sorted_ers.partition_point(|&x| x > er);
@@ -1081,8 +1082,7 @@ fn dfs_search<'a, F>(
         );
 
         if must_advance_sonata
-            && !((added_primary && needed_primary > 0)
-                || (added_secondary && needed_secondary > 0))
+            && !((added_primary && needed_primary > 0) || (added_secondary && needed_secondary > 0))
         {
             continue;
         }
@@ -1115,7 +1115,8 @@ fn dfs_search<'a, F>(
 }
 
 fn insert_top_loadout(top: &mut Vec<ScoredLoadout>, candidate: ScoredLoadout, top_n: usize) {
-    let pos = top.partition_point(|existing| compare_loadouts(existing, &candidate) == Ordering::Less);
+    let pos =
+        top.partition_point(|existing| compare_loadouts(existing, &candidate) == Ordering::Less);
     if pos < top_n {
         top.insert(pos, candidate);
         if top.len() > top_n {
@@ -1358,7 +1359,10 @@ pub fn evaluate_echo_tuning_advice(
     });
 
     let remaining_tuners = (remaining as u32) * TUNERS_PER_SLOT;
-    let cumulative_exp = CUMULATIVE_ECHO_EXP.get(unlocked).copied().unwrap_or(MAX_ECHO_EXP);
+    let cumulative_exp = CUMULATIVE_ECHO_EXP
+        .get(unlocked)
+        .copied()
+        .unwrap_or(MAX_ECHO_EXP);
     let remaining_echo_exp = MAX_ECHO_EXP.saturating_sub(cumulative_exp);
     let remaining_premium_tubes = remaining_echo_exp.div_ceil(PREMIUM_TUBE_EXP);
 
@@ -1371,8 +1375,7 @@ pub fn evaluate_echo_tuning_advice(
     {
         TuningAdviceVerdict::Roll
     } else if double_crit_probability_pct >= 8.0
-        || (hit_3_plus_desired_probability_pct >= 45.0
-            && at_least_one_crit_probability_pct >= 40.0)
+        || (hit_3_plus_desired_probability_pct >= 45.0 && at_least_one_crit_probability_pct >= 40.0)
     {
         TuningAdviceVerdict::Risky
     } else {
@@ -1497,7 +1500,10 @@ mod tests {
         ];
         for kind in all_kinds {
             let b = kind.roll_bounds();
-            assert!(b.min < b.median && b.median < b.max, "invalid bounds for {kind}");
+            assert!(
+                b.min < b.median && b.median < b.max,
+                "invalid bounds for {kind}"
+            );
         }
 
         // Verify weighted WuWa medians match the documented roll distribution
@@ -1886,7 +1892,11 @@ mod tests {
             ));
         }
 
-        let desired = [SubstatKind::CritRate, SubstatKind::CritDmg, SubstatKind::EnergyRegen];
+        let desired = [
+            SubstatKind::CritRate,
+            SubstatKind::CritDmg,
+            SubstatKind::EnergyRegen,
+        ];
         let constraints = OptimizerConstraints {
             max_cost: 12,
             max_slots: 5,
@@ -2665,14 +2675,14 @@ mod tests {
         .expect("+10 1 crit advice");
         assert_eq!(plus10_one_crit.unlocked_slots, 2);
         assert_eq!(plus10_one_crit.remaining_slots, 3);
-        assert!(
-            (plus10_one_crit.double_crit_probability_pct - (3.0 / 11.0 * 100.0)).abs() < 1e-9
-        );
+        assert!((plus10_one_crit.double_crit_probability_pct - (3.0 / 11.0 * 100.0)).abs() < 1e-9);
         assert!((plus10_one_crit.at_least_one_crit_probability_pct - 100.0).abs() < 1e-9);
         // Remaining pool = 11, missing desired = 3 (CD, ATK%, ER), non-desired = 8, draws = 3.
         // P(j >= 2) = (C(3,2)*C(8,1) + C(3,3)*C(8,0)) / C(11,3) = (24 + 1) / 165 = 25 / 165
         let expected_j_ge_2 = 25.0 / 165.0 * 100.0;
-        assert!((plus10_one_crit.hit_3_plus_desired_probability_pct - expected_j_ge_2).abs() < 1e-9);
+        assert!(
+            (plus10_one_crit.hit_3_plus_desired_probability_pct - expected_j_ge_2).abs() < 1e-9
+        );
         assert!(
             (plus10_one_crit
                 .beat_target_rv_probability_pct
@@ -2718,9 +2728,7 @@ mod tests {
         .expect("+15 0 crit advice");
         assert_eq!(plus15_zero_crit.unlocked_slots, 3);
         assert_eq!(plus15_zero_crit.remaining_slots, 2);
-        assert!(
-            (plus15_zero_crit.double_crit_probability_pct - (2.0 / 90.0 * 100.0)).abs() < 1e-9
-        );
+        assert!((plus15_zero_crit.double_crit_probability_pct - (2.0 / 90.0 * 100.0)).abs() < 1e-9);
         assert!(
             (plus15_zero_crit.at_least_one_crit_probability_pct - (17.0 / 45.0 * 100.0)).abs()
                 < 1e-9

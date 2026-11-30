@@ -34,10 +34,7 @@ pub(crate) fn group_ocr_words_into_rows(words: &[(f32, f32, f32, String)]) -> St
         .iter()
         .filter_map(|(x, y_center, height, text)| {
             let trimmed = text.trim();
-            if trimmed.is_empty()
-                || !x.is_finite()
-                || !y_center.is_finite()
-                || !height.is_finite()
+            if trimmed.is_empty() || !x.is_finite() || !y_center.is_finite() || !height.is_finite()
             {
                 return None;
             }
@@ -130,10 +127,7 @@ fn bilinear_2x_axis(dst: usize, src_len: usize) -> (usize, usize, u32, u32) {
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 #[must_use]
 pub(crate) fn upscale_rgba_2x(width: u32, height: u32, rgba: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
-    if width == 0
-        || height == 0
-        || width.max(height) > DEFAULT_MAX_UPSCALE_SOURCE_DIM
-    {
+    if width == 0 || height == 0 || width.max(height) > DEFAULT_MAX_UPSCALE_SOURCE_DIM {
         return None;
     }
 
@@ -155,9 +149,8 @@ pub(crate) fn upscale_rgba_2x(width: u32, height: u32, rgba: &[u8]) -> Option<(u
     let out_stride = out_w * 4;
 
     // Precompute horizontal lookup table once per call so inner loops stay tight and branchless.
-    let x_lut: Vec<(usize, usize, u32, u32)> = (0..out_w)
-        .map(|dx| bilinear_2x_axis(dx, src_w))
-        .collect();
+    let x_lut: Vec<(usize, usize, u32, u32)> =
+        (0..out_w).map(|dx| bilinear_2x_axis(dx, src_w)).collect();
 
     for dy in 0..out_h {
         let (y0, y1, wy0, wy1) = bilinear_2x_axis(dy, src_h);
@@ -283,8 +276,7 @@ pub(crate) fn poll_xinput_edges(
         });
     }
 
-    if prev.left_trigger < XINPUT_TRIGGER_THRESHOLD
-        && curr.left_trigger >= XINPUT_TRIGGER_THRESHOLD
+    if prev.left_trigger < XINPUT_TRIGGER_THRESHOLD && curr.left_trigger >= XINPUT_TRIGGER_THRESHOLD
     {
         out.push(InputEvent {
             timestamp_ms,
