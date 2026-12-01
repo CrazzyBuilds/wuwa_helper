@@ -299,7 +299,7 @@ export function EchoManualForm({
       if (advanceToNext && onSaveAndNext) {
         await onSaveAndNext(payload);
       } else {
-        if (wasEditing) {
+        if (wasEditing || isModal) {
           setManualForm(createDefaultManualForm());
           onCancelEdit();
         } else {
@@ -571,7 +571,7 @@ export function EchoManualForm({
               {isSavingManual ? "Enregistrement..." : "Enregistrer & Suivant →"}
             </button>
           )}
-          {editingEchoId && (
+          {(editingEchoId || isModal) && (
             <button
               type="button"
               className="btn"

@@ -80,7 +80,7 @@ describe("EchoInventoryPage", () => {
     expect(within(list).getByText("Energy Regen 12.4%")).toBeInTheDocument();
   });
 
-  it("adds a manual echo via upsertEcho and refreshes inventory", async () => {
+  it("adds a manual echo via the Add-Echo modal and refreshes inventory", async () => {
     const user = userEvent.setup();
     const mockList = vi.fn<() => Promise<Echo[]>>().mockResolvedValue([]);
     const mockUpsert = vi.fn<(echo: Echo) => Promise<void>>().mockResolvedValue(undefined);
@@ -93,10 +93,14 @@ describe("EchoInventoryPage", () => {
       />,
     );
 
-    await user.type(screen.getByLabelText("Nom de l'Écho"), "Dreamless");
-    await user.type(screen.getByLabelText("ID (optionnel)"), "manual-dreamless-1");
-    await user.selectOptions(screen.getByLabelText("Set Sonata"), "Sun-sinking Eclipse");
-    await user.click(screen.getByRole("button", { name: "Ajouter l'Écho" }));
+    await user.click(screen.getByTestId("open-add-echo-modal-btn"));
+    const dialog = screen.getByRole("dialog");
+    expect(dialog).toHaveAttribute("aria-modal", "true");
+
+    await user.type(within(dialog).getByLabelText("Nom de l'Écho"), "Dreamless");
+    await user.type(within(dialog).getByLabelText("ID (optionnel)"), "manual-dreamless-1");
+    await user.selectOptions(within(dialog).getByLabelText("Set Sonata"), "Sun-sinking Eclipse");
+    await user.click(within(dialog).getByRole("button", { name: "Ajouter l'Écho" }));
 
     await waitFor(() => {
       expect(mockUpsert).toHaveBeenCalledTimes(1);
@@ -114,6 +118,7 @@ describe("EchoInventoryPage", () => {
       ],
       locked_by_resonator: null,
     });
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   });
 
   it("imports echoes from JSON and renders imported count, source format, and skipped warnings", async () => {
@@ -137,6 +142,7 @@ describe("EchoInventoryPage", () => {
     );
 
     await screen.findByText("Jue");
+    await user.click(screen.getByTestId("inventory-subtab-scan"));
 
     const textarea = screen.getByLabelText("Payload JSON d'Échos");
     await user.click(textarea);
@@ -183,6 +189,7 @@ describe("EchoInventoryPage", () => {
     render(
       <EchoInventoryPage
         catalog={SAMPLE_CATALOG}
+        initialSubTab="scan"
         onListEchoes={mockList}
         onParseDiscordCardOcr={mockParseOcr}
         onUpsertEcho={mockUpsert}
@@ -282,6 +289,7 @@ describe("EchoInventoryPage", () => {
     render(
       <EchoInventoryPage
         catalog={SAMPLE_CATALOG}
+        initialSubTab="scan"
         onListEchoes={mockList}
         onParseDiscordCardOcr={mockParseOcr}
         onUpsertEcho={mockUpsert}
@@ -320,6 +328,7 @@ describe("EchoInventoryPage", () => {
     );
 
     await screen.findByText("Jue");
+    await user.click(screen.getByTestId("inventory-subtab-scan"));
     await user.click(screen.getByRole("button", { name: "Exporter JSON" }));
 
     const preview = await screen.findByTestId("exported-json-preview");
@@ -356,6 +365,7 @@ describe("EchoInventoryPage", () => {
     render(
       <EchoInventoryPage
         catalog={SAMPLE_CATALOG}
+        initialSubTab="scan"
         onListEchoes={mockList}
         onScanImageBase64DiscordCard={mockScanImage}
         onUpsertEcho={mockUpsert}
@@ -414,6 +424,7 @@ describe("EchoInventoryPage", () => {
     render(
       <EchoInventoryPage
         catalog={SAMPLE_CATALOG}
+        initialSubTab="scan"
         onListEchoes={mockList}
         onUpsertEcho={mockUpsert}
         onScanScreenEchoOnce={mockScanScreen}
@@ -436,8 +447,6 @@ describe("EchoInventoryPage", () => {
       expect(mockUpsert).toHaveBeenCalledWith(screenEcho);
     });
     expect(screen.getByText("1 écho scanné et ajouté à l'inventaire !")).toBeInTheDocument();
-    const inventoryList = await screen.findByTestId("echo-inventory-list");
-    expect(within(inventoryList).getByText("Crownless")).toBeInTheDocument();
 
     await user.click(screen.getByRole("button", { name: "Watch & Scan Passif" }));
     expect(mockStartWatch).toHaveBeenCalledTimes(1);
@@ -451,6 +460,11 @@ describe("EchoInventoryPage", () => {
       expect(mockStopWatch).toHaveBeenCalledTimes(1);
     });
     expect(screen.queryByTestId("watch-scan-active-badge")).not.toBeInTheDocument();
+
+    // Switch back to Mes Échos to confirm scanned Crownless is listed
+    await user.click(screen.getByTestId("inventory-subtab-list"));
+    const inventoryList = await screen.findByTestId("echo-inventory-list");
+    expect(within(inventoryList).getByText("Crownless")).toBeInTheDocument();
   });
 
   it("accumulates distinct scanned echoes sharing discord-echo-1 with unique deterministic IDs and deduplicates identical echoes", async () => {
@@ -533,6 +547,7 @@ describe("EchoInventoryPage", () => {
     render(
       <EchoInventoryPage
         catalog={SAMPLE_CATALOG}
+        initialSubTab="scan"
         onListEchoes={mockList}
         onScanScreenEchoOnce={mockScanScreen}
         onUpsertEcho={mockUpsert}
@@ -570,6 +585,7 @@ describe("EchoInventoryPage", () => {
     render(
       <EchoInventoryPage
         catalog={SAMPLE_CATALOG}
+        initialSubTab="scan"
         onListEchoes={mockList}
         onStartWatchAndScanEchoes={mockStartWatch}
         onStopWatchAndScanEchoes={mockStopWatch}
@@ -602,6 +618,7 @@ describe("EchoInventoryPage", () => {
     render(
       <EchoInventoryPage
         catalog={SAMPLE_CATALOG}
+        initialSubTab="scan"
         onListEchoes={mockList}
         onScanScreenEchoOnce={mockScanScreen}
       />,
@@ -651,6 +668,7 @@ describe("EchoInventoryPage", () => {
     render(
       <EchoInventoryPage
         catalog={SAMPLE_CATALOG}
+        initialSubTab="scan"
         onListEchoes={mockList}
         onUpsertEcho={mockUpsert}
         onScanScreenEchoOnce={mockScanScreen}
@@ -663,6 +681,7 @@ describe("EchoInventoryPage", () => {
     expect(preview).toHaveTextContent("CritDMG 44.0% · Skill 9.4%, Basic 10.9%, ER 9.2%, HP 320");
     expect(screen.getByText("1 écho scanné et ajouté à l'inventaire !")).toBeInTheDocument();
 
+    await user.click(screen.getByTestId("inventory-subtab-list"));
     const inventoryList = await screen.findByTestId("echo-inventory-list");
     expect(within(inventoryList).getByText("Reminiscence: Fenrico")).toBeInTheDocument();
     expect(mockUpsert).toHaveBeenCalledTimes(1);
@@ -868,6 +887,7 @@ describe("EchoInventoryPage", () => {
     );
 
     await screen.findByText("Jue");
+    await user.click(screen.getByTestId("inventory-subtab-scan"));
 
     // Export full profile
     await user.click(screen.getByRole("button", { name: "Exporter profil complet" }));
@@ -970,6 +990,7 @@ describe("EchoInventoryPage", () => {
     );
 
     await screen.findByText("Jue");
+    await user.click(screen.getByTestId("inventory-subtab-scan"));
     const scannerBar = screen.getByTestId("passive-scanner-bar");
     const diagBtn = within(scannerBar).getByRole("button", {
       name: "Aperçu OCR Écho (Diagnostic)",
@@ -1062,6 +1083,7 @@ describe("EchoInventoryPage", () => {
     render(
       <EchoInventoryPage
         catalog={SAMPLE_CATALOG}
+        initialSubTab="scan"
         onListEchoes={vi.fn().mockResolvedValue([])}
         onScanImageBase64DiscordCard={mockScanImage}
       />,
@@ -1145,6 +1167,7 @@ describe("EchoInventoryPage", () => {
     render(
       <EchoInventoryPage
         catalog={SAMPLE_CATALOG}
+        initialSubTab="scan"
         onListEchoes={vi.fn().mockResolvedValue([])}
         onScanImageBase64DiscordCard={mockScanImage}
       />,
@@ -1262,6 +1285,7 @@ describe("EchoInventoryPage", () => {
     );
 
     await screen.findByTestId("echo-inventory-list");
+    await user.click(screen.getByTestId("inventory-subtab-triage"));
 
     const triageSection = screen.getByTestId("echo-triage-section");
     expect(within(triageSection).getByTestId("triage-empty-prompt")).toBeInTheDocument();
@@ -1459,5 +1483,42 @@ describe("EchoInventoryPage", () => {
     await waitFor(() => {
       expect(screen.queryByTestId("incomplete-echo-banner")).not.toBeInTheDocument();
     });
+  });
+
+  it("navigates segmented Inventory sub-tabs cleanly, shows amber incomplete badge, and switches via Scanner / Importer button", async () => {
+    const user = userEvent.setup();
+    const mockList = vi.fn<() => Promise<Echo[]>>().mockResolvedValue(SAMPLE_ECHOES);
+
+    render(<EchoInventoryPage catalog={SAMPLE_CATALOG} onListEchoes={mockList} />);
+
+    const tablist = screen.getByRole("tablist", { name: "Sections Inventaire" });
+    const listTab = within(tablist).getByTestId("inventory-subtab-list");
+    const scanTab = within(tablist).getByTestId("inventory-subtab-scan");
+    const triageTab = within(tablist).getByTestId("inventory-subtab-triage");
+
+    await screen.findByTestId("echo-inventory-list");
+    expect(listTab).toHaveAttribute("aria-selected", "true");
+    expect(listTab).toHaveTextContent("Mes Échos (2)");
+    expect(screen.getByTestId("inventory-subtab-incomplete-badge")).toHaveTextContent("2");
+    expect(screen.queryByTestId("passive-scanner-bar")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("echo-triage-section")).not.toBeInTheDocument();
+
+    // Quick CTA button "Scanner / Importer" switches directly to Scan & Import
+    await user.click(screen.getByTestId("switch-to-scan-tab-btn"));
+    expect(scanTab).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByTestId("passive-scanner-bar")).toBeInTheDocument();
+    expect(screen.getByTestId("full-profile-backup-section")).toBeInTheDocument();
+    expect(screen.queryByTestId("echo-inventory-list")).not.toBeInTheDocument();
+
+    // Switch to Tri & Data Merge -> EchoTriageSection is expanded by default
+    await user.click(triageTab);
+    expect(triageTab).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByTestId("echo-triage-section")).toBeInTheDocument();
+    expect(screen.getByTestId("triage-empty-prompt")).toBeInTheDocument();
+
+    // Return to Mes Échos
+    await user.click(listTab);
+    expect(listTab).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByTestId("echo-inventory-list")).toBeInTheDocument();
   });
 });

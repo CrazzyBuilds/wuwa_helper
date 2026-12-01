@@ -44,8 +44,11 @@ import { formatEchoCost, formatMainStat, formatSubstatRoll } from "../../shared/
 import { EchoManualForm } from "./EchoManualForm";
 import { EchoTriageSection } from "./EchoTriageSection";
 
+export type InventorySubTabId = "list" | "scan" | "triage";
+
 export interface EchoInventoryPageProps {
   catalog?: StaticCatalogResponse | null;
+  initialSubTab?: InventorySubTabId;
   onListEchoes?: () => Promise<Echo[]>;
   onUpsertEcho?: (echo: Echo) => Promise<void>;
   onDeleteEcho?: (id: string) => Promise<boolean>;
@@ -225,6 +228,7 @@ export function mergeParsedCards(
 
 export function EchoInventoryPage({
   catalog = null,
+  initialSubTab = "list",
   onListEchoes = listEchoes,
   onUpsertEcho = upsertEcho,
   onDeleteEcho = deleteEcho,
@@ -242,14 +246,17 @@ export function EchoInventoryPage({
   onTestEchoCaptureDiagnostics = testEchoCaptureDiagnostics,
   onEchoesChanged,
 }: EchoInventoryPageProps) {
+  const [activeSubTab, setActiveSubTab] = useState<InventorySubTabId>(initialSubTab);
   const [echoes, setEchoes] = useState<Echo[]>([]);
   const [isLoading, setIsLoading] = useState(false);
   const [inventoryError, setInventoryError] = useState<IpcError | null>(null);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
 
+  const [isAddModalOpen, setIsAddModalOpen] = useState(false);
   const [editingEcho, setEditingEcho] = useState<Echo | null>(null);
   const [incompleteQueueIds, setIncompleteQueueIds] = useState<string[] | null>(null);
+  const isEchoModalOpen = isAddModalOpen || editingEcho !== null;
 
   const [searchQuery, setSearchQuery] = useState("");
   const [filterCost, setFilterCost] = useState<"" | EchoCost>("");
@@ -455,11 +462,12 @@ export function EchoInventoryPage({
   }, [ingestScannedCard, refreshEchoes]);
 
   useEffect(() => {
-    if (!editingEcho) {
+    if (!isEchoModalOpen) {
       return;
     }
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
+        setIsAddModalOpen(false);
         setEditingEcho(null);
         setIncompleteQueueIds(null);
       }
@@ -468,7 +476,7 @@ export function EchoInventoryPage({
     return () => {
       window.removeEventListener("keydown", handleKeyDown);
     };
-  }, [editingEcho]);
+  }, [isEchoModalOpen]);
 
   const incompleteEchoes = useMemo(
     () => echoes.filter((echo) => echo.substats.length < 5),
@@ -476,8 +484,16 @@ export function EchoInventoryPage({
   );
   const incompleteCount = incompleteEchoes.length;
 
+  const handleOpenAddModal = () => {
+    setStatusMessage(null);
+    setEditingEcho(null);
+    setIncompleteQueueIds(null);
+    setIsAddModalOpen(true);
+  };
+
   const handleStartEdit = (echo: Echo) => {
     setStatusMessage(null);
+    setIsAddModalOpen(false);
     setIncompleteQueueIds(
       echo.substats.length < 5 ? incompleteEchoes.map((item) => item.id) : null,
     );
@@ -489,12 +505,14 @@ export function EchoInventoryPage({
       return;
     }
     setStatusMessage(null);
+    setIsAddModalOpen(false);
     setFilterIncompleteOnly(true);
     setIncompleteQueueIds(incompleteEchoes.map((item) => item.id));
     setEditingEcho({ ...incompleteEchoes[0] });
   };
 
   const handleCancelEdit = useCallback(() => {
+    setIsAddModalOpen(false);
     setEditingEcho(null);
     setIncompleteQueueIds(null);
   }, []);
@@ -1053,443 +1071,342 @@ export function EchoInventoryPage({
 
   return (
     <div className="page-stack">
-      <section className="card card-wide" aria-labelledby="inventory-list-heading">
-        <div className="section-header-row">
-          <div>
-            <h2 id="inventory-list-heading" className="card-title">
-              Inventaire d'Échos ({echoes.length})
-            </h2>
-            <p className="card-description">
-              Échos stockés localement en SQLite. Gérez vos pièces, importez depuis JSON ou cartes
-              Discord /create, puis lancez l'optimiseur.
-            </p>
-          </div>
-
-          <div className="action-group">
-            <button
-              type="button"
-              className="btn"
-              onClick={() => void refreshEchoes()}
-              disabled={isLoading}
+      <div
+        className="subtab-bar"
+        role="tablist"
+        aria-label="Sections Inventaire"
+        data-testid="inventory-subtab-bar"
+      >
+        <button
+          id="inventory-subtab-list"
+          type="button"
+          role="tab"
+          aria-selected={activeSubTab === "list"}
+          aria-controls="inventory-subpanel-list"
+          className={`subtab-button ${activeSubTab === "list" ? "subtab-button--active" : ""}`}
+          data-testid="inventory-subtab-list"
+          onClick={() => setActiveSubTab("list")}
+        >
+          <span>Mes Échos ({echoes.length})</span>
+          {incompleteCount > 0 && (
+            <span
+              className="subtab-badge subtab-badge--warn"
+              data-testid="inventory-subtab-incomplete-badge"
+              title={`${incompleteCount} écho(s) incomplet(s) (< 5 substats)`}
             >
-              {isLoading ? "Actualisation..." : "Actualiser"}
-            </button>
-            <button
-              type="button"
-              className="btn"
-              onClick={() => void handleExportJson()}
-              disabled={isExporting}
-            >
-              {isExporting ? "Export..." : "Exporter JSON"}
-            </button>
-          </div>
-        </div>
-
-        {statusMessage && (
-          <div className="success-banner" aria-live="polite">
-            {statusMessage}
-          </div>
-        )}
-
-        {inventoryError && (
-          <div className="error-banner" role="alert">
-            <span className="error-code">{inventoryError.code}</span>
-            <span>{inventoryError.message}</span>
-          </div>
-        )}
-
-        {exportedJson && (
-          <div className="export-preview">
-            <div className="export-preview-header">
-              <span>Aperçu de l'export JSON</span>
-              <button type="button" className="btn btn-sm" onClick={() => setExportedJson(null)}>
-                Fermer
-              </button>
-            </div>
-            <pre className="code-preview" data-testid="exported-json-preview">
-              {exportedJson}
-            </pre>
-          </div>
-        )}
-
-        {incompleteCount > 0 && (
-          <div className="incomplete-echo-banner" data-testid="incomplete-echo-banner">
-            <span>
-              <strong>
-                {incompleteCount === 1 ? "1 écho incomplet" : `${incompleteCount} échos incomplets`}
-              </strong>{" "}
-              (&lt; 5 substats) dans votre inventaire — complétez leurs substats rapidement à la
-              chaîne.
+              {incompleteCount}
             </span>
-            <button
-              type="button"
-              className="btn btn-sm btn-amber"
-              data-testid="fix-incomplete-echoes-btn"
-              onClick={handleStartIncompleteQueue}
-            >
-              {incompleteCount === 1
-                ? "Corriger 1 écho incomplet"
-                : `Corriger les ${incompleteCount} échos incomplets`}
-            </button>
-          </div>
-        )}
+          )}
+        </button>
 
-        {echoes.length > 0 && (
-          <div className="echo-filter-bar" data-testid="echo-filter-bar">
-            <div className="form-grid">
-              <div className="field">
-                <label htmlFor="echo-filter-search">Rechercher (nom / Sonata)</label>
-                <input
-                  id="echo-filter-search"
-                  type="search"
-                  placeholder="ex. Jue, Dream of the Lost..."
-                  value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
-                />
-              </div>
+        <button
+          id="inventory-subtab-scan"
+          type="button"
+          role="tab"
+          aria-selected={activeSubTab === "scan"}
+          aria-controls="inventory-subpanel-scan"
+          className={`subtab-button ${activeSubTab === "scan" ? "subtab-button--active" : ""}`}
+          data-testid="inventory-subtab-scan"
+          onClick={() => setActiveSubTab("scan")}
+        >
+          <span>Scan &amp; Import</span>
+          {isWatchScanning && (
+            <span className="subtab-badge" data-testid="inventory-subtab-watch-badge">
+              Actif
+            </span>
+          )}
+        </button>
 
-              <div className="field">
-                <label htmlFor="echo-filter-cost">Coût</label>
-                <select
-                  id="echo-filter-cost"
-                  value={filterCost}
-                  onChange={(e) => setFilterCost(e.target.value as "" | EchoCost)}
-                >
-                  <option value="">Tous</option>
-                  <option value="Cost4">Cost 4</option>
-                  <option value="Cost3">Cost 3</option>
-                  <option value="Cost1">Cost 1</option>
-                </select>
-              </div>
+        <button
+          id="inventory-subtab-triage"
+          type="button"
+          role="tab"
+          aria-selected={activeSubTab === "triage"}
+          aria-controls="inventory-subpanel-triage"
+          className={`subtab-button ${activeSubTab === "triage" ? "subtab-button--active" : ""}`}
+          data-testid="inventory-subtab-triage"
+          onClick={() => setActiveSubTab("triage")}
+        >
+          <span>Tri &amp; Data Merge</span>
+        </button>
+      </div>
 
-              <div className="field">
-                <label htmlFor="echo-filter-sonata">Set Sonata</label>
-                <select
-                  id="echo-filter-sonata"
-                  value={filterSonata}
-                  onChange={(e) => setFilterSonata(e.target.value)}
-                >
-                  <option value="">Tous les sets</option>
-                  {availableFilterSonatas.map((name) => (
-                    <option key={name} value={name}>
-                      {name}
-                    </option>
-                  ))}
-                </select>
-              </div>
+      {statusMessage && (
+        <div className="success-banner" aria-live="polite">
+          {statusMessage}
+        </div>
+      )}
 
-              <div className="field">
-                <label htmlFor="echo-filter-resonator">Résonateur équipé</label>
-                <select
-                  id="echo-filter-resonator"
-                  value={filterResonator}
-                  onChange={(e) => setFilterResonator(e.target.value)}
-                >
-                  <option value="">Tous</option>
-                  <option value="__unlocked__">Non équipé (libre)</option>
-                  {availableFilterResonators.map((resKey) => {
-                    const matched = catalog?.resonators.find(
-                      (r) => r.id.toLowerCase() === resKey.toLowerCase(),
-                    );
-                    return (
-                      <option key={resKey} value={resKey}>
-                        {matched ? matched.name : resKey}
-                      </option>
-                    );
-                  })}
-                </select>
-              </div>
-            </div>
+      {inventoryError && (
+        <div className="error-banner" role="alert">
+          <span className="error-code">{inventoryError.code}</span>
+          <span>{inventoryError.message}</span>
+        </div>
+      )}
 
-            <div className="echo-filter-meta">
-              <div className="echo-filter-pills">
-                <span className="text-muted" data-testid="echo-filter-count">
-                  Affichage : <strong>{filteredEchoes.length}</strong> / {echoes.length} écho(s)
-                </span>
-                <button
-                  type="button"
-                  className={`btn btn-sm echo-filter-pill ${filterIncompleteOnly ? "echo-filter-pill--active" : ""}`}
-                  data-testid="filter-incomplete-echoes"
-                  aria-pressed={filterIncompleteOnly}
-                  onClick={() => setFilterIncompleteOnly((prev) => !prev)}
-                >
-                  Incomplets (&lt; 5 substats) ({incompleteCount})
-                </button>
-              </div>
-              {hasActiveFilters && (
-                <button type="button" className="btn btn-sm" onClick={resetFilters}>
-                  Réinitialiser les filtres
-                </button>
-              )}
-            </div>
-          </div>
-        )}
-
-        {echoes.length === 0 ? (
-          <p className="empty-state">
-            Aucun Écho enregistré pour le moment. Ajoutez-en un manuellement ou importez votre
-            inventaire ci-dessous.
-          </p>
-        ) : filteredEchoes.length === 0 ? (
-          <p className="empty-state" data-testid="echo-filter-empty">
-            Aucun Écho ne correspond aux filtres actifs.
-          </p>
-        ) : (
-          <div className="echo-grid" data-testid="echo-inventory-list">
-            {filteredEchoes.map((echo) => (
-              <article key={echo.id} className="echo-card">
-                <div className="echo-card-header">
-                  <div>
-                    <h3 className="echo-card-title">{echo.name}</h3>
-                    <span className="echo-card-id">{echo.id}</span>
-                  </div>
-                  <div className="badge-row">
-                    <span className={`badge-cost badge-${echo.cost.toLowerCase()}`}>
-                      {formatEchoCost(echo.cost)}
-                    </span>
-                    <span className="badge-sonata">{echo.sonata_set}</span>
-                    {echo.locked_by_resonator && (
-                      <span className="badge-locked">Verrouillé : {echo.locked_by_resonator}</span>
-                    )}
-                  </div>
-                </div>
-
-                <div className="echo-main-stat">
-                  <span className="echo-main-stat-label">Stat principale</span>
-                  <strong>{formatMainStat(echo.main_stat_kind, echo.main_stat_value)}</strong>
-                </div>
-
-                <div className="substat-chips">
-                  {echo.substats.length === 0 ? (
-                    <span className="text-muted">Aucune substat</span>
-                  ) : (
-                    echo.substats.map((roll) => (
-                      <span key={`${echo.id}-${roll.kind}`} className="substat-chip">
-                        {formatSubstatRoll(roll)}
-                      </span>
-                    ))
-                  )}
-                </div>
-
-                <div className="echo-card-footer">
-                  <button
-                    type="button"
-                    className="btn btn-sm"
-                    aria-label={`Éditer ${echo.name}`}
-                    onClick={() => handleStartEdit(echo)}
-                  >
-                    Éditer
-                  </button>
-                  <button
-                    type="button"
-                    className="btn btn-danger btn-sm"
-                    aria-label={`Supprimer ${echo.name}`}
-                    onClick={() => void handleDelete(echo)}
-                    disabled={deletingId === echo.id}
-                  >
-                    {deletingId === echo.id ? "Suppression..." : "Supprimer"}
-                  </button>
-                </div>
-              </article>
-            ))}
-          </div>
-        )}
-      </section>
-
-      <EchoTriageSection
-        echoes={echoes}
-        onTriageEchoInventory={onTriageEchoInventory}
-        onDeleteEcho={onDeleteEcho}
-        onRefreshEchoes={refreshEchoes}
-        onStatusMessage={setStatusMessage}
-      />
-
-      <div className="two-col-grid">
-        {editingEcho === null ? (
-          <EchoManualForm
-            sonataOptions={sonataOptions}
-            editingEcho={null}
-            onUpsertEcho={onUpsertEcho}
-            onCancelEdit={handleCancelEdit}
-            onClearStatus={handleClearStatus}
-            onSaved={handleManualEchoSaved}
-          />
-        ) : (
-          <section className="card" aria-label="Ajout rapide d'un Écho">
-            <h2 className="card-title">Ajout rapide d'un Écho</h2>
-            <p className="card-description">
-              Édition de <strong>{editingEcho.name}</strong> en cours dans la fenêtre modale.
-            </p>
-          </section>
-        )}
-
-        <div className="page-stack">
-          <section className="card" aria-labelledby="json-import-heading">
-            <h2 id="json-import-heading" className="card-title">
-              Import JSON (Natif / Communauté)
-            </h2>
-            <p className="card-description">
-              Compatible <code>wuwa_helper_v1</code>, <code>WuWa_Inventory_Kamera</code> et{" "}
-              <code>FrequencyManager</code>.
-            </p>
-
-            <form onSubmit={handleImportJson}>
-              <div className="field">
-                <label htmlFor="json-import-file">Charger un fichier .json</label>
-                <input
-                  id="json-import-file"
-                  type="file"
-                  accept=".json,application/json"
-                  onChange={(e) => void handleJsonFileChange(e)}
-                />
-              </div>
-
-              <div className="field field-spaced">
-                <label htmlFor="json-import-textarea">Payload JSON d'Échos</label>
-                <textarea
-                  id="json-import-textarea"
-                  rows={5}
-                  placeholder='{"schema_version":"wuwa_helper_v1","echoes":[...]}'
-                  value={rawJson}
-                  onChange={(e) => setRawJson(e.target.value)}
-                />
-              </div>
-
-              {importError && (
-                <div className="error-banner" role="alert">
-                  <span className="error-code">{importError.code}</span>
-                  <span>{importError.message}</span>
-                </div>
-              )}
-
-              {importSummary && (
-                <div className="info-box" data-testid="json-import-summary">
-                  <div className="info-box-row">
-                    <strong>Import terminé :</strong>{" "}
-                    <span>{importSummary.imported_count} écho(s) importé(s)</span>
-                    <span className="badge-sonata">{importSummary.source_format}</span>
-                  </div>
-                  {importSummary.skipped.length > 0 && (
-                    <div className="warning-list">
-                      <strong>{importSummary.skipped.length} entrée(s) ignorée(s) :</strong>
-                      <ul>
-                        {importSummary.skipped.map((issue) => (
-                          <li key={`${issue.index}-${issue.echo_id ?? "none"}`}>
-                            #{issue.index}
-                            {issue.echo_id ? ` (${issue.echo_id})` : ""} : {issue.reason}
-                          </li>
-                        ))}
-                      </ul>
-                    </div>
-                  )}
-                </div>
-              )}
-
-              <div className="form-footer">
-                <button type="submit" className="btn btn-primary" disabled={isImportingJson}>
-                  {isImportingJson ? "Import en cours..." : "Importer JSON"}
-                </button>
-              </div>
-            </form>
-          </section>
-
-          <section
-            className="card"
-            aria-labelledby="full-profile-backup-heading"
-            data-testid="full-profile-backup-section"
-          >
+      {activeSubTab === "list" && (
+        <div
+          id="inventory-subpanel-list"
+          role="tabpanel"
+          aria-labelledby="inventory-subtab-list"
+          className="page-stack"
+        >
+          <section className="card card-wide" aria-labelledby="inventory-list-heading">
             <div className="section-header-row">
               <div>
-                <h2 id="full-profile-backup-heading" className="card-title">
-                  Sauvegarde &amp; Restauration Profil Complet
+                <h2 id="inventory-list-heading" className="card-title">
+                  Inventaire d'Échos ({echoes.length})
                 </h2>
                 <p className="card-description">
-                  Exportez ou restaurez en un fichier <code>wuwa_helper_profile_v1</code> : Échos,
-                  Builds Résonateurs, Équipes, Clavier, Capture/Raccourcis et Overlay HUD.
+                  Échos stockés localement en SQLite. Filtrez, corrigez ou ajoutez vos pièces sans
+                  défilement superflu.
                 </p>
               </div>
 
-              <button
-                type="button"
-                className="btn"
-                onClick={() => void handleExportFullProfile()}
-                disabled={isExportingProfile}
-              >
-                {isExportingProfile ? "Export profil..." : "Exporter profil complet"}
-              </button>
-            </div>
-
-            <form onSubmit={handleImportFullProfile}>
-              <div className="field">
-                <label htmlFor="profile-import-file">Charger un fichier de profil (.json)</label>
-                <input
-                  id="profile-import-file"
-                  type="file"
-                  accept=".json,application/json"
-                  onChange={(e) => void handleProfileFileChange(e)}
-                />
-              </div>
-
-              <div className="field field-spaced">
-                <label htmlFor="profile-import-textarea">Payload JSON de profil complet</label>
-                <textarea
-                  id="profile-import-textarea"
-                  rows={4}
-                  placeholder='{"schema_version":"wuwa_helper_profile_v1","echoes":[...],...}'
-                  value={profileJson}
-                  onChange={(e) => setProfileJson(e.target.value)}
-                />
-              </div>
-
-              {profileError && (
-                <div className="error-banner" role="alert" data-testid="profile-import-error">
-                  <span className="error-code">{profileError.code}</span>
-                  <span>{profileError.message}</span>
-                </div>
-              )}
-
-              {profileImportSummary && (
-                <div className="info-box" data-testid="profile-import-summary">
-                  <div className="info-box-row">
-                    <strong>Profil restauré :</strong>
-                    <span>{profileImportSummary.imported_echoes} écho(s)</span>
-                    <span>· {profileImportSummary.imported_builds} build(s)</span>
-                    <span>· {profileImportSummary.imported_teams} équipe(s)</span>
-                    {(profileImportSummary.imported_stage_buffs ?? 0) > 0 && (
-                      <span>· {profileImportSummary.imported_stage_buffs} preset(s) buff</span>
-                    )}
-                    {profileImportSummary.settings_restored && (
-                      <span className="badge-zero-touch">Paramètres restaurés</span>
-                    )}
-                  </div>
-                  {profileImportSummary.warnings.length > 0 && (
-                    <div className="warning-list">
-                      <strong>Avertissements :</strong>
-                      <ul>
-                        {buildUniqueWarningItems(profileImportSummary.warnings).map((item) => (
-                          <li key={item.key}>{item.text}</li>
-                        ))}
-                      </ul>
-                    </div>
-                  )}
-                </div>
-              )}
-
-              <div className="form-footer">
-                <button type="submit" className="btn btn-primary" disabled={isImportingProfile}>
-                  {isImportingProfile ? "Restauration..." : "Importer profil complet"}
+              <div className="action-group">
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  data-testid="open-add-echo-modal-btn"
+                  onClick={handleOpenAddModal}
+                >
+                  + Ajouter un Écho
+                </button>
+                <button
+                  type="button"
+                  className="btn"
+                  data-testid="switch-to-scan-tab-btn"
+                  onClick={() => setActiveSubTab("scan")}
+                >
+                  Scanner / Importer
+                </button>
+                <button
+                  type="button"
+                  className="btn"
+                  onClick={() => void refreshEchoes()}
+                  disabled={isLoading}
+                >
+                  {isLoading ? "Actualisation..." : "Actualiser"}
                 </button>
               </div>
-            </form>
-          </section>
+            </div>
 
-          <section className="card" aria-labelledby="discord-ocr-heading">
-            <h2 id="discord-ocr-heading" className="card-title">
-              Import Carte Discord Bot (/create OCR) &amp; Scanner Passif
+            {incompleteCount > 0 && (
+              <div className="incomplete-echo-banner" data-testid="incomplete-echo-banner">
+                <span>
+                  <strong>
+                    {incompleteCount === 1
+                      ? "1 écho incomplet"
+                      : `${incompleteCount} échos incomplets`}
+                  </strong>{" "}
+                  (&lt; 5 substats) dans votre inventaire — complétez leurs substats rapidement à la
+                  chaîne.
+                </span>
+                <button
+                  type="button"
+                  className="btn btn-sm btn-amber"
+                  data-testid="fix-incomplete-echoes-btn"
+                  onClick={handleStartIncompleteQueue}
+                >
+                  {incompleteCount === 1
+                    ? "Corriger 1 écho incomplet"
+                    : `Corriger les ${incompleteCount} échos incomplets`}
+                </button>
+              </div>
+            )}
+
+            {echoes.length > 0 && (
+              <div className="echo-filter-bar" data-testid="echo-filter-bar">
+                <div className="form-grid">
+                  <div className="field">
+                    <label htmlFor="echo-filter-search">Rechercher (nom / Sonata)</label>
+                    <input
+                      id="echo-filter-search"
+                      type="search"
+                      placeholder="ex. Jue, Dream of the Lost..."
+                      value={searchQuery}
+                      onChange={(e) => setSearchQuery(e.target.value)}
+                    />
+                  </div>
+
+                  <div className="field">
+                    <label htmlFor="echo-filter-cost">Coût</label>
+                    <select
+                      id="echo-filter-cost"
+                      value={filterCost}
+                      onChange={(e) => setFilterCost(e.target.value as "" | EchoCost)}
+                    >
+                      <option value="">Tous</option>
+                      <option value="Cost4">Cost 4</option>
+                      <option value="Cost3">Cost 3</option>
+                      <option value="Cost1">Cost 1</option>
+                    </select>
+                  </div>
+
+                  <div className="field">
+                    <label htmlFor="echo-filter-sonata">Set Sonata</label>
+                    <select
+                      id="echo-filter-sonata"
+                      value={filterSonata}
+                      onChange={(e) => setFilterSonata(e.target.value)}
+                    >
+                      <option value="">Tous les sets</option>
+                      {availableFilterSonatas.map((name) => (
+                        <option key={name} value={name}>
+                          {name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div className="field">
+                    <label htmlFor="echo-filter-resonator">Résonateur équipé</label>
+                    <select
+                      id="echo-filter-resonator"
+                      value={filterResonator}
+                      onChange={(e) => setFilterResonator(e.target.value)}
+                    >
+                      <option value="">Tous</option>
+                      <option value="__unlocked__">Non équipé (libre)</option>
+                      {availableFilterResonators.map((resKey) => {
+                        const matched = catalog?.resonators.find(
+                          (r) => r.id.toLowerCase() === resKey.toLowerCase(),
+                        );
+                        return (
+                          <option key={resKey} value={resKey}>
+                            {matched ? matched.name : resKey}
+                          </option>
+                        );
+                      })}
+                    </select>
+                  </div>
+                </div>
+
+                <div className="echo-filter-meta">
+                  <div className="echo-filter-pills">
+                    <span className="text-muted" data-testid="echo-filter-count">
+                      Affichage : <strong>{filteredEchoes.length}</strong> / {echoes.length} écho(s)
+                    </span>
+                    <button
+                      type="button"
+                      className={`btn btn-sm echo-filter-pill ${filterIncompleteOnly ? "echo-filter-pill--active" : ""}`}
+                      data-testid="filter-incomplete-echoes"
+                      aria-pressed={filterIncompleteOnly}
+                      onClick={() => setFilterIncompleteOnly((prev) => !prev)}
+                    >
+                      Incomplets (&lt; 5 substats) ({incompleteCount})
+                    </button>
+                  </div>
+                  {hasActiveFilters && (
+                    <button type="button" className="btn btn-sm" onClick={resetFilters}>
+                      Réinitialiser les filtres
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {echoes.length === 0 ? (
+              <div className="empty-state-card" data-testid="echo-inventory-empty-state">
+                <p className="empty-state-title">Aucun Écho dans votre inventaire</p>
+                <p className="empty-state-subtitle">
+                  Ajoutez un Écho manuellement ou importez votre inventaire en jeu / depuis Discord
+                  et JSON.
+                </p>
+                <div className="action-group">
+                  <button type="button" className="btn btn-primary" onClick={handleOpenAddModal}>
+                    + Ajouter un Écho
+                  </button>
+                  <button type="button" className="btn" onClick={() => setActiveSubTab("scan")}>
+                    Scanner / Importer
+                  </button>
+                </div>
+              </div>
+            ) : filteredEchoes.length === 0 ? (
+              <p className="empty-state" data-testid="echo-filter-empty">
+                Aucun Écho ne correspond aux filtres actifs.
+              </p>
+            ) : (
+              <div className="echo-grid" data-testid="echo-inventory-list">
+                {filteredEchoes.map((echo) => (
+                  <article key={echo.id} className="echo-card">
+                    <div className="echo-card-header">
+                      <div>
+                        <h3 className="echo-card-title">{echo.name}</h3>
+                        <span className="echo-card-id">{echo.id}</span>
+                      </div>
+                      <div className="badge-row">
+                        <span className={`badge-cost badge-${echo.cost.toLowerCase()}`}>
+                          {formatEchoCost(echo.cost)}
+                        </span>
+                        <span className="badge-sonata">{echo.sonata_set}</span>
+                        {echo.locked_by_resonator && (
+                          <span className="badge-locked">
+                            Verrouillé : {echo.locked_by_resonator}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="echo-main-stat">
+                      <span className="echo-main-stat-label">Stat principale</span>
+                      <strong>{formatMainStat(echo.main_stat_kind, echo.main_stat_value)}</strong>
+                    </div>
+
+                    <div className="substat-chips">
+                      {echo.substats.length === 0 ? (
+                        <span className="text-muted">Aucune substat</span>
+                      ) : (
+                        echo.substats.map((roll) => (
+                          <span key={`${echo.id}-${roll.kind}`} className="substat-chip">
+                            {formatSubstatRoll(roll)}
+                          </span>
+                        ))
+                      )}
+                    </div>
+
+                    <div className="echo-card-footer">
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        aria-label={`Éditer ${echo.name}`}
+                        onClick={() => handleStartEdit(echo)}
+                      >
+                        Éditer
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-danger btn-sm"
+                        aria-label={`Supprimer ${echo.name}`}
+                        onClick={() => void handleDelete(echo)}
+                        disabled={deletingId === echo.id}
+                      >
+                        {deletingId === echo.id ? "Suppression..." : "Supprimer"}
+                      </button>
+                    </div>
+                  </article>
+                ))}
+              </div>
+            )}
+          </section>
+        </div>
+      )}
+
+      {activeSubTab === "scan" && (
+        <div
+          id="inventory-subpanel-scan"
+          role="tabpanel"
+          aria-labelledby="inventory-subtab-scan"
+          className="page-stack"
+        >
+          <section className="card card-wide" aria-labelledby="passive-scanner-heading">
+            <h2 id="passive-scanner-heading" className="card-title">
+              Scanner Passif In-Game (0-Touch), F10 &amp; Aperçu OCR Écho
             </h2>
             <p className="card-description">
-              Déposez une image PNG/JPEG/WebP de carte Discord /create, collez le texte OCR, ou
-              utilisez le scanner passif 0-Touch en jeu pour prévisualiser et importer en un clic.
+              Activez Watch &amp; Scan Passif ou appuyez sur <code>F10</code> sur un Écho en jeu
+              pour lire et dédupliquer automatiquement vos pièces. Calibrez la ROI Écho dans{" "}
+              <strong>Télémétrie &amp; Runs → Réglages Capture &amp; Overlay</strong> si besoin.
             </p>
 
             <div className="passive-scanner-bar" data-testid="passive-scanner-bar">
@@ -1589,7 +1506,7 @@ export function EchoInventoryPage({
                       data-testid="echo-diag-black-frame-warning"
                     >
                       ⚠️ Écran noir détecté ! Vérifiez que le jeu tourne en mode Fenêtré sans bordure
-                      (Borderless) ou sélectionnez votre Écran dans « Paramètres Capture ».
+                      (Borderless) ou sélectionnez votre Écran dans « Réglages Capture ».
                     </div>
                   )}
 
@@ -1671,147 +1588,365 @@ export function EchoInventoryPage({
                 </div>
               )}
             </div>
+          </section>
 
-            <div
-              className={`field field-spaced ocr-dropzone ${isDropzoneActive ? "ocr-dropzone--active" : ""}`}
-              data-testid="discord-ocr-dropzone"
-              onDragOver={handleDiscordImageDragOver}
-              onDragLeave={handleDiscordImageDragLeave}
-              onDrop={handleDiscordImageDrop}
-            >
-              <label htmlFor="discord-ocr-image-file">
-                Importer une image de carte Discord (PNG / JPEG / WebP)
-              </label>
-              <p className="ocr-dropzone-hint">
-                Glissez-déposez 1 ou plusieurs captures d'Échos / cartes Discord ici ou sélectionnez
-                un lot de fichiers — déduplication automatique.
+          <div className="two-col-grid">
+            <section className="card" aria-labelledby="discord-ocr-heading">
+              <h2 id="discord-ocr-heading" className="card-title">
+                Import Carte Discord (/create) &amp; Lot d'Images PNG
+              </h2>
+              <p className="card-description">
+                Glissez-déposez un lot d'images PNG/JPEG/WebP ou collez le texte OCR d'une carte
+                Discord <code>/create</code> pour prévisualiser et importer en un clic.
               </p>
-              <input
-                id="discord-ocr-image-file"
-                type="file"
-                accept="image/png,image/jpeg,image/webp"
-                multiple
-                disabled={isScanningImage}
-                onChange={(e) => void handleDiscordImageFileChange(e)}
-              />
-              {isScanningImage && (
-                <span className="ocr-batch-progress" data-testid="batch-ocr-progress">
-                  {imageScanProgress
-                    ? `OCR image ${imageScanProgress.current} / ${imageScanProgress.total} en cours...`
-                    : "OCR image en cours..."}
-                </span>
+
+              <div
+                className={`field ocr-dropzone ${isDropzoneActive ? "ocr-dropzone--active" : ""}`}
+                data-testid="discord-ocr-dropzone"
+                onDragOver={handleDiscordImageDragOver}
+                onDragLeave={handleDiscordImageDragLeave}
+                onDrop={handleDiscordImageDrop}
+              >
+                <label htmlFor="discord-ocr-image-file">
+                  Importer une image de carte Discord (PNG / JPEG / WebP)
+                </label>
+                <p className="ocr-dropzone-hint">
+                  Glissez-déposez 1 ou plusieurs captures d'Échos / cartes Discord ici ou
+                  sélectionnez un lot de fichiers — déduplication automatique.
+                </p>
+                <input
+                  id="discord-ocr-image-file"
+                  type="file"
+                  accept="image/png,image/jpeg,image/webp"
+                  multiple
+                  disabled={isScanningImage}
+                  onChange={(e) => void handleDiscordImageFileChange(e)}
+                />
+                {isScanningImage && (
+                  <span className="ocr-batch-progress" data-testid="batch-ocr-progress">
+                    {imageScanProgress
+                      ? `OCR image ${imageScanProgress.current} / ${imageScanProgress.total} en cours...`
+                      : "OCR image en cours..."}
+                  </span>
+                )}
+                {batchImageSummary && !isScanningImage && (
+                  <span className="ocr-batch-summary" data-testid="batch-ocr-summary">
+                    {batchImageSummary}
+                  </span>
+                )}
+              </div>
+
+              <form onSubmit={handleParseDiscordCard} className="field-spaced">
+                <div className="field">
+                  <label htmlFor="discord-ocr-textarea">Texte OCR de la carte Discord</label>
+                  <textarea
+                    id="discord-ocr-textarea"
+                    rows={5}
+                    placeholder={
+                      "Resonator: Jinhsi Lv. 90\nWeapon: Ages of Harvest R1\nEcho 1: Jue ..."
+                    }
+                    value={discordText}
+                    onChange={(e) => setDiscordText(e.target.value)}
+                  />
+                </div>
+
+                {ocrError && (
+                  <div className="error-banner" role="alert">
+                    <span className="error-code">{ocrError.code}</span>
+                    <span>{ocrError.message}</span>
+                  </div>
+                )}
+
+                <div className="form-footer">
+                  <button type="submit" className="btn" disabled={isParsingOcr}>
+                    {isParsingOcr ? "Analyse..." : "Analyser la carte Discord"}
+                  </button>
+                </div>
+              </form>
+
+              {parsedCard && (
+                <div className="info-box" data-testid="discord-ocr-preview">
+                  <div className="kv-grid">
+                    <div>
+                      <span className="kv-label">Résonateur</span>
+                      <strong>
+                        {parsedCard.resonator_name ?? "Inconnu"}
+                        {parsedCard.resonator_level !== null
+                          ? ` Lv.${parsedCard.resonator_level}`
+                          : ""}
+                      </strong>
+                    </div>
+                    <div>
+                      <span className="kv-label">Arme</span>
+                      <strong>
+                        {parsedCard.weapon_name ?? "Inconnue"}
+                        {parsedCard.weapon_rank !== null ? ` R${parsedCard.weapon_rank}` : ""}
+                      </strong>
+                    </div>
+                    <div>
+                      <span className="kv-label">Échos détectés</span>
+                      <strong>{parsedCard.echoes.length}</strong>
+                    </div>
+                  </div>
+
+                  {parsedCard.echoes.length > 0 && (
+                    <ul className="compact-list">
+                      {parsedCard.echoes.map((echo) => (
+                        <li key={echo.id}>
+                          <strong>{echo.name}</strong> ({formatEchoCost(echo.cost)} ·{" "}
+                          {echo.sonata_set} ·{" "}
+                          {formatMainStat(echo.main_stat_kind, echo.main_stat_value)}
+                          {echo.substats.length > 0
+                            ? ` · ${echo.substats.map(formatPreviewSubstat).join(", ")}`
+                            : ""}
+                          )
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+
+                  {parsedCard.warnings.length > 0 && (
+                    <div className="warning-list">
+                      <strong>Avertissements OCR :</strong>
+                      <ul>
+                        {buildUniqueWarningItems(parsedCard.warnings).map((item) => (
+                          <li key={item.key}>{item.text}</li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+
+                  {parsedCard.raw_ocr_text && (
+                    <details className="ocr-debug-details" data-testid="ocr-raw-text-details">
+                      <summary>Texte OCR brut lu par Windows</summary>
+                      <pre>{parsedCard.raw_ocr_text}</pre>
+                    </details>
+                  )}
+
+                  <div className="form-footer">
+                    <button
+                      type="button"
+                      className="btn btn-primary"
+                      onClick={() => void handleImportParsedCardEchoes()}
+                      disabled={isImportingOcr || parsedCard.echoes.length === 0}
+                    >
+                      {isImportingOcr ? "Import en cours..." : "Importer ces échos"}
+                    </button>
+                  </div>
+                </div>
               )}
-              {batchImageSummary && !isScanningImage && (
-                <span className="ocr-batch-summary" data-testid="batch-ocr-summary">
-                  {batchImageSummary}
-                </span>
-              )}
+            </section>
+
+            <section className="card" aria-labelledby="json-import-heading">
+              <h2 id="json-import-heading" className="card-title">
+                Import JSON (Natif / Communauté)
+              </h2>
+              <p className="card-description">
+                Compatible <code>wuwa_helper_v1</code>, <code>WuWa_Inventory_Kamera</code> et{" "}
+                <code>FrequencyManager</code>.
+              </p>
+
+              <form onSubmit={handleImportJson}>
+                <div className="field">
+                  <label htmlFor="json-import-file">Charger un fichier .json</label>
+                  <input
+                    id="json-import-file"
+                    type="file"
+                    accept=".json,application/json"
+                    onChange={(e) => void handleJsonFileChange(e)}
+                  />
+                </div>
+
+                <div className="field field-spaced">
+                  <label htmlFor="json-import-textarea">Payload JSON d'Échos</label>
+                  <textarea
+                    id="json-import-textarea"
+                    rows={5}
+                    placeholder='{"schema_version":"wuwa_helper_v1","echoes":[...]}'
+                    value={rawJson}
+                    onChange={(e) => setRawJson(e.target.value)}
+                  />
+                </div>
+
+                {importError && (
+                  <div className="error-banner" role="alert">
+                    <span className="error-code">{importError.code}</span>
+                    <span>{importError.message}</span>
+                  </div>
+                )}
+
+                {importSummary && (
+                  <div className="info-box" data-testid="json-import-summary">
+                    <div className="info-box-row">
+                      <strong>Import terminé :</strong>{" "}
+                      <span>{importSummary.imported_count} écho(s) importé(s)</span>
+                      <span className="badge-sonata">{importSummary.source_format}</span>
+                    </div>
+                    {importSummary.skipped.length > 0 && (
+                      <div className="warning-list">
+                        <strong>{importSummary.skipped.length} entrée(s) ignorée(s) :</strong>
+                        <ul>
+                          {importSummary.skipped.map((issue) => (
+                            <li key={`${issue.index}-${issue.echo_id ?? "none"}`}>
+                              #{issue.index}
+                              {issue.echo_id ? ` (${issue.echo_id})` : ""} : {issue.reason}
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                <div className="form-footer">
+                  <button type="submit" className="btn btn-primary" disabled={isImportingJson}>
+                    {isImportingJson ? "Import en cours..." : "Importer JSON"}
+                  </button>
+                </div>
+              </form>
+            </section>
+          </div>
+
+          <section
+            className="card card-wide"
+            aria-labelledby="full-profile-backup-heading"
+            data-testid="full-profile-backup-section"
+          >
+            <div className="section-header-row">
+              <div>
+                <h2 id="full-profile-backup-heading" className="card-title">
+                  Sauvegarde &amp; Restauration Profil Complet &amp; Export JSON
+                </h2>
+                <p className="card-description">
+                  Exportez l'inventaire seul ou sauvegardez/restaurez en un fichier{" "}
+                  <code>wuwa_helper_profile_v1</code> : Échos, Builds Résonateurs, Équipes, Clavier,
+                  Capture/Raccourcis et Overlay HUD.
+                </p>
+              </div>
+
+              <div className="action-group">
+                <button
+                  type="button"
+                  className="btn"
+                  onClick={() => void handleExportJson()}
+                  disabled={isExporting}
+                >
+                  {isExporting ? "Export..." : "Exporter JSON"}
+                </button>
+                <button
+                  type="button"
+                  className="btn"
+                  onClick={() => void handleExportFullProfile()}
+                  disabled={isExportingProfile}
+                >
+                  {isExportingProfile ? "Export profil..." : "Exporter profil complet"}
+                </button>
+              </div>
             </div>
 
-            <form onSubmit={handleParseDiscordCard} className="field-spaced">
+            {exportedJson && (
+              <div className="export-preview">
+                <div className="export-preview-header">
+                  <span>Aperçu de l'export JSON</span>
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    onClick={() => setExportedJson(null)}
+                  >
+                    Fermer
+                  </button>
+                </div>
+                <pre className="code-preview" data-testid="exported-json-preview">
+                  {exportedJson}
+                </pre>
+              </div>
+            )}
+
+            <form onSubmit={handleImportFullProfile} className="field-spaced">
               <div className="field">
-                <label htmlFor="discord-ocr-textarea">Texte OCR de la carte Discord</label>
-                <textarea
-                  id="discord-ocr-textarea"
-                  rows={5}
-                  placeholder={
-                    "Resonator: Jinhsi Lv. 90\nWeapon: Ages of Harvest R1\nEcho 1: Jue ..."
-                  }
-                  value={discordText}
-                  onChange={(e) => setDiscordText(e.target.value)}
+                <label htmlFor="profile-import-file">Charger un fichier de profil (.json)</label>
+                <input
+                  id="profile-import-file"
+                  type="file"
+                  accept=".json,application/json"
+                  onChange={(e) => void handleProfileFileChange(e)}
                 />
               </div>
 
-              {ocrError && (
-                <div className="error-banner" role="alert">
-                  <span className="error-code">{ocrError.code}</span>
-                  <span>{ocrError.message}</span>
+              <div className="field field-spaced">
+                <label htmlFor="profile-import-textarea">Payload JSON de profil complet</label>
+                <textarea
+                  id="profile-import-textarea"
+                  rows={4}
+                  placeholder='{"schema_version":"wuwa_helper_profile_v1","echoes":[...],...}'
+                  value={profileJson}
+                  onChange={(e) => setProfileJson(e.target.value)}
+                />
+              </div>
+
+              {profileError && (
+                <div className="error-banner" role="alert" data-testid="profile-import-error">
+                  <span className="error-code">{profileError.code}</span>
+                  <span>{profileError.message}</span>
+                </div>
+              )}
+
+              {profileImportSummary && (
+                <div className="info-box" data-testid="profile-import-summary">
+                  <div className="info-box-row">
+                    <strong>Profil restauré :</strong>
+                    <span>{profileImportSummary.imported_echoes} écho(s)</span>
+                    <span>· {profileImportSummary.imported_builds} build(s)</span>
+                    <span>· {profileImportSummary.imported_teams} équipe(s)</span>
+                    {(profileImportSummary.imported_stage_buffs ?? 0) > 0 && (
+                      <span>· {profileImportSummary.imported_stage_buffs} preset(s) buff</span>
+                    )}
+                    {profileImportSummary.settings_restored && (
+                      <span className="badge-zero-touch">Paramètres restaurés</span>
+                    )}
+                  </div>
+                  {profileImportSummary.warnings.length > 0 && (
+                    <div className="warning-list">
+                      <strong>Avertissements :</strong>
+                      <ul>
+                        {buildUniqueWarningItems(profileImportSummary.warnings).map((item) => (
+                          <li key={item.key}>{item.text}</li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
                 </div>
               )}
 
               <div className="form-footer">
-                <button type="submit" className="btn" disabled={isParsingOcr}>
-                  {isParsingOcr ? "Analyse..." : "Analyser la carte Discord"}
+                <button type="submit" className="btn btn-primary" disabled={isImportingProfile}>
+                  {isImportingProfile ? "Restauration..." : "Importer profil complet"}
                 </button>
               </div>
             </form>
-
-            {parsedCard && (
-              <div className="info-box" data-testid="discord-ocr-preview">
-                <div className="kv-grid">
-                  <div>
-                    <span className="kv-label">Résonateur</span>
-                    <strong>
-                      {parsedCard.resonator_name ?? "Inconnu"}
-                      {parsedCard.resonator_level !== null
-                        ? ` Lv.${parsedCard.resonator_level}`
-                        : ""}
-                    </strong>
-                  </div>
-                  <div>
-                    <span className="kv-label">Arme</span>
-                    <strong>
-                      {parsedCard.weapon_name ?? "Inconnue"}
-                      {parsedCard.weapon_rank !== null ? ` R${parsedCard.weapon_rank}` : ""}
-                    </strong>
-                  </div>
-                  <div>
-                    <span className="kv-label">Échos détectés</span>
-                    <strong>{parsedCard.echoes.length}</strong>
-                  </div>
-                </div>
-
-                {parsedCard.echoes.length > 0 && (
-                  <ul className="compact-list">
-                    {parsedCard.echoes.map((echo) => (
-                      <li key={echo.id}>
-                        <strong>{echo.name}</strong> ({formatEchoCost(echo.cost)} ·{" "}
-                        {echo.sonata_set} ·{" "}
-                        {formatMainStat(echo.main_stat_kind, echo.main_stat_value)}
-                        {echo.substats.length > 0
-                          ? ` · ${echo.substats.map(formatPreviewSubstat).join(", ")}`
-                          : ""}
-                        )
-                      </li>
-                    ))}
-                  </ul>
-                )}
-
-                {parsedCard.warnings.length > 0 && (
-                  <div className="warning-list">
-                    <strong>Avertissements OCR :</strong>
-                    <ul>
-                      {buildUniqueWarningItems(parsedCard.warnings).map((item) => (
-                        <li key={item.key}>{item.text}</li>
-                      ))}
-                    </ul>
-                  </div>
-                )}
-
-                {parsedCard.raw_ocr_text && (
-                  <details className="ocr-debug-details" data-testid="ocr-raw-text-details">
-                    <summary>Texte OCR brut lu par Windows</summary>
-                    <pre>{parsedCard.raw_ocr_text}</pre>
-                  </details>
-                )}
-
-                <div className="form-footer">
-                  <button
-                    type="button"
-                    className="btn btn-primary"
-                    onClick={() => void handleImportParsedCardEchoes()}
-                    disabled={isImportingOcr || parsedCard.echoes.length === 0}
-                  >
-                    {isImportingOcr ? "Import en cours..." : "Importer ces échos"}
-                  </button>
-                </div>
-              </div>
-            )}
           </section>
         </div>
-      </div>
+      )}
 
-      {editingEcho && (
+      {activeSubTab === "triage" && (
+        <div
+          id="inventory-subpanel-triage"
+          role="tabpanel"
+          aria-labelledby="inventory-subtab-triage"
+          className="page-stack"
+        >
+          <EchoTriageSection
+            echoes={echoes}
+            defaultExpanded={true}
+            onTriageEchoInventory={onTriageEchoInventory}
+            onDeleteEcho={onDeleteEcho}
+            onRefreshEchoes={refreshEchoes}
+            onStatusMessage={setStatusMessage}
+          />
+        </div>
+      )}
+
+      {isEchoModalOpen && (
         <div className="echo-modal-backdrop" data-testid="echo-edit-modal-backdrop">
           <button
             type="button"

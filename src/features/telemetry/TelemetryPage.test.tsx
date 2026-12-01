@@ -176,9 +176,11 @@ describe("TelemetryPage", () => {
       />,
     );
 
-    expect(await screen.findByTestId("platform-capabilities-badge")).toHaveTextContent(
-      /linux — Mode Démo \/ Replay/,
-    );
+    await waitFor(() => {
+      expect(screen.getByTestId("platform-capabilities-badge")).toHaveTextContent(
+        /linux — Mode Démo \/ Replay/,
+      );
+    });
     expect(screen.getByRole("button", { name: "Démarrer Capture Live" })).toBeDisabled();
     expect(screen.getByTestId("capture-unavailable-badge")).toHaveTextContent(
       /CAPTURE_UNAVAILABLE/,
@@ -210,6 +212,7 @@ describe("TelemetryPage", () => {
     expect(within(findings).getByText("Rotation trop longue")).toBeInTheDocument();
     expect(within(findings).getByText("Downtime excessif")).toBeInTheDocument();
 
+    await user.click(screen.getByTestId("telemetry-subtab-history"));
     const history = await screen.findByTestId("combat-runs-history");
     expect(within(history).getByText("hazard-4")).toBeInTheDocument();
     expect(within(history).getByText("32,500")).toBeInTheDocument();
@@ -238,9 +241,11 @@ describe("TelemetryPage", () => {
       />,
     );
 
-    expect(await screen.findByTestId("platform-capabilities-badge")).toHaveTextContent(
-      /windows DXGI\/OCR\/Inputs Ready/,
-    );
+    await waitFor(() => {
+      expect(screen.getByTestId("platform-capabilities-badge")).toHaveTextContent(
+        /windows DXGI\/OCR\/Inputs Ready/,
+      );
+    });
 
     const startBtn = screen.getByRole("button", { name: "Démarrer Capture Live" });
     expect(startBtn).toBeEnabled();
@@ -305,11 +310,14 @@ describe("TelemetryPage", () => {
       />,
     );
 
-    expect(await screen.findByTestId("platform-capabilities-badge")).toHaveTextContent(
-      /windows DXGI\/OCR\/Inputs Ready/,
-    );
+    await waitFor(() => {
+      expect(screen.getByTestId("platform-capabilities-badge")).toHaveTextContent(
+        /windows DXGI\/OCR\/Inputs Ready/,
+      );
+    });
     expect(mockGetLayout).toHaveBeenCalledTimes(1);
 
+    await user.click(screen.getByTestId("telemetry-subtab-settings"));
     const layoutSelect = screen.getByLabelText("Clavier");
     expect(layoutSelect).toHaveValue("Azerty");
 
@@ -355,10 +363,10 @@ describe("TelemetryPage", () => {
     );
 
     const hotkeyBar = await screen.findByTestId("telemetry-hotkey-bar");
-    expect(hotkeyBar).toHaveTextContent(/F7.*Démarrer \/ Arrêter Run/);
-    expect(hotkeyBar).toHaveTextContent(/F8.*Overlay/);
-    expect(hotkeyBar).toHaveTextContent(/F9.*Déplacer \/ Verrouiller/);
-    expect(hotkeyBar).toHaveTextContent(/F10.*Scanner Écho/);
+    expect(hotkeyBar).toHaveTextContent(/F7.*Run/);
+    expect(hotkeyBar).toHaveTextContent(/F8.*HUD/);
+    expect(hotkeyBar).toHaveTextContent(/F9.*Déplacer/);
+    expect(hotkeyBar).toHaveTextContent(/F10.*Scan/);
 
     const buffNote = screen.getByTestId("stage-buff-note");
     expect(buffNote).toHaveTextContent(
@@ -621,19 +629,25 @@ describe("TelemetryPage", () => {
       />,
     );
 
+    await user.click(screen.getByTestId("telemetry-subtab-history"));
+
     const rowA = await screen.findByTestId("combat-run-row-run-a");
     expect(rowA).toHaveAttribute("data-active", "false");
 
-    // 1. Click "Ouvrir" on Run A -> loads full report & SVG chart and highlights row A
+    // 1. Click "Ouvrir" on Run A -> loads full report, auto-switches to Rapport & Inputs
     await user.click(within(rowA).getByRole("button", { name: "Ouvrir" }));
 
     await waitFor(() => {
       expect(mockGetReport).toHaveBeenCalledWith("run-a");
     });
+    expect(screen.getByTestId("telemetry-subtab-report")).toHaveAttribute("aria-selected", "true");
     expect(await screen.findByTestId("telemetry-diagnostic-report")).toHaveTextContent(
       "Hazard Tower F4 — Essai A",
     );
     expect(screen.getByTestId("telemetry-timeline-chart")).toBeInTheDocument();
+
+    // Switch back to Historique & Comparateur -> row A is highlighted active
+    await user.click(screen.getByTestId("telemetry-subtab-history"));
     expect(screen.getByTestId("combat-run-row-run-a")).toHaveAttribute("data-active", "true");
 
     // 2. Compare Run A (Reference) vs Run B (Compared) -> shows DPS & rotation duration deltas
@@ -731,6 +745,7 @@ describe("TelemetryPage", () => {
     render(
       <TelemetryPage
         catalog={SAMPLE_CATALOG}
+        initialSubTab="settings"
         onGetCaptureCapabilities={vi.fn().mockResolvedValue(WINDOWS_CAPABILITIES)}
         onListCaptureTargets={mockListTargets}
         onGetCaptureSettings={mockGetSettings}
@@ -742,7 +757,6 @@ describe("TelemetryPage", () => {
     );
 
     const panel = await screen.findByTestId("capture-settings-panel");
-    await user.click(within(panel).getByText("Paramètres Capture, Écran & Raccourcis"));
 
     await waitFor(() => {
       expect(mockListTargets).toHaveBeenCalledTimes(1);
@@ -805,10 +819,10 @@ describe("TelemetryPage", () => {
 
     // Dynamic Hotkeys Cheat Sheet reflects updated shortcuts immediately
     const hotkeyBar = screen.getByTestId("telemetry-hotkey-bar");
-    expect(hotkeyBar).toHaveTextContent(/Ctrl\+Shift\+F7.*Démarrer \/ Arrêter Run/);
-    expect(hotkeyBar).toHaveTextContent(/Alt\+F8.*Overlay/);
-    expect(hotkeyBar).toHaveTextContent(/Alt\+F9.*Déplacer \/ Verrouiller/);
-    expect(hotkeyBar).toHaveTextContent(/Ctrl\+F10.*Scanner Écho/);
+    expect(hotkeyBar).toHaveTextContent(/Ctrl\+Shift\+F7.*Run/);
+    expect(hotkeyBar).toHaveTextContent(/Alt\+F8.*HUD/);
+    expect(hotkeyBar).toHaveTextContent(/Alt\+F9.*Déplacer/);
+    expect(hotkeyBar).toHaveTextContent(/Ctrl\+F10.*Scan/);
 
     // Invalid shortcut surfaces typed INVALID_SHORTCUT alert
     await user.clear(runInput);
@@ -847,6 +861,7 @@ describe("TelemetryPage", () => {
     render(
       <TelemetryPage
         catalog={SAMPLE_CATALOG}
+        initialSubTab="settings"
         onGetCaptureCapabilities={vi.fn().mockResolvedValue(WINDOWS_CAPABILITIES)}
         onGetOverlaySettings={mockGetOverlaySettings}
         onUpdateOverlaySettings={mockUpdateOverlaySettings}
@@ -856,7 +871,6 @@ describe("TelemetryPage", () => {
     );
 
     const panel = await screen.findByTestId("overlay-settings-panel");
-    await user.click(within(panel).getByText("Apparence de l'Overlay HUD"));
 
     await waitFor(() => {
       expect(mockGetOverlaySettings).toHaveBeenCalledTimes(1);
@@ -998,6 +1012,7 @@ describe("TelemetryPage", () => {
     render(
       <TelemetryPage
         catalog={SAMPLE_CATALOG}
+        initialSubTab="settings"
         onGetCaptureCapabilities={vi.fn().mockResolvedValue(WINDOWS_CAPABILITIES)}
         onListCombatRuns={vi.fn().mockResolvedValue([])}
         onListTeams={vi.fn().mockResolvedValue([])}
@@ -1006,7 +1021,6 @@ describe("TelemetryPage", () => {
     );
 
     const panel = await screen.findByTestId("capture-settings-panel");
-    await user.click(within(panel).getByText("Paramètres Capture, Écran & Raccourcis"));
 
     const diagBtn = within(panel).getByRole("button", {
       name: "Tester la capture (Aperçu Timer)",
@@ -1060,6 +1074,7 @@ describe("TelemetryPage", () => {
     render(
       <TelemetryPage
         catalog={SAMPLE_CATALOG}
+        initialSubTab="settings"
         onGetCaptureCapabilities={vi.fn().mockResolvedValue(WINDOWS_CAPABILITIES)}
         onGetCaptureSettings={vi.fn().mockResolvedValue(initialSettings)}
         onUpdateCaptureSettings={mockUpdateSettings}
@@ -1069,7 +1084,6 @@ describe("TelemetryPage", () => {
     );
 
     const panel = await screen.findByTestId("capture-settings-panel");
-    await user.click(within(panel).getByText("Paramètres Capture, Écran & Raccourcis"));
 
     const roiSection = within(panel).getByTestId("capture-roi-calibration");
     const timerX = within(roiSection).getByLabelText("Timer X (%)");
@@ -1297,6 +1311,7 @@ describe("TelemetryPage", () => {
     render(
       <TelemetryPage
         catalog={SAMPLE_CATALOG}
+        initialSubTab="history"
         onGetCaptureCapabilities={vi.fn().mockResolvedValue(LINUX_CAPABILITIES)}
         onListCombatRuns={vi.fn().mockResolvedValue(trendRuns)}
         onListTeams={vi.fn().mockResolvedValue([])}
@@ -1405,6 +1420,7 @@ describe("TelemetryPage", () => {
       render(
         <TelemetryPage
           catalog={SAMPLE_CATALOG}
+          initialSubTab="history"
           onGetCaptureCapabilities={vi.fn().mockResolvedValue(LINUX_CAPABILITIES)}
           onListCombatRuns={vi.fn().mockResolvedValue(runs)}
           onGetCombatRunReport={mockGetReport}
@@ -1415,8 +1431,11 @@ describe("TelemetryPage", () => {
       const rowInputs = await screen.findByTestId("combat-run-row-run-with-inputs");
       await user.click(within(rowInputs).getByRole("button", { name: "Ouvrir" }));
 
-      expect(await screen.findByTestId("combat-run-opened-run-with-inputs")).toHaveTextContent(
-        "Ouvert ✓",
+      // Clicking Ouvrir auto-switches to Rapport & Inputs and scrolls to report
+      expect(await screen.findByTestId("telemetry-captured-inputs")).toBeInTheDocument();
+      expect(screen.getByTestId("telemetry-subtab-report")).toHaveAttribute(
+        "aria-selected",
+        "true",
       );
       await waitFor(() => {
         expect(scrollIntoViewMock).toHaveBeenCalledWith({
@@ -1436,23 +1455,32 @@ describe("TelemetryPage", () => {
       expect(timeline).toHaveTextContent("00:02.4");
       expect(timeline).toHaveTextContent("Echo");
 
+      // Switch back to Historique & Comparateur -> Ouvert badge + inline .md/.csv row export
+      await user.click(screen.getByTestId("telemetry-subtab-history"));
+      const refreshedRowInputs = await screen.findByTestId("combat-run-row-run-with-inputs");
+      expect(screen.getByTestId("combat-run-opened-run-with-inputs")).toHaveTextContent("Ouvert ✓");
+
       // Export .md and .csv directly from History row
       await user.click(
-        within(rowInputs).getByRole("button", { name: "Exporter Markdown pour run-with-inputs" }),
+        within(refreshedRowInputs).getByRole("button", {
+          name: "Exporter Markdown pour run-with-inputs",
+        }),
       );
       expect(await screen.findByTestId("history-export-status")).toHaveTextContent(
         /Rapport Markdown exporté/,
       );
 
       await user.click(
-        within(rowInputs).getByRole("button", { name: "Exporter CSV pour run-with-inputs" }),
+        within(refreshedRowInputs).getByRole("button", {
+          name: "Exporter CSV pour run-with-inputs",
+        }),
       );
       expect(await screen.findByTestId("history-export-status")).toHaveTextContent(
         /Timeline CSV exporté/,
       );
       expect(anchorClickSpy).toHaveBeenCalledTimes(2);
 
-      // Opening the zero-input run displays the Admin / keyboard / XInput hint
+      // Opening the zero-input run auto-switches to Report and displays the Admin / keyboard / XInput hint
       const rowZero = screen.getByTestId("combat-run-row-run-zero-inputs");
       await user.click(within(rowZero).getByRole("button", { name: "Ouvrir" }));
       expect(await screen.findByTestId("captured-inputs-empty-hint")).toHaveTextContent(
@@ -1547,6 +1575,7 @@ describe("TelemetryPage", () => {
     render(
       <TelemetryPage
         catalog={SAMPLE_CATALOG}
+        initialSubTab="settings"
         onGetCaptureCapabilities={vi.fn().mockResolvedValue(WINDOWS_CAPABILITIES)}
         onUpdateCaptureSettings={mockUpdateSettings}
         onTestCaptureDiagnostics={vi.fn().mockResolvedValue(diagWithWhiwa)}
@@ -1559,7 +1588,6 @@ describe("TelemetryPage", () => {
 
     // 1. Capture Diagnostics WhiWa Score preview + WhiWa ROI calibration
     const panel = await screen.findByTestId("capture-settings-panel");
-    await user.click(within(panel).getByText("Paramètres Capture, Écran & Raccourcis"));
 
     const whiwaX = within(panel).getByLabelText("WhiWa X (%)");
     expect(whiwaX).toHaveValue(1);
@@ -1591,7 +1619,8 @@ describe("TelemetryPage", () => {
       "data:image/png;base64,WHIWA_BW",
     );
 
-    // 2. History mode filter pills & text search (by floor or note)
+    // 2. Switch to Historique & Comparateur -> mode filter pills & text search (by floor or note)
+    await user.click(screen.getByTestId("telemetry-subtab-history"));
     expect(await screen.findByTestId("combat-run-row-run-toa-1")).toBeInTheDocument();
     expect(screen.getByTestId("combat-run-row-run-whiwa-1")).toBeInTheDocument();
     expect(screen.getByTestId("combat-run-note-run-toa-1")).toHaveTextContent("Test sans food");
@@ -1609,7 +1638,7 @@ describe("TelemetryPage", () => {
     await user.clear(searchInput);
     expect(screen.getByTestId("combat-run-row-run-toa-1")).toBeInTheDocument();
 
-    // 3. Open ToA run -> verify APM badge & inline Note edit/save persistence
+    // 3. Open ToA run -> auto-switches to Report -> verify APM badge & inline Note edit/save persistence
     await user.click(
       within(screen.getByTestId("combat-run-row-run-toa-1")).getByRole("button", {
         name: "Ouvrir",
@@ -1628,8 +1657,65 @@ describe("TelemetryPage", () => {
       expect(mockUpdateNote).toHaveBeenCalledWith("run-toa-1", "Clear 3★ rotation 24s");
     });
     expect(await screen.findByTestId("report-note-status")).toHaveTextContent("Note enregistrée.");
+
+    await user.click(screen.getByTestId("telemetry-subtab-history"));
     expect(screen.getByTestId("combat-run-note-run-toa-1")).toHaveTextContent(
       "Clear 3★ rotation 24s",
     );
+  });
+
+  it("shows empty-state card with 1-click Demo & History CTAs and auto-switches to Rapport & Inputs on Ouvrir and Demo", async () => {
+    const user = userEvent.setup();
+    const mockGetReport = vi
+      .fn<(id: string) => Promise<RunDiagnosticReport>>()
+      .mockResolvedValue(SAMPLE_REPORT);
+    const mockDemo = vi
+      .fn<
+        (floorId?: string | null, theoreticalDps?: number | null) => Promise<RunDiagnosticReport>
+      >()
+      .mockResolvedValue({ ...SAMPLE_REPORT, floor_name: "Demo Auto-Switched Floor" });
+
+    render(
+      <TelemetryPage
+        catalog={SAMPLE_CATALOG}
+        onGetCaptureCapabilities={vi.fn().mockResolvedValue(LINUX_CAPABILITIES)}
+        onListCombatRuns={vi.fn().mockResolvedValue(SAMPLE_RUNS)}
+        onGetCombatRunReport={mockGetReport}
+        onRunDemoTelemetrySimulation={mockDemo}
+        onListTeams={vi.fn().mockResolvedValue([])}
+      />,
+    );
+
+    const tablist = screen.getByRole("tablist", { name: "Sections Télémétrie" });
+    const reportTab = within(tablist).getByTestId("telemetry-subtab-report");
+    const historyTab = within(tablist).getByTestId("telemetry-subtab-history");
+    const settingsTab = within(tablist).getByTestId("telemetry-subtab-settings");
+
+    expect(reportTab).toHaveAttribute("aria-selected", "true");
+    const emptyState = await screen.findByTestId("telemetry-report-empty-state");
+    expect(within(emptyState).getByTestId("empty-state-go-history-btn")).toHaveTextContent(
+      "Voir l'historique (1 run)",
+    );
+
+    // Click "Voir l'historique" -> switches to Historique & Comparateur
+    await user.click(within(emptyState).getByTestId("empty-state-go-history-btn"));
+    expect(historyTab).toHaveAttribute("aria-selected", "true");
+    const row = await screen.findByTestId("combat-run-row-run-1");
+
+    // Click "Ouvrir" -> auto-switches to Rapport & Inputs
+    await user.click(within(row).getByRole("button", { name: "Ouvrir" }));
+    expect(await screen.findByTestId("telemetry-diagnostic-report")).toBeInTheDocument();
+    expect(reportTab).toHaveAttribute("aria-selected", "true");
+
+    // Switch to Settings, then click quickbar Demo button -> auto-switches back to Rapport & Inputs
+    await user.click(settingsTab);
+    expect(settingsTab).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByTestId("capture-settings-panel")).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Lancer Simulation Démo ToA" }));
+    expect(await screen.findByTestId("telemetry-diagnostic-report")).toHaveTextContent(
+      "Demo Auto-Switched Floor",
+    );
+    expect(reportTab).toHaveAttribute("aria-selected", "true");
   });
 });

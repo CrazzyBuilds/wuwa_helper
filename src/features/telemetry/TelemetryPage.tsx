@@ -65,9 +65,12 @@ import {
   formatRunReportMarkdown,
 } from "./reportExport";
 
+export type TelemetrySubTabId = "report" | "history" | "settings";
+
 export interface TelemetryPageProps {
   catalog?: StaticCatalogResponse | null;
   activeTeamPreset?: TelemetryTeamPreset | null;
+  initialSubTab?: TelemetrySubTabId;
   initialReport?: RunDiagnosticReport | null;
   initialLiveSnapshot?: LiveOverlaySnapshot | null;
   onGetCaptureCapabilities?: () => Promise<PlatformCapabilities>;
@@ -305,6 +308,7 @@ function triggerTextFileDownload(filename: string, content: string, mimeType: st
 export function TelemetryPage({
   catalog = null,
   activeTeamPreset = null,
+  initialSubTab = "report",
   initialReport = null,
   initialLiveSnapshot = null,
   onGetCaptureCapabilities = getCaptureCapabilities,
@@ -330,6 +334,7 @@ export function TelemetryPage({
   const resonators = catalog?.resonators ?? [];
   const defaultFloor: ToaFloorDefinition | undefined = toaFloors[0];
 
+  const [activeSubTab, setActiveSubTab] = useState<TelemetrySubTabId>(initialSubTab);
   const [capabilities, setCapabilities] = useState<PlatformCapabilities | null>(null);
   const [capabilitiesHint, setCapabilitiesHint] = useState<string | null>(null);
   const [savedTeams, setSavedTeams] = useState<SavedTeam[]>([]);
@@ -377,7 +382,6 @@ export function TelemetryPage({
   const [isTestingCapture, setIsTestingCapture] = useState<boolean>(false);
   const [captureDiag, setCaptureDiag] = useState<CaptureDiagnosticsResult | null>(null);
   const [captureDiagError, setCaptureDiagError] = useState<IpcError | null>(null);
-  const captureSettingsDetailsRef = useRef<HTMLDetailsElement>(null);
   const resonatorRoiOverrideRef = useRef<NormalizedRect | null>(null);
 
   // Overlay HUD appearance settings
@@ -524,6 +528,7 @@ export function TelemetryPage({
       setReport(hydrated);
       setActiveRunId(run.id);
       setRunNoteDraft(effectiveNote ?? "");
+      setActiveSubTab("report");
       setStatusMessage(`Run historique ouvert (${loaded.floor_name}).`);
       setScrollToReportNonce((n) => n + 1);
     } catch (err) {
@@ -802,6 +807,7 @@ export function TelemetryPage({
       if (!cancelled) {
         setReport(event.payload);
         setActiveRunId(null);
+        setActiveSubTab("report");
         setStatusMessage(
           `Run terminé (${event.payload.floor_name}) : rapport post-run mis à jour.`,
         );
@@ -998,9 +1004,7 @@ export function TelemetryPage({
   const handleTestCaptureDiagnostics = async () => {
     setCaptureDiagError(null);
     setIsTestingCapture(true);
-    if (captureSettingsDetailsRef.current) {
-      captureSettingsDetailsRef.current.open = true;
-    }
+    setActiveSubTab("settings");
     try {
       const diag = await onTestCaptureDiagnostics();
       setCaptureDiag(diag);
@@ -1042,6 +1046,7 @@ export function TelemetryPage({
       );
       setReport(result);
       setActiveRunId(null);
+      setActiveSubTab("report");
       setStatusMessage(
         `Simulation Démo ToA terminée (${result.floor_name}) : rapport Build vs Skill généré et enregistré dans SQLite.`,
       );
@@ -1135,6 +1140,7 @@ export function TelemetryPage({
       if (diagnostic) {
         setReport(diagnostic);
         setActiveRunId(null);
+        setActiveSubTab("report");
         setStatusMessage("Capture arrêtée : rapport post-run Build vs Skill généré.");
       } else {
         setStatusMessage("Capture arrêtée (aucun échantillon de combat suffisant enregistré).");
@@ -1196,19 +1202,41 @@ export function TelemetryPage({
 
   return (
     <div className="page-stack">
-      <section className="card card-wide" aria-labelledby="telemetry-controls-heading">
-        <div className="section-header-row">
-          <div>
+      {capabilities?.os === "windows" && capabilities.is_elevated_admin === false && (
+        <div className="warning-banner" role="alert" data-testid="windows-uipi-warning">
+          <strong>Windows UIPI :</strong> WuWa Helper n'est pas lancé en Administrateur. Si
+          Wuthering Waves tourne en Admin, relancez WuWa Helper en Administrateur pour que F7–F10 et
+          vos touches de combat fonctionnent en jeu.
+        </div>
+      )}
+
+      <section
+        className="card card-wide telemetry-quickbar"
+        aria-labelledby="telemetry-controls-heading"
+        data-testid="telemetry-quickbar"
+      >
+        <div className="telemetry-quickbar-header">
+          <div className="telemetry-quickbar-title-group">
             <h2 id="telemetry-controls-heading" className="card-title">
               Télémétrie 0-Touch &amp; Diagnostic « Build vs Skill »
             </h2>
-            <p className="card-description">
-              Comparez votre DPS observé en combat au DPS théorique de votre build et au seuil 3★
-              ToA pour isoler instantanément les écarts d'exécution.
-            </p>
+            {activeTeamPreset && (
+              <span className="badge-sonata" data-testid="active-team-preset-badge">
+                Équipe active : {activeTeamPreset.teamName} (
+                {formatNumber(Math.round(activeTeamPreset.theoreticalTeamDps), 0)} DPS théorique)
+              </span>
+            )}
           </div>
 
           <div className="telemetry-platform-stack">
+            <span
+              className={`telemetry-live-phase-badge ${showLiveStrip ? livePhaseMeta.className : "overlay-badge--waiting"}`}
+              data-testid="quickbar-live-status"
+            >
+              {showLiveStrip
+                ? `${livePhaseMeta.label} · Timer ${liveTimerLabel} · ${liveInputCount} inputs`
+                : "En attente"}
+            </span>
             {capabilities ? (
               <>
                 <span
@@ -1233,699 +1261,8 @@ export function TelemetryPage({
           </div>
         </div>
 
-        {capabilities?.os === "windows" && capabilities.is_elevated_admin === false && (
-          <div className="warning-banner" role="alert" data-testid="windows-uipi-warning">
-            <strong>Windows UIPI :</strong> WuWa Helper n'est pas lancé en Administrateur. Si
-            Wuthering Waves tourne en Admin, relancez WuWa Helper en Administrateur pour que F7–F10
-            et vos touches de combat fonctionnent en jeu.
-          </div>
-        )}
-
-        {activeTeamPreset && (
-          <div className="active-team-badge-row" data-testid="active-team-preset-badge">
-            <span className="badge-sonata">
-              Équipe active : {activeTeamPreset.teamName} (
-              {formatNumber(Math.round(activeTeamPreset.theoreticalTeamDps), 0)} DPS théorique)
-            </span>
-          </div>
-        )}
-
-        <div
-          className="hotkey-cheat-sheet"
-          aria-label="Raccourcis clavier globaux"
-          data-testid="telemetry-hotkey-bar"
-        >
-          <span className="hotkey-chip">
-            <kbd>{activeHotkeys.toggle_run}</kbd> Démarrer / Arrêter Run
-          </span>
-          <span className="hotkey-chip">
-            <kbd>{activeHotkeys.toggle_overlay}</kbd> Overlay
-          </span>
-          <span className="hotkey-chip">
-            <kbd>{activeHotkeys.toggle_overlay_lock}</kbd> Déplacer / Verrouiller
-          </span>
-          <span className="hotkey-chip">
-            <kbd>{activeHotkeys.scan_echo}</kbd> Scanner Écho
-          </span>
-          {capabilities?.notes && <span className="text-muted">{capabilities.notes}</span>}
-          {!capabilities && capabilitiesHint && (
-            <span className="text-muted">{capabilitiesHint}</span>
-          )}
-        </div>
-
-        <details
-          ref={captureSettingsDetailsRef}
-          className="capture-settings-panel"
-          data-testid="capture-settings-panel"
-        >
-          <summary>Paramètres Capture, Écran &amp; Raccourcis</summary>
-          <div className="capture-settings-body">
-            <div className="capture-settings-row">
-              <div className="field capture-target-field">
-                <label htmlFor="capture-target-select">Source de capture</label>
-                <div className="capture-target-input-row">
-                  <select
-                    id="capture-target-select"
-                    value={captureTarget}
-                    onChange={(e) => setCaptureTarget(e.target.value)}
-                  >
-                    <option value="auto">Auto (Wuthering Waves / Écran principal)</option>
-                    {captureTargets.map((target) => (
-                      <option key={target.id} value={target.id}>
-                        {target.kind === "monitor"
-                          ? `Écran : ${target.title} (${target.width}×${target.height}${target.is_primary ? " · Principal" : ""})`
-                          : `Fenêtre : ${target.title} (${target.width}×${target.height})`}
-                      </option>
-                    ))}
-                    {captureTarget !== "auto" &&
-                      !captureTargets.some((target) => target.id === captureTarget) && (
-                        <option value={captureTarget}>Cible enregistrée ({captureTarget})</option>
-                      )}
-                  </select>
-                  <button
-                    type="button"
-                    className="btn btn-sm"
-                    onClick={() => void refreshCaptureTargets()}
-                    disabled={isLoadingTargets}
-                  >
-                    {isLoadingTargets ? "..." : "Actualiser"}
-                  </button>
-                </div>
-              </div>
-
-              <div className="field">
-                <label htmlFor="capture-hud-profile">Profil HUD</label>
-                <select
-                  id="capture-hud-profile"
-                  value={hudProfile}
-                  onChange={(e) =>
-                    handleHudProfileChange(e.target.value === "21:9" ? "21:9" : "16:9")
-                  }
-                >
-                  <option value="16:9">16:9 (1920×1080 / 2560×1440)</option>
-                  <option value="21:9">21:9 Ultrawide</option>
-                </select>
-              </div>
-            </div>
-
-            <div className="capture-hotkeys-section">
-              <div className="capture-hotkeys-header">
-                <span className="capture-hotkeys-title">Raccourcis globaux</span>
-                <span className="text-muted">
-                  Exemples : <code>F7</code>, <code>Ctrl+Shift+F7</code>, <code>Alt+F8</code>
-                </span>
-              </div>
-              <div className="capture-hotkeys-grid">
-                <div className="field">
-                  <label htmlFor="hotkey-toggle-run">Run</label>
-                  <input
-                    id="hotkey-toggle-run"
-                    type="text"
-                    value={hotkeysForm.toggle_run}
-                    placeholder="F7"
-                    onChange={(e) =>
-                      setHotkeysForm((prev) => ({ ...prev, toggle_run: e.target.value }))
-                    }
-                  />
-                </div>
-                <div className="field">
-                  <label htmlFor="hotkey-toggle-overlay">Overlay</label>
-                  <input
-                    id="hotkey-toggle-overlay"
-                    type="text"
-                    value={hotkeysForm.toggle_overlay}
-                    placeholder="F8"
-                    onChange={(e) =>
-                      setHotkeysForm((prev) => ({ ...prev, toggle_overlay: e.target.value }))
-                    }
-                  />
-                </div>
-                <div className="field">
-                  <label htmlFor="hotkey-toggle-overlay-lock">Déplacer Overlay</label>
-                  <input
-                    id="hotkey-toggle-overlay-lock"
-                    type="text"
-                    value={hotkeysForm.toggle_overlay_lock}
-                    placeholder="F9"
-                    onChange={(e) =>
-                      setHotkeysForm((prev) => ({ ...prev, toggle_overlay_lock: e.target.value }))
-                    }
-                  />
-                </div>
-                <div className="field">
-                  <label htmlFor="hotkey-scan-echo">Scan Écho</label>
-                  <input
-                    id="hotkey-scan-echo"
-                    type="text"
-                    value={hotkeysForm.scan_echo}
-                    placeholder="F10"
-                    onChange={(e) =>
-                      setHotkeysForm((prev) => ({ ...prev, scan_echo: e.target.value }))
-                    }
-                  />
-                </div>
-              </div>
-            </div>
-
-            <div className="roi-calibration-section" data-testid="capture-roi-calibration">
-              <div className="capture-hotkeys-header">
-                <span className="capture-hotkeys-title">
-                  Calibration fine des zones ROI (Timer, Score WhiWa &amp; Écho)
-                </span>
-                <button
-                  type="button"
-                  className="btn btn-sm"
-                  onClick={handleResetRoiDefaults}
-                  data-testid="reset-roi-defaults-btn"
-                >
-                  Réinitialiser les ROI par défaut
-                </button>
-              </div>
-
-              <div className="roi-calibration-group">
-                <div className="roi-calibration-group-header">
-                  <span className="roi-calibration-group-label">Timer ROI (%)</span>
-                  <span className="text-muted">
-                    {timerRoiCustomized ? "Surcharge personnalisée" : `Défaut ${hudProfile}`}
-                  </span>
-                </div>
-                <div className="roi-calibration-grid">
-                  <div className="field">
-                    <label htmlFor="roi-timer-x">Timer X (%)</label>
-                    <input
-                      id="roi-timer-x"
-                      type="number"
-                      min={0}
-                      max={99}
-                      step="0.5"
-                      value={timerRoiDraft.x}
-                      onChange={(e) => handleTimerRoiFieldChange("x", e.target.value)}
-                    />
-                  </div>
-                  <div className="field">
-                    <label htmlFor="roi-timer-y">Timer Y (%)</label>
-                    <input
-                      id="roi-timer-y"
-                      type="number"
-                      min={0}
-                      max={99}
-                      step="0.5"
-                      value={timerRoiDraft.y}
-                      onChange={(e) => handleTimerRoiFieldChange("y", e.target.value)}
-                    />
-                  </div>
-                  <div className="field">
-                    <label htmlFor="roi-timer-w">Timer Largeur (%)</label>
-                    <input
-                      id="roi-timer-w"
-                      type="number"
-                      min={1}
-                      max={100}
-                      step="0.5"
-                      value={timerRoiDraft.w}
-                      onChange={(e) => handleTimerRoiFieldChange("w", e.target.value)}
-                    />
-                  </div>
-                  <div className="field">
-                    <label htmlFor="roi-timer-h">Timer Hauteur (%)</label>
-                    <input
-                      id="roi-timer-h"
-                      type="number"
-                      min={1}
-                      max={100}
-                      step="0.5"
-                      value={timerRoiDraft.h}
-                      onChange={(e) => handleTimerRoiFieldChange("h", e.target.value)}
-                    />
-                  </div>
-                </div>
-              </div>
-
-              <div className="roi-calibration-group">
-                <div className="roi-calibration-group-header">
-                  <span className="roi-calibration-group-label">Panneau Écho ROI (%)</span>
-                  <span className="text-muted">
-                    {echoRoiCustomized ? "Surcharge personnalisée" : `Défaut ${hudProfile}`}
-                  </span>
-                </div>
-                <div className="roi-calibration-grid">
-                  <div className="field">
-                    <label htmlFor="roi-echo-x">Écho X (%)</label>
-                    <input
-                      id="roi-echo-x"
-                      type="number"
-                      min={0}
-                      max={99}
-                      step="0.5"
-                      value={echoRoiDraft.x}
-                      onChange={(e) => handleEchoRoiFieldChange("x", e.target.value)}
-                    />
-                  </div>
-                  <div className="field">
-                    <label htmlFor="roi-echo-y">Écho Y (%)</label>
-                    <input
-                      id="roi-echo-y"
-                      type="number"
-                      min={0}
-                      max={99}
-                      step="0.5"
-                      value={echoRoiDraft.y}
-                      onChange={(e) => handleEchoRoiFieldChange("y", e.target.value)}
-                    />
-                  </div>
-                  <div className="field">
-                    <label htmlFor="roi-echo-w">Écho Largeur (%)</label>
-                    <input
-                      id="roi-echo-w"
-                      type="number"
-                      min={1}
-                      max={100}
-                      step="0.5"
-                      value={echoRoiDraft.w}
-                      onChange={(e) => handleEchoRoiFieldChange("w", e.target.value)}
-                    />
-                  </div>
-                  <div className="field">
-                    <label htmlFor="roi-echo-h">Écho Hauteur (%)</label>
-                    <input
-                      id="roi-echo-h"
-                      type="number"
-                      min={1}
-                      max={100}
-                      step="0.5"
-                      value={echoRoiDraft.h}
-                      onChange={(e) => handleEchoRoiFieldChange("h", e.target.value)}
-                    />
-                  </div>
-                </div>
-              </div>
-
-              <div className="roi-calibration-group">
-                <div className="roi-calibration-group-header">
-                  <span className="roi-calibration-group-label">Score WhiWa ROI (%)</span>
-                  <span className="text-muted">
-                    {whiwaRoiCustomized ? "Surcharge personnalisée" : `Défaut ${hudProfile}`}
-                  </span>
-                </div>
-                <div className="roi-calibration-grid">
-                  <div className="field">
-                    <label htmlFor="roi-whiwa-x">WhiWa X (%)</label>
-                    <input
-                      id="roi-whiwa-x"
-                      type="number"
-                      min={0}
-                      max={99}
-                      step="0.5"
-                      value={whiwaRoiDraft.x}
-                      onChange={(e) => handleWhiwaRoiFieldChange("x", e.target.value)}
-                    />
-                  </div>
-                  <div className="field">
-                    <label htmlFor="roi-whiwa-y">WhiWa Y (%)</label>
-                    <input
-                      id="roi-whiwa-y"
-                      type="number"
-                      min={0}
-                      max={99}
-                      step="0.5"
-                      value={whiwaRoiDraft.y}
-                      onChange={(e) => handleWhiwaRoiFieldChange("y", e.target.value)}
-                    />
-                  </div>
-                  <div className="field">
-                    <label htmlFor="roi-whiwa-w">WhiWa Largeur (%)</label>
-                    <input
-                      id="roi-whiwa-w"
-                      type="number"
-                      min={1}
-                      max={100}
-                      step="0.5"
-                      value={whiwaRoiDraft.w}
-                      onChange={(e) => handleWhiwaRoiFieldChange("w", e.target.value)}
-                    />
-                  </div>
-                  <div className="field">
-                    <label htmlFor="roi-whiwa-h">WhiWa Hauteur (%)</label>
-                    <input
-                      id="roi-whiwa-h"
-                      type="number"
-                      min={1}
-                      max={100}
-                      step="0.5"
-                      value={whiwaRoiDraft.h}
-                      onChange={(e) => handleWhiwaRoiFieldChange("h", e.target.value)}
-                    />
-                  </div>
-                </div>
-              </div>
-            </div>
-
-            <div className="capture-settings-actions">
-              <button
-                type="button"
-                className="btn btn-primary btn-sm"
-                onClick={() => void handleSaveCaptureSettings()}
-                disabled={isSavingSettings}
-              >
-                {isSavingSettings ? "Enregistrement..." : "Enregistrer les paramètres"}
-              </button>
-              <button
-                type="button"
-                className="btn btn-sm"
-                onClick={() => void handleTestCaptureDiagnostics()}
-                disabled={isTestingCapture}
-              >
-                {isTestingCapture ? "Capture en cours..." : "Tester la capture (Aperçu Timer)"}
-              </button>
-            </div>
-
-            {settingsSuccess && (
-              <div
-                className="success-banner"
-                aria-live="polite"
-                data-testid="capture-settings-success"
-              >
-                {settingsSuccess}
-              </div>
-            )}
-
-            {settingsError && (
-              <div className="error-banner" role="alert" data-testid="capture-settings-error">
-                <span className="error-code">{settingsError.code}</span>
-                <span>{settingsError.message}</span>
-              </div>
-            )}
-
-            {captureDiagError && (
-              <div className="error-banner" role="alert" data-testid="capture-diagnostics-error">
-                <span className="error-code">{captureDiagError.code}</span>
-                <span>{captureDiagError.message}</span>
-              </div>
-            )}
-
-            {captureDiag && (
-              <div className="capture-diagnostics-card" data-testid="capture-diagnostics-preview">
-                <div className="capture-diagnostics-header">
-                  <strong>Diagnostic visuel de capture</strong>
-                  <span className="text-muted">
-                    Cible : <code>{captureDiag.capture_target}</code> · HUD{" "}
-                    <code>{captureDiag.hud_profile}</code>
-                    {captureDiag.timer_roi && (
-                      <>
-                        {" "}
-                        · ROI{" "}
-                        <code>
-                          X {formatRoiPercent(captureDiag.timer_roi.x)}% · Y{" "}
-                          {formatRoiPercent(captureDiag.timer_roi.y)}% ·{" "}
-                          {formatRoiPercent(captureDiag.timer_roi.w)}%×
-                          {formatRoiPercent(captureDiag.timer_roi.h)}%
-                        </code>
-                      </>
-                    )}
-                  </span>
-                </div>
-
-                {captureDiag.is_likely_black_frame && (
-                  <div
-                    className="warning-banner"
-                    role="alert"
-                    data-testid="capture-black-frame-warning"
-                  >
-                    ⚠️ Écran noir détecté ! Vérifiez que le jeu tourne en mode Fenêtré sans bordure
-                    (Borderless) ou sélectionnez directement votre Écran dans « Source de capture ».
-                  </div>
-                )}
-
-                <div className="capture-diagnostics-metrics">
-                  <div className="capture-diagnostics-metric">
-                    <span className="telemetry-live-metric-label">Résolution</span>
-                    <strong data-testid="diag-resolution">
-                      {captureDiag.frame_width}×{captureDiag.frame_height}
-                    </strong>
-                  </div>
-                  <div className="capture-diagnostics-metric">
-                    <span className="telemetry-live-metric-label">Luminosité moyenne</span>
-                    <strong data-testid="diag-brightness">
-                      {captureDiag.mean_brightness.toFixed(1)} / 255
-                    </strong>
-                  </div>
-                  <div className="capture-diagnostics-metric">
-                    <span className="telemetry-live-metric-label">OCR Timer brut</span>
-                    <strong data-testid="diag-raw-timer-ocr">
-                      {captureDiag.raw_timer_ocr?.trim()
-                        ? `"${captureDiag.raw_timer_ocr.trim()}"`
-                        : "vide"}
-                    </strong>
-                  </div>
-                  <div className="capture-diagnostics-metric">
-                    <span className="telemetry-live-metric-label">Timer parsé</span>
-                    <strong data-testid="diag-parsed-timer">
-                      {formatStageTimer(captureDiag.parsed_timer_secs)}
-                    </strong>
-                  </div>
-                  {(captureDiag.raw_whiwa_score_ocr !== undefined ||
-                    captureDiag.parsed_whiwa_score !== undefined ||
-                    captureDiag.whiwa_score_crop_png_base64) && (
-                    <>
-                      <div className="capture-diagnostics-metric">
-                        <span className="telemetry-live-metric-label">OCR WhiWa brut</span>
-                        <strong data-testid="diag-raw-whiwa-ocr">
-                          {captureDiag.raw_whiwa_score_ocr?.trim()
-                            ? `"${captureDiag.raw_whiwa_score_ocr.trim()}"`
-                            : "vide"}
-                        </strong>
-                      </div>
-                      <div className="capture-diagnostics-metric">
-                        <span className="telemetry-live-metric-label">Score WhiWa parsé</span>
-                        <strong data-testid="diag-parsed-whiwa-score">
-                          {captureDiag.parsed_whiwa_score !== null &&
-                          captureDiag.parsed_whiwa_score !== undefined
-                            ? `${formatNumber(captureDiag.parsed_whiwa_score, 0)} pts`
-                            : "--"}
-                        </strong>
-                      </div>
-                    </>
-                  )}
-                </div>
-
-                <div className="capture-diagnostics-previews">
-                  <figure className="capture-diagnostics-figure">
-                    <figcaption>Zone Timer brute (stage_timer)</figcaption>
-                    <img
-                      src={captureDiag.timer_crop_png_base64}
-                      alt="Aperçu brut de la zone Timer capturée"
-                      className="capture-diagnostics-img"
-                      data-testid="diag-timer-crop-img"
-                    />
-                  </figure>
-                  <figure className="capture-diagnostics-figure">
-                    <figcaption>Filtre B&amp;W envoyé à l'OCR</figcaption>
-                    <img
-                      src={captureDiag.timer_bw_png_base64}
-                      alt="Aperçu noir et blanc du Timer envoyé à l'OCR"
-                      className="capture-diagnostics-img"
-                      data-testid="diag-timer-bw-img"
-                    />
-                  </figure>
-                  {captureDiag.whiwa_score_crop_png_base64 && (
-                    <figure className="capture-diagnostics-figure">
-                      <figcaption>Zone Score WhiWa brute (whiwa_score)</figcaption>
-                      <img
-                        src={captureDiag.whiwa_score_crop_png_base64}
-                        alt="Aperçu brut de la zone Score WhiWa capturée"
-                        className="capture-diagnostics-img"
-                        data-testid="diag-whiwa-crop-img"
-                      />
-                    </figure>
-                  )}
-                  {captureDiag.whiwa_score_bw_png_base64 && (
-                    <figure className="capture-diagnostics-figure">
-                      <figcaption>Filtre B&amp;W Score WhiWa envoyé à l'OCR</figcaption>
-                      <img
-                        src={captureDiag.whiwa_score_bw_png_base64}
-                        alt="Aperçu noir et blanc du Score WhiWa envoyé à l'OCR"
-                        className="capture-diagnostics-img"
-                        data-testid="diag-whiwa-bw-img"
-                      />
-                    </figure>
-                  )}
-                </div>
-              </div>
-            )}
-          </div>
-        </details>
-
-        <details className="overlay-settings-panel" data-testid="overlay-settings-panel">
-          <summary>Apparence de l'Overlay HUD</summary>
-          <div className="capture-settings-body">
-            <div className="overlay-settings-top-row">
-              <div className="field">
-                <label htmlFor="overlay-opacity-slider">
-                  Opacité de l'Overlay :{" "}
-                  <strong data-testid="overlay-opacity-readout">
-                    {Math.round(overlaySettingsForm.opacity * 100)}%
-                  </strong>
-                </label>
-                <input
-                  id="overlay-opacity-slider"
-                  type="range"
-                  min={45}
-                  max={100}
-                  step={1}
-                  value={Math.round(overlaySettingsForm.opacity * 100)}
-                  onChange={(e) => {
-                    const pct = Number(e.target.value);
-                    setOverlaySettingsForm((prev) => ({
-                      ...prev,
-                      opacity: Math.round(pct) / 100,
-                    }));
-                  }}
-                />
-              </div>
-
-              <label className="telemetry-checkbox-label" htmlFor="overlay-compact-mode">
-                <input
-                  id="overlay-compact-mode"
-                  type="checkbox"
-                  checked={overlaySettingsForm.compact}
-                  onChange={(e) =>
-                    setOverlaySettingsForm((prev) => ({
-                      ...prev,
-                      compact: e.target.checked,
-                    }))
-                  }
-                />
-                <span>Mode compact</span>
-              </label>
-            </div>
-
-            <div className="overlay-toggles-section">
-              <span className="capture-hotkeys-title">Métriques affichées sur l'Overlay</span>
-              <div className="overlay-toggles-grid">
-                <label className="telemetry-checkbox-label" htmlFor="overlay-toggle-pace">
-                  <input
-                    id="overlay-toggle-pace"
-                    type="checkbox"
-                    checked={overlaySettingsForm.show_pace}
-                    onChange={(e) =>
-                      setOverlaySettingsForm((prev) => ({
-                        ...prev,
-                        show_pace: e.target.checked,
-                      }))
-                    }
-                  />
-                  <span>Pace 3★</span>
-                </label>
-
-                <label className="telemetry-checkbox-label" htmlFor="overlay-toggle-dps">
-                  <input
-                    id="overlay-toggle-dps"
-                    type="checkbox"
-                    checked={overlaySettingsForm.show_dps}
-                    onChange={(e) =>
-                      setOverlaySettingsForm((prev) => ({
-                        ...prev,
-                        show_dps: e.target.checked,
-                      }))
-                    }
-                  />
-                  <span>Rolling DPS</span>
-                </label>
-
-                <label className="telemetry-checkbox-label" htmlFor="overlay-toggle-boss-hp">
-                  <input
-                    id="overlay-toggle-boss-hp"
-                    type="checkbox"
-                    checked={overlaySettingsForm.show_boss_hp}
-                    onChange={(e) =>
-                      setOverlaySettingsForm((prev) => ({
-                        ...prev,
-                        show_boss_hp: e.target.checked,
-                      }))
-                    }
-                  />
-                  <span>HP Boss</span>
-                </label>
-
-                <label className="telemetry-checkbox-label" htmlFor="overlay-toggle-rotation">
-                  <input
-                    id="overlay-toggle-rotation"
-                    type="checkbox"
-                    checked={overlaySettingsForm.show_rotation}
-                    onChange={(e) =>
-                      setOverlaySettingsForm((prev) => ({
-                        ...prev,
-                        show_rotation: e.target.checked,
-                      }))
-                    }
-                  />
-                  <span>Timer Rotation</span>
-                </label>
-
-                <label className="telemetry-checkbox-label" htmlFor="overlay-toggle-outro">
-                  <input
-                    id="overlay-toggle-outro"
-                    type="checkbox"
-                    checked={overlaySettingsForm.show_outro}
-                    onChange={(e) =>
-                      setOverlaySettingsForm((prev) => ({
-                        ...prev,
-                        show_outro: e.target.checked,
-                      }))
-                    }
-                  />
-                  <span>Buff Outro</span>
-                </label>
-
-                <label className="telemetry-checkbox-label" htmlFor="overlay-toggle-active-slot">
-                  <input
-                    id="overlay-toggle-active-slot"
-                    type="checkbox"
-                    checked={overlaySettingsForm.show_active_slot}
-                    onChange={(e) =>
-                      setOverlaySettingsForm((prev) => ({
-                        ...prev,
-                        show_active_slot: e.target.checked,
-                      }))
-                    }
-                  />
-                  <span>Slot Actif</span>
-                </label>
-              </div>
-            </div>
-
-            <div className="capture-settings-actions">
-              <button
-                type="button"
-                className="btn btn-primary btn-sm"
-                onClick={() => void handleSaveOverlaySettings()}
-                disabled={isSavingOverlaySettings}
-              >
-                {isSavingOverlaySettings ? "Application..." : "Appliquer à l'Overlay"}
-              </button>
-            </div>
-
-            {overlaySettingsSuccess && (
-              <div
-                className="success-banner"
-                aria-live="polite"
-                data-testid="overlay-settings-success"
-              >
-                {overlaySettingsSuccess}
-              </div>
-            )}
-
-            {overlaySettingsError && (
-              <div className="error-banner" role="alert" data-testid="overlay-settings-error">
-                <span className="error-code">{overlaySettingsError.code}</span>
-                <span>{overlaySettingsError.message}</span>
-              </div>
-            )}
-          </div>
-        </details>
-
-        <div className="form-grid field-spaced">
-          <div className="field field-span-2">
+        <div className="telemetry-quickbar-controls">
+          <div className="field telemetry-quickbar-field-mode">
             <label htmlFor="telemetry-endgame-mode">Mode Endgame</label>
             <select
               id="telemetry-endgame-mode"
@@ -1937,8 +1274,37 @@ export function TelemetryPage({
             </select>
           </div>
 
-          {mode === "WhiWa" && (
-            <div className="field field-span-2" data-testid="whiwa-target-score-control">
+          {mode === "Toa" ? (
+            <div className="field telemetry-quickbar-field-floor">
+              <label htmlFor="telemetry-toa-floor">Étage ToA (Benchmark)</label>
+              {toaFloors.length > 0 ? (
+                <select
+                  id="telemetry-toa-floor"
+                  value={selectedFloorId}
+                  onChange={(e) => handleFloorChange(e.target.value)}
+                >
+                  {toaFloors.map((floor) => (
+                    <option key={floor.id} value={floor.id}>
+                      {floor.tower} F{floor.floor} — {floor.boss_name} (
+                      {formatNumber(floor.total_hp, 0)} HP / {floor.three_star_time_limit_secs}s)
+                    </option>
+                  ))}
+                </select>
+              ) : (
+                <input
+                  id="telemetry-toa-floor"
+                  type="text"
+                  placeholder="ex. hazard-4"
+                  value={selectedFloorId}
+                  onChange={(e) => setSelectedFloorId(e.target.value)}
+                />
+              )}
+            </div>
+          ) : (
+            <div
+              className="field telemetry-quickbar-field-floor"
+              data-testid="whiwa-target-score-control"
+            >
               <label htmlFor="telemetry-whiwa-target-s">Objectif Score S (WhiWa)</label>
               <div className="whiwa-target-input-row">
                 <input
@@ -1968,7 +1334,7 @@ export function TelemetryPage({
           )}
 
           {savedTeams.length > 0 && (
-            <div className="field field-span-2">
+            <div className="field telemetry-quickbar-field-team">
               <label htmlFor="telemetry-saved-team">Équipe sauvegardée</label>
               <select
                 id="telemetry-saved-team"
@@ -1985,126 +1351,44 @@ export function TelemetryPage({
             </div>
           )}
 
-          <div className="field field-span-2">
-            <label htmlFor="telemetry-toa-floor">Étage ToA (Benchmark)</label>
-            {toaFloors.length > 0 ? (
-              <select
-                id="telemetry-toa-floor"
-                value={selectedFloorId}
-                onChange={(e) => handleFloorChange(e.target.value)}
+          <div className="telemetry-quickbar-actions">
+            {!isLiveRunning ? (
+              <button
+                type="button"
+                className="btn"
+                onClick={() => void handleStartLive()}
+                disabled={isStartingLive || captureUnavailableOnPlatform}
+                title={
+                  captureUnavailableOnPlatform
+                    ? "CAPTURE_UNAVAILABLE sur cet OS : utilisez la Simulation Démo ToA"
+                    : undefined
+                }
               >
-                {toaFloors.map((floor) => (
-                  <option key={floor.id} value={floor.id}>
-                    {floor.tower} F{floor.floor} — {floor.boss_name} (
-                    {formatNumber(floor.total_hp, 0)} HP / {floor.three_star_time_limit_secs}s)
-                  </option>
-                ))}
-              </select>
+                {isStartingLive ? "Démarrage..." : "Démarrer Capture Live"}
+              </button>
             ) : (
-              <input
-                id="telemetry-toa-floor"
-                type="text"
-                placeholder="ex. hazard-4"
-                value={selectedFloorId}
-                onChange={(e) => setSelectedFloorId(e.target.value)}
-              />
+              <button
+                type="button"
+                className="btn btn-danger"
+                onClick={() => void handleStopLive()}
+                disabled={isStartingLive}
+              >
+                {isStartingLive ? "Analyse..." : "Arrêter & Analyser"}
+              </button>
             )}
-          </div>
 
-          <div className="field">
-            <label htmlFor="telemetry-boss-hp">PV Totaux du Boss</label>
-            <input
-              id="telemetry-boss-hp"
-              type="number"
-              step="10000"
-              value={bossHpInput}
-              onChange={(e) => setBossHpInput(e.target.value)}
-            />
-          </div>
-
-          <div className="field">
-            <label htmlFor="telemetry-time-limit">Limite 3★ (s)</label>
-            <input
-              id="telemetry-time-limit"
-              type="number"
-              step="1"
-              value={timeLimitInput}
-              onChange={(e) => setTimeLimitInput(e.target.value)}
-            />
-          </div>
-
-          <div className="field">
-            <label htmlFor="telemetry-theoretical-dps">DPS Théorique de l'équipe</label>
-            <input
-              id="telemetry-theoretical-dps"
-              type="number"
-              step="500"
-              value={theoreticalDpsInput}
-              onChange={(e) => setTheoreticalDpsInput(e.target.value)}
-            />
-          </div>
-
-          <div className="field">
-            <label htmlFor="telemetry-target-rotation">Durée de rotation cible (s)</label>
-            <input
-              id="telemetry-target-rotation"
-              type="number"
-              step="0.5"
-              value={targetRotationInput}
-              onChange={(e) => setTargetRotationInput(e.target.value)}
-            />
-          </div>
-
-          <div className="field">
-            <label htmlFor="telemetry-member-1">Perso Slot 1 (Main DPS)</label>
-            <input
-              id="telemetry-member-1"
-              type="text"
-              value={member1}
-              onChange={(e) => setMember1(e.target.value)}
-            />
-          </div>
-
-          <div className="field">
-            <label htmlFor="telemetry-member-2">Perso Slot 2 (Sub-DPS)</label>
-            <input
-              id="telemetry-member-2"
-              type="text"
-              value={member2}
-              onChange={(e) => setMember2(e.target.value)}
-            />
-          </div>
-
-          <div className="field">
-            <label htmlFor="telemetry-member-3">Perso Slot 3 (Support)</label>
-            <input
-              id="telemetry-member-3"
-              type="text"
-              value={member3}
-              onChange={(e) => setMember3(e.target.value)}
-            />
-          </div>
-
-          <div className="field field-span-2">
-            <label htmlFor="telemetry-keyboard-layout">Clavier</label>
-            <select
-              id="telemetry-keyboard-layout"
-              value={keyboardLayout}
-              onChange={(e) => void handleKeyboardLayoutChange(e.target.value as KeyboardLayout)}
+            <button
+              type="button"
+              className="btn btn-primary"
+              onClick={() => void handleRunDemoSimulation()}
+              disabled={isRunningDemo}
             >
-              <option value="Azerty">AZERTY (A = Écho, E = Skill, R = Ult)</option>
-              <option value="Qwerty">QWERTY (Q = Écho, E = Skill, R = Ult)</option>
-            </select>
+              {isRunningDemo ? "Simulation..." : "Lancer Simulation Démo ToA"}
+            </button>
           </div>
         </div>
 
-        {selectedFloor?.stage_buff_note && (
-          <div className="stage-buff-note" data-testid="stage-buff-note">
-            <strong>Buff d'étage :</strong> {selectedFloor.stage_buff_note}
-          </div>
-        )}
-
-        <div className="telemetry-auto-mode-row">
+        <div className="telemetry-quickbar-meta-row">
           <label className="telemetry-checkbox-label" htmlFor="telemetry-auto-mode">
             <input
               id="telemetry-auto-mode"
@@ -2114,49 +1398,119 @@ export function TelemetryPage({
             />
             <span>Mode Automatique (Auto-Start / Auto-Pause / Auto-Reset / Auto-Stop)</span>
           </label>
-        </div>
 
-        <div className="form-footer">
-          {!isLiveRunning ? (
-            <button
-              type="button"
-              className="btn"
-              onClick={() => void handleStartLive()}
-              disabled={isStartingLive || captureUnavailableOnPlatform}
-              title={
-                captureUnavailableOnPlatform
-                  ? "CAPTURE_UNAVAILABLE sur cet OS : utilisez la Simulation Démo ToA"
-                  : undefined
-              }
-            >
-              {isStartingLive ? "Démarrage..." : "Démarrer Capture Live"}
-            </button>
-          ) : (
-            <button
-              type="button"
-              className="btn btn-danger"
-              onClick={() => void handleStopLive()}
-              disabled={isStartingLive}
-            >
-              {isStartingLive ? "Analyse..." : "Arrêter & Analyser"}
-            </button>
-          )}
-
-          <button
-            type="button"
-            className="btn btn-primary"
-            onClick={() => void handleRunDemoSimulation()}
-            disabled={isRunningDemo}
+          <div
+            className="hotkey-cheat-sheet hotkey-cheat-sheet--compact"
+            aria-label="Raccourcis clavier globaux"
+            data-testid="telemetry-hotkey-bar"
           >
-            {isRunningDemo ? "Simulation en cours..." : "Lancer Simulation Démo ToA"}
-          </button>
-
-          {captureUnavailableOnPlatform && (
-            <span className="badge-warn" data-testid="capture-unavailable-badge">
-              CAPTURE_UNAVAILABLE sur {capabilities.os} — Démo &amp; Replay actifs
+            <span className="hotkey-chip">
+              <kbd>{activeHotkeys.toggle_run}</kbd> Run
             </span>
-          )}
+            <span className="hotkey-chip">
+              <kbd>{activeHotkeys.toggle_overlay}</kbd> HUD
+            </span>
+            <span className="hotkey-chip">
+              <kbd>{activeHotkeys.toggle_overlay_lock}</kbd> Déplacer
+            </span>
+            <span className="hotkey-chip">
+              <kbd>{activeHotkeys.scan_echo}</kbd> Scan
+            </span>
+            {captureUnavailableOnPlatform && (
+              <span className="badge-warn" data-testid="capture-unavailable-badge">
+                CAPTURE_UNAVAILABLE sur {capabilities.os} — Démo &amp; Replay actifs
+              </span>
+            )}
+          </div>
         </div>
+
+        {selectedFloor?.stage_buff_note && mode === "Toa" && (
+          <div className="stage-buff-note" data-testid="stage-buff-note">
+            <strong>Buff d'étage :</strong> {selectedFloor.stage_buff_note}
+          </div>
+        )}
+
+        <details className="telemetry-advanced-params" data-testid="telemetry-advanced-params">
+          <summary>
+            Paramètres avancés du run ({formatNumber(Number(theoreticalDpsInput) || 0, 0)} DPS ·{" "}
+            {targetRotationInput}s · {member1} / {member2} / {member3})
+          </summary>
+          <div className="form-grid telemetry-advanced-params-grid">
+            <div className="field">
+              <label htmlFor="telemetry-boss-hp">PV Totaux du Boss</label>
+              <input
+                id="telemetry-boss-hp"
+                type="number"
+                step="10000"
+                value={bossHpInput}
+                onChange={(e) => setBossHpInput(e.target.value)}
+              />
+            </div>
+
+            <div className="field">
+              <label htmlFor="telemetry-time-limit">Limite 3★ (s)</label>
+              <input
+                id="telemetry-time-limit"
+                type="number"
+                step="1"
+                value={timeLimitInput}
+                onChange={(e) => setTimeLimitInput(e.target.value)}
+              />
+            </div>
+
+            <div className="field">
+              <label htmlFor="telemetry-theoretical-dps">DPS Théorique de l'équipe</label>
+              <input
+                id="telemetry-theoretical-dps"
+                type="number"
+                step="500"
+                value={theoreticalDpsInput}
+                onChange={(e) => setTheoreticalDpsInput(e.target.value)}
+              />
+            </div>
+
+            <div className="field">
+              <label htmlFor="telemetry-target-rotation">Durée de rotation cible (s)</label>
+              <input
+                id="telemetry-target-rotation"
+                type="number"
+                step="0.5"
+                value={targetRotationInput}
+                onChange={(e) => setTargetRotationInput(e.target.value)}
+              />
+            </div>
+
+            <div className="field">
+              <label htmlFor="telemetry-member-1">Perso Slot 1 (Main DPS)</label>
+              <input
+                id="telemetry-member-1"
+                type="text"
+                value={member1}
+                onChange={(e) => setMember1(e.target.value)}
+              />
+            </div>
+
+            <div className="field">
+              <label htmlFor="telemetry-member-2">Perso Slot 2 (Sub-DPS)</label>
+              <input
+                id="telemetry-member-2"
+                type="text"
+                value={member2}
+                onChange={(e) => setMember2(e.target.value)}
+              />
+            </div>
+
+            <div className="field">
+              <label htmlFor="telemetry-member-3">Perso Slot 3 (Support)</label>
+              <input
+                id="telemetry-member-3"
+                type="text"
+                value={member3}
+                onChange={(e) => setMember3(e.target.value)}
+              />
+            </div>
+          </div>
+        </details>
 
         {showLiveStrip && (
           <div
@@ -2235,537 +1589,1361 @@ export function TelemetryPage({
         )}
       </section>
 
-      {report && verdictMeta && (
-        <section
-          ref={reportSectionRef}
-          className="card card-wide"
-          aria-labelledby="diagnostic-report-heading"
-          data-testid="telemetry-diagnostic-report"
+      <div
+        className="subtab-bar"
+        role="tablist"
+        aria-label="Sections Télémétrie"
+        data-testid="telemetry-subtab-bar"
+      >
+        <button
+          id="telemetry-subtab-report"
+          type="button"
+          role="tab"
+          aria-selected={activeSubTab === "report"}
+          aria-controls="telemetry-subpanel-report"
+          className={`subtab-button ${activeSubTab === "report" ? "subtab-button--active" : ""}`}
+          data-testid="telemetry-subtab-report"
+          onClick={() => setActiveSubTab("report")}
         >
-          <div className={`telemetry-verdict-banner ${verdictMeta.bannerClass}`}>
-            <div className="telemetry-verdict-top">
-              <div>
-                <h2 id="diagnostic-report-heading" className="card-title">
-                  Diagnostic Post-Run — {report.floor_name}
-                </h2>
-                <p className="telemetry-verdict-summary">{report.summary_message}</p>
+          <span>Rapport &amp; Inputs</span>
+          {report && <span className="subtab-badge">Actif</span>}
+        </button>
+
+        <button
+          id="telemetry-subtab-history"
+          type="button"
+          role="tab"
+          aria-selected={activeSubTab === "history"}
+          aria-controls="telemetry-subpanel-history"
+          className={`subtab-button ${activeSubTab === "history" ? "subtab-button--active" : ""}`}
+          data-testid="telemetry-subtab-history"
+          onClick={() => setActiveSubTab("history")}
+        >
+          <span>Historique &amp; Comparateur ({combatRuns.length})</span>
+        </button>
+
+        <button
+          id="telemetry-subtab-settings"
+          type="button"
+          role="tab"
+          aria-selected={activeSubTab === "settings"}
+          aria-controls="telemetry-subpanel-settings"
+          className={`subtab-button ${activeSubTab === "settings" ? "subtab-button--active" : ""}`}
+          data-testid="telemetry-subtab-settings"
+          onClick={() => setActiveSubTab("settings")}
+        >
+          <span>Réglages Capture &amp; Overlay</span>
+        </button>
+      </div>
+
+      {activeSubTab === "report" && (
+        <div
+          id="telemetry-subpanel-report"
+          role="tabpanel"
+          aria-labelledby="telemetry-subtab-report"
+          className="page-stack"
+        >
+          {report && verdictMeta ? (
+            <section
+              ref={reportSectionRef}
+              className="card card-wide"
+              aria-labelledby="diagnostic-report-heading"
+              data-testid="telemetry-diagnostic-report"
+            >
+              <div className={`telemetry-verdict-banner ${verdictMeta.bannerClass}`}>
+                <div className="telemetry-verdict-top">
+                  <div>
+                    <h2 id="diagnostic-report-heading" className="card-title">
+                      Diagnostic Post-Run — {report.floor_name}
+                    </h2>
+                    <p className="telemetry-verdict-summary">{report.summary_message}</p>
+                  </div>
+                  <div className="telemetry-verdict-right">
+                    <span
+                      className={`telemetry-verdict-pill ${verdictMeta.pillClass}`}
+                      data-testid="telemetry-verdict-badge"
+                    >
+                      {verdictMeta.badge}
+                    </span>
+                    <div className="telemetry-export-actions" data-testid="report-export-actions">
+                      <button type="button" className="btn btn-sm" onClick={handleExportMarkdown}>
+                        Exporter Markdown (.md)
+                      </button>
+                      <button type="button" className="btn btn-sm" onClick={handleExportCsv}>
+                        Exporter Timeline (.csv)
+                      </button>
+                    </div>
+                  </div>
+                </div>
+                {exportStatus && (
+                  <div
+                    className="report-export-status"
+                    aria-live="polite"
+                    data-testid="report-export-status"
+                  >
+                    {exportStatus}
+                  </div>
+                )}
+                {activeRunId && (
+                  <div className="report-note-editor" data-testid="report-note-editor">
+                    <label htmlFor="report-run-note-input" className="report-note-label">
+                      Note du run
+                    </label>
+                    <div className="report-note-input-row">
+                      <input
+                        id="report-run-note-input"
+                        type="text"
+                        maxLength={280}
+                        placeholder="Ajouter une note (ex. food buff, rotation 24s, test build)..."
+                        value={runNoteDraft}
+                        onChange={(e) => setRunNoteDraft(e.target.value)}
+                        data-testid="report-run-note-input"
+                      />
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        onClick={() => void handleSaveRunNote()}
+                        disabled={isSavingNote}
+                        data-testid="save-run-note-btn"
+                      >
+                        {isSavingNote ? "Enregistrement..." : "Enregistrer note"}
+                      </button>
+                    </div>
+                    {noteStatus && (
+                      <span
+                        className="report-note-status"
+                        aria-live="polite"
+                        data-testid="report-note-status"
+                      >
+                        {noteStatus}
+                      </span>
+                    )}
+                    {noteError && (
+                      <div className="error-banner" role="alert" data-testid="report-note-error">
+                        <span className="error-code">{noteError.code}</span>
+                        <span>{noteError.message}</span>
+                      </div>
+                    )}
+                  </div>
+                )}
               </div>
-              <div className="telemetry-verdict-right">
-                <span
-                  className={`telemetry-verdict-pill ${verdictMeta.pillClass}`}
-                  data-testid="telemetry-verdict-badge"
-                >
-                  {verdictMeta.badge}
-                </span>
-                <div className="telemetry-export-actions" data-testid="report-export-actions">
-                  <button type="button" className="btn btn-sm" onClick={handleExportMarkdown}>
-                    Exporter Markdown (.md)
-                  </button>
-                  <button type="button" className="btn btn-sm" onClick={handleExportCsv}>
-                    Exporter Timeline (.csv)
-                  </button>
+
+              {report.whiwa_summary && (
+                <div className="whiwa-score-card" data-testid="whiwa-score-summary-card">
+                  <div className="whiwa-score-card-header">
+                    <div>
+                      <span className="kv-label">Whimpering Wastes — Score &amp; Grade</span>
+                      <h3 className="whiwa-score-card-title">
+                        Score Final :{" "}
+                        <span data-testid="whiwa-final-score">
+                          {formatNumber(report.whiwa_summary.final_score, 0)} pts
+                        </span>
+                      </h3>
+                    </div>
+                    <span
+                      className={`whiwa-grade-badge ${getWhiwaGradeClass(report.whiwa_summary.grade)}`}
+                      data-testid="whiwa-grade-badge"
+                    >
+                      {report.whiwa_summary.grade}
+                    </span>
+                  </div>
+
+                  <div className="whiwa-score-metrics-grid">
+                    <div className="result-tile">
+                      <div className="result-label">Paliers S / SS / SSS</div>
+                      <div
+                        className="result-value telemetry-value-compact"
+                        data-testid="whiwa-targets"
+                      >
+                        {formatNumber(report.whiwa_summary.target_s_score, 0)} /{" "}
+                        {formatNumber(report.whiwa_summary.target_ss_score, 0)} /{" "}
+                        {formatNumber(report.whiwa_summary.target_sss_score, 0)}
+                      </div>
+                    </div>
+                    <div className="result-tile">
+                      <div className="result-label">Rythme (Points / sec)</div>
+                      <div
+                        className="result-value telemetry-value-compact"
+                        data-testid="whiwa-points-per-sec"
+                      >
+                        {report.whiwa_summary.points_per_sec.toFixed(1)} pts/s
+                      </div>
+                    </div>
+                    <div className="result-tile">
+                      <div className="result-label">Score Projeté</div>
+                      <div
+                        className="result-value telemetry-value-compact"
+                        data-testid="whiwa-projected-score"
+                      >
+                        {formatNumber(report.whiwa_summary.projected_score, 0)} pts
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              <div className="telemetry-kpi-grid" data-testid="telemetry-kpi-grid">
+                <div className="result-tile">
+                  <div className="result-label">DPS Observé</div>
+                  <div className="result-value">{formatNumber(report.observed_dps, 0)}</div>
+                </div>
+                <div className="result-tile">
+                  <div className="result-label">DPS Théorique</div>
+                  <div className="result-value">
+                    {report.theoretical_team_dps !== null
+                      ? formatNumber(report.theoretical_team_dps, 0)
+                      : "--"}
+                  </div>
+                </div>
+                <div className="result-tile">
+                  <div className="result-label">DPS Requis 3★</div>
+                  <div className="result-value">
+                    {report.required_dps !== null ? formatNumber(report.required_dps, 0) : "--"}
+                  </div>
+                </div>
+                <div className="result-tile">
+                  <div className="result-label">Efficacité %</div>
+                  <div className="result-value">
+                    {report.execution_efficiency_pct !== null
+                      ? `${report.execution_efficiency_pct.toFixed(1)}%`
+                      : "--"}
+                  </div>
+                </div>
+                <div className="result-tile">
+                  <div className="result-label">Rotation Moy. vs Cible</div>
+                  <div className="result-value telemetry-value-compact">
+                    {report.measured_avg_rotation_secs !== null
+                      ? `${report.measured_avg_rotation_secs.toFixed(1)}s`
+                      : "--"}{" "}
+                    <span className="text-muted">/ {report.target_rotation_secs.toFixed(1)}s</span>
+                  </div>
+                </div>
+                <div className="result-tile">
+                  <div className="result-label">Downtime</div>
+                  <div className="result-value telemetry-value-compact">
+                    {report.downtime_secs.toFixed(1)}s
+                  </div>
+                </div>
+                <div className="result-tile">
+                  <div className="result-label">Esquives</div>
+                  <div className="result-value telemetry-value-compact">{report.dodge_count}</div>
                 </div>
               </div>
-            </div>
-            {exportStatus && (
-              <div
-                className="report-export-status"
-                aria-live="polite"
-                data-testid="report-export-status"
+
+              <div className="telemetry-section-block">
+                <h3 className="subsection-title">
+                  Courbe Temps Réel — PV Boss % &amp; DPS Observé
+                </h3>
+                <TelemetryTimelineChart
+                  timeline={report.timeline}
+                  requiredDps={report.required_dps}
+                  theoreticalDps={report.theoretical_team_dps}
+                />
+              </div>
+
+              <div className="telemetry-section-block">
+                <h3 className="subsection-title">Répartition du Temps Terrain (Field-Time)</h3>
+                <FieldTimeRibbon fieldShares={report.field_shares} />
+              </div>
+
+              <div className="telemetry-section-block" data-testid="telemetry-captured-inputs">
+                {(() => {
+                  const summary = report.input_summary ?? {
+                    total_inputs: report.total_inputs,
+                    swap_count: 0,
+                    basic_attack_count: 0,
+                    heavy_attack_count: 0,
+                    skill_count: 0,
+                    liberation_count: 0,
+                    echo_count: 0,
+                    dodge_count: report.dodge_count,
+                    jump_count: 0,
+                    actions_per_minute:
+                      report.duration_secs > 0
+                        ? report.total_inputs / (report.duration_secs / 60)
+                        : 0,
+                    action_log: [],
+                  };
+                  const apm =
+                    summary.actions_per_minute !== undefined &&
+                    Number.isFinite(summary.actions_per_minute)
+                      ? summary.actions_per_minute
+                      : report.duration_secs > 0
+                        ? summary.total_inputs / (report.duration_secs / 60)
+                        : 0;
+                  const pills = [
+                    { key: "swaps", label: "Swaps", value: summary.swap_count },
+                    { key: "skill", label: "Skill", value: summary.skill_count },
+                    { key: "liberation", label: "Libération", value: summary.liberation_count },
+                    { key: "echo", label: "Écho", value: summary.echo_count },
+                    { key: "dodge", label: "Esquive", value: summary.dodge_count },
+                    { key: "basic", label: "Basique", value: summary.basic_attack_count },
+                    { key: "heavy", label: "Lourde", value: summary.heavy_attack_count },
+                    { key: "jump", label: "Saut", value: summary.jump_count },
+                  ];
+                  return (
+                    <>
+                      <div className="captured-inputs-header">
+                        <div className="captured-inputs-title-row">
+                          <h3 className="subsection-title">
+                            Inputs capturés ({summary.total_inputs})
+                          </h3>
+                          <span className="badge-sonata" data-testid="captured-inputs-apm">
+                            {apm.toFixed(1)} APM
+                          </span>
+                        </div>
+                        {summary.action_log.length > 0 && (
+                          <span className="text-muted">
+                            {summary.action_log.length} action
+                            {summary.action_log.length > 1 ? "s" : ""} horodatée
+                            {summary.action_log.length > 1 ? "s" : ""}
+                          </span>
+                        )}
+                      </div>
+                      <div className="captured-inputs-pills" data-testid="captured-inputs-pills">
+                        {pills.map((pill) => (
+                          <span
+                            key={pill.key}
+                            className={`captured-input-pill ${pill.value > 0 ? "captured-input-pill--active" : ""}`}
+                            data-testid={`captured-input-${pill.key}`}
+                          >
+                            <span className="captured-input-pill-label">{pill.label}</span>
+                            <strong className="captured-input-pill-count">{pill.value}</strong>
+                          </span>
+                        ))}
+                      </div>
+                      {summary.total_inputs === 0 ? (
+                        <p
+                          className="captured-inputs-hint"
+                          data-testid="captured-inputs-empty-hint"
+                        >
+                          Aucun input capturé sur ce run : lancez WuWa Helper en Administrateur
+                          au-dessus de Wuthering Waves et vérifiez votre disposition clavier
+                          (AZERTY/QWERTY) ou votre manette XInput.
+                        </p>
+                      ) : summary.action_log.length > 0 ? (
+                        <div
+                          className="captured-inputs-timeline"
+                          data-testid="captured-inputs-timeline"
+                        >
+                          {summary.action_log.map((point, index) => (
+                            <span
+                              key={`${point.timestamp_secs.toFixed(3)}-${point.action}-${index}`}
+                              className="captured-input-event-chip"
+                            >
+                              <span className="captured-input-event-ts">
+                                {formatInputTimestamp(point.timestamp_secs)}
+                              </span>
+                              <strong className="captured-input-event-action">
+                                {point.action}
+                              </strong>
+                            </span>
+                          ))}
+                        </div>
+                      ) : null}
+                    </>
+                  );
+                })()}
+              </div>
+
+              <div className="telemetry-section-block">
+                <h3 className="subsection-title">
+                  Pistes d'amélioration détectées ({report.findings.length})
+                </h3>
+                {report.findings.length === 0 ? (
+                  <p className="empty-state">
+                    Aucune anomalie d'exécution majeure détectée sur ce run.
+                  </p>
+                ) : (
+                  <div className="findings-grid" data-testid="telemetry-findings">
+                    {report.findings.map((finding: ExecutionFinding) => {
+                      const meta = FINDING_META[finding.kind];
+                      const severity = getSeverityMeta(finding.severity);
+                      return (
+                        <article
+                          key={`${finding.kind}-${finding.metric_value.toFixed(2)}-${finding.target_value.toFixed(2)}`}
+                          className="finding-card"
+                        >
+                          <div className="finding-card-header">
+                            <h4 className="finding-card-title">{meta.title}</h4>
+                            <span className={`finding-severity-pill ${severity.className}`}>
+                              {severity.label}
+                            </span>
+                          </div>
+                          <div className="finding-metrics-row">
+                            <span>
+                              Mesuré :{" "}
+                              <strong>
+                                {formatFindingMetric(finding.metric_value, meta.unit)}
+                              </strong>
+                            </span>
+                            <span>
+                              Cible :{" "}
+                              <strong>
+                                {formatFindingMetric(finding.target_value, meta.unit)}
+                              </strong>
+                            </span>
+                          </div>
+                          <p className="finding-card-message">{finding.message}</p>
+                        </article>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            </section>
+          ) : (
+            <section
+              className="card card-wide empty-state-card"
+              data-testid="telemetry-report-empty-state"
+            >
+              <h3 className="empty-state-title">Aucun rapport post-run ouvert</h3>
+              <p className="empty-state-subtitle">
+                Démarrez une capture live en jeu (<code>{activeHotkeys.toggle_run}</code>), lancez
+                une simulation démo ToA, ou ouvrez un run précédent depuis votre historique SQLite.
+              </p>
+              <div className="action-group">
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  onClick={() => void handleRunDemoSimulation()}
+                  disabled={isRunningDemo}
+                  data-testid="empty-state-run-demo-btn"
+                >
+                  {isRunningDemo ? "Simulation..." : "Lancer une simulation démo"}
+                </button>
+                <button
+                  type="button"
+                  className="btn"
+                  onClick={() => setActiveSubTab("history")}
+                  data-testid="empty-state-go-history-btn"
+                >
+                  Voir l'historique ({combatRuns.length} {combatRuns.length > 1 ? "runs" : "run"})
+                </button>
+              </div>
+            </section>
+          )}
+        </div>
+      )}
+
+      {activeSubTab === "history" && (
+        <div
+          id="telemetry-subpanel-history"
+          role="tabpanel"
+          aria-labelledby="telemetry-subtab-history"
+          className="page-stack"
+        >
+          <section className="card card-wide" aria-labelledby="combat-runs-history-heading">
+            <div className="section-header-row">
+              <div>
+                <h2 id="combat-runs-history-heading" className="card-title">
+                  Historique des Runs SQLite (
+                  {isHistoryFiltered
+                    ? `${filteredCombatRuns.length} / ${combatRuns.length}`
+                    : combatRuns.length}
+                  )
+                </h2>
+                <p className="card-description">
+                  Sessions live et simulations démo persistées localement. Cliquez sur « Ouvrir »
+                  pour afficher le rapport complet immédiatement.
+                </p>
+              </div>
+              <button
+                type="button"
+                className="btn"
+                onClick={() => void refreshRuns()}
+                disabled={isLoadingRuns}
               >
-                {exportStatus}
+                {isLoadingRuns ? "Actualisation..." : "Actualiser"}
+              </button>
+            </div>
+
+            {runsError && (
+              <div className="error-banner" role="alert">
+                <span className="error-code">{runsError.code}</span>
+                <span>{runsError.message}</span>
               </div>
             )}
-            {activeRunId && (
-              <div className="report-note-editor" data-testid="report-note-editor">
-                <label htmlFor="report-run-note-input" className="report-note-label">
-                  Note du run
-                </label>
-                <div className="report-note-input-row">
-                  <input
-                    id="report-run-note-input"
-                    type="text"
-                    maxLength={280}
-                    placeholder="Ajouter une note (ex. food buff, rotation 24s, test build)..."
-                    value={runNoteDraft}
-                    onChange={(e) => setRunNoteDraft(e.target.value)}
-                    data-testid="report-run-note-input"
-                  />
+
+            {historyExportStatus && (
+              <div
+                className="success-banner"
+                aria-live="polite"
+                data-testid="history-export-status"
+              >
+                {historyExportStatus}
+              </div>
+            )}
+
+            {combatRuns.length > 0 && (
+              <div className="history-filters-bar" data-testid="history-filters-bar">
+                <fieldset
+                  className="trend-filter-pills"
+                  aria-label="Filtrer l'historique par mode"
+                  data-testid="history-mode-filters"
+                >
+                  {(
+                    [
+                      { id: "all", label: "Tous" },
+                      { id: "toa", label: "ToA" },
+                      { id: "whiwa", label: "WhiWa" },
+                    ] as const
+                  ).map((pill) => (
+                    <button
+                      key={pill.id}
+                      type="button"
+                      className={`trend-filter-pill ${
+                        historyModeFilter === pill.id ? "trend-filter-pill--active" : ""
+                      }`}
+                      aria-pressed={historyModeFilter === pill.id}
+                      onClick={() => setHistoryModeFilter(pill.id)}
+                      data-testid={`history-filter-${pill.id}`}
+                    >
+                      {pill.label}
+                    </button>
+                  ))}
+                </fieldset>
+                <input
+                  type="search"
+                  className="history-search-input"
+                  aria-label="Filtrer par étage ou note"
+                  placeholder="Filtrer par étage ou note..."
+                  value={historySearchQuery}
+                  onChange={(e) => setHistorySearchQuery(e.target.value)}
+                  data-testid="history-search-input"
+                />
+              </div>
+            )}
+
+            {combatRuns.length === 0 ? (
+              <p className="empty-state">
+                Aucun run enregistré pour le moment. Lancez une simulation démo ToA ou une capture
+                live.
+              </p>
+            ) : filteredCombatRuns.length === 0 ? (
+              <p className="empty-state" data-testid="history-filter-empty">
+                Aucun run ne correspond aux filtres actuels.
+              </p>
+            ) : (
+              <div className="runs-table-wrap" data-testid="combat-runs-history">
+                <table className="runs-table">
+                  <thead>
+                    <tr>
+                      <th>Date</th>
+                      <th>Mode</th>
+                      <th>Étage</th>
+                      <th>Durée</th>
+                      <th>DPS Observé / Requis</th>
+                      <th>PV Boss Restants</th>
+                      <th>Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {filteredCombatRuns.map((run) => {
+                      const isActiveRow = activeRunId === run.id;
+                      const isBusyRow =
+                        openingRunId === run.id ||
+                        exportingRunId === run.id ||
+                        deletingRunId === run.id;
+                      const runNote = extractRunNote(run);
+                      return (
+                        <tr
+                          key={run.id}
+                          className={isActiveRow ? "runs-row--active" : undefined}
+                          data-active={isActiveRow ? "true" : "false"}
+                          data-testid={`combat-run-row-${run.id}`}
+                        >
+                          <td>{formatRunTimestamp(run.created_at)}</td>
+                          <td>
+                            <span className="badge-sonata">{run.mode}</span>
+                          </td>
+                          <td>
+                            <div>{run.floor_id ?? "--"}</div>
+                            {runNote && (
+                              <div
+                                className="run-history-note"
+                                data-testid={`combat-run-note-${run.id}`}
+                              >
+                                {runNote}
+                              </div>
+                            )}
+                          </td>
+                          <td>{run.duration_secs.toFixed(1)}s</td>
+                          <td>
+                            <strong>{formatNumber(run.observed_dps, 0)}</strong>
+                            <span className="text-muted">
+                              {" "}
+                              /{" "}
+                              {run.required_dps !== null ? formatNumber(run.required_dps, 0) : "--"}
+                            </span>
+                          </td>
+                          <td>{run.boss_hp_remaining_pct.toFixed(1)}%</td>
+                          <td className="runs-actions-cell">
+                            {isActiveRow && (
+                              <span
+                                className="badge-zero-touch runs-opened-badge"
+                                data-testid={`combat-run-opened-${run.id}`}
+                              >
+                                Ouvert ✓
+                              </span>
+                            )}
+                            <button
+                              type="button"
+                              className={`btn btn-sm ${isActiveRow ? "btn-primary" : ""}`}
+                              onClick={() => void handleOpenRun(run)}
+                              disabled={isBusyRow}
+                            >
+                              {openingRunId === run.id ? "Chargement..." : "Ouvrir"}
+                            </button>
+                            <button
+                              type="button"
+                              className="btn btn-sm"
+                              aria-label={`Exporter Markdown pour ${run.id}`}
+                              title="Exporter le rapport en Markdown (.md)"
+                              onClick={() => void handleExportRunRow(run, "md")}
+                              disabled={isBusyRow}
+                            >
+                              .md
+                            </button>
+                            <button
+                              type="button"
+                              className="btn btn-sm"
+                              aria-label={`Exporter CSV pour ${run.id}`}
+                              title="Exporter la timeline en CSV (.csv)"
+                              onClick={() => void handleExportRunRow(run, "csv")}
+                              disabled={isBusyRow}
+                            >
+                              .csv
+                            </button>
+                            <button
+                              type="button"
+                              className="btn btn-sm btn-danger"
+                              aria-label={`Supprimer le run ${run.id}`}
+                              onClick={() => void handleDeleteRun(run)}
+                              disabled={isBusyRow}
+                            >
+                              {deletingRunId === run.id ? "..." : "Supprimer"}
+                            </button>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+
+            {combatRuns.length >= 2 && <ProgressionTrendsPanel runs={combatRuns} />}
+          </section>
+
+          {combatRuns.length >= 2 && (
+            <RunComparatorSection combatRuns={combatRuns} loadRunReport={loadRunReportCached} />
+          )}
+        </div>
+      )}
+
+      {activeSubTab === "settings" && (
+        <div
+          id="telemetry-subpanel-settings"
+          role="tabpanel"
+          aria-labelledby="telemetry-subtab-settings"
+          className="page-stack"
+        >
+          <section
+            className="card card-wide"
+            aria-labelledby="capture-settings-heading"
+            data-testid="capture-settings-panel"
+          >
+            <div className="section-header-row">
+              <div>
+                <h2 id="capture-settings-heading" className="card-title">
+                  Paramètres Capture, Écran, Clavier &amp; Raccourcis
+                </h2>
+                <p className="card-description">
+                  Sélectionnez la cible DXGI, le ratio HUD, la disposition clavier, calibrez vos ROI
+                  et testez l'OCR Timer / Score WhiWa en un clic.
+                </p>
+              </div>
+              {capabilities?.notes && <span className="text-muted">{capabilities.notes}</span>}
+              {!capabilities && capabilitiesHint && (
+                <span className="text-muted">{capabilitiesHint}</span>
+              )}
+            </div>
+
+            <div className="capture-settings-body">
+              <div className="capture-settings-row">
+                <div className="field capture-target-field">
+                  <label htmlFor="capture-target-select">Source de capture</label>
+                  <div className="capture-target-input-row">
+                    <select
+                      id="capture-target-select"
+                      value={captureTarget}
+                      onChange={(e) => setCaptureTarget(e.target.value)}
+                    >
+                      <option value="auto">Auto (Wuthering Waves / Écran principal)</option>
+                      {captureTargets.map((target) => (
+                        <option key={target.id} value={target.id}>
+                          {target.kind === "monitor"
+                            ? `Écran : ${target.title} (${target.width}×${target.height}${target.is_primary ? " · Principal" : ""})`
+                            : `Fenêtre : ${target.title} (${target.width}×${target.height})`}
+                        </option>
+                      ))}
+                      {captureTarget !== "auto" &&
+                        !captureTargets.some((target) => target.id === captureTarget) && (
+                          <option value={captureTarget}>Cible enregistrée ({captureTarget})</option>
+                        )}
+                    </select>
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      onClick={() => void refreshCaptureTargets()}
+                      disabled={isLoadingTargets}
+                    >
+                      {isLoadingTargets ? "..." : "Actualiser"}
+                    </button>
+                  </div>
+                </div>
+
+                <div className="field">
+                  <label htmlFor="capture-hud-profile">Profil HUD</label>
+                  <select
+                    id="capture-hud-profile"
+                    value={hudProfile}
+                    onChange={(e) =>
+                      handleHudProfileChange(e.target.value === "21:9" ? "21:9" : "16:9")
+                    }
+                  >
+                    <option value="16:9">16:9 (1920×1080 / 2560×1440)</option>
+                    <option value="21:9">21:9 Ultrawide</option>
+                  </select>
+                </div>
+
+                <div className="field">
+                  <label htmlFor="telemetry-keyboard-layout">Clavier</label>
+                  <select
+                    id="telemetry-keyboard-layout"
+                    value={keyboardLayout}
+                    onChange={(e) =>
+                      void handleKeyboardLayoutChange(e.target.value as KeyboardLayout)
+                    }
+                  >
+                    <option value="Azerty">AZERTY (A = Écho, E = Skill, R = Ult)</option>
+                    <option value="Qwerty">QWERTY (Q = Écho, E = Skill, R = Ult)</option>
+                  </select>
+                </div>
+              </div>
+
+              <div className="capture-hotkeys-section">
+                <div className="capture-hotkeys-header">
+                  <span className="capture-hotkeys-title">Raccourcis globaux</span>
+                  <span className="text-muted">
+                    Exemples : <code>F7</code>, <code>Ctrl+Shift+F7</code>, <code>Alt+F8</code>
+                  </span>
+                </div>
+                <div className="capture-hotkeys-grid">
+                  <div className="field">
+                    <label htmlFor="hotkey-toggle-run">Run</label>
+                    <input
+                      id="hotkey-toggle-run"
+                      type="text"
+                      value={hotkeysForm.toggle_run}
+                      placeholder="F7"
+                      onChange={(e) =>
+                        setHotkeysForm((prev) => ({ ...prev, toggle_run: e.target.value }))
+                      }
+                    />
+                  </div>
+                  <div className="field">
+                    <label htmlFor="hotkey-toggle-overlay">Overlay</label>
+                    <input
+                      id="hotkey-toggle-overlay"
+                      type="text"
+                      value={hotkeysForm.toggle_overlay}
+                      placeholder="F8"
+                      onChange={(e) =>
+                        setHotkeysForm((prev) => ({ ...prev, toggle_overlay: e.target.value }))
+                      }
+                    />
+                  </div>
+                  <div className="field">
+                    <label htmlFor="hotkey-toggle-overlay-lock">Déplacer Overlay</label>
+                    <input
+                      id="hotkey-toggle-overlay-lock"
+                      type="text"
+                      value={hotkeysForm.toggle_overlay_lock}
+                      placeholder="F9"
+                      onChange={(e) =>
+                        setHotkeysForm((prev) => ({
+                          ...prev,
+                          toggle_overlay_lock: e.target.value,
+                        }))
+                      }
+                    />
+                  </div>
+                  <div className="field">
+                    <label htmlFor="hotkey-scan-echo">Scan Écho</label>
+                    <input
+                      id="hotkey-scan-echo"
+                      type="text"
+                      value={hotkeysForm.scan_echo}
+                      placeholder="F10"
+                      onChange={(e) =>
+                        setHotkeysForm((prev) => ({ ...prev, scan_echo: e.target.value }))
+                      }
+                    />
+                  </div>
+                </div>
+              </div>
+
+              <div className="roi-calibration-section" data-testid="capture-roi-calibration">
+                <div className="capture-hotkeys-header">
+                  <span className="capture-hotkeys-title">
+                    Calibration fine des zones ROI (Timer, Score WhiWa &amp; Écho)
+                  </span>
                   <button
                     type="button"
                     className="btn btn-sm"
-                    onClick={() => void handleSaveRunNote()}
-                    disabled={isSavingNote}
-                    data-testid="save-run-note-btn"
+                    onClick={handleResetRoiDefaults}
+                    data-testid="reset-roi-defaults-btn"
                   >
-                    {isSavingNote ? "Enregistrement..." : "Enregistrer note"}
+                    Réinitialiser les ROI par défaut
                   </button>
                 </div>
-                {noteStatus && (
-                  <span
-                    className="report-note-status"
-                    aria-live="polite"
-                    data-testid="report-note-status"
-                  >
-                    {noteStatus}
-                  </span>
-                )}
-                {noteError && (
-                  <div className="error-banner" role="alert" data-testid="report-note-error">
-                    <span className="error-code">{noteError.code}</span>
-                    <span>{noteError.message}</span>
-                  </div>
-                )}
-              </div>
-            )}
-          </div>
 
-          {report.whiwa_summary && (
-            <div className="whiwa-score-card" data-testid="whiwa-score-summary-card">
-              <div className="whiwa-score-card-header">
-                <div>
-                  <span className="kv-label">Whimpering Wastes — Score &amp; Grade</span>
-                  <h3 className="whiwa-score-card-title">
-                    Score Final :{" "}
-                    <span data-testid="whiwa-final-score">
-                      {formatNumber(report.whiwa_summary.final_score, 0)} pts
+                <div className="roi-calibration-group">
+                  <div className="roi-calibration-group-header">
+                    <span className="roi-calibration-group-label">Timer ROI (%)</span>
+                    <span className="text-muted">
+                      {timerRoiCustomized ? "Surcharge personnalisée" : `Défaut ${hudProfile}`}
                     </span>
-                  </h3>
-                </div>
-                <span
-                  className={`whiwa-grade-badge ${getWhiwaGradeClass(report.whiwa_summary.grade)}`}
-                  data-testid="whiwa-grade-badge"
-                >
-                  {report.whiwa_summary.grade}
-                </span>
-              </div>
-
-              <div className="whiwa-score-metrics-grid">
-                <div className="result-tile">
-                  <div className="result-label">Paliers S / SS / SSS</div>
-                  <div className="result-value telemetry-value-compact" data-testid="whiwa-targets">
-                    {formatNumber(report.whiwa_summary.target_s_score, 0)} /{" "}
-                    {formatNumber(report.whiwa_summary.target_ss_score, 0)} /{" "}
-                    {formatNumber(report.whiwa_summary.target_sss_score, 0)}
                   </div>
-                </div>
-                <div className="result-tile">
-                  <div className="result-label">Rythme (Points / sec)</div>
-                  <div
-                    className="result-value telemetry-value-compact"
-                    data-testid="whiwa-points-per-sec"
-                  >
-                    {report.whiwa_summary.points_per_sec.toFixed(1)} pts/s
-                  </div>
-                </div>
-                <div className="result-tile">
-                  <div className="result-label">Score Projeté</div>
-                  <div
-                    className="result-value telemetry-value-compact"
-                    data-testid="whiwa-projected-score"
-                  >
-                    {formatNumber(report.whiwa_summary.projected_score, 0)} pts
-                  </div>
-                </div>
-              </div>
-            </div>
-          )}
-
-          <div className="telemetry-kpi-grid" data-testid="telemetry-kpi-grid">
-            <div className="result-tile">
-              <div className="result-label">DPS Observé</div>
-              <div className="result-value">{formatNumber(report.observed_dps, 0)}</div>
-            </div>
-            <div className="result-tile">
-              <div className="result-label">DPS Théorique</div>
-              <div className="result-value">
-                {report.theoretical_team_dps !== null
-                  ? formatNumber(report.theoretical_team_dps, 0)
-                  : "--"}
-              </div>
-            </div>
-            <div className="result-tile">
-              <div className="result-label">DPS Requis 3★</div>
-              <div className="result-value">
-                {report.required_dps !== null ? formatNumber(report.required_dps, 0) : "--"}
-              </div>
-            </div>
-            <div className="result-tile">
-              <div className="result-label">Efficacité %</div>
-              <div className="result-value">
-                {report.execution_efficiency_pct !== null
-                  ? `${report.execution_efficiency_pct.toFixed(1)}%`
-                  : "--"}
-              </div>
-            </div>
-            <div className="result-tile">
-              <div className="result-label">Rotation Moy. vs Cible</div>
-              <div className="result-value telemetry-value-compact">
-                {report.measured_avg_rotation_secs !== null
-                  ? `${report.measured_avg_rotation_secs.toFixed(1)}s`
-                  : "--"}{" "}
-                <span className="text-muted">/ {report.target_rotation_secs.toFixed(1)}s</span>
-              </div>
-            </div>
-            <div className="result-tile">
-              <div className="result-label">Downtime</div>
-              <div className="result-value telemetry-value-compact">
-                {report.downtime_secs.toFixed(1)}s
-              </div>
-            </div>
-            <div className="result-tile">
-              <div className="result-label">Esquives</div>
-              <div className="result-value telemetry-value-compact">{report.dodge_count}</div>
-            </div>
-          </div>
-
-          <div className="telemetry-section-block">
-            <h3 className="subsection-title">Courbe Temps Réel — PV Boss % &amp; DPS Observé</h3>
-            <TelemetryTimelineChart
-              timeline={report.timeline}
-              requiredDps={report.required_dps}
-              theoreticalDps={report.theoretical_team_dps}
-            />
-          </div>
-
-          <div className="telemetry-section-block">
-            <h3 className="subsection-title">Répartition du Temps Terrain (Field-Time)</h3>
-            <FieldTimeRibbon fieldShares={report.field_shares} />
-          </div>
-
-          <div className="telemetry-section-block" data-testid="telemetry-captured-inputs">
-            {(() => {
-              const summary = report.input_summary ?? {
-                total_inputs: report.total_inputs,
-                swap_count: 0,
-                basic_attack_count: 0,
-                heavy_attack_count: 0,
-                skill_count: 0,
-                liberation_count: 0,
-                echo_count: 0,
-                dodge_count: report.dodge_count,
-                jump_count: 0,
-                actions_per_minute:
-                  report.duration_secs > 0 ? report.total_inputs / (report.duration_secs / 60) : 0,
-                action_log: [],
-              };
-              const apm =
-                summary.actions_per_minute !== undefined &&
-                Number.isFinite(summary.actions_per_minute)
-                  ? summary.actions_per_minute
-                  : report.duration_secs > 0
-                    ? summary.total_inputs / (report.duration_secs / 60)
-                    : 0;
-              const pills = [
-                { key: "swaps", label: "Swaps", value: summary.swap_count },
-                { key: "skill", label: "Skill", value: summary.skill_count },
-                { key: "liberation", label: "Libération", value: summary.liberation_count },
-                { key: "echo", label: "Écho", value: summary.echo_count },
-                { key: "dodge", label: "Esquive", value: summary.dodge_count },
-                { key: "basic", label: "Basique", value: summary.basic_attack_count },
-                { key: "heavy", label: "Lourde", value: summary.heavy_attack_count },
-                { key: "jump", label: "Saut", value: summary.jump_count },
-              ];
-              return (
-                <>
-                  <div className="captured-inputs-header">
-                    <div className="captured-inputs-title-row">
-                      <h3 className="subsection-title">Inputs capturés ({summary.total_inputs})</h3>
-                      <span className="badge-sonata" data-testid="captured-inputs-apm">
-                        {apm.toFixed(1)} APM
-                      </span>
+                  <div className="roi-calibration-grid">
+                    <div className="field">
+                      <label htmlFor="roi-timer-x">Timer X (%)</label>
+                      <input
+                        id="roi-timer-x"
+                        type="number"
+                        min={0}
+                        max={99}
+                        step="0.5"
+                        value={timerRoiDraft.x}
+                        onChange={(e) => handleTimerRoiFieldChange("x", e.target.value)}
+                      />
                     </div>
-                    {summary.action_log.length > 0 && (
-                      <span className="text-muted">
-                        {summary.action_log.length} action
-                        {summary.action_log.length > 1 ? "s" : ""} horodatée
-                        {summary.action_log.length > 1 ? "s" : ""}
-                      </span>
+                    <div className="field">
+                      <label htmlFor="roi-timer-y">Timer Y (%)</label>
+                      <input
+                        id="roi-timer-y"
+                        type="number"
+                        min={0}
+                        max={99}
+                        step="0.5"
+                        value={timerRoiDraft.y}
+                        onChange={(e) => handleTimerRoiFieldChange("y", e.target.value)}
+                      />
+                    </div>
+                    <div className="field">
+                      <label htmlFor="roi-timer-w">Timer Largeur (%)</label>
+                      <input
+                        id="roi-timer-w"
+                        type="number"
+                        min={1}
+                        max={100}
+                        step="0.5"
+                        value={timerRoiDraft.w}
+                        onChange={(e) => handleTimerRoiFieldChange("w", e.target.value)}
+                      />
+                    </div>
+                    <div className="field">
+                      <label htmlFor="roi-timer-h">Timer Hauteur (%)</label>
+                      <input
+                        id="roi-timer-h"
+                        type="number"
+                        min={1}
+                        max={100}
+                        step="0.5"
+                        value={timerRoiDraft.h}
+                        onChange={(e) => handleTimerRoiFieldChange("h", e.target.value)}
+                      />
+                    </div>
+                  </div>
+                </div>
+
+                <div className="roi-calibration-group">
+                  <div className="roi-calibration-group-header">
+                    <span className="roi-calibration-group-label">Panneau Écho ROI (%)</span>
+                    <span className="text-muted">
+                      {echoRoiCustomized ? "Surcharge personnalisée" : `Défaut ${hudProfile}`}
+                    </span>
+                  </div>
+                  <div className="roi-calibration-grid">
+                    <div className="field">
+                      <label htmlFor="roi-echo-x">Écho X (%)</label>
+                      <input
+                        id="roi-echo-x"
+                        type="number"
+                        min={0}
+                        max={99}
+                        step="0.5"
+                        value={echoRoiDraft.x}
+                        onChange={(e) => handleEchoRoiFieldChange("x", e.target.value)}
+                      />
+                    </div>
+                    <div className="field">
+                      <label htmlFor="roi-echo-y">Écho Y (%)</label>
+                      <input
+                        id="roi-echo-y"
+                        type="number"
+                        min={0}
+                        max={99}
+                        step="0.5"
+                        value={echoRoiDraft.y}
+                        onChange={(e) => handleEchoRoiFieldChange("y", e.target.value)}
+                      />
+                    </div>
+                    <div className="field">
+                      <label htmlFor="roi-echo-w">Écho Largeur (%)</label>
+                      <input
+                        id="roi-echo-w"
+                        type="number"
+                        min={1}
+                        max={100}
+                        step="0.5"
+                        value={echoRoiDraft.w}
+                        onChange={(e) => handleEchoRoiFieldChange("w", e.target.value)}
+                      />
+                    </div>
+                    <div className="field">
+                      <label htmlFor="roi-echo-h">Écho Hauteur (%)</label>
+                      <input
+                        id="roi-echo-h"
+                        type="number"
+                        min={1}
+                        max={100}
+                        step="0.5"
+                        value={echoRoiDraft.h}
+                        onChange={(e) => handleEchoRoiFieldChange("h", e.target.value)}
+                      />
+                    </div>
+                  </div>
+                </div>
+
+                <div className="roi-calibration-group">
+                  <div className="roi-calibration-group-header">
+                    <span className="roi-calibration-group-label">Score WhiWa ROI (%)</span>
+                    <span className="text-muted">
+                      {whiwaRoiCustomized ? "Surcharge personnalisée" : `Défaut ${hudProfile}`}
+                    </span>
+                  </div>
+                  <div className="roi-calibration-grid">
+                    <div className="field">
+                      <label htmlFor="roi-whiwa-x">WhiWa X (%)</label>
+                      <input
+                        id="roi-whiwa-x"
+                        type="number"
+                        min={0}
+                        max={99}
+                        step="0.5"
+                        value={whiwaRoiDraft.x}
+                        onChange={(e) => handleWhiwaRoiFieldChange("x", e.target.value)}
+                      />
+                    </div>
+                    <div className="field">
+                      <label htmlFor="roi-whiwa-y">WhiWa Y (%)</label>
+                      <input
+                        id="roi-whiwa-y"
+                        type="number"
+                        min={0}
+                        max={99}
+                        step="0.5"
+                        value={whiwaRoiDraft.y}
+                        onChange={(e) => handleWhiwaRoiFieldChange("y", e.target.value)}
+                      />
+                    </div>
+                    <div className="field">
+                      <label htmlFor="roi-whiwa-w">WhiWa Largeur (%)</label>
+                      <input
+                        id="roi-whiwa-w"
+                        type="number"
+                        min={1}
+                        max={100}
+                        step="0.5"
+                        value={whiwaRoiDraft.w}
+                        onChange={(e) => handleWhiwaRoiFieldChange("w", e.target.value)}
+                      />
+                    </div>
+                    <div className="field">
+                      <label htmlFor="roi-whiwa-h">WhiWa Hauteur (%)</label>
+                      <input
+                        id="roi-whiwa-h"
+                        type="number"
+                        min={1}
+                        max={100}
+                        step="0.5"
+                        value={whiwaRoiDraft.h}
+                        onChange={(e) => handleWhiwaRoiFieldChange("h", e.target.value)}
+                      />
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <div className="capture-settings-actions">
+                <button
+                  type="button"
+                  className="btn btn-primary btn-sm"
+                  onClick={() => void handleSaveCaptureSettings()}
+                  disabled={isSavingSettings}
+                >
+                  {isSavingSettings ? "Enregistrement..." : "Enregistrer les paramètres"}
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={() => void handleTestCaptureDiagnostics()}
+                  disabled={isTestingCapture}
+                >
+                  {isTestingCapture ? "Capture en cours..." : "Tester la capture (Aperçu Timer)"}
+                </button>
+              </div>
+
+              {settingsSuccess && (
+                <div
+                  className="success-banner"
+                  aria-live="polite"
+                  data-testid="capture-settings-success"
+                >
+                  {settingsSuccess}
+                </div>
+              )}
+
+              {settingsError && (
+                <div className="error-banner" role="alert" data-testid="capture-settings-error">
+                  <span className="error-code">{settingsError.code}</span>
+                  <span>{settingsError.message}</span>
+                </div>
+              )}
+
+              {captureDiagError && (
+                <div className="error-banner" role="alert" data-testid="capture-diagnostics-error">
+                  <span className="error-code">{captureDiagError.code}</span>
+                  <span>{captureDiagError.message}</span>
+                </div>
+              )}
+
+              {captureDiag && (
+                <div className="capture-diagnostics-card" data-testid="capture-diagnostics-preview">
+                  <div className="capture-diagnostics-header">
+                    <strong>Diagnostic visuel de capture</strong>
+                    <span className="text-muted">
+                      Cible : <code>{captureDiag.capture_target}</code> · HUD{" "}
+                      <code>{captureDiag.hud_profile}</code>
+                      {captureDiag.timer_roi && (
+                        <>
+                          {" "}
+                          · ROI{" "}
+                          <code>
+                            X {formatRoiPercent(captureDiag.timer_roi.x)}% · Y{" "}
+                            {formatRoiPercent(captureDiag.timer_roi.y)}% ·{" "}
+                            {formatRoiPercent(captureDiag.timer_roi.w)}%×
+                            {formatRoiPercent(captureDiag.timer_roi.h)}%
+                          </code>
+                        </>
+                      )}
+                    </span>
+                  </div>
+
+                  {captureDiag.is_likely_black_frame && (
+                    <div
+                      className="warning-banner"
+                      role="alert"
+                      data-testid="capture-black-frame-warning"
+                    >
+                      ⚠️ Écran noir détecté ! Vérifiez que le jeu tourne en mode Fenêtré sans bordure
+                      (Borderless) ou sélectionnez directement votre Écran dans « Source de capture
+                      ».
+                    </div>
+                  )}
+
+                  <div className="capture-diagnostics-metrics">
+                    <div className="capture-diagnostics-metric">
+                      <span className="telemetry-live-metric-label">Résolution</span>
+                      <strong data-testid="diag-resolution">
+                        {captureDiag.frame_width}×{captureDiag.frame_height}
+                      </strong>
+                    </div>
+                    <div className="capture-diagnostics-metric">
+                      <span className="telemetry-live-metric-label">Luminosité moyenne</span>
+                      <strong data-testid="diag-brightness">
+                        {captureDiag.mean_brightness.toFixed(1)} / 255
+                      </strong>
+                    </div>
+                    <div className="capture-diagnostics-metric">
+                      <span className="telemetry-live-metric-label">OCR Timer brut</span>
+                      <strong data-testid="diag-raw-timer-ocr">
+                        {captureDiag.raw_timer_ocr?.trim()
+                          ? `"${captureDiag.raw_timer_ocr.trim()}"`
+                          : "vide"}
+                      </strong>
+                    </div>
+                    <div className="capture-diagnostics-metric">
+                      <span className="telemetry-live-metric-label">Timer parsé</span>
+                      <strong data-testid="diag-parsed-timer">
+                        {formatStageTimer(captureDiag.parsed_timer_secs)}
+                      </strong>
+                    </div>
+                    {(captureDiag.raw_whiwa_score_ocr !== undefined ||
+                      captureDiag.parsed_whiwa_score !== undefined ||
+                      captureDiag.whiwa_score_crop_png_base64) && (
+                      <>
+                        <div className="capture-diagnostics-metric">
+                          <span className="telemetry-live-metric-label">OCR WhiWa brut</span>
+                          <strong data-testid="diag-raw-whiwa-ocr">
+                            {captureDiag.raw_whiwa_score_ocr?.trim()
+                              ? `"${captureDiag.raw_whiwa_score_ocr.trim()}"`
+                              : "vide"}
+                          </strong>
+                        </div>
+                        <div className="capture-diagnostics-metric">
+                          <span className="telemetry-live-metric-label">Score WhiWa parsé</span>
+                          <strong data-testid="diag-parsed-whiwa-score">
+                            {captureDiag.parsed_whiwa_score !== null &&
+                            captureDiag.parsed_whiwa_score !== undefined
+                              ? `${formatNumber(captureDiag.parsed_whiwa_score, 0)} pts`
+                              : "--"}
+                          </strong>
+                        </div>
+                      </>
                     )}
                   </div>
-                  <div className="captured-inputs-pills" data-testid="captured-inputs-pills">
-                    {pills.map((pill) => (
-                      <span
-                        key={pill.key}
-                        className={`captured-input-pill ${pill.value > 0 ? "captured-input-pill--active" : ""}`}
-                        data-testid={`captured-input-${pill.key}`}
-                      >
-                        <span className="captured-input-pill-label">{pill.label}</span>
-                        <strong className="captured-input-pill-count">{pill.value}</strong>
-                      </span>
-                    ))}
+
+                  <div className="capture-diagnostics-previews">
+                    <figure className="capture-diagnostics-figure">
+                      <figcaption>Zone Timer brute (stage_timer)</figcaption>
+                      <img
+                        src={captureDiag.timer_crop_png_base64}
+                        alt="Aperçu brut de la zone Timer capturée"
+                        className="capture-diagnostics-img"
+                        data-testid="diag-timer-crop-img"
+                      />
+                    </figure>
+                    <figure className="capture-diagnostics-figure">
+                      <figcaption>Filtre B&amp;W envoyé à l'OCR</figcaption>
+                      <img
+                        src={captureDiag.timer_bw_png_base64}
+                        alt="Aperçu noir et blanc du Timer envoyé à l'OCR"
+                        className="capture-diagnostics-img"
+                        data-testid="diag-timer-bw-img"
+                      />
+                    </figure>
+                    {captureDiag.whiwa_score_crop_png_base64 && (
+                      <figure className="capture-diagnostics-figure">
+                        <figcaption>Zone Score WhiWa brute (whiwa_score)</figcaption>
+                        <img
+                          src={captureDiag.whiwa_score_crop_png_base64}
+                          alt="Aperçu brut de la zone Score WhiWa capturée"
+                          className="capture-diagnostics-img"
+                          data-testid="diag-whiwa-crop-img"
+                        />
+                      </figure>
+                    )}
+                    {captureDiag.whiwa_score_bw_png_base64 && (
+                      <figure className="capture-diagnostics-figure">
+                        <figcaption>Filtre B&amp;W Score WhiWa envoyé à l'OCR</figcaption>
+                        <img
+                          src={captureDiag.whiwa_score_bw_png_base64}
+                          alt="Aperçu noir et blanc du Score WhiWa envoyé à l'OCR"
+                          className="capture-diagnostics-img"
+                          data-testid="diag-whiwa-bw-img"
+                        />
+                      </figure>
+                    )}
                   </div>
-                  {summary.total_inputs === 0 ? (
-                    <p className="captured-inputs-hint" data-testid="captured-inputs-empty-hint">
-                      Aucun input capturé sur ce run : lancez WuWa Helper en Administrateur
-                      au-dessus de Wuthering Waves et vérifiez votre disposition clavier
-                      (AZERTY/QWERTY) ou votre manette XInput.
-                    </p>
-                  ) : summary.action_log.length > 0 ? (
-                    <div
-                      className="captured-inputs-timeline"
-                      data-testid="captured-inputs-timeline"
-                    >
-                      {summary.action_log.map((point, index) => (
-                        <span
-                          key={`${point.timestamp_secs.toFixed(3)}-${point.action}-${index}`}
-                          className="captured-input-event-chip"
-                        >
-                          <span className="captured-input-event-ts">
-                            {formatInputTimestamp(point.timestamp_secs)}
-                          </span>
-                          <strong className="captured-input-event-action">{point.action}</strong>
-                        </span>
-                      ))}
-                    </div>
-                  ) : null}
-                </>
-              );
-            })()}
-          </div>
+                </div>
+              )}
+            </div>
+          </section>
 
-          <div className="telemetry-section-block">
-            <h3 className="subsection-title">
-              Pistes d'amélioration détectées ({report.findings.length})
-            </h3>
-            {report.findings.length === 0 ? (
-              <p className="empty-state">
-                Aucune anomalie d'exécution majeure détectée sur ce run.
-              </p>
-            ) : (
-              <div className="findings-grid" data-testid="telemetry-findings">
-                {report.findings.map((finding: ExecutionFinding) => {
-                  const meta = FINDING_META[finding.kind];
-                  const severity = getSeverityMeta(finding.severity);
-                  return (
-                    <article
-                      key={`${finding.kind}-${finding.metric_value.toFixed(2)}-${finding.target_value.toFixed(2)}`}
-                      className="finding-card"
-                    >
-                      <div className="finding-card-header">
-                        <h4 className="finding-card-title">{meta.title}</h4>
-                        <span className={`finding-severity-pill ${severity.className}`}>
-                          {severity.label}
-                        </span>
-                      </div>
-                      <div className="finding-metrics-row">
-                        <span>
-                          Mesuré :{" "}
-                          <strong>{formatFindingMetric(finding.metric_value, meta.unit)}</strong>
-                        </span>
-                        <span>
-                          Cible :{" "}
-                          <strong>{formatFindingMetric(finding.target_value, meta.unit)}</strong>
-                        </span>
-                      </div>
-                      <p className="finding-card-message">{finding.message}</p>
-                    </article>
-                  );
-                })}
-              </div>
-            )}
-          </div>
-        </section>
-      )}
-
-      <section className="card card-wide" aria-labelledby="combat-runs-history-heading">
-        <div className="section-header-row">
-          <div>
-            <h2 id="combat-runs-history-heading" className="card-title">
-              Historique des Runs SQLite (
-              {isHistoryFiltered
-                ? `${filteredCombatRuns.length} / ${combatRuns.length}`
-                : combatRuns.length}
-              )
+          <section
+            className="card card-wide"
+            aria-labelledby="overlay-settings-heading"
+            data-testid="overlay-settings-panel"
+          >
+            <h2 id="overlay-settings-heading" className="card-title">
+              Personnalisation Overlay HUD
             </h2>
             <p className="card-description">
-              Sessions live et simulations démo persistées localement pour suivre votre progression.
+              Ajustez l'opacité, le mode compact et les métriques visibles sur votre overlay
+              transparent en jeu.
             </p>
-          </div>
-          <button
-            type="button"
-            className="btn"
-            onClick={() => void refreshRuns()}
-            disabled={isLoadingRuns}
-          >
-            {isLoadingRuns ? "Actualisation..." : "Actualiser"}
-          </button>
-        </div>
 
-        {runsError && (
-          <div className="error-banner" role="alert">
-            <span className="error-code">{runsError.code}</span>
-            <span>{runsError.message}</span>
-          </div>
-        )}
+            <div className="capture-settings-body">
+              <div className="overlay-settings-top-row">
+                <div className="field">
+                  <label htmlFor="overlay-opacity-slider">
+                    Opacité de l'Overlay :{" "}
+                    <strong data-testid="overlay-opacity-readout">
+                      {Math.round(overlaySettingsForm.opacity * 100)}%
+                    </strong>
+                  </label>
+                  <input
+                    id="overlay-opacity-slider"
+                    type="range"
+                    min={45}
+                    max={100}
+                    step={1}
+                    value={Math.round(overlaySettingsForm.opacity * 100)}
+                    onChange={(e) => {
+                      const pct = Number(e.target.value);
+                      setOverlaySettingsForm((prev) => ({
+                        ...prev,
+                        opacity: Math.round(pct) / 100,
+                      }));
+                    }}
+                  />
+                </div>
 
-        {historyExportStatus && (
-          <div className="success-banner" aria-live="polite" data-testid="history-export-status">
-            {historyExportStatus}
-          </div>
-        )}
+                <label className="telemetry-checkbox-label" htmlFor="overlay-compact-mode">
+                  <input
+                    id="overlay-compact-mode"
+                    type="checkbox"
+                    checked={overlaySettingsForm.compact}
+                    onChange={(e) =>
+                      setOverlaySettingsForm((prev) => ({
+                        ...prev,
+                        compact: e.target.checked,
+                      }))
+                    }
+                  />
+                  <span>Mode compact</span>
+                </label>
+              </div>
 
-        {combatRuns.length > 0 && (
-          <div className="history-filters-bar" data-testid="history-filters-bar">
-            <fieldset
-              className="trend-filter-pills"
-              aria-label="Filtrer l'historique par mode"
-              data-testid="history-mode-filters"
-            >
-              {(
-                [
-                  { id: "all", label: "Tous" },
-                  { id: "toa", label: "ToA" },
-                  { id: "whiwa", label: "WhiWa" },
-                ] as const
-              ).map((pill) => (
+              <div className="overlay-toggles-section">
+                <span className="capture-hotkeys-title">Métriques affichées sur l'Overlay</span>
+                <div className="overlay-toggles-grid">
+                  <label className="telemetry-checkbox-label" htmlFor="overlay-toggle-pace">
+                    <input
+                      id="overlay-toggle-pace"
+                      type="checkbox"
+                      checked={overlaySettingsForm.show_pace}
+                      onChange={(e) =>
+                        setOverlaySettingsForm((prev) => ({
+                          ...prev,
+                          show_pace: e.target.checked,
+                        }))
+                      }
+                    />
+                    <span>Pace 3★</span>
+                  </label>
+
+                  <label className="telemetry-checkbox-label" htmlFor="overlay-toggle-dps">
+                    <input
+                      id="overlay-toggle-dps"
+                      type="checkbox"
+                      checked={overlaySettingsForm.show_dps}
+                      onChange={(e) =>
+                        setOverlaySettingsForm((prev) => ({
+                          ...prev,
+                          show_dps: e.target.checked,
+                        }))
+                      }
+                    />
+                    <span>Rolling DPS</span>
+                  </label>
+
+                  <label className="telemetry-checkbox-label" htmlFor="overlay-toggle-boss-hp">
+                    <input
+                      id="overlay-toggle-boss-hp"
+                      type="checkbox"
+                      checked={overlaySettingsForm.show_boss_hp}
+                      onChange={(e) =>
+                        setOverlaySettingsForm((prev) => ({
+                          ...prev,
+                          show_boss_hp: e.target.checked,
+                        }))
+                      }
+                    />
+                    <span>HP Boss</span>
+                  </label>
+
+                  <label className="telemetry-checkbox-label" htmlFor="overlay-toggle-rotation">
+                    <input
+                      id="overlay-toggle-rotation"
+                      type="checkbox"
+                      checked={overlaySettingsForm.show_rotation}
+                      onChange={(e) =>
+                        setOverlaySettingsForm((prev) => ({
+                          ...prev,
+                          show_rotation: e.target.checked,
+                        }))
+                      }
+                    />
+                    <span>Timer Rotation</span>
+                  </label>
+
+                  <label className="telemetry-checkbox-label" htmlFor="overlay-toggle-outro">
+                    <input
+                      id="overlay-toggle-outro"
+                      type="checkbox"
+                      checked={overlaySettingsForm.show_outro}
+                      onChange={(e) =>
+                        setOverlaySettingsForm((prev) => ({
+                          ...prev,
+                          show_outro: e.target.checked,
+                        }))
+                      }
+                    />
+                    <span>Buff Outro</span>
+                  </label>
+
+                  <label className="telemetry-checkbox-label" htmlFor="overlay-toggle-active-slot">
+                    <input
+                      id="overlay-toggle-active-slot"
+                      type="checkbox"
+                      checked={overlaySettingsForm.show_active_slot}
+                      onChange={(e) =>
+                        setOverlaySettingsForm((prev) => ({
+                          ...prev,
+                          show_active_slot: e.target.checked,
+                        }))
+                      }
+                    />
+                    <span>Slot Actif</span>
+                  </label>
+                </div>
+              </div>
+
+              <div className="capture-settings-actions">
                 <button
-                  key={pill.id}
                   type="button"
-                  className={`trend-filter-pill ${
-                    historyModeFilter === pill.id ? "trend-filter-pill--active" : ""
-                  }`}
-                  aria-pressed={historyModeFilter === pill.id}
-                  onClick={() => setHistoryModeFilter(pill.id)}
-                  data-testid={`history-filter-${pill.id}`}
+                  className="btn btn-primary btn-sm"
+                  onClick={() => void handleSaveOverlaySettings()}
+                  disabled={isSavingOverlaySettings}
                 >
-                  {pill.label}
+                  {isSavingOverlaySettings ? "Application..." : "Appliquer à l'Overlay"}
                 </button>
-              ))}
-            </fieldset>
-            <input
-              type="search"
-              className="history-search-input"
-              aria-label="Filtrer par étage ou note"
-              placeholder="Filtrer par étage ou note..."
-              value={historySearchQuery}
-              onChange={(e) => setHistorySearchQuery(e.target.value)}
-              data-testid="history-search-input"
-            />
-          </div>
-        )}
+              </div>
 
-        {combatRuns.length === 0 ? (
-          <p className="empty-state">
-            Aucun run enregistré pour le moment. Lancez une simulation démo ToA ou une capture live.
-          </p>
-        ) : filteredCombatRuns.length === 0 ? (
-          <p className="empty-state" data-testid="history-filter-empty">
-            Aucun run ne correspond aux filtres actuels.
-          </p>
-        ) : (
-          <div className="runs-table-wrap" data-testid="combat-runs-history">
-            <table className="runs-table">
-              <thead>
-                <tr>
-                  <th>Date</th>
-                  <th>Mode</th>
-                  <th>Étage</th>
-                  <th>Durée</th>
-                  <th>DPS Observé / Requis</th>
-                  <th>PV Boss Restants</th>
-                  <th>Actions</th>
-                </tr>
-              </thead>
-              <tbody>
-                {filteredCombatRuns.map((run) => {
-                  const isActiveRow = activeRunId === run.id;
-                  const isBusyRow =
-                    openingRunId === run.id ||
-                    exportingRunId === run.id ||
-                    deletingRunId === run.id;
-                  const runNote = extractRunNote(run);
-                  return (
-                    <tr
-                      key={run.id}
-                      className={isActiveRow ? "runs-row--active" : undefined}
-                      data-active={isActiveRow ? "true" : "false"}
-                      data-testid={`combat-run-row-${run.id}`}
-                    >
-                      <td>{formatRunTimestamp(run.created_at)}</td>
-                      <td>
-                        <span className="badge-sonata">{run.mode}</span>
-                      </td>
-                      <td>
-                        <div>{run.floor_id ?? "--"}</div>
-                        {runNote && (
-                          <div
-                            className="run-history-note"
-                            data-testid={`combat-run-note-${run.id}`}
-                          >
-                            {runNote}
-                          </div>
-                        )}
-                      </td>
-                      <td>{run.duration_secs.toFixed(1)}s</td>
-                      <td>
-                        <strong>{formatNumber(run.observed_dps, 0)}</strong>
-                        <span className="text-muted">
-                          {" "}
-                          / {run.required_dps !== null ? formatNumber(run.required_dps, 0) : "--"}
-                        </span>
-                      </td>
-                      <td>{run.boss_hp_remaining_pct.toFixed(1)}%</td>
-                      <td className="runs-actions-cell">
-                        {isActiveRow && (
-                          <span
-                            className="badge-zero-touch runs-opened-badge"
-                            data-testid={`combat-run-opened-${run.id}`}
-                          >
-                            Ouvert ✓
-                          </span>
-                        )}
-                        <button
-                          type="button"
-                          className={`btn btn-sm ${isActiveRow ? "btn-primary" : ""}`}
-                          onClick={() => void handleOpenRun(run)}
-                          disabled={isBusyRow}
-                        >
-                          {openingRunId === run.id ? "Chargement..." : "Ouvrir"}
-                        </button>
-                        <button
-                          type="button"
-                          className="btn btn-sm"
-                          aria-label={`Exporter Markdown pour ${run.id}`}
-                          title="Exporter le rapport en Markdown (.md)"
-                          onClick={() => void handleExportRunRow(run, "md")}
-                          disabled={isBusyRow}
-                        >
-                          .md
-                        </button>
-                        <button
-                          type="button"
-                          className="btn btn-sm"
-                          aria-label={`Exporter CSV pour ${run.id}`}
-                          title="Exporter la timeline en CSV (.csv)"
-                          onClick={() => void handleExportRunRow(run, "csv")}
-                          disabled={isBusyRow}
-                        >
-                          .csv
-                        </button>
-                        <button
-                          type="button"
-                          className="btn btn-sm btn-danger"
-                          aria-label={`Supprimer le run ${run.id}`}
-                          onClick={() => void handleDeleteRun(run)}
-                          disabled={isBusyRow}
-                        >
-                          {deletingRunId === run.id ? "..." : "Supprimer"}
-                        </button>
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
-        )}
+              {overlaySettingsSuccess && (
+                <div
+                  className="success-banner"
+                  aria-live="polite"
+                  data-testid="overlay-settings-success"
+                >
+                  {overlaySettingsSuccess}
+                </div>
+              )}
 
-        {combatRuns.length >= 2 && <ProgressionTrendsPanel runs={combatRuns} />}
-      </section>
-
-      {combatRuns.length >= 2 && (
-        <RunComparatorSection combatRuns={combatRuns} loadRunReport={loadRunReportCached} />
+              {overlaySettingsError && (
+                <div className="error-banner" role="alert" data-testid="overlay-settings-error">
+                  <span className="error-code">{overlaySettingsError.code}</span>
+                  <span>{overlaySettingsError.message}</span>
+                </div>
+              )}
+            </div>
+          </section>
+        </div>
       )}
     </div>
   );

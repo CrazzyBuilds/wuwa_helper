@@ -39,6 +39,7 @@ const VERDICT_META: Record<
 
 export interface EchoTriageSectionProps {
   echoes: ReadonlyArray<Echo>;
+  defaultExpanded?: boolean;
   onTriageEchoInventory: () => Promise<EchoTriageSummary>;
   onDeleteEcho: (id: string) => Promise<boolean>;
   onRefreshEchoes: () => Promise<void>;
@@ -47,12 +48,13 @@ export interface EchoTriageSectionProps {
 
 export function EchoTriageSection({
   echoes,
+  defaultExpanded = true,
   onTriageEchoInventory,
   onDeleteEcho,
   onRefreshEchoes,
   onStatusMessage,
 }: EchoTriageSectionProps) {
-  const [isExpanded, setIsExpanded] = useState(true);
+  const [isExpanded, setIsExpanded] = useState(defaultExpanded);
   const [isAnalyzing, setIsAnalyzing] = useState(false);
   const [summary, setSummary] = useState<EchoTriageSummary | null>(null);
   const [triageError, setTriageError] = useState<IpcError | null>(null);
