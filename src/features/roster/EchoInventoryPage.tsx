@@ -9,6 +9,7 @@ import {
   useRef,
   useState,
 } from "react";
+import type { NotifyToastFn } from "../../shared/DashboardToastStack";
 import {
   type Echo,
   type EchoCaptureDiagnosticsResult,
@@ -40,11 +41,24 @@ import {
   triageEchoInventory,
   upsertEcho,
 } from "../../shared/ipc";
-import { formatEchoCost, formatMainStat, formatSubstatRoll } from "../../shared/wuwaHelpers";
+import {
+  echoCostValue,
+  formatEchoCost,
+  formatMainStat,
+  formatSubstatRoll,
+  getMainStatElement,
+  getSonataElementClass,
+  hasDoubleCrit,
+  inferSonataElement,
+  isCritSubstat,
+} from "../../shared/wuwaHelpers";
 import { EchoManualForm } from "./EchoManualForm";
 import { EchoTriageSection } from "./EchoTriageSection";
 
 export type InventorySubTabId = "list" | "scan" | "triage";
+
+type EchoSortKey = "none" | "name" | "cost" | "sonata" | "substats" | "double_crit";
+type EchoSortDir = "asc" | "desc";
 
 export interface EchoInventoryPageProps {
   catalog?: StaticCatalogResponse | null;
@@ -65,6 +79,7 @@ export interface EchoInventoryPageProps {
   onStopWatchAndScanEchoes?: () => Promise<boolean>;
   onTestEchoCaptureDiagnostics?: () => Promise<EchoCaptureDiagnosticsResult>;
   onEchoesChanged?: (echoes: Echo[]) => void;
+  onNotify?: NotifyToastFn;
 }
 
 function buildUniqueWarningItems(
@@ -245,6 +260,7 @@ export function EchoInventoryPage({
   onStopWatchAndScanEchoes = stopWatchAndScanEchoes,
   onTestEchoCaptureDiagnostics = testEchoCaptureDiagnostics,
   onEchoesChanged,
+  onNotify,
 }: EchoInventoryPageProps) {
   const [activeSubTab, setActiveSubTab] = useState<InventorySubTabId>(initialSubTab);
   const [echoes, setEchoes] = useState<Echo[]>([]);
@@ -252,6 +268,9 @@ export function EchoInventoryPage({
   const [inventoryError, setInventoryError] = useState<IpcError | null>(null);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [sortKey, setSortKey] = useState<EchoSortKey>("none");
+  const [sortDir, setSortDir] = useState<EchoSortDir>("asc");
 
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
   const [editingEcho, setEditingEcho] = useState<Echo | null>(null);
@@ -364,11 +383,16 @@ export function EchoInventoryPage({
             await onUpsertEcho(echo);
             importedCount += 1;
           }
-          setStatusMessage(
+          const scanSuccessMsg =
             importedCount === 1
               ? "1 écho scanné et ajouté à l'inventaire !"
-              : `${importedCount} échos scannés et ajoutés à l'inventaire !`,
-          );
+              : `${importedCount} échos scannés et ajoutés à l'inventaire !`;
+          setStatusMessage(scanSuccessMsg);
+          onNotify?.({
+            tone: "success",
+            title: "Scan F10 enregistré",
+            detail: scanSuccessMsg,
+          });
         } catch (err) {
           setOcrError(parseIpcError(err));
           if (importedCount > 0) {
@@ -394,7 +418,7 @@ export function EchoInventoryPage({
         );
       }
     },
-    [onUpsertEcho, refreshEchoes, updateParsedCard],
+    [onNotify, onUpsertEcho, refreshEchoes, updateParsedCard],
   );
 
   useEffect(() => {
@@ -493,6 +517,7 @@ export function EchoInventoryPage({
 
   const handleStartEdit = (echo: Echo) => {
     setStatusMessage(null);
+    setConfirmDeleteId(null);
     setIsAddModalOpen(false);
     setIncompleteQueueIds(
       echo.substats.length < 5 ? incompleteEchoes.map((item) => item.id) : null,
@@ -528,9 +553,14 @@ export function EchoInventoryPage({
           ? `Écho « ${payload.name} » (${payload.id}) mis à jour dans l'inventaire.`
           : `Écho « ${payload.name} » (${payload.id}) enregistré dans l'inventaire.`,
       );
+      onNotify?.({
+        tone: "success",
+        title: wasEditing ? "Écho mis à jour" : "Écho enregistré",
+        detail: `${payload.name} · ${payload.sonata_set}`,
+      });
       await refreshEchoes();
     },
-    [refreshEchoes],
+    [onNotify, refreshEchoes],
   );
 
   const handleSaveAndNextIncomplete = useCallback(
@@ -560,15 +590,25 @@ export function EchoInventoryPage({
       if (nextEcho) {
         setEditingEcho({ ...nextEcho });
         setStatusMessage(`Écho « ${payload.name} » enregistré — passage à « ${nextEcho.name} ».`);
+        onNotify?.({
+          tone: "success",
+          title: "Écho complété",
+          detail: `${payload.name} → suivant : ${nextEcho.name}`,
+        });
       } else {
         setEditingEcho(null);
         setIncompleteQueueIds(null);
         setStatusMessage(
           `Écho « ${payload.name} » enregistré — tous les échos incomplets ont été corrigés !`,
         );
+        onNotify?.({
+          tone: "success",
+          title: "Tous les échos complétés",
+          detail: payload.name,
+        });
       }
     },
-    [echoes, incompleteEchoes, incompleteQueueIds, refreshEchoesList],
+    [echoes, incompleteEchoes, incompleteQueueIds, onNotify, refreshEchoesList],
   );
 
   const incompleteQueueMeta = useMemo(() => {
@@ -604,12 +644,18 @@ export function EchoInventoryPage({
           handleCancelEdit();
         }
         setStatusMessage(`Écho « ${echo.name} » supprimé.`);
+        onNotify?.({
+          tone: "info",
+          title: "Écho supprimé",
+          detail: echo.name,
+        });
       }
       await refreshEchoes();
     } catch (err) {
       setInventoryError(parseIpcError(err));
     } finally {
       setDeletingId(null);
+      setConfirmDeleteId(null);
     }
   };
 
@@ -648,6 +694,11 @@ export function EchoInventoryPage({
     try {
       const summary = await onImportEchoesJson(rawJson);
       setImportSummary(summary);
+      onNotify?.({
+        tone: "success",
+        title: "Import JSON terminé",
+        detail: `${summary.imported_count} écho(s) (${summary.source_format})`,
+      });
       await refreshEchoes();
     } catch (err) {
       setImportError(parseIpcError(err));
@@ -885,6 +936,11 @@ export function EchoInventoryPage({
         importedCount += 1;
       }
       setStatusMessage(`${importedCount} écho(s) importé(s) depuis la carte Discord dans SQLite.`);
+      onNotify?.({
+        tone: "success",
+        title: "Échos importés",
+        detail: `${importedCount} écho(s) depuis la carte Discord`,
+      });
     } catch (err) {
       setOcrError(parseIpcError(err));
       if (importedCount > 0) {
@@ -909,6 +965,11 @@ export function EchoInventoryPage({
       setExportedJson(snapshot);
       triggerJsonDownload("wuwa-helper-inventory.json", snapshot);
       setStatusMessage("Export JSON généré (wuwa-helper-inventory.json).");
+      onNotify?.({
+        tone: "success",
+        title: "Inventaire exporté",
+        detail: "wuwa-helper-inventory.json",
+      });
     } catch (err) {
       setInventoryError(parseIpcError(err));
     } finally {
@@ -925,6 +986,11 @@ export function EchoInventoryPage({
       setExportedJson(snapshot);
       triggerJsonDownload("wuwa-helper-profile.json", snapshot);
       setStatusMessage("Sauvegarde complète exportée (wuwa-helper-profile.json).");
+      onNotify?.({
+        tone: "success",
+        title: "Profil complet exporté",
+        detail: "wuwa-helper-profile.json",
+      });
     } catch (err) {
       setProfileError(parseIpcError(err));
     } finally {
@@ -967,9 +1033,13 @@ export function EchoInventoryPage({
     try {
       const summary = await onImportFullProfileJson(profileJson);
       setProfileImportSummary(summary);
-      setStatusMessage(
-        `Profil complet restauré : ${summary.imported_echoes} écho(s), ${summary.imported_builds} build(s), ${summary.imported_teams} équipe(s).`,
-      );
+      const restoredDetail = `${summary.imported_echoes} écho(s), ${summary.imported_builds} build(s), ${summary.imported_teams} équipe(s)`;
+      setStatusMessage(`Profil complet restauré : ${restoredDetail}.`);
+      onNotify?.({
+        tone: "success",
+        title: "Profil complet restauré",
+        detail: restoredDetail,
+      });
       await refreshEchoes();
       onProfileRestored?.(summary);
     } catch (err) {
@@ -1060,6 +1130,66 @@ export function EchoInventoryPage({
     filterSonata,
     searchQuery,
   ]);
+
+  const handleToggleSort = (key: Exclude<EchoSortKey, "none">) => {
+    if (sortKey === key) {
+      setSortDir((prev) => (prev === "asc" ? "desc" : "asc"));
+      return;
+    }
+    setSortKey(key);
+    setSortDir(key === "name" || key === "sonata" ? "asc" : "desc");
+  };
+
+  const sortedEchoes = useMemo(() => {
+    if (sortKey === "none") {
+      return filteredEchoes;
+    }
+    const dirFactor = sortDir === "asc" ? 1 : -1;
+    const countCritSubstats = (echo: Echo): number =>
+      echo.substats.reduce((acc, roll) => acc + (isCritSubstat(roll.kind) ? 1 : 0), 0);
+
+    return [...filteredEchoes].sort((a, b) => {
+      let cmp = 0;
+      switch (sortKey) {
+        case "name":
+          cmp = a.name.localeCompare(b.name);
+          break;
+        case "cost":
+          cmp = echoCostValue(a.cost) - echoCostValue(b.cost);
+          break;
+        case "sonata":
+          cmp = a.sonata_set.localeCompare(b.sonata_set);
+          break;
+        case "substats":
+          cmp = a.substats.length - b.substats.length;
+          break;
+        case "double_crit":
+          cmp =
+            (hasDoubleCrit(a) ? 1 : 0) - (hasDoubleCrit(b) ? 1 : 0) ||
+            countCritSubstats(a) - countCritSubstats(b) ||
+            a.substats.length - b.substats.length;
+          break;
+      }
+      if (cmp !== 0) {
+        return cmp * dirFactor;
+      }
+      return a.name.localeCompare(b.name) || a.id.localeCompare(b.id);
+    });
+  }, [filteredEchoes, sortDir, sortKey]);
+
+  const getSortIndicator = (key: Exclude<EchoSortKey, "none">): string => {
+    if (sortKey !== key) {
+      return "↕";
+    }
+    return sortDir === "asc" ? "↑" : "↓";
+  };
+
+  const getAriaSort = (key: Exclude<EchoSortKey, "none">): "ascending" | "descending" | "none" => {
+    if (sortKey !== key) {
+      return "none";
+    }
+    return sortDir === "asc" ? "ascending" : "descending";
+  };
 
   const resetFilters = () => {
     setSearchQuery("");
@@ -1327,65 +1457,232 @@ export function EchoInventoryPage({
                 Aucun Écho ne correspond aux filtres actifs.
               </p>
             ) : (
-              <div className="echo-grid" data-testid="echo-inventory-list">
-                {filteredEchoes.map((echo) => (
-                  <article key={echo.id} className="echo-card">
-                    <div className="echo-card-header">
-                      <div>
-                        <h3 className="echo-card-title">{echo.name}</h3>
-                        <span className="echo-card-id">{echo.id}</span>
-                      </div>
-                      <div className="badge-row">
-                        <span className={`badge-cost badge-${echo.cost.toLowerCase()}`}>
-                          {formatEchoCost(echo.cost)}
-                        </span>
-                        <span className="badge-sonata">{echo.sonata_set}</span>
-                        {echo.locked_by_resonator && (
-                          <span className="badge-locked">
-                            Verrouillé : {echo.locked_by_resonator}
+              <div className="echo-table-wrap">
+                <table className="echo-table" data-testid="echo-inventory-list">
+                  <thead>
+                    <tr>
+                      <th scope="col" aria-sort={getAriaSort("name")}>
+                        <button
+                          type="button"
+                          className={`echo-sort-btn ${sortKey === "name" ? "echo-sort-btn--active" : ""}`}
+                          data-testid="echo-sort-name"
+                          onClick={() => handleToggleSort("name")}
+                        >
+                          <span>Nom</span>
+                          <span className="echo-sort-arrow" aria-hidden="true">
+                            {getSortIndicator("name")}
                           </span>
-                        )}
-                      </div>
-                    </div>
-
-                    <div className="echo-main-stat">
-                      <span className="echo-main-stat-label">Stat principale</span>
-                      <strong>{formatMainStat(echo.main_stat_kind, echo.main_stat_value)}</strong>
-                    </div>
-
-                    <div className="substat-chips">
-                      {echo.substats.length === 0 ? (
-                        <span className="text-muted">Aucune substat</span>
-                      ) : (
-                        echo.substats.map((roll) => (
-                          <span key={`${echo.id}-${roll.kind}`} className="substat-chip">
-                            {formatSubstatRoll(roll)}
+                        </button>
+                      </th>
+                      <th scope="col" aria-sort={getAriaSort("cost")}>
+                        <button
+                          type="button"
+                          className={`echo-sort-btn ${sortKey === "cost" ? "echo-sort-btn--active" : ""}`}
+                          data-testid="echo-sort-cost"
+                          onClick={() => handleToggleSort("cost")}
+                        >
+                          <span>Coût</span>
+                          <span className="echo-sort-arrow" aria-hidden="true">
+                            {getSortIndicator("cost")}
                           </span>
-                        ))
-                      )}
-                    </div>
+                        </button>
+                      </th>
+                      <th scope="col" aria-sort={getAriaSort("sonata")}>
+                        <button
+                          type="button"
+                          className={`echo-sort-btn ${sortKey === "sonata" ? "echo-sort-btn--active" : ""}`}
+                          data-testid="echo-sort-sonata"
+                          onClick={() => handleToggleSort("sonata")}
+                        >
+                          <span>Set Sonata</span>
+                          <span className="echo-sort-arrow" aria-hidden="true">
+                            {getSortIndicator("sonata")}
+                          </span>
+                        </button>
+                      </th>
+                      <th scope="col">Stat principale</th>
+                      <th
+                        scope="col"
+                        aria-sort={
+                          sortKey === "substats"
+                            ? getAriaSort("substats")
+                            : sortKey === "double_crit"
+                              ? getAriaSort("double_crit")
+                              : "none"
+                        }
+                      >
+                        <div className="echo-th-split">
+                          <button
+                            type="button"
+                            className={`echo-sort-btn ${sortKey === "substats" ? "echo-sort-btn--active" : ""}`}
+                            data-testid="echo-sort-substats"
+                            onClick={() => handleToggleSort("substats")}
+                          >
+                            <span>Substats</span>
+                            <span className="echo-sort-arrow" aria-hidden="true">
+                              {getSortIndicator("substats")}
+                            </span>
+                          </button>
+                          <button
+                            type="button"
+                            className={`echo-sort-btn echo-sort-btn--crit ${sortKey === "double_crit" ? "echo-sort-btn--active" : ""}`}
+                            data-testid="echo-sort-double-crit"
+                            onClick={() => handleToggleSort("double_crit")}
+                          >
+                            <span>Double Crit</span>
+                            <span className="echo-sort-arrow" aria-hidden="true">
+                              {getSortIndicator("double_crit")}
+                            </span>
+                          </button>
+                        </div>
+                      </th>
+                      <th scope="col" className="echo-actions-col">
+                        Actions
+                      </th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {sortedEchoes.map((echo) => {
+                      const sonataElem = inferSonataElement(echo.sonata_set, catalog);
+                      const sonataElemClass = getSonataElementClass(sonataElem);
+                      const mainStatElem = getMainStatElement(echo.main_stat_kind);
+                      const mainStatElemClass = getSonataElementClass(mainStatElem);
+                      const doubleCrit = hasDoubleCrit(echo);
+                      const isComplete = echo.substats.length >= 5;
+                      const isConfirmingDelete = confirmDeleteId === echo.id;
 
-                    <div className="echo-card-footer">
-                      <button
-                        type="button"
-                        className="btn btn-sm"
-                        aria-label={`Éditer ${echo.name}`}
-                        onClick={() => handleStartEdit(echo)}
-                      >
-                        Éditer
-                      </button>
-                      <button
-                        type="button"
-                        className="btn btn-danger btn-sm"
-                        aria-label={`Supprimer ${echo.name}`}
-                        onClick={() => void handleDelete(echo)}
-                        disabled={deletingId === echo.id}
-                      >
-                        {deletingId === echo.id ? "Suppression..." : "Supprimer"}
-                      </button>
-                    </div>
-                  </article>
-                ))}
+                      return (
+                        <tr key={echo.id} className="echo-row" data-testid={`echo-row-${echo.id}`}>
+                          <td className="echo-name-cell">
+                            <div className="echo-name-line">
+                              <strong className="echo-row-name">{echo.name}</strong>
+                              {doubleCrit && (
+                                <span
+                                  className="badge-double-crit"
+                                  data-testid={`double-crit-badge-${echo.id}`}
+                                >
+                                  Double Crit
+                                </span>
+                              )}
+                            </div>
+                            <div className="echo-name-meta">
+                              <span className="echo-card-id">{echo.id}</span>
+                              {echo.locked_by_resonator && (
+                                <span className="badge-locked">
+                                  Verrouillé : {echo.locked_by_resonator}
+                                </span>
+                              )}
+                            </div>
+                          </td>
+
+                          <td className="echo-cost-cell">
+                            <span className={`badge-cost badge-${echo.cost.toLowerCase()}`}>
+                              {formatEchoCost(echo.cost)}
+                            </span>
+                          </td>
+
+                          <td className="echo-sonata-cell">
+                            <span
+                              className={`badge-sonata ${sonataElemClass}`.trim()}
+                              data-testid={`echo-sonata-pill-${echo.id}`}
+                            >
+                              {echo.sonata_set}
+                            </span>
+                          </td>
+
+                          <td className="echo-mainstat-cell">
+                            <span
+                              className={`echo-main-stat-pill ${mainStatElemClass}`.trim()}
+                              data-testid={`echo-mainstat-pill-${echo.id}`}
+                            >
+                              {formatMainStat(echo.main_stat_kind, echo.main_stat_value)}
+                            </span>
+                          </td>
+
+                          <td className="echo-substats-cell">
+                            <div className="echo-substats-wrap">
+                              <span
+                                className={`substat-count-pill ${
+                                  isComplete
+                                    ? "substat-count-pill--complete"
+                                    : "substat-count-pill--incomplete"
+                                }`}
+                                data-testid={`substat-count-${echo.id}`}
+                                title={`${echo.substats.length} substat(s) sur 5`}
+                              >
+                                {echo.substats.length}/5
+                              </span>
+                              <div className="substat-chips">
+                                {echo.substats.length === 0 ? (
+                                  <span className="text-muted">Aucune substat</span>
+                                ) : (
+                                  echo.substats.map((roll) => (
+                                    <span
+                                      key={`${echo.id}-${roll.kind}`}
+                                      className={`substat-chip substat-pill ${
+                                        isCritSubstat(roll.kind) ? "substat-pill--crit" : ""
+                                      }`.trim()}
+                                    >
+                                      {formatSubstatRoll(roll)}
+                                    </span>
+                                  ))
+                                )}
+                              </div>
+                            </div>
+                          </td>
+
+                          <td className="echo-actions-cell">
+                            {isConfirmingDelete ? (
+                              <div
+                                className="echo-delete-confirm"
+                                data-testid={`confirm-delete-inline-${echo.id}`}
+                              >
+                                <button
+                                  type="button"
+                                  className="btn btn-danger btn-sm"
+                                  aria-label={`Confirmer la suppression de ${echo.name}`}
+                                  onClick={() => void handleDelete(echo)}
+                                  disabled={deletingId === echo.id}
+                                >
+                                  {deletingId === echo.id ? "Suppression..." : "Confirmer"}
+                                </button>
+                                <button
+                                  type="button"
+                                  className="btn btn-sm"
+                                  aria-label={`Annuler la suppression de ${echo.name}`}
+                                  onClick={() => setConfirmDeleteId(null)}
+                                  disabled={deletingId === echo.id}
+                                >
+                                  Annuler
+                                </button>
+                              </div>
+                            ) : (
+                              <div className="echo-row-actions">
+                                <button
+                                  type="button"
+                                  className="btn btn-sm"
+                                  aria-label={`Éditer ${echo.name}`}
+                                  onClick={() => handleStartEdit(echo)}
+                                >
+                                  Éditer
+                                </button>
+                                <button
+                                  type="button"
+                                  className="btn btn-danger btn-sm"
+                                  aria-label={`Supprimer ${echo.name}`}
+                                  onClick={() => setConfirmDeleteId(echo.id)}
+                                  disabled={deletingId === echo.id}
+                                >
+                                  Supprimer
+                                </button>
+                              </div>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
               </div>
             )}
           </section>

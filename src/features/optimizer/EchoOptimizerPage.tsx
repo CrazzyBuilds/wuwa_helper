@@ -1,4 +1,5 @@
 import { type FormEvent, useEffect, useMemo, useState } from "react";
+import type { NotifyToastFn } from "../../shared/DashboardToastStack";
 import {
   type AggregatedStats,
   type DamageKind,
@@ -38,6 +39,7 @@ import {
   formatNumber,
   formatPercentFromDecimal,
   formatSignedPercent,
+  getElementToneClass,
   getWeaponStatsForRank,
   indexEchoesById,
   isFlatSubstat,
@@ -55,6 +57,7 @@ export interface EchoOptimizerPageProps {
   onEquipEchoLoadout?: (resonatorId: string, echoIds: string[]) => Promise<number>;
   onAdviseEchoTuning?: (input: EchoTuningAdviceInput) => Promise<EchoTuningAdvice>;
   onEchoesChanged?: (echoes: Echo[]) => void;
+  onNotify?: NotifyToastFn;
 }
 
 const RANKS = [1, 2, 3, 4, 5] as const;
@@ -271,6 +274,7 @@ export function EchoOptimizerPage({
   onEquipEchoLoadout = equipEchoLoadout,
   onAdviseEchoTuning = adviseEchoTuning,
   onEchoesChanged,
+  onNotify,
 }: EchoOptimizerPageProps) {
   const resonators = catalog?.resonators ?? [];
   const sonataSets = catalog?.sonata_sets ?? [];
@@ -553,6 +557,11 @@ export function EchoOptimizerPage({
       setEquipStatus(
         `Loadout #${loadoutIdx + 1} équipé sur ${targetResonator.name} (${count} écho(s) verrouillé(s)).`,
       );
+      onNotify?.({
+        tone: "success",
+        title: "Loadout équipé",
+        detail: `#${loadoutIdx + 1} sur ${targetResonator.name} (${count} écho(s))`,
+      });
       try {
         const refreshed = await onListEchoes();
         setLoadedEchoes(refreshed);
@@ -775,14 +784,26 @@ export function EchoOptimizerPage({
   return (
     <div className="page-stack">
       <section className="card card-wide" aria-labelledby="echo-optimizer-heading">
-        <h2 id="echo-optimizer-heading" className="card-title">
-          Optimiseur combinatoire d'Échos (DPS Réel &amp; 12-Cost)
-        </h2>
-        <p className="card-description">
-          Explore votre inventaire SQLite sous contraintes (budget 12-Cost, set Sonata, plancher ER)
-          pour maximiser vos dégâts attendus réels (Crit, Scaling ATK/HP/DEF, Sonata &amp; Slot 1)
-          ou votre Roll Value.
-        </p>
+        <div className="section-header-row">
+          <div>
+            <h2 id="echo-optimizer-heading" className="card-title">
+              Optimiseur combinatoire d'Échos (DPS Réel &amp; 12-Cost)
+            </h2>
+            <p className="card-description">
+              Explore votre inventaire SQLite sous contraintes (budget 12-Cost, set Sonata, plancher
+              ER) pour maximiser vos dégâts attendus réels (Crit, Scaling ATK/HP/DEF, Sonata &amp;
+              Slot 1) ou votre Roll Value.
+            </p>
+          </div>
+          {selectedResonator && (
+            <span
+              className={`elem-badge ${getElementToneClass(selectedResonator.element)}`}
+              data-testid="optimizer-resonator-element-badge"
+            >
+              {selectedResonator.name} · {selectedResonator.element}
+            </span>
+          )}
+        </div>
 
         <fieldset
           className="optimizer-mode-bar"
@@ -980,6 +1001,11 @@ export function EchoOptimizerPage({
                 <div>
                   <span className="kv-label">Guide Build Méta — {selectedResonator.name}</span>
                   <div className="badge-row">
+                    <span
+                      className={`elem-badge ${getElementToneClass(selectedResonator.element)}`}
+                    >
+                      {selectedResonator.element}
+                    </span>
                     <span className="badge-sonata">{selectedResonator.role ?? "Main DPS"}</span>
                     <span className="badge-cost">
                       Scaling : {(selectedResonator.scaling_stat ?? "Atk").toUpperCase()}

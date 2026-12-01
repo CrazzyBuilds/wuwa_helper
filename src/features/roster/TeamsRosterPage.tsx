@@ -1,9 +1,11 @@
 import { listen } from "@tauri-apps/api/event";
 import { type FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { NotifyToastFn } from "../../shared/DashboardToastStack";
 import {
   type ActiveBuffs,
   type CaptureSettings,
   type Echo,
+  type Element,
   type EnemyProfile,
   type ImportCommunityRosterSummary,
   type IpcError,
@@ -59,6 +61,7 @@ import {
   formatPercentFromDecimal,
   formatSequenceSummary,
   formatSignedPercent,
+  getElementToneClass,
   getLockedEchoesForResonator,
   getWeaponStatsForRank,
   mergeActiveBuffs,
@@ -93,7 +96,9 @@ export interface TeamsRosterPageProps {
   onGetCaptureSettings?: () => Promise<CaptureSettings>;
   onUpdateCaptureSettings?: (settings: CaptureSettings) => Promise<CaptureSettings>;
   onEchoesChanged?: (echoes: Echo[]) => void;
+  onBuildsChanged?: (builds: SavedResonatorBuild[]) => void;
   onSendTeamToTelemetry?: (preset: TelemetryTeamPreset) => void;
+  onNotify?: NotifyToastFn;
 }
 
 const SEQUENCE_NODES = [0, 1, 2, 3, 4, 5, 6] as const;
@@ -102,6 +107,7 @@ const WEAPON_RANKS = [1, 2, 3, 4, 5] as const;
 interface MetaTeamTemplate {
   id: string;
   name: string;
+  element: Element;
   tag: string;
   memberIds: [string, string, string];
   targetRotationSecs: number;
@@ -111,6 +117,7 @@ const META_TEAM_TEMPLATES: readonly MetaTeamTemplate[] = [
   {
     id: "jinhsi-hypercarry",
     name: "Jinhsi Hypercarry",
+    element: "Spectro",
     tag: "Spectro · Skill",
     memberIds: ["jinhsi", "zhezhi", "shorekeeper"],
     targetRotationSecs: 25,
@@ -118,6 +125,7 @@ const META_TEAM_TEMPLATES: readonly MetaTeamTemplate[] = [
   {
     id: "camellya-hypercarry",
     name: "Camellya Hypercarry",
+    element: "Havoc",
     tag: "Havoc · Basic",
     memberIds: ["camellya", "sanhua", "verina"],
     targetRotationSecs: 25,
@@ -125,6 +133,7 @@ const META_TEAM_TEMPLATES: readonly MetaTeamTemplate[] = [
   {
     id: "carlotta-skill-burst",
     name: "Carlotta Skill Burst",
+    element: "Glacio",
     tag: "Glacio · Skill",
     memberIds: ["carlotta", "zhezhi", "shorekeeper"],
     targetRotationSecs: 25,
@@ -132,6 +141,7 @@ const META_TEAM_TEMPLATES: readonly MetaTeamTemplate[] = [
   {
     id: "phrolova-echo-havoc",
     name: "Phrolova Echo-Havoc",
+    element: "Havoc",
     tag: "Havoc · Echo/Skill",
     memberIds: ["phrolova", "cantarella", "shorekeeper"],
     targetRotationSecs: 25,
@@ -139,6 +149,7 @@ const META_TEAM_TEMPLATES: readonly MetaTeamTemplate[] = [
   {
     id: "cartethyia-aero-erosion",
     name: "Cartethyia Aero Erosion",
+    element: "Aero",
     tag: "Aero · HP/Erosion",
     memberIds: ["cartethyia", "ciaccona", "shorekeeper"],
     targetRotationSecs: 25,
@@ -146,6 +157,7 @@ const META_TEAM_TEMPLATES: readonly MetaTeamTemplate[] = [
   {
     id: "zani-spectro-frazzle",
     name: "Zani Spectro Frazzle",
+    element: "Spectro",
     tag: "Spectro · Heavy/Frazzle",
     memberIds: ["zani", "phoebe", "shorekeeper"],
     targetRotationSecs: 25,
@@ -153,6 +165,7 @@ const META_TEAM_TEMPLATES: readonly MetaTeamTemplate[] = [
   {
     id: "changli-brant-fusion",
     name: "Changli × Brant Fusion",
+    element: "Fusion",
     tag: "Fusion · Quickswap",
     memberIds: ["changli", "brant", "shorekeeper"],
     targetRotationSecs: 25,
@@ -160,6 +173,7 @@ const META_TEAM_TEMPLATES: readonly MetaTeamTemplate[] = [
   {
     id: "jiyan-heavy-aero",
     name: "Jiyan Heavy Aero",
+    element: "Aero",
     tag: "Aero · Heavy",
     memberIds: ["jiyan", "mortefi", "verina"],
     targetRotationSecs: 25,
@@ -167,6 +181,7 @@ const META_TEAM_TEMPLATES: readonly MetaTeamTemplate[] = [
   {
     id: "mono-fusion-lupa",
     name: "Mono-Fusion",
+    element: "Fusion",
     tag: "Fusion · Lupa/Brant",
     memberIds: ["changli", "lupa", "brant"],
     targetRotationSecs: 25,
@@ -174,6 +189,7 @@ const META_TEAM_TEMPLATES: readonly MetaTeamTemplate[] = [
   {
     id: "augusta-electro-shield",
     name: "Augusta Electro Shield",
+    element: "Electro",
     tag: "Electro · Heavy/Shield",
     memberIds: ["augusta", "iuno", "shorekeeper"],
     targetRotationSecs: 25,
@@ -181,6 +197,7 @@ const META_TEAM_TEMPLATES: readonly MetaTeamTemplate[] = [
   {
     id: "galbrena-echo-fusion",
     name: "Galbrena Echo-Fusion",
+    element: "Fusion",
     tag: "Fusion · Heavy/Echo",
     memberIds: ["galbrena", "qiuyuan", "lupa"],
     targetRotationSecs: 25,
@@ -188,6 +205,7 @@ const META_TEAM_TEMPLATES: readonly MetaTeamTemplate[] = [
   {
     id: "aemeath-fusion-burst",
     name: "Aemeath 3.1 Fusion Burst",
+    element: "Fusion",
     tag: "Fusion · Liberation",
     memberIds: ["aemeath", "lupa", "mornye"],
     targetRotationSecs: 25,
@@ -195,6 +213,7 @@ const META_TEAM_TEMPLATES: readonly MetaTeamTemplate[] = [
   {
     id: "luuk-herssen-spectro",
     name: "Luuk Herssen 3.1 Spectro",
+    element: "Spectro",
     tag: "Spectro · Basic",
     memberIds: ["luuk_herssen", "lynae", "mornye"],
     targetRotationSecs: 25,
@@ -202,6 +221,7 @@ const META_TEAM_TEMPLATES: readonly MetaTeamTemplate[] = [
   {
     id: "phrolova-chisa-havoc",
     name: "Phrolova × Chisa Havoc",
+    element: "Havoc",
     tag: "Havoc · DEF Ignore",
     memberIds: ["phrolova", "chisa", "shorekeeper"],
     targetRotationSecs: 25,
@@ -275,7 +295,9 @@ export function TeamsRosterPage({
   onGetCaptureSettings = getCaptureSettings,
   onUpdateCaptureSettings = updateCaptureSettings,
   onEchoesChanged,
+  onBuildsChanged,
   onSendTeamToTelemetry,
+  onNotify,
 }: TeamsRosterPageProps) {
   const resonators = catalog?.resonators ?? [];
   const weapons = catalog?.weapons ?? [];
@@ -463,6 +485,11 @@ export function TeamsRosterPage({
       await refreshStagePresets();
       setSelectedPresetId(saved.id);
       setPresetStatus(`Preset « ${saved.name} » enregistré (${saved.mode}).`);
+      onNotify?.({
+        tone: "success",
+        title: "Preset de buffs enregistré",
+        detail: `${saved.name} (${saved.mode})`,
+      });
     } catch (err) {
       setPresetError(parseIpcError(err));
     } finally {
@@ -496,13 +523,14 @@ export function TeamsRosterPage({
     try {
       const items = await onListResonatorBuilds();
       setBuilds(items);
+      onBuildsChanged?.(items);
     } catch (err) {
       const parsed = parseIpcError(err);
       if (parsed.code !== "TAURI_UNAVAILABLE") {
         setLoadError(parsed);
       }
     }
-  }, [onListResonatorBuilds]);
+  }, [onBuildsChanged, onListResonatorBuilds]);
 
   const refreshTeams = useCallback(async () => {
     try {
@@ -704,6 +732,11 @@ export function TeamsRosterPage({
       await refreshBuilds();
       const resName = resonatorById.get(buildResonatorId)?.name ?? buildResonatorId;
       setBuildStatus(`Build enregistré pour ${resName} (Lv.${parsedLevel} · S${buildSequence}).`);
+      onNotify?.({
+        tone: "success",
+        title: "Build enregistré",
+        detail: `${resName} (Lv.${parsedLevel} · S${buildSequence})`,
+      });
     } catch (err) {
       setBuildError(parseIpcError(err));
     } finally {
@@ -729,6 +762,11 @@ export function TeamsRosterPage({
       await refreshBuilds();
       const resName = resonatorById.get(build.resonator_id)?.name ?? build.resonator_id;
       setBuildStatus(`Build supprimé pour ${resName}.`);
+      onNotify?.({
+        tone: "info",
+        title: "Build supprimé",
+        detail: resName,
+      });
     } catch (err) {
       setBuildError(parseIpcError(err));
     }
@@ -789,6 +827,11 @@ export function TeamsRosterPage({
       setEditingTeamId(teamId);
       await refreshTeams();
       setTeamStatus(`Équipe « ${trimmedName} » enregistrée (${rawSlots.length} perso(s)).`);
+      onNotify?.({
+        tone: "success",
+        title: "Équipe enregistrée",
+        detail: `${trimmedName} (${rawSlots.length} perso(s))`,
+      });
     } catch (err) {
       setTeamError(parseIpcError(err));
     } finally {
@@ -818,6 +861,11 @@ export function TeamsRosterPage({
       }
       await refreshTeams();
       setTeamStatus(`Équipe « ${team.name} » supprimée.`);
+      onNotify?.({
+        tone: "info",
+        title: "Équipe supprimée",
+        detail: team.name,
+      });
     } catch (err) {
       setTeamError(parseIpcError(err));
     }
@@ -1033,6 +1081,25 @@ export function TeamsRosterPage({
     }
   }, [onEchoesChanged, onListEchoes]);
 
+  const handleEquipTeamEchoLoadoutsWithNotify = useCallback(
+    async (assignments: TeamEquipAssignment[]) => {
+      const count = await onEquipTeamEchoLoadouts(assignments);
+      onNotify?.({
+        tone: "success",
+        title: "Loadouts d'équipe équipés",
+        detail: `${count} écho(s) verrouillé(s)`,
+      });
+      return count;
+    },
+    [onEquipTeamEchoLoadouts, onNotify],
+  );
+
+  const selectedMetaTemplate = useMemo(
+    () =>
+      META_TEAM_TEMPLATES.find((tpl) => tpl.id === selectedTemplateId) ?? META_TEAM_TEMPLATES[0],
+    [selectedTemplateId],
+  );
+
   return (
     <div className="page-stack">
       {loadError && (
@@ -1201,7 +1268,14 @@ export function TeamsRosterPage({
                     <div>
                       <h3 className="echo-card-title">{resonatorName}</h3>
                       <div className="badge-row">
-                        {resDef && <span className="badge-sonata">{resDef.element}</span>}
+                        {resDef && (
+                          <span
+                            className={`elem-badge ${getElementToneClass(resDef.element)}`}
+                            data-testid={`build-element-badge-${build.resonator_id}`}
+                          >
+                            {resDef.element}
+                          </span>
+                        )}
                         <span className="badge-cost">
                           Lv.{build.level} · S{build.sequence_node}
                         </span>
@@ -1301,6 +1375,24 @@ export function TeamsRosterPage({
                 Appliquer template
               </button>
             </div>
+            {selectedMetaTemplate && (
+              <div className="meta-template-pills" data-testid="meta-template-element-pills">
+                <span className={`elem-badge ${getElementToneClass(selectedMetaTemplate.element)}`}>
+                  {selectedMetaTemplate.tag}
+                </span>
+                {selectedMetaTemplate.memberIds.map((memberId) => {
+                  const res = resonatorById.get(memberId);
+                  return (
+                    <span
+                      key={memberId}
+                      className={`elem-badge ${getElementToneClass(res?.element ?? null)}`.trim()}
+                    >
+                      {res ? `${res.name} · ${res.element}` : memberId}
+                    </span>
+                  );
+                })}
+              </div>
+            )}
           </div>
 
           <div className="form-grid field-spaced">
@@ -1814,7 +1906,7 @@ export function TeamsRosterPage({
           weaponById={weaponById}
           buildByResonatorId={buildByResonatorId}
           onOptimizeTeamEchoes={onOptimizeTeamEchoes}
-          onEquipTeamEchoLoadouts={onEquipTeamEchoLoadouts}
+          onEquipTeamEchoLoadouts={handleEquipTeamEchoLoadoutsWithNotify}
           onRefreshEchoes={handleRefreshEchoesAfterTeamEquip}
         />
       </section>

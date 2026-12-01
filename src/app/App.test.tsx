@@ -343,4 +343,153 @@ describe("App tabbed dashboard shell", () => {
     await user.click(screen.getByRole("button", { name: "Fermer la notification de scan" }));
     expect(screen.queryByTestId("dashboard-scan-toast")).not.toBeInTheDocument();
   });
+
+  it("displays live counter badges on main dashboard tabs and keeps accessible tab names intact", async () => {
+    const echoes: Echo[] = [
+      {
+        id: "e-complete",
+        name: "Jue",
+        cost: "Cost4",
+        sonata_set: "Celestial Light",
+        main_stat_kind: "CritRate",
+        main_stat_value: 0.22,
+        substats: [
+          { kind: "CritRate", value: 0.093 },
+          { kind: "CritDmg", value: 0.186 },
+          { kind: "AtkPct", value: 0.086 },
+          { kind: "EnergyRegen", value: 0.1 },
+          { kind: "SkillDmgPct", value: 0.094 },
+        ],
+        locked_by_resonator: "jinhsi",
+      },
+      {
+        id: "e-incomplete",
+        name: "Lightcrusher",
+        cost: "Cost3",
+        sonata_set: "Celestial Light",
+        main_stat_kind: { ElementalDmg: "Spectro" },
+        main_stat_value: 0.3,
+        substats: [{ kind: "CritRate", value: 0.081 }],
+        locked_by_resonator: null,
+      },
+    ];
+    const savedBuilds: SavedResonatorBuild[] = [
+      {
+        id: "build-phrolova",
+        resonator_id: "phrolova",
+        level: 90,
+        sequence_node: 0,
+        weapon_id: null,
+        weapon_rank: 1,
+        updated_at: "2026-12-01T10:00:00Z",
+      },
+      {
+        id: "build-cantarella",
+        resonator_id: "cantarella",
+        level: 90,
+        sequence_node: 1,
+        weapon_id: null,
+        weapon_rank: 1,
+        updated_at: "2026-12-01T10:00:00Z",
+      },
+    ];
+    const savedRuns: CombatRunRecord[] = [
+      {
+        id: "run-1",
+        mode: "ToA",
+        floor_id: "hazard-4",
+        team_id: "team-1",
+        duration_secs: 68.5,
+        boss_hp_remaining_pct: 0,
+        observed_dps: 43000,
+        theoretical_dps: 48000,
+        required_dps: 25000,
+        events: [],
+        created_at: "2026-12-01T09:00:00Z",
+      },
+      {
+        id: "run-2",
+        mode: "ToA",
+        floor_id: "hazard-4",
+        team_id: "team-1",
+        duration_secs: 64.2,
+        boss_hp_remaining_pct: 0,
+        observed_dps: 45000,
+        theoretical_dps: 48000,
+        required_dps: 25000,
+        events: [],
+        created_at: "2026-12-01T09:10:00Z",
+      },
+      {
+        id: "run-3",
+        mode: "ToA",
+        floor_id: "hazard-4",
+        team_id: "team-1",
+        duration_secs: 61.0,
+        boss_hp_remaining_pct: 0,
+        observed_dps: 47000,
+        theoretical_dps: 48000,
+        required_dps: 25000,
+        events: [],
+        created_at: "2026-12-01T09:20:00Z",
+      },
+    ];
+
+    render(
+      <App
+        catalog={RICH_CATALOG}
+        onListEchoes={vi.fn<() => Promise<Echo[]>>().mockResolvedValue(echoes)}
+        onListResonatorBuilds={vi
+          .fn<() => Promise<SavedResonatorBuild[]>>()
+          .mockResolvedValue(savedBuilds)}
+        onListTeams={vi.fn<() => Promise<SavedTeam[]>>().mockResolvedValue([])}
+        onListCombatRuns={vi
+          .fn<(limit: number) => Promise<CombatRunRecord[]>>()
+          .mockResolvedValue(savedRuns)}
+      />,
+    );
+
+    expect(await screen.findByTestId("tab-badge-inventory")).toHaveTextContent("2");
+    expect(screen.getByTestId("tab-badge-inventory-incomplete")).toHaveTextContent("1");
+    expect(await screen.findByTestId("tab-badge-teams")).toHaveTextContent("2");
+    expect(await screen.findByTestId("tab-badge-telemetry")).toHaveTextContent("3");
+
+    // Accessible names remain seamlessly matchable by both exact and regex queries
+    expect(screen.getByRole("tab", { name: /Inventaire & Import/i })).toBeInTheDocument();
+    expect(screen.getByRole("tab", { name: /Roster & Équipes/i })).toBeInTheDocument();
+    expect(screen.getByRole("tab", { name: /Télémétrie & Runs/i })).toBeInTheDocument();
+  });
+
+  it("shows unified bottom-right toast notifications on actions and dismisses them manually", async () => {
+    const user = userEvent.setup();
+    const mockListEchoes = vi.fn<() => Promise<Echo[]>>().mockResolvedValue([]);
+    const mockExport = vi
+      .fn<() => Promise<string>>()
+      .mockResolvedValue('{"schema_version":"wuwa_helper_v1","echoes":[]}');
+
+    render(
+      <App
+        catalog={EMPTY_CATALOG}
+        onListEchoes={mockListEchoes}
+        onListResonatorBuilds={vi.fn<() => Promise<SavedResonatorBuild[]>>().mockResolvedValue([])}
+        onListCombatRuns={vi
+          .fn<(limit: number) => Promise<CombatRunRecord[]>>()
+          .mockResolvedValue([])}
+        onExportInventoryJson={mockExport}
+      />,
+    );
+
+    await screen.findByTestId("inventory-subtab-scan");
+    await user.click(screen.getByTestId("inventory-subtab-scan"));
+    await user.click(screen.getByRole("button", { name: "Exporter JSON" }));
+
+    const stack = screen.getByTestId("dashboard-toast-stack");
+    await waitFor(() => {
+      expect(stack).toHaveTextContent("Inventaire exporté");
+    });
+    expect(stack).toHaveTextContent("wuwa-helper-inventory.json");
+
+    await user.click(screen.getByRole("button", { name: "Fermer la notification" }));
+    expect(stack).not.toHaveTextContent("Inventaire exporté");
+  });
 });

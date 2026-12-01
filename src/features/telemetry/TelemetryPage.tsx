@@ -1,5 +1,6 @@
 import { listen } from "@tauri-apps/api/event";
 import { useCallback, useEffect, useRef, useState } from "react";
+import type { NotifyToastFn } from "../../shared/DashboardToastStack";
 import {
   type CaptureDiagnosticsResult,
   type CaptureSettings,
@@ -94,6 +95,8 @@ export interface TelemetryPageProps {
   ) => Promise<RunDiagnosticReport>;
   onStartLiveTelemetry?: (request: StartLiveTelemetryRequest) => Promise<boolean>;
   onStopLiveTelemetry?: () => Promise<RunDiagnosticReport | null>;
+  onRunsChanged?: (runs: CombatRunRecord[]) => void;
+  onNotify?: NotifyToastFn;
 }
 
 interface RoiDraft {
@@ -329,6 +332,8 @@ export function TelemetryPage({
   onRunDemoTelemetrySimulation = runDemoTelemetrySimulation,
   onStartLiveTelemetry = startLiveTelemetry,
   onStopLiveTelemetry = stopLiveTelemetry,
+  onRunsChanged,
+  onNotify,
 }: TelemetryPageProps) {
   const toaFloors = catalog?.toa_floors ?? [];
   const resonators = catalog?.resonators ?? [];
@@ -463,6 +468,7 @@ export function TelemetryPage({
     try {
       const items = await onListCombatRuns(20);
       setCombatRuns(items);
+      onRunsChanged?.(items);
     } catch (err) {
       const parsed = parseIpcError(err);
       if (parsed.code !== "TAURI_UNAVAILABLE") {
@@ -471,7 +477,7 @@ export function TelemetryPage({
     } finally {
       setIsLoadingRuns(false);
     }
-  }, [onListCombatRuns]);
+  }, [onListCombatRuns, onRunsChanged]);
 
   const loadRunReportCached = useCallback(
     async (id: string): Promise<RunDiagnosticReport> => {
@@ -498,6 +504,11 @@ export function TelemetryPage({
         ? `Rapport Markdown exporté (${filename}).`
         : `Rapport Markdown généré (${filename}) — téléchargement indisponible dans cet environnement.`,
     );
+    onNotify?.({
+      tone: "success",
+      title: "Rapport Markdown exporté",
+      detail: filename,
+    });
   };
 
   const handleExportCsv = () => {
@@ -512,6 +523,11 @@ export function TelemetryPage({
         ? `Timeline CSV exportée (${filename}).`
         : `Timeline CSV générée (${filename}) — téléchargement indisponible dans cet environnement.`,
     );
+    onNotify?.({
+      tone: "success",
+      title: "Timeline CSV exportée",
+      detail: filename,
+    });
   };
 
   const handleOpenRun = async (run: CombatRunRecord) => {
@@ -564,6 +580,10 @@ export function TelemetryPage({
         prev.map((item) => (item.id === activeRunId ? { ...item, note: nextNote } : item)),
       );
       setNoteStatus(nextNote ? "Note enregistrée." : "Note effacée.");
+      onNotify?.({
+        tone: "success",
+        title: nextNote ? "Note enregistrée" : "Note effacée",
+      });
     } catch (err) {
       setNoteError(parseIpcError(err));
     } finally {
@@ -590,6 +610,11 @@ export function TelemetryPage({
       if (activeRunId === run.id) {
         setExportStatus(message);
       }
+      onNotify?.({
+        tone: "success",
+        title: `${label} exporté`,
+        detail: filename,
+      });
     } catch (err) {
       setRunsError(parseIpcError(err));
     } finally {
@@ -607,6 +632,10 @@ export function TelemetryPage({
         setActiveRunId(null);
       }
       await refreshRuns();
+      onNotify?.({
+        tone: "info",
+        title: "Run supprimé",
+      });
     } catch (err) {
       setRunsError(parseIpcError(err));
     } finally {
@@ -994,6 +1023,11 @@ export function TelemetryPage({
       setSettingsSuccess(
         `Paramètres enregistrés : profil HUD ${saved.hud_profile}, raccourcis globaux appliqués.`,
       );
+      onNotify?.({
+        tone: "success",
+        title: "Réglages Capture enregistrés",
+        detail: `Profil HUD ${saved.hud_profile}`,
+      });
     } catch (err) {
       setSettingsError(parseIpcError(err));
     } finally {
@@ -1025,6 +1059,10 @@ export function TelemetryPage({
       setOverlaySettingsSuccess(
         `Apparence de l'Overlay appliquée (opacité ${Math.round(saved.opacity * 100)}%${saved.compact ? ", mode compact" : ""}).`,
       );
+      onNotify?.({
+        tone: "success",
+        title: "Apparence Overlay appliquée",
+      });
     } catch (err) {
       setOverlaySettingsError(parseIpcError(err));
     } finally {
@@ -1050,6 +1088,11 @@ export function TelemetryPage({
       setStatusMessage(
         `Simulation Démo ToA terminée (${result.floor_name}) : rapport Build vs Skill généré et enregistré dans SQLite.`,
       );
+      onNotify?.({
+        tone: "success",
+        title: "Simulation Démo terminée",
+        detail: result.floor_name,
+      });
       await refreshRuns();
     } catch (err) {
       setActionError(parseIpcError(err));
@@ -1142,6 +1185,11 @@ export function TelemetryPage({
         setActiveRunId(null);
         setActiveSubTab("report");
         setStatusMessage("Capture arrêtée : rapport post-run Build vs Skill généré.");
+        onNotify?.({
+          tone: "success",
+          title: "Rapport post-run généré",
+          detail: diagnostic.floor_name,
+        });
       } else {
         setStatusMessage("Capture arrêtée (aucun échantillon de combat suffisant enregistré).");
       }

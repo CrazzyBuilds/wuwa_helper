@@ -34,6 +34,7 @@ import {
   formatSequenceSummary,
   formatSignedPercent,
   getActiveSequenceNotes,
+  getElementToneClass,
   getWeaponStatsForRank,
   indexEchoesById,
   mergeActiveBuffs,
@@ -664,14 +665,26 @@ export function WeaponComparatorPage({
   return (
     <div className="page-stack">
       <section className="card card-wide" aria-labelledby="weapon-comparator-heading">
-        <h2 id="weapon-comparator-heading" className="card-title">
-          Comparateur d'Armes A/B Équitable · Séquences (Pull Value) &amp; Clearability ToA
-        </h2>
-        <p className="card-description">
-          Comparez directement la valeur d'invocation (ex. « Arme signature R1 + S0 » vs « Arme F2P
-          R1 + S1/S2 ») en ré-optimisant indépendamment vos Échos pour chaque option, puis vérifiez
-          l'objectif 3★ Tower of Adversity.
-        </p>
+        <div className="section-header-row">
+          <div>
+            <h2 id="weapon-comparator-heading" className="card-title">
+              Comparateur d'Armes A/B Équitable · Séquences (Pull Value) &amp; Clearability ToA
+            </h2>
+            <p className="card-description">
+              Comparez directement la valeur d'invocation (ex. « Arme signature R1 + S0 » vs « Arme
+              F2P R1 + S1/S2 ») en ré-optimisant indépendamment vos Échos pour chaque option, puis
+              vérifiez l'objectif 3★ Tower of Adversity.
+            </p>
+          </div>
+          {selectedResonator && (
+            <span
+              className={`elem-badge ${getElementToneClass(selectedResonator.element)}`}
+              data-testid="comparator-resonator-element-badge"
+            >
+              {selectedResonator.name} · {selectedResonator.element}
+            </span>
+          )}
+        </div>
 
         <form onSubmit={handleCompare}>
           <div className="form-grid">

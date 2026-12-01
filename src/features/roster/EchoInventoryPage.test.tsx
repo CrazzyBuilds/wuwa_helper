@@ -215,7 +215,7 @@ describe("EchoInventoryPage", () => {
     expect(mockList).toHaveBeenCalledTimes(2);
   });
 
-  it("deletes an echo and refreshes the inventory list", async () => {
+  it("deletes an echo after inline confirmation and refreshes the inventory list", async () => {
     const user = userEvent.setup();
     const mockList = vi
       .fn<() => Promise<Echo[]>>()
@@ -233,6 +233,10 @@ describe("EchoInventoryPage", () => {
 
     await screen.findByText("Jue");
     await user.click(screen.getByRole("button", { name: "Supprimer Jue" }));
+    expect(mockDelete).not.toHaveBeenCalled();
+
+    const confirmGroup = screen.getByTestId("confirm-delete-inline-echo-jue-1");
+    await user.click(within(confirmGroup).getByRole("button", { name: /Confirmer/i }));
 
     await waitFor(() => {
       expect(mockDelete).toHaveBeenCalledWith("echo-jue-1");
@@ -241,6 +245,171 @@ describe("EchoInventoryPage", () => {
       expect(screen.queryByText("Jue")).not.toBeInTheDocument();
     });
     expect(screen.getByText("Lightcrusher")).toBeInTheDocument();
+  });
+
+  it("cancels soft inline delete confirmation without calling onDeleteEcho and isolates confirmation to the clicked row", async () => {
+    const user = userEvent.setup();
+    const mockList = vi
+      .fn<() => Promise<Echo[]>>()
+      .mockResolvedValueOnce(SAMPLE_ECHOES)
+      .mockResolvedValueOnce([SAMPLE_ECHOES[0]]);
+    const mockDelete = vi.fn<(id: string) => Promise<boolean>>().mockResolvedValue(true);
+    const mockNotify = vi.fn();
+
+    render(
+      <EchoInventoryPage
+        catalog={SAMPLE_CATALOG}
+        onListEchoes={mockList}
+        onDeleteEcho={mockDelete}
+        onNotify={mockNotify}
+      />,
+    );
+
+    await screen.findByText("Jue");
+    await user.click(screen.getByRole("button", { name: "Supprimer Jue" }));
+
+    // Only Jue switches to inline confirmation; Lightcrusher keeps its standard actions
+    const jueConfirm = screen.getByTestId("confirm-delete-inline-echo-jue-1");
+    expect(within(jueConfirm).getByRole("button", { name: /Confirmer/i })).toBeInTheDocument();
+    expect(within(jueConfirm).getByRole("button", { name: /Annuler/i })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Supprimer Lightcrusher" })).toBeInTheDocument();
+
+    // Cancel preserves Jue without calling onDeleteEcho
+    await user.click(within(jueConfirm).getByRole("button", { name: /Annuler/i }));
+    expect(screen.queryByTestId("confirm-delete-inline-echo-jue-1")).not.toBeInTheDocument();
+    expect(mockDelete).not.toHaveBeenCalled();
+    expect(screen.getByText("Jue")).toBeInTheDocument();
+
+    // Confirm on Lightcrusher deletes it and emits a toast notification
+    await user.click(screen.getByRole("button", { name: "Supprimer Lightcrusher" }));
+    const lcConfirm = screen.getByTestId("confirm-delete-inline-echo-lightcrusher-2");
+    await user.click(within(lcConfirm).getByRole("button", { name: /Confirmer/i }));
+
+    await waitFor(() => {
+      expect(mockDelete).toHaveBeenCalledWith("echo-lightcrusher-2");
+    });
+    expect(mockNotify).toHaveBeenCalledWith({
+      tone: "info",
+      title: "Écho supprimé",
+      detail: "Lightcrusher",
+    });
+  });
+
+  it("highlights Crit substats, shows Double Crit badge, substat count pills, element tints, and sorts columns interactively", async () => {
+    const user = userEvent.setup();
+    const sortableEchoes: Echo[] = [
+      {
+        id: "echo-zeta",
+        name: "Zeta Warrior",
+        cost: "Cost1",
+        sonata_set: "Sun-sinking Eclipse",
+        main_stat_kind: "AtkPct",
+        main_stat_value: 0.18,
+        substats: [
+          { kind: "AtkPct", value: 0.086 },
+          { kind: "FlatAtk", value: 40 },
+          { kind: "EnergyRegen", value: 0.1 },
+          { kind: "HpPct", value: 0.086 },
+          { kind: "DefPct", value: 0.1 },
+        ],
+        locked_by_resonator: null,
+      },
+      {
+        id: "echo-alpha",
+        name: "Alpha Jue",
+        cost: "Cost4",
+        sonata_set: "Celestial Light",
+        main_stat_kind: "CritRate",
+        main_stat_value: 0.22,
+        substats: [
+          { kind: "CritRate", value: 0.099 },
+          { kind: "CritDmg", value: 0.198 },
+        ],
+        locked_by_resonator: "jinhsi",
+      },
+      {
+        id: "echo-mid",
+        name: "Mid Lightcrusher",
+        cost: "Cost3",
+        sonata_set: "Celestial Light",
+        main_stat_kind: { ElementalDmg: "Spectro" },
+        main_stat_value: 0.3,
+        substats: [
+          { kind: "CritRate", value: 0.075 },
+          { kind: "AtkPct", value: 0.094 },
+          { kind: "EnergyRegen", value: 0.092 },
+        ],
+        locked_by_resonator: null,
+      },
+    ];
+
+    render(
+      <EchoInventoryPage
+        catalog={SAMPLE_CATALOG}
+        onListEchoes={vi.fn<() => Promise<Echo[]>>().mockResolvedValue(sortableEchoes)}
+      />,
+    );
+
+    const table = await screen.findByTestId("echo-inventory-list");
+
+    // Element tints on Sonata set & Elemental DMG Main Stat
+    expect(within(table).getByTestId("echo-sonata-pill-echo-alpha")).toHaveClass(
+      "sonata-elem-spectro",
+    );
+    expect(within(table).getByTestId("echo-sonata-pill-echo-zeta")).toHaveClass(
+      "sonata-elem-havoc",
+    );
+    expect(within(table).getByTestId("echo-mainstat-pill-echo-mid")).toHaveClass(
+      "sonata-elem-spectro",
+    );
+
+    // Double Crit badge only on Alpha Jue; Crit substat pills highlighted
+    expect(within(table).getByTestId("double-crit-badge-echo-alpha")).toHaveTextContent(
+      "Double Crit",
+    );
+    expect(within(table).queryByTestId("double-crit-badge-echo-mid")).not.toBeInTheDocument();
+    expect(within(table).queryByTestId("double-crit-badge-echo-zeta")).not.toBeInTheDocument();
+    expect(within(table).getByText("Crit Rate 9.9%")).toHaveClass("substat-pill--crit");
+    expect(within(table).getByText("Crit DMG 19.8%")).toHaveClass("substat-pill--crit");
+    expect(within(table).getByText("ATK% 8.6%")).not.toHaveClass("substat-pill--crit");
+
+    // Substat count pills (5/5 green vs 2/5 & 3/5 amber)
+    expect(within(table).getByTestId("substat-count-echo-zeta")).toHaveTextContent("5/5");
+    expect(within(table).getByTestId("substat-count-echo-zeta")).toHaveClass(
+      "substat-count-pill--complete",
+    );
+    expect(within(table).getByTestId("substat-count-echo-alpha")).toHaveTextContent("2/5");
+    expect(within(table).getByTestId("substat-count-echo-alpha")).toHaveClass(
+      "substat-count-pill--incomplete",
+    );
+
+    const getRowIds = () =>
+      within(table)
+        .getAllByTestId(/^echo-row-/)
+        .map((row) => row.getAttribute("data-testid"));
+
+    // Default preserves insertion order
+    expect(getRowIds()).toEqual(["echo-row-echo-zeta", "echo-row-echo-alpha", "echo-row-echo-mid"]);
+
+    // Sort by Name asc -> desc
+    await user.click(within(table).getByTestId("echo-sort-name"));
+    expect(getRowIds()).toEqual(["echo-row-echo-alpha", "echo-row-echo-mid", "echo-row-echo-zeta"]);
+    await user.click(within(table).getByTestId("echo-sort-name"));
+    expect(getRowIds()).toEqual(["echo-row-echo-zeta", "echo-row-echo-mid", "echo-row-echo-alpha"]);
+
+    // Sort by Cost desc (Cost4 -> Cost3 -> Cost1) then asc
+    await user.click(within(table).getByTestId("echo-sort-cost"));
+    expect(getRowIds()).toEqual(["echo-row-echo-alpha", "echo-row-echo-mid", "echo-row-echo-zeta"]);
+    await user.click(within(table).getByTestId("echo-sort-cost"));
+    expect(getRowIds()).toEqual(["echo-row-echo-zeta", "echo-row-echo-mid", "echo-row-echo-alpha"]);
+
+    // Sort by Substats desc (5 -> 3 -> 2)
+    await user.click(within(table).getByTestId("echo-sort-substats"));
+    expect(getRowIds()).toEqual(["echo-row-echo-zeta", "echo-row-echo-mid", "echo-row-echo-alpha"]);
+
+    // Sort by Double Crit desc (Double Crit first, then 1 crit, then 0 crit)
+    await user.click(within(table).getByTestId("echo-sort-double-crit"));
+    expect(getRowIds()).toEqual(["echo-row-echo-alpha", "echo-row-echo-mid", "echo-row-echo-zeta"]);
   });
 
   it("refreshes inventory even when Discord OCR echo import fails mid-batch", async () => {

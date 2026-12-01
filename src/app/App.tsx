@@ -1,6 +1,11 @@
 import { listen } from "@tauri-apps/api/event";
-import { Suspense, lazy, useEffect, useState } from "react";
+import { Suspense, lazy, useCallback, useEffect, useRef, useState } from "react";
 import { OverlayHud } from "../features/overlay/OverlayHud";
+import {
+  DashboardToastStack,
+  type NotifyToastFn,
+  useDashboardToasts,
+} from "../shared/DashboardToastStack";
 
 const DamagePreview = lazy(() =>
   import("../features/optimizer/DamagePreview").then((module) => ({
@@ -68,6 +73,7 @@ import {
   type SavedTeam,
   type StartLiveTelemetryRequest,
   type StaticCatalogResponse,
+  TELEMETRY_RUN_COMPLETED_EVENT,
   type TeamEchoAllocationResult,
   type TeamEquipAssignment,
   type TeamRotationInput,
@@ -254,28 +260,69 @@ export function App({
   const [catalog, setCatalog] = useState<StaticCatalogResponse | null>(initialCatalog ?? null);
   const [catalogHint, setCatalogHint] = useState<string | null>(null);
   const [sharedEchoes, setSharedEchoes] = useState<Echo[] | undefined>(undefined);
+  const [savedBuildsCount, setSavedBuildsCount] = useState<number | null>(null);
+  const [savedRunsCount, setSavedRunsCount] = useState<number | null>(null);
   const [telemetryTeamPreset, setTelemetryTeamPreset] = useState<TelemetryTeamPreset | null>(null);
-  const [dashboardScanToast, setDashboardScanToast] = useState<EchoScanToastPayload | null>(
-    initialScanToast,
+
+  const { toasts, pushToast, pushScanToast, dismissToast } = useDashboardToasts(initialScanToast);
+  const prevInitialScanToastRef = useRef<EchoScanToastPayload | null>(initialScanToast);
+
+  useEffect(() => {
+    if (initialScanToast !== null && initialScanToast !== prevInitialScanToastRef.current) {
+      pushScanToast(initialScanToast);
+    }
+    prevInitialScanToastRef.current = initialScanToast;
+  }, [initialScanToast, pushScanToast]);
+
+  const handleNotify: NotifyToastFn = useCallback(
+    (toast) => {
+      pushToast(toast);
+    },
+    [pushToast],
   );
 
+  // Hydrate lightweight live counter badges for the main dashboard tabs.
   useEffect(() => {
-    if (initialScanToast !== null) {
-      setDashboardScanToast(initialScanToast);
-    }
-  }, [initialScanToast]);
-
-  useEffect(() => {
-    if (!dashboardScanToast) {
+    if (hash === "#/overlay") {
       return;
     }
-    const timer = setTimeout(() => {
-      setDashboardScanToast(null);
-    }, 6000);
+
+    let cancelled = false;
+
+    void onListEchoes()
+      .then((items) => {
+        if (!cancelled) {
+          setSharedEchoes((prev) => prev ?? items);
+        }
+      })
+      .catch(() => {
+        // Ignore outside desktop runtime.
+      });
+
+    void onListResonatorBuilds()
+      .then((items) => {
+        if (!cancelled) {
+          setSavedBuildsCount(items.length);
+        }
+      })
+      .catch(() => {
+        // Ignore outside desktop runtime.
+      });
+
+    void onListCombatRuns(50)
+      .then((items) => {
+        if (!cancelled) {
+          setSavedRunsCount(items.length);
+        }
+      })
+      .catch(() => {
+        // Ignore outside desktop runtime.
+      });
+
     return () => {
-      clearTimeout(timer);
+      cancelled = true;
     };
-  }, [dashboardScanToast]);
+  }, [hash, onListCombatRuns, onListEchoes, onListResonatorBuilds]);
 
   useEffect(() => {
     if (hash === "#/overlay" || !isTauriRuntime()) {
@@ -284,12 +331,13 @@ export function App({
 
     let cancelled = false;
     let unlistenScanToast: (() => void) | null = null;
+    let unlistenRunCompleted: (() => void) | null = null;
 
     void listen<EchoScanToastPayload>(SCANNER_ECHO_TOAST_EVENT, (event) => {
       if (cancelled) {
         return;
       }
-      setDashboardScanToast(event.payload);
+      pushScanToast(event.payload);
       if (event.payload.saved_count > 0) {
         void onListEchoes()
           .then((items) => {
@@ -313,11 +361,42 @@ export function App({
         // Ignore event subscription errors outside full Tauri runtime.
       });
 
+    void listen<RunDiagnosticReport>(TELEMETRY_RUN_COMPLETED_EVENT, (event) => {
+      if (cancelled) {
+        return;
+      }
+      pushToast({
+        tone: "success",
+        title: "Run terminé",
+        detail: `${event.payload.floor_name} · rapport post-run prêt`,
+      });
+      void onListCombatRuns(50)
+        .then((items) => {
+          if (!cancelled) {
+            setSavedRunsCount(items.length);
+          }
+        })
+        .catch(() => {
+          // Ignore background refresh failures.
+        });
+    })
+      .then((unlisten) => {
+        if (cancelled) {
+          unlisten();
+        } else {
+          unlistenRunCompleted = unlisten;
+        }
+      })
+      .catch(() => {
+        // Ignore event subscription errors outside full Tauri runtime.
+      });
+
     return () => {
       cancelled = true;
       unlistenScanToast?.();
+      unlistenRunCompleted?.();
     };
-  }, [hash, onListEchoes]);
+  }, [hash, onListCombatRuns, onListEchoes, pushScanToast, pushToast]);
 
   useEffect(() => {
     const handleHashChange = () => {
@@ -486,7 +565,33 @@ export function App({
       .catch(() => {
         // Ignore refresh error outside desktop runtime.
       });
+    onListResonatorBuilds()
+      .then((items) => {
+        setSavedBuildsCount(items.length);
+      })
+      .catch(() => {
+        // Ignore refresh error outside desktop runtime.
+      });
+    onListCombatRuns(50)
+      .then((items) => {
+        setSavedRunsCount(items.length);
+      })
+      .catch(() => {
+        // Ignore refresh error outside desktop runtime.
+      });
   };
+
+  const handleBuildsChanged = useCallback((builds: SavedResonatorBuild[]) => {
+    setSavedBuildsCount(builds.length);
+  }, []);
+
+  const handleRunsChanged = useCallback((runs: CombatRunRecord[]) => {
+    setSavedRunsCount(runs.length);
+  }, []);
+
+  const echoCount = sharedEchoes !== undefined ? sharedEchoes.length : null;
+  const incompleteEchoCount =
+    sharedEchoes !== undefined ? sharedEchoes.filter((echo) => echo.substats.length < 5).length : 0;
 
   return (
     <div className="dashboard-shell">
@@ -503,31 +608,6 @@ export function App({
         </div>
 
         <div className="dashboard-actions">
-          {dashboardScanToast && (
-            <div
-              className={`dashboard-scan-toast dashboard-scan-toast--${
-                dashboardScanToast.status === "saved" ||
-                dashboardScanToast.status === "partial" ||
-                dashboardScanToast.status === "duplicate" ||
-                dashboardScanToast.status === "error"
-                  ? dashboardScanToast.status
-                  : "duplicate"
-              }`}
-              data-testid="dashboard-scan-toast"
-            >
-              <span className="dashboard-scan-toast-text">
-                <strong>{dashboardScanToast.title}</strong> · {dashboardScanToast.detail}
-              </span>
-              <button
-                type="button"
-                className="dashboard-scan-toast-close"
-                aria-label="Fermer la notification de scan"
-                onClick={() => setDashboardScanToast(null)}
-              >
-                ×
-              </button>
-            </div>
-          )}
           <span className="hotkey-hint-bar" data-testid="header-hotkey-hint">
             <kbd>{hotkeys.toggle_run}</kbd> Run · <kbd>{hotkeys.toggle_overlay}</kbd> Overlay ·{" "}
             <kbd>{hotkeys.toggle_overlay_lock}</kbd> Déplacer · <kbd>{hotkeys.scan_echo}</kbd> Scan
@@ -576,7 +656,40 @@ export function App({
               className={`tab-button ${isSelected ? "tab-button-active" : ""}`}
               onClick={() => setActiveTab(tab.id)}
             >
-              {tab.label}
+              <span>{tab.label}</span>
+              {tab.id === "inventory" && echoCount !== null && (
+                <span
+                  className="tab-count-badge"
+                  data-testid="tab-badge-inventory"
+                  aria-hidden="true"
+                >
+                  {echoCount}
+                </span>
+              )}
+              {tab.id === "inventory" && incompleteEchoCount > 0 && (
+                <span
+                  className="tab-count-badge tab-count-badge--warn"
+                  data-testid="tab-badge-inventory-incomplete"
+                  aria-hidden="true"
+                  title={`${incompleteEchoCount} écho(s) incomplet(s) (< 5 substats)`}
+                >
+                  {incompleteEchoCount}
+                </span>
+              )}
+              {tab.id === "teams" && savedBuildsCount !== null && (
+                <span className="tab-count-badge" data-testid="tab-badge-teams" aria-hidden="true">
+                  {savedBuildsCount}
+                </span>
+              )}
+              {tab.id === "telemetry" && savedRunsCount !== null && (
+                <span
+                  className="tab-count-badge"
+                  data-testid="tab-badge-telemetry"
+                  aria-hidden="true"
+                >
+                  {savedRunsCount}
+                </span>
+              )}
             </button>
           );
         })}
@@ -606,6 +719,7 @@ export function App({
               onStartWatchAndScanEchoes={onStartWatchAndScanEchoes}
               onStopWatchAndScanEchoes={onStopWatchAndScanEchoes}
               onEchoesChanged={setSharedEchoes}
+              onNotify={handleNotify}
             />
           )}
 
@@ -624,7 +738,9 @@ export function App({
               onOptimizeTeamEchoes={onOptimizeTeamEchoes}
               onEquipTeamEchoLoadouts={onEquipTeamEchoLoadouts}
               onEchoesChanged={setSharedEchoes}
+              onBuildsChanged={handleBuildsChanged}
               onSendTeamToTelemetry={handleSendTeamToTelemetry}
+              onNotify={handleNotify}
             />
           )}
 
@@ -638,6 +754,7 @@ export function App({
               onEstimateRefarmGains={onEstimateRefarmGains}
               onEquipEchoLoadout={onEquipEchoLoadout}
               onEchoesChanged={setSharedEchoes}
+              onNotify={handleNotify}
             />
           )}
 
@@ -671,10 +788,14 @@ export function App({
               onRunDemoTelemetrySimulation={onRunDemoTelemetrySimulation}
               onStartLiveTelemetry={onStartLiveTelemetry}
               onStopLiveTelemetry={onStopLiveTelemetry}
+              onRunsChanged={handleRunsChanged}
+              onNotify={handleNotify}
             />
           )}
         </Suspense>
       </main>
+
+      <DashboardToastStack toasts={toasts} onDismiss={dismissToast} />
     </div>
   );
 }

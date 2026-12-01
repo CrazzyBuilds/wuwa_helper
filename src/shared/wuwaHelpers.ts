@@ -8,6 +8,7 @@ import type {
   ResonatorDefinition,
   RotationStep,
   ScalingStat,
+  StaticCatalogResponse,
   SubstatKind,
   SubstatRoll,
   WeaponDefinition,
@@ -453,4 +454,102 @@ export function formatSequenceSummary(
     return `S${Math.min(6, Math.max(0, Math.floor(sequenceNode)))}`;
   }
   return entries.map((entry) => `S${entry.node}: ${entry.note}`).join(" · ");
+}
+
+const KNOWN_ELEMENTAL_SONATA_SETS: Readonly<Record<string, Element>> = {
+  "celestial light": "Spectro",
+  celestial_light: "Spectro",
+  "eternal radiance": "Spectro",
+  eternal_radiance: "Spectro",
+  "pact of neonlight leap": "Spectro",
+  pact_of_neonlight_leap: "Spectro",
+  "rite of gilded revelation": "Spectro",
+  rite_of_gilded_revelation: "Spectro",
+  "sun-sinking eclipse": "Havoc",
+  "sun sinking eclipse": "Havoc",
+  sun_sinking_eclipse: "Havoc",
+  "midnight veil": "Havoc",
+  midnight_veil: "Havoc",
+  "thread of severed fate": "Havoc",
+  thread_of_severed_fate: "Havoc",
+  "molten rift": "Fusion",
+  molten_rift: "Fusion",
+  "flaming clawprint": "Fusion",
+  flaming_clawprint: "Fusion",
+  "flamewing's shadow": "Fusion",
+  "flamewings shadow": "Fusion",
+  flamewings_shadow: "Fusion",
+  "freezing frost": "Glacio",
+  freezing_frost: "Glacio",
+  "frosty resolve": "Glacio",
+  frosty_resolve: "Glacio",
+  "void thunder": "Electro",
+  void_thunder: "Electro",
+  "sierra gale": "Aero",
+  sierra_gale: "Aero",
+  "gusts of welkin": "Aero",
+  gusts_of_welkin: "Aero",
+  "windward pilgrimage": "Aero",
+  windward_pilgrimage: "Aero",
+};
+
+export function getElementToneClass(element?: Element | null): string {
+  if (!element) {
+    return "";
+  }
+  return `elem-${element.toLowerCase()}`;
+}
+
+export function getSonataElementClass(element?: Element | null): string {
+  if (!element) {
+    return "";
+  }
+  return `sonata-elem-${element.toLowerCase()}`;
+}
+
+export function getMainStatElement(kind: MainStatKind): Element | null {
+  if (typeof kind === "object" && "ElementalDmg" in kind) {
+    return kind.ElementalDmg;
+  }
+  return null;
+}
+
+export function inferSonataElement(
+  sonataName: string,
+  catalog?: StaticCatalogResponse | null,
+): Element | null {
+  const normalized = sonataName.trim().toLowerCase();
+  if (!normalized) {
+    return null;
+  }
+  if (catalog?.sonata_sets) {
+    const matched = catalog.sonata_sets.find(
+      (set) =>
+        set.name.trim().toLowerCase() === normalized || set.id.trim().toLowerCase() === normalized,
+    );
+    if (matched) {
+      return matched.element_bonus ?? null;
+    }
+  }
+  return KNOWN_ELEMENTAL_SONATA_SETS[normalized] ?? null;
+}
+
+export function isCritSubstat(kind: SubstatKind): boolean {
+  return kind === "CritRate" || kind === "CritDmg";
+}
+
+export function hasDoubleCrit(echo: Pick<Echo, "substats">): boolean {
+  let hasCr = false;
+  let hasCd = false;
+  for (const roll of echo.substats) {
+    if (roll.kind === "CritRate") {
+      hasCr = true;
+    } else if (roll.kind === "CritDmg") {
+      hasCd = true;
+    }
+    if (hasCr && hasCd) {
+      return true;
+    }
+  }
+  return false;
 }
