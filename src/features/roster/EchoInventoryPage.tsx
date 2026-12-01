@@ -249,11 +249,13 @@ export function EchoInventoryPage({
   const [deletingId, setDeletingId] = useState<string | null>(null);
 
   const [editingEcho, setEditingEcho] = useState<Echo | null>(null);
+  const [incompleteQueueIds, setIncompleteQueueIds] = useState<string[] | null>(null);
 
   const [searchQuery, setSearchQuery] = useState("");
   const [filterCost, setFilterCost] = useState<"" | EchoCost>("");
   const [filterSonata, setFilterSonata] = useState("");
   const [filterResonator, setFilterResonator] = useState("");
+  const [filterIncompleteOnly, setFilterIncompleteOnly] = useState(false);
 
   const [rawJson, setRawJson] = useState("");
   const [isImportingJson, setIsImportingJson] = useState(false);
@@ -304,19 +306,25 @@ export function EchoInventoryPage({
   );
   const [profileError, setProfileError] = useState<IpcError | null>(null);
 
-  const refreshEchoes = useCallback(async () => {
+  const refreshEchoesList = useCallback(async (): Promise<Echo[] | null> => {
     setIsLoading(true);
     setInventoryError(null);
     try {
       const items = await onListEchoes();
       setEchoes(items);
       onEchoesChanged?.(items);
+      return items;
     } catch (err) {
       setInventoryError(parseIpcError(err));
+      return null;
     } finally {
       setIsLoading(false);
     }
   }, [onEchoesChanged, onListEchoes]);
+
+  const refreshEchoes = useCallback(async (): Promise<void> => {
+    await refreshEchoesList();
+  }, [refreshEchoesList]);
 
   const ingestScannedCard = useCallback(
     async (incoming: ParsedDiscordCard, source: "manual_f10" | "passive_event") => {
@@ -453,6 +461,7 @@ export function EchoInventoryPage({
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
         setEditingEcho(null);
+        setIncompleteQueueIds(null);
       }
     };
     window.addEventListener("keydown", handleKeyDown);
@@ -461,13 +470,33 @@ export function EchoInventoryPage({
     };
   }, [editingEcho]);
 
+  const incompleteEchoes = useMemo(
+    () => echoes.filter((echo) => echo.substats.length < 5),
+    [echoes],
+  );
+  const incompleteCount = incompleteEchoes.length;
+
   const handleStartEdit = (echo: Echo) => {
     setStatusMessage(null);
+    setIncompleteQueueIds(
+      echo.substats.length < 5 ? incompleteEchoes.map((item) => item.id) : null,
+    );
     setEditingEcho({ ...echo });
+  };
+
+  const handleStartIncompleteQueue = () => {
+    if (incompleteEchoes.length === 0) {
+      return;
+    }
+    setStatusMessage(null);
+    setFilterIncompleteOnly(true);
+    setIncompleteQueueIds(incompleteEchoes.map((item) => item.id));
+    setEditingEcho({ ...incompleteEchoes[0] });
   };
 
   const handleCancelEdit = useCallback(() => {
     setEditingEcho(null);
+    setIncompleteQueueIds(null);
   }, []);
 
   const handleClearStatus = useCallback(() => {
@@ -485,6 +514,66 @@ export function EchoInventoryPage({
     },
     [refreshEchoes],
   );
+
+  const handleSaveAndNextIncomplete = useCallback(
+    async (payload: Echo) => {
+      const refreshed = await refreshEchoesList();
+      const updatedPool =
+        refreshed ?? echoes.map((item) => (item.id === payload.id ? payload : item));
+      const remainingIncomplete = updatedPool.filter((item) => item.substats.length < 5);
+
+      const queue = incompleteQueueIds ?? incompleteEchoes.map((item) => item.id);
+      const currentIdx = queue.indexOf(payload.id);
+
+      let nextEcho: Echo | undefined;
+      if (currentIdx >= 0) {
+        for (const candidateId of queue.slice(currentIdx + 1)) {
+          const found = remainingIncomplete.find((item) => item.id === candidateId);
+          if (found) {
+            nextEcho = found;
+            break;
+          }
+        }
+      }
+      if (!nextEcho) {
+        nextEcho = remainingIncomplete.find((item) => item.id !== payload.id);
+      }
+
+      if (nextEcho) {
+        setEditingEcho({ ...nextEcho });
+        setStatusMessage(`Écho « ${payload.name} » enregistré — passage à « ${nextEcho.name} ».`);
+      } else {
+        setEditingEcho(null);
+        setIncompleteQueueIds(null);
+        setStatusMessage(
+          `Écho « ${payload.name} » enregistré — tous les échos incomplets ont été corrigés !`,
+        );
+      }
+    },
+    [echoes, incompleteEchoes, incompleteQueueIds, refreshEchoesList],
+  );
+
+  const incompleteQueueMeta = useMemo(() => {
+    if (!editingEcho) {
+      return null;
+    }
+    const queueIds =
+      incompleteQueueIds ??
+      (editingEcho.substats.length < 5 ? incompleteEchoes.map((item) => item.id) : null);
+    if (!queueIds || queueIds.length === 0) {
+      return null;
+    }
+    const currentIndex = queueIds.indexOf(editingEcho.id);
+    if (currentIndex === -1) {
+      return null;
+    }
+    const hasNext = incompleteEchoes.some((item) => item.id !== editingEcho.id);
+    return {
+      position: currentIndex + 1,
+      total: queueIds.length,
+      hasNext,
+    };
+  }, [editingEcho, incompleteEchoes, incompleteQueueIds]);
 
   const handleDelete = async (echo: Echo) => {
     setDeletingId(echo.id);
@@ -902,11 +991,18 @@ export function EchoInventoryPage({
   }, [catalog?.resonators, echoes]);
 
   const hasActiveFilters =
-    searchQuery.trim() !== "" || filterCost !== "" || filterSonata !== "" || filterResonator !== "";
+    searchQuery.trim() !== "" ||
+    filterCost !== "" ||
+    filterSonata !== "" ||
+    filterResonator !== "" ||
+    filterIncompleteOnly;
 
   const filteredEchoes = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return echoes.filter((echo) => {
+      if (filterIncompleteOnly && echo.substats.length >= 5) {
+        return false;
+      }
       if (
         q &&
         !echo.name.toLowerCase().includes(q) &&
@@ -937,13 +1033,22 @@ export function EchoInventoryPage({
       }
       return true;
     });
-  }, [catalog?.resonators, echoes, filterCost, filterResonator, filterSonata, searchQuery]);
+  }, [
+    catalog?.resonators,
+    echoes,
+    filterCost,
+    filterIncompleteOnly,
+    filterResonator,
+    filterSonata,
+    searchQuery,
+  ]);
 
   const resetFilters = () => {
     setSearchQuery("");
     setFilterCost("");
     setFilterSonata("");
     setFilterResonator("");
+    setFilterIncompleteOnly(false);
   };
 
   return (
@@ -1004,6 +1109,28 @@ export function EchoInventoryPage({
             <pre className="code-preview" data-testid="exported-json-preview">
               {exportedJson}
             </pre>
+          </div>
+        )}
+
+        {incompleteCount > 0 && (
+          <div className="incomplete-echo-banner" data-testid="incomplete-echo-banner">
+            <span>
+              <strong>
+                {incompleteCount === 1 ? "1 écho incomplet" : `${incompleteCount} échos incomplets`}
+              </strong>{" "}
+              (&lt; 5 substats) dans votre inventaire — complétez leurs substats rapidement à la
+              chaîne.
+            </span>
+            <button
+              type="button"
+              className="btn btn-sm btn-amber"
+              data-testid="fix-incomplete-echoes-btn"
+              onClick={handleStartIncompleteQueue}
+            >
+              {incompleteCount === 1
+                ? "Corriger 1 écho incomplet"
+                : `Corriger les ${incompleteCount} échos incomplets`}
+            </button>
           </div>
         )}
 
@@ -1075,9 +1202,20 @@ export function EchoInventoryPage({
             </div>
 
             <div className="echo-filter-meta">
-              <span className="text-muted" data-testid="echo-filter-count">
-                Affichage : <strong>{filteredEchoes.length}</strong> / {echoes.length} écho(s)
-              </span>
+              <div className="echo-filter-pills">
+                <span className="text-muted" data-testid="echo-filter-count">
+                  Affichage : <strong>{filteredEchoes.length}</strong> / {echoes.length} écho(s)
+                </span>
+                <button
+                  type="button"
+                  className={`btn btn-sm echo-filter-pill ${filterIncompleteOnly ? "echo-filter-pill--active" : ""}`}
+                  data-testid="filter-incomplete-echoes"
+                  aria-pressed={filterIncompleteOnly}
+                  onClick={() => setFilterIncompleteOnly((prev) => !prev)}
+                >
+                  Incomplets (&lt; 5 substats) ({incompleteCount})
+                </button>
+              </div>
               {hasActiveFilters && (
                 <button type="button" className="btn btn-sm" onClick={resetFilters}>
                   Réinitialiser les filtres
@@ -1694,10 +1832,14 @@ export function EchoInventoryPage({
               sonataOptions={sonataOptions}
               editingEcho={editingEcho}
               isModal
+              incompleteQueuePosition={incompleteQueueMeta?.position}
+              incompleteQueueTotal={incompleteQueueMeta?.total}
+              hasNextIncomplete={incompleteQueueMeta?.hasNext ?? false}
               onUpsertEcho={onUpsertEcho}
               onCancelEdit={handleCancelEdit}
               onClearStatus={handleClearStatus}
               onSaved={handleManualEchoSaved}
+              onSaveAndNext={handleSaveAndNextIncomplete}
             />
           </dialog>
         </div>

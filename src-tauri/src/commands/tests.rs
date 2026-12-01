@@ -3744,3 +3744,43 @@ fn import_community_roster_json_cmd_persists_echoes_and_builds_in_sqlite() {
     assert_eq!(stored_echoes.len(), 1);
     assert_eq!(stored_echoes[0].id, "roster-echo-1");
 }
+
+#[test]
+fn echo_ocr_commands_fuzzy_normalize_sonata_echo_names_and_infer_missing_cost() {
+    use wuwa_capture::replay::MemoryFrameSource;
+
+    let state = test_state();
+    let raw_ocr = r#"
+Reminiscence: Fenrco +25
+Crit. DMG 44.0%
++ Crit. Rate 8.7%
++ ATK 9.4%
+Sonata Effect
+Drearn of the Lost (3/3)
+"#;
+
+    let parsed = parse_discord_card_ocr_with_dataset_impl(raw_ocr, state.dataset())
+        .expect("parse discord card ocr with dataset");
+    assert!(parsed.warnings.is_empty(), "{:?}", parsed.warnings);
+    assert_eq!(parsed.echoes.len(), 1);
+    assert_eq!(parsed.echoes[0].name, "Reminiscence: Fenrico");
+    assert_eq!(parsed.echoes[0].sonata_set, "Dream of the Lost");
+    assert_eq!(parsed.echoes[0].cost, EchoCost::Cost4);
+
+    let profile = HudCalibrationProfile::default_16_9();
+    let frame = SyntheticHudBuilder::new(640, 360, profile.clone())
+        .timestamp_ms(1_200)
+        .build()
+        .expect("synthetic screen frame");
+    let mut source = MemoryFrameSource::new([frame]);
+    let ocr = StubOcrEngine::fixed(
+        "Nightrnare: Mourning Aix +25\nCrit. Rate 22.0%\nCrit. DMG 18.6%\nSonata: Halo of Stary Radiance",
+    );
+
+    let scanned =
+        scan_screen_echo_with_sources(&mut source, &ocr, &profile).expect("scan screen echo");
+    assert_eq!(scanned.echoes.len(), 1);
+    assert_eq!(scanned.echoes[0].name, "Nightmare: Mourning Aix");
+    assert_eq!(scanned.echoes[0].sonata_set, "Halo of Starry Radiance");
+    assert_eq!(scanned.echoes[0].cost, EchoCost::Cost4);
+}

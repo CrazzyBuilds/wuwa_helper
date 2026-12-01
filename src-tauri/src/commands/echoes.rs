@@ -17,9 +17,10 @@ use wuwa_capture::roi::{
     NormalizedRect,
 };
 use wuwa_data::import::{
-    export_inventory_snapshot, import_echoes_from_json, parse_discord_card_ocr, ImportItemIssue,
-    ParsedDiscordCard,
+    export_inventory_snapshot, import_echoes_from_json, parse_discord_card_ocr,
+    refine_parsed_echoes_with_dataset, ImportItemIssue, ParsedDiscordCard,
 };
+use wuwa_data::static_data::StaticDataset;
 use wuwa_domain::echo::{
     triage_echo_inventory as evaluate_echo_triage, Echo, EchoResonatorProfile, EchoTriageSummary,
 };
@@ -272,10 +273,23 @@ pub fn parse_discord_card_ocr_impl(raw_text: &str) -> Result<ParsedDiscordCard, 
     parse_discord_card_ocr(raw_text).map_err(IpcError::from)
 }
 
+/// Pure implementation for parsing OCR text and refining Sonata/Echo names against the loaded [`StaticDataset`].
+pub fn parse_discord_card_ocr_with_dataset_impl(
+    raw_text: &str,
+    dataset: &StaticDataset,
+) -> Result<ParsedDiscordCard, IpcError> {
+    let mut card = parse_discord_card_ocr(raw_text)?;
+    refine_parsed_echoes_with_dataset(&mut card, dataset);
+    Ok(card)
+}
+
 /// Tauri command wrapper for parsing OCR text from a WuWa Discord Bot build card.
 #[tauri::command(rename_all = "snake_case")]
-pub fn parse_discord_card_ocr_cmd(raw_text: String) -> Result<ParsedDiscordCard, IpcError> {
-    parse_discord_card_ocr_impl(&raw_text)
+pub fn parse_discord_card_ocr_cmd(
+    state: State<'_, AppState>,
+    raw_text: String,
+) -> Result<ParsedDiscordCard, IpcError> {
+    parse_discord_card_ocr_with_dataset_impl(&raw_text, state.dataset())
 }
 
 /// Pure testable helper decoding an encoded PNG/JPEG/WebP byte buffer into an RGBA8 [`Frame`],
@@ -300,7 +314,10 @@ pub fn scan_image_bytes_with_ocr(
 /// Tauri command decoding a base64-encoded PNG/JPEG/WebP build card screenshot, running native
 /// OS OCR, and parsing the Resonator, Weapon, and Echoes.
 #[tauri::command(rename_all = "snake_case")]
-pub fn scan_image_base64_discord_card(image_base64: String) -> Result<ParsedDiscordCard, IpcError> {
+pub fn scan_image_base64_discord_card(
+    state: State<'_, AppState>,
+    image_base64: String,
+) -> Result<ParsedDiscordCard, IpcError> {
     let trimmed = image_base64.trim();
     let raw_payload = if let Some(comma_idx) = trimmed.find(',') {
         if trimmed[..comma_idx].starts_with("data:") {
@@ -331,7 +348,9 @@ pub fn scan_image_base64_discord_card(image_base64: String) -> Result<ParsedDisc
     })?;
 
     let ocr = default_ocr_engine()?;
-    scan_image_bytes_with_ocr(&bytes, ocr.as_ref())
+    let mut card = scan_image_bytes_with_ocr(&bytes, ocr.as_ref())?;
+    refine_parsed_echoes_with_dataset(&mut card, state.dataset());
+    Ok(card)
 }
 
 fn score_parsed_echo_card(card: &ParsedDiscordCard) -> isize {
@@ -492,7 +511,15 @@ pub fn test_echo_capture_diagnostics_impl(
     let settings = state.load_capture_settings().unwrap_or_default();
     let mut frame_source = default_frame_source_for_target(Some(settings.capture_target.as_str()))?;
     let ocr = default_ocr_engine().ok();
-    test_echo_capture_diagnostics_with_sources(frame_source.as_mut(), ocr.as_deref(), &settings)
+    let mut diag = test_echo_capture_diagnostics_with_sources(
+        frame_source.as_mut(),
+        ocr.as_deref(),
+        &settings,
+    )?;
+    if let Some(ref mut card) = diag.parsed_card {
+        refine_parsed_echoes_with_dataset(card, state.dataset());
+    }
+    Ok(diag)
 }
 
 /// Tauri command wrapper running 1-click visual & OCR Echo capture diagnostics.
@@ -527,7 +554,9 @@ pub fn scan_screen_echo_once_impl(state: &AppState) -> Result<ParsedDiscordCard,
     let mut frame_source = default_frame_source_for_target(Some(settings.capture_target.as_str()))?;
     let ocr = default_ocr_engine()?;
     let profile = resolved_hud_profile(&settings);
-    scan_screen_echo_with_sources(frame_source.as_mut(), ocr.as_ref(), &profile)
+    let mut card = scan_screen_echo_with_sources(frame_source.as_mut(), ocr.as_ref(), &profile)?;
+    refine_parsed_echoes_with_dataset(&mut card, state.dataset());
+    Ok(card)
 }
 
 /// Tauri command wrapper capturing and parsing the currently visible Echo details panel once.
@@ -845,6 +874,13 @@ pub fn start_watch_and_scan_echoes(
                                         curr_frame.timestamp_ms,
                                         ocr.as_ref(),
                                     ) {
+                                        if let Some(app_state) = worker_app.try_state::<AppState>()
+                                        {
+                                            refine_parsed_echoes_with_dataset(
+                                                &mut parsed,
+                                                app_state.dataset(),
+                                            );
+                                        }
                                         if parsed.echoes.is_empty() {
                                             prev_frame = Some(curr_frame);
                                             thread::sleep(WATCH_SCAN_POLL_INTERVAL);

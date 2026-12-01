@@ -1255,6 +1255,209 @@ pub fn levenshtein_distance(a: &str, b: &str) -> usize {
     prev[b_len]
 }
 
+/// Built-in canonical list of all 24 official Wuthering Waves (1.0–3.0) Echo Sonata set names.
+pub const KNOWN_SONATA_SET_NAMES: &[&str] = &[
+    "Celestial Light",
+    "Freezing Frost",
+    "Molten Rift",
+    "Void Thunder",
+    "Sierra Gale",
+    "Sun-sinking Eclipse",
+    "Moonlit Clouds",
+    "Rejuvenating Glow",
+    "Eternal Radiance",
+    "Frosty Resolve",
+    "Empyrean Anthem",
+    "Dream of the Lost",
+    "Tidebreaking Courage",
+    "Midnight Veil",
+    "Gusts of Welkin",
+    "Windward Pilgrimage",
+    "Crown of Valor",
+    "Flaming Clawprint",
+    "Law of Harmony",
+    "Flamewing's Shadow",
+    "Thread of Severed Fate",
+    "Pact of Neonlight Leap",
+    "Halo of Starry Radiance",
+    "Rite of Gilded Revelation",
+];
+
+/// Canonical display names of known 4-cost / 3-cost Main-Slot and commonly scanned WuWa Echoes.
+pub const KNOWN_MAIN_SLOT_ECHO_NAMES: &[&str] = &[
+    "Sentry Construct",
+    "Lorelei",
+    "Dragon of Dirge",
+    "Reminiscence: Fenrico",
+    "Reminiscence: Fleurdelys",
+    "Fallacy of No Return",
+    "Nightmare: Crownless",
+    "Nightmare: Inferno Rider",
+    "Nightmare: Thundering Mephis",
+    "Nightmare: Tempest Mephis",
+    "Nightmare: Mourning Aix",
+    "Nightmare: Feilian Beringal",
+    "Nightmare: Impermanence Heron",
+    "Nightmare: Lampylumen Myriad",
+    "Nightmare: Hecate",
+    "Nightmare: Kelpie",
+    "Nightmare: Tambourinist",
+    "Nightmare: Havoc Warrior",
+    "Capitaneus",
+    "Lioness of Glory",
+    "The False Sovereign",
+    "Lady of the Sea",
+    "Corrosaurus",
+    "Dreamless",
+    "Crownless",
+    "Mourning Aix",
+    "Inferno Rider",
+    "Thundering Mephis",
+    "Tempest Mephis",
+    "Feilian Beringal",
+    "Impermanence Heron",
+    "Lampylumen Myriad",
+    "Bell-Borne Geochelone",
+    "Mech Abomination",
+    "Hecate",
+    "Lightcrusher",
+    "Havoc Dreadmane",
+    "Tambourinist",
+    "Cyan-Feathered Heron",
+    "Violet-Feathered Heron",
+    "Twin Nova: Collapsar Blade",
+    "Twin Nova: Nebulous Cannon",
+];
+
+fn canonicalize_fuzzy_name(raw: &str, known_names: &[&str]) -> Option<String> {
+    let raw_key = normalize_stat_key(raw);
+    if raw_key.is_empty() {
+        return None;
+    }
+
+    // Pass 1: exact normalized match (case-insensitive, stripping punctuation/spacing noise).
+    for &candidate in known_names {
+        if normalize_stat_key(candidate) == raw_key {
+            return Some(candidate.to_string());
+        }
+    }
+
+    // Pass 2: tight Levenshtein fuzzy match with strict unique-best margin.
+    let raw_len = raw_key.chars().count();
+    if raw_len < 4 {
+        return None;
+    }
+
+    let mut best: Option<(&str, String, usize, usize)> = None;
+    let mut second_best_dist: Option<usize> = None;
+
+    for &candidate in known_names {
+        let cand_key = normalize_stat_key(candidate);
+        let cand_len = cand_key.chars().count();
+        if cand_len < 4 {
+            continue;
+        }
+        let raw_cand_len = candidate.trim().chars().count();
+        let max_dist = if cand_len >= 16 || raw_cand_len >= 16 {
+            3
+        } else if cand_len >= 6 {
+            2
+        } else {
+            1
+        };
+
+        if raw_len.abs_diff(cand_len) > max_dist + 2 {
+            continue;
+        }
+        let dist = levenshtein_distance(&raw_key, &cand_key);
+
+        match best {
+            None => {
+                best = Some((candidate, cand_key, dist, max_dist));
+            }
+            Some((_, ref best_key, best_dist, _)) => {
+                if cand_key == *best_key {
+                    continue;
+                }
+                if dist < best_dist {
+                    second_best_dist = Some(best_dist);
+                    best = Some((candidate, cand_key, dist, max_dist));
+                } else if second_best_dist.is_none_or(|prev| dist < prev) {
+                    second_best_dist = Some(dist);
+                }
+            }
+        }
+    }
+
+    let (best_name, best_key, best_dist, max_dist) = best?;
+    if best_dist > max_dist {
+        return None;
+    }
+
+    // Guard short candidates so fuzzy edits never exceed 1/3 of normalized length.
+    let best_cand_len = best_key.chars().count();
+    if best_dist.saturating_mul(3) > best_cand_len {
+        return None;
+    }
+
+    // Require a strict unique-best margin so ambiguous junk strings never falsely match.
+    let required_margin = if best_dist >= 2 { 2 } else { 1 };
+    if let Some(runner_up_dist) = second_best_dist {
+        if runner_up_dist < best_dist.saturating_add(required_margin) {
+            return None;
+        }
+    }
+
+    Some(best_name.to_string())
+}
+
+/// Canonicalizes a raw OCR Sonata set string against `known_sonata_names` using exact
+/// normalized matching followed by tight Levenshtein fuzzy matching (`<= 2` edits, or
+/// `<= 3` for names `>= 16` chars) with a strict unique-best margin.
+#[must_use]
+pub fn canonicalize_sonata_set_name(raw: &str, known_sonata_names: &[&str]) -> Option<String> {
+    canonicalize_fuzzy_name(raw, known_sonata_names)
+}
+
+/// Canonicalizes a raw OCR Echo name against [`KNOWN_MAIN_SLOT_ECHO_NAMES`] using exact
+/// normalized matching followed by tight Levenshtein fuzzy matching with a strict unique-best margin.
+#[must_use]
+pub fn canonicalize_known_echo_name(raw: &str) -> Option<String> {
+    canonicalize_fuzzy_name(raw, KNOWN_MAIN_SLOT_ECHO_NAMES)
+}
+
+/// Refines parsed Echoes on a [`ParsedDiscordCard`] against a live [`StaticDataset`],
+/// dynamically canonicalizing Sonata set names against `dataset.sonata_sets` (plus built-in
+/// fallbacks) and fuzzy-correcting known 4-cost / 3-cost Main-Slot Echo names.
+pub fn refine_parsed_echoes_with_dataset(card: &mut ParsedDiscordCard, dataset: &StaticDataset) {
+    let mut known_sonatas: Vec<&str> = dataset
+        .sonata_sets
+        .iter()
+        .map(|set| set.name.as_str())
+        .collect();
+    for &fallback in KNOWN_SONATA_SET_NAMES {
+        if !known_sonatas
+            .iter()
+            .any(|existing| existing.eq_ignore_ascii_case(fallback))
+        {
+            known_sonatas.push(fallback);
+        }
+    }
+
+    for echo in &mut card.echoes {
+        if !echo.sonata_set.eq_ignore_ascii_case("unknown") {
+            if let Some(canonical_sonata) =
+                canonicalize_sonata_set_name(&echo.sonata_set, &known_sonatas)
+            {
+                echo.sonata_set = canonical_sonata;
+            }
+        }
+        if let Some(canonical_name) = canonicalize_known_echo_name(&echo.name) {
+            echo.name = canonical_name;
+        }
+    }
+}
+
 /// Bounded fuzzy fallback (`levenshtein <= 1` for keys of length `>= 6`) recovering
 /// single-character Windows OCR typos such as `"Resonance Skitl DMG Bonus"`.
 fn fuzzy_match_substat_key(key: &str) -> Option<SubstatKind> {
@@ -2117,6 +2320,58 @@ fn infer_cost_from_main_stat(kind: MainStatKind) -> Option<EchoCost> {
     }
 }
 
+/// Deterministically infers [`EchoCost`] from a parsed `(MainStatKind, main_stat_value)` pair
+/// when OCR missed or truncated the `COST N` badge.
+fn infer_cost_from_main_stat_and_value(kind: MainStatKind, value: f64) -> Option<EchoCost> {
+    if let Some(cost) = infer_cost_from_main_stat(kind) {
+        return Some(cost);
+    }
+
+    match kind {
+        // Lv25 ATK%: Cost 1 = 18.0%, Cost 3 = 30.0%, Cost 4 = 33.0%
+        MainStatKind::AtkPct => {
+            if (0.14..=0.22).contains(&value) {
+                Some(EchoCost::Cost1)
+            } else if (0.27..=0.315).contains(&value) {
+                Some(EchoCost::Cost3)
+            } else if value > 0.315 && value <= 0.40 {
+                Some(EchoCost::Cost4)
+            } else {
+                None
+            }
+        }
+        // Lv25 HP%: Cost 1 = 22.8%, Cost 3 = 30.0%, Cost 4 = 33.0%
+        MainStatKind::HpPct => {
+            if (0.19..=0.26).contains(&value) {
+                Some(EchoCost::Cost1)
+            } else if (0.27..=0.315).contains(&value) {
+                Some(EchoCost::Cost3)
+            } else if value > 0.315 && value <= 0.40 {
+                Some(EchoCost::Cost4)
+            } else {
+                None
+            }
+        }
+        // Lv25 DEF%: Cost 1 = 18.0%, Cost 3 = 38.0%, Cost 4 = 41.8%
+        MainStatKind::DefPct => {
+            if (0.14..=0.22).contains(&value) {
+                Some(EchoCost::Cost1)
+            } else if (0.34..=0.40).contains(&value) {
+                Some(EchoCost::Cost3)
+            } else if value > 0.40 && value <= 0.50 {
+                Some(EchoCost::Cost4)
+            } else {
+                None
+            }
+        }
+        MainStatKind::CritRate
+        | MainStatKind::CritDmg
+        | MainStatKind::HealingBonus
+        | MainStatKind::ElementalDmg(_)
+        | MainStatKind::EnergyRegen => None,
+    }
+}
+
 fn infer_cost_from_fixed_secondary_main_stat(
     kind: SubstatKind,
     value: f64,
@@ -2343,7 +2598,7 @@ fn process_discord_echo_line(line: &str, draft: &mut DiscordEchoDraft, warnings:
         match parse_main_stat_label(&label) {
             Ok(kind) => {
                 draft.main_stat = Some((kind, normalize_percentage(number, had_percent)));
-                if draft.cost.is_none() {
+                if draft.cost.is_none() && draft.invalid_reason.is_none() {
                     draft.cost = infer_cost_from_main_stat(kind);
                 }
             }
@@ -2426,7 +2681,13 @@ fn finalize_discord_echo_draft(draft: DiscordEchoDraft, card: &mut ParsedDiscord
         return;
     }
 
-    let Some(cost) = draft.cost else {
+    let resolved_cost = draft.cost.or_else(|| {
+        draft
+            .main_stat
+            .and_then(|(kind, value)| infer_cost_from_main_stat_and_value(kind, value))
+    });
+
+    let Some(cost) = resolved_cost else {
         card.warnings.push(format!(
             "echo block {}: missing valid echo cost",
             draft.block_index
@@ -2449,14 +2710,19 @@ fn finalize_discord_echo_draft(draft: DiscordEchoDraft, card: &mut ParsedDiscord
         ));
         "Unknown Echo".to_string()
     } else {
-        draft.name
+        canonicalize_known_echo_name(&draft.name).unwrap_or(draft.name)
+    };
+
+    let sonata_set = match draft.sonata_set {
+        Some(raw) => canonicalize_sonata_set_name(&raw, KNOWN_SONATA_SET_NAMES).unwrap_or(raw),
+        None => "Unknown".to_string(),
     };
 
     let echo = Echo {
         id: format!("discord-echo-{}", draft.block_index),
         name,
         cost,
-        sonata_set: draft.sonata_set.unwrap_or_else(|| "Unknown".to_string()),
+        sonata_set,
         main_stat_kind,
         main_stat_value,
         substats: draft.substats,
@@ -4870,7 +5136,7 @@ Dreamof the Lost @ (3/3)
         let echo = &parsed.echoes[0];
         assert_eq!(echo.name, "Reminiscence: Fenrico");
         assert_eq!(echo.cost, EchoCost::Cost4);
-        assert_eq!(echo.sonata_set, "Dreamof the Lost");
+        assert_eq!(echo.sonata_set, "Dream of the Lost");
         assert_eq!(echo.main_stat_kind, MainStatKind::CritDmg);
         assert!((echo.main_stat_value - 0.44).abs() < 1e-9);
         assert_eq!(echo.substats.len(), 5);
@@ -5305,5 +5571,166 @@ QHP 8.6%
         let sk_wep = dataset.weapon(sk_wep_id).expect("default weapon exists");
         assert_eq!(sk_wep.weapon_type, "Rectifier");
         assert_eq!(sk.weapon_rank, 1);
+    }
+
+    #[test]
+    fn canonicalize_sonata_set_name_corrects_ocr_typos_and_rejects_junk_or_ties() {
+        let dataset = real_v1_dataset();
+        assert_eq!(dataset.sonata_sets.len(), KNOWN_SONATA_SET_NAMES.len());
+        for set in &dataset.sonata_sets {
+            assert_eq!(
+                canonicalize_sonata_set_name(&set.name, KNOWN_SONATA_SET_NAMES).as_deref(),
+                Some(set.name.as_str()),
+                "every static dataset Sonata set must be present in KNOWN_SONATA_SET_NAMES"
+            );
+        }
+
+        // Exact normalized & OCR typo fixes
+        assert_eq!(
+            canonicalize_sonata_set_name("Dreamof the Lost", KNOWN_SONATA_SET_NAMES).as_deref(),
+            Some("Dream of the Lost")
+        );
+        assert_eq!(
+            canonicalize_sonata_set_name("Drearn of the Lost", KNOWN_SONATA_SET_NAMES).as_deref(),
+            Some("Dream of the Lost")
+        );
+        assert_eq!(
+            canonicalize_sonata_set_name("Sun-sinking Ecllpse", KNOWN_SONATA_SET_NAMES).as_deref(),
+            Some("Sun-sinking Eclipse")
+        );
+        assert_eq!(
+            canonicalize_sonata_set_name("Freezmg Frost", KNOWN_SONATA_SET_NAMES).as_deref(),
+            Some("Freezing Frost")
+        );
+        assert_eq!(
+            canonicalize_sonata_set_name("Halo of Stary Radiance", KNOWN_SONATA_SET_NAMES)
+                .as_deref(),
+            Some("Halo of Starry Radiance")
+        );
+
+        // Non-matching junk strings and Unknown must remain untouched (None)
+        assert_eq!(
+            canonicalize_sonata_set_name("Unknown", KNOWN_SONATA_SET_NAMES),
+            None
+        );
+        assert_eq!(
+            canonicalize_sonata_set_name("Totally Random Junk 999", KNOWN_SONATA_SET_NAMES),
+            None
+        );
+        assert_eq!(
+            canonicalize_sonata_set_name("ab", KNOWN_SONATA_SET_NAMES),
+            None
+        );
+
+        // Strict unique-best margin rejects ambiguous ties
+        assert_eq!(
+            canonicalize_sonata_set_name("Solar Flaxe", &["Solar Flare", "Solar Flame"]),
+            None
+        );
+    }
+
+    #[test]
+    fn infers_missing_echo_cost_from_main_stat_and_rejects_explicit_invalid_cost() {
+        // Missing COST badge: CritRate 22% -> Cost4
+        let cr_ocr = "Reminiscence: Fenrco +25\nCrit. Rate 22.0%\nCrit. DMG 18.6%\nSonata Effect\nDrearn of the Lost (3/3)\n";
+        let cr_card = parse_discord_card_ocr(cr_ocr).expect("parse missing cost CritRate");
+        assert!(cr_card.warnings.is_empty(), "{:?}", cr_card.warnings);
+        assert_eq!(cr_card.echoes.len(), 1);
+        assert_eq!(cr_card.echoes[0].cost, EchoCost::Cost4);
+        assert_eq!(cr_card.echoes[0].name, "Reminiscence: Fenrico");
+        assert_eq!(cr_card.echoes[0].sonata_set, "Dream of the Lost");
+
+        // Missing COST badge: Havoc DMG 30% -> Cost3
+        let havoc_ocr = "Havoc Dreadmane +25\nHavoc DMG Bonus 30.0%\nCrit. Rate 8.4%\nSonata: Sun-sinking Ecllpse\n";
+        let havoc_card = parse_discord_card_ocr(havoc_ocr).expect("parse missing cost Havoc DMG");
+        assert!(havoc_card.warnings.is_empty(), "{:?}", havoc_card.warnings);
+        assert_eq!(havoc_card.echoes.len(), 1);
+        assert_eq!(havoc_card.echoes[0].cost, EchoCost::Cost3);
+        assert_eq!(havoc_card.echoes[0].sonata_set, "Sun-sinking Eclipse");
+
+        // Missing COST badge: Energy Regen 32% -> Cost3
+        let er_ocr = "Tambourinist +25\nEnergy Regen 32.0%\nCrit. DMG 16.2%\nSonata: Halo of Stary Radiance\n";
+        let er_card = parse_discord_card_ocr(er_ocr).expect("parse missing cost Energy Regen");
+        assert!(er_card.warnings.is_empty(), "{:?}", er_card.warnings);
+        assert_eq!(er_card.echoes.len(), 1);
+        assert_eq!(er_card.echoes[0].cost, EchoCost::Cost3);
+        assert_eq!(er_card.echoes[0].sonata_set, "Halo of Starry Radiance");
+
+        // Missing COST badge (no fixed secondary line): ATK 18% -> Cost1
+        let atk1_ocr = "Whisperin Core +25\nATK 18.0%\nCrit. Rate 8.1%\n";
+        let atk1_card = parse_discord_card_ocr(atk1_ocr).expect("parse missing cost ATK 18%");
+        assert!(atk1_card.warnings.is_empty(), "{:?}", atk1_card.warnings);
+        assert_eq!(atk1_card.echoes.len(), 1);
+        assert_eq!(atk1_card.echoes[0].cost, EchoCost::Cost1);
+
+        // Missing COST badge (no fixed secondary line): HP 22.8% -> Cost1
+        let hp1_ocr = "Whiff Whaff +25\nHP 22.8%\nEnergy Regen 10.0%\n";
+        let hp1_card = parse_discord_card_ocr(hp1_ocr).expect("parse missing cost HP 22.8%");
+        assert!(hp1_card.warnings.is_empty(), "{:?}", hp1_card.warnings);
+        assert_eq!(hp1_card.echoes.len(), 1);
+        assert_eq!(hp1_card.echoes[0].cost, EchoCost::Cost1);
+
+        // Missing COST badge: ATK 30% -> Cost3, ATK 33% -> Cost4, DEF 38% -> Cost3, DEF 41.8% -> Cost4
+        let atk3_card = parse_discord_card_ocr("Tambourinist\nATK 30.0%\nCrit. Rate 7.5%\n")
+            .expect("parse ATK 30%");
+        assert_eq!(atk3_card.echoes[0].cost, EchoCost::Cost3);
+        let atk4_card = parse_discord_card_ocr("Crownless\nATK 33.0%\nCrit. Rate 7.5%\n")
+            .expect("parse ATK 33%");
+        assert_eq!(atk4_card.echoes[0].cost, EchoCost::Cost4);
+        let def3_card = parse_discord_card_ocr("Lightcrusher\nDEF 38.0%\nCrit. Rate 7.5%\n")
+            .expect("parse DEF 38%");
+        assert_eq!(def3_card.echoes[0].cost, EchoCost::Cost3);
+        let def4_card =
+            parse_discord_card_ocr("Bell-Borne Geochelone\nDEF 41.8%\nCrit. Rate 7.5%\n")
+                .expect("parse DEF 41.8%");
+        assert_eq!(def4_card.echoes[0].cost, EchoCost::Cost4);
+
+        // Explicit invalid `Cost 5` must STILL be rejected even with CritRate 22%!
+        let invalid_cost_ocr =
+            "Cost 5: Broken Echo - Celestial Light\nCrit. Rate 22.0%\nCrit. DMG 18.6%\n";
+        let invalid_card =
+            parse_discord_card_ocr(invalid_cost_ocr).expect("parse explicit invalid Cost 5");
+        assert!(invalid_card.echoes.is_empty());
+        assert!(invalid_card
+            .warnings
+            .iter()
+            .any(|w| w.contains("invalid echo cost: 5")));
+    }
+
+    #[test]
+    fn refine_parsed_echoes_with_dataset_corrects_echo_names_and_dynamic_patch_sonatas() {
+        let mut dataset = real_v1_dataset();
+        dataset
+            .sonata_sets
+            .push(crate::static_data::SonataSetDefinition {
+                id: "echoes_of_astral_tide".to_string(),
+                name: "Echoes of Astral Tide".to_string(),
+                two_piece_effect: "Glacio DMG +10%.".to_string(),
+                five_piece_effect: "Glacio DMG +30%.".to_string(),
+                element_bonus: Some(Element::Glacio),
+            });
+
+        let ocr = r#"
+Nightrnare: Mourning Aix +25
+COST 4
+Crit. Rate 22.0%
+Crit. DMG 19.8%
+Sonata Effect
+Echoes of Astrl Tide (5/5)
+"#;
+        let mut card = parse_discord_card_ocr(ocr).expect("parse future-patch echo");
+        assert_eq!(card.echoes.len(), 1);
+        assert_eq!(card.echoes[0].name, "Nightmare: Mourning Aix");
+        // Before dataset refinement, future-patch sonata is untouched
+        assert_eq!(card.echoes[0].sonata_set, "Echoes of Astrl Tide");
+
+        refine_parsed_echoes_with_dataset(&mut card, &dataset);
+        assert_eq!(card.echoes[0].name, "Nightmare: Mourning Aix");
+        assert_eq!(card.echoes[0].sonata_set, "Echoes of Astral Tide");
+
+        // Unmatched junk Sonata stays untouched
+        card.echoes[0].sonata_set = "Unrelated Custom Junk".to_string();
+        refine_parsed_echoes_with_dataset(&mut card, &dataset);
+        assert_eq!(card.echoes[0].sonata_set, "Unrelated Custom Junk");
     }
 }

@@ -1306,4 +1306,158 @@ describe("EchoInventoryPage", () => {
     expect(within(triageSection).getByTestId("triage-pill-Discard")).toHaveTextContent("0");
     expect(within(triageSection).getByTestId("triage-filter-empty")).toBeInTheDocument();
   });
+
+  it("filters incomplete echoes (< 5 substats) and advances through the fast-fix queue with 'Enregistrer & Suivant →'", async () => {
+    const user = userEvent.setup();
+    const completeEcho: Echo = {
+      id: "echo-complete-5",
+      name: "Dreamless",
+      cost: "Cost4",
+      sonata_set: "Sun-sinking Eclipse",
+      main_stat_kind: "CritRate",
+      main_stat_value: 0.22,
+      substats: [
+        { kind: "CritRate", value: 0.087 },
+        { kind: "CritDmg", value: 0.186 },
+        { kind: "AtkPct", value: 0.094 },
+        { kind: "EnergyRegen", value: 0.1 },
+        { kind: "FlatAtk", value: 50 },
+      ],
+      locked_by_resonator: "camellya",
+    };
+    const incompleteFirst: Echo = {
+      id: "echo-inc-1",
+      name: "Reminiscence: Fenrico",
+      cost: "Cost4",
+      sonata_set: "Celestial Light",
+      main_stat_kind: "CritDmg",
+      main_stat_value: 0.44,
+      substats: [
+        { kind: "CritRate", value: 0.087 },
+        { kind: "AtkPct", value: 0.094 },
+        { kind: "EnergyRegen", value: 0.092 },
+        { kind: "SkillDmgPct", value: 0.094 },
+      ],
+      locked_by_resonator: null,
+    };
+    const incompleteSecond: Echo = {
+      id: "echo-inc-2",
+      name: "Lightcrusher",
+      cost: "Cost3",
+      sonata_set: "Celestial Light",
+      main_stat_kind: { ElementalDmg: "Spectro" },
+      main_stat_value: 0.3,
+      substats: [
+        { kind: "CritRate", value: 0.081 },
+        { kind: "CritDmg", value: 0.162 },
+        { kind: "AtkPct", value: 0.086 },
+        { kind: "EnergyRegen", value: 0.1 },
+      ],
+      locked_by_resonator: null,
+    };
+
+    const store: Echo[] = [completeEcho, incompleteFirst, incompleteSecond];
+    const mockList = vi.fn<() => Promise<Echo[]>>().mockImplementation(async () => [...store]);
+    const mockUpsert = vi.fn<(echo: Echo) => Promise<void>>().mockImplementation(async (echo) => {
+      const idx = store.findIndex((item) => item.id === echo.id);
+      if (idx >= 0) {
+        store[idx] = echo;
+      } else {
+        store.push(echo);
+      }
+    });
+
+    render(
+      <EchoInventoryPage
+        catalog={SAMPLE_CATALOG}
+        onListEchoes={mockList}
+        onUpsertEcho={mockUpsert}
+      />,
+    );
+
+    const list = await screen.findByTestId("echo-inventory-list");
+    expect(within(list).getByText("Dreamless")).toBeInTheDocument();
+    expect(within(list).getByText("Reminiscence: Fenrico")).toBeInTheDocument();
+    expect(within(list).getByText("Lightcrusher")).toBeInTheDocument();
+
+    // Toggle the incomplete (< 5 substats) filter pill
+    const incompletePill = screen.getByTestId("filter-incomplete-echoes");
+    expect(incompletePill).toHaveTextContent("Incomplets (< 5 substats) (2)");
+    expect(incompletePill).toHaveAttribute("aria-pressed", "false");
+
+    await user.click(incompletePill);
+    expect(incompletePill).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByTestId("echo-filter-count")).toHaveTextContent("Affichage : 2 / 3 écho(s)");
+    expect(within(list).queryByText("Dreamless")).not.toBeInTheDocument();
+    expect(within(list).getByText("Reminiscence: Fenrico")).toBeInTheDocument();
+    expect(within(list).getByText("Lightcrusher")).toBeInTheDocument();
+
+    // Reset filters restores all 3 echoes
+    await user.click(screen.getByRole("button", { name: "Réinitialiser les filtres" }));
+    expect(incompletePill).toHaveAttribute("aria-pressed", "false");
+    expect(screen.getByTestId("echo-filter-count")).toHaveTextContent("Affichage : 3 / 3 écho(s)");
+
+    // Amber banner offers 1-click fast-fix queue
+    const banner = screen.getByTestId("incomplete-echo-banner");
+    expect(banner).toHaveTextContent("2 échos incomplets");
+    const fixBtn = within(banner).getByRole("button", {
+      name: "Corriger les 2 échos incomplets",
+    });
+    await user.click(fixBtn);
+
+    // Filter is activated and modal opens immediately on the first incomplete echo
+    expect(incompletePill).toHaveAttribute("aria-pressed", "true");
+    const dialog = screen.getByRole("dialog");
+    expect(within(dialog).getByTestId("echo-modal-incomplete-badge")).toHaveTextContent(
+      "Écho 1 / 2 incomplet",
+    );
+    expect(within(dialog).getByLabelText("Nom de l'Écho")).toHaveValue("Reminiscence: Fenrico");
+
+    // Fill slot 5 and click "Enregistrer & Suivant →"
+    await user.selectOptions(within(dialog).getByLabelText("Substat 5 — Type"), "FlatHp");
+    await user.selectOptions(within(dialog).getByLabelText("Substat 5 — Valeur (flat)"), "320");
+    await user.click(within(dialog).getByRole("button", { name: "Enregistrer & Suivant →" }));
+
+    await waitFor(() => {
+      expect(mockUpsert).toHaveBeenCalledTimes(1);
+    });
+    expect(mockUpsert.mock.calls[0]?.[0]?.id).toBe("echo-inc-1");
+    expect(mockUpsert.mock.calls[0]?.[0]?.substats).toHaveLength(5);
+
+    // Modal stays open and advances directly to the second incomplete echo
+    await waitFor(() => {
+      expect(within(screen.getByRole("dialog")).getByLabelText("Nom de l'Écho")).toHaveValue(
+        "Lightcrusher",
+      );
+    });
+    expect(
+      within(screen.getByRole("dialog")).getByTestId("echo-modal-incomplete-badge"),
+    ).toHaveTextContent("Écho 2 / 2 incomplet");
+    expect(
+      within(screen.getByRole("dialog")).queryByRole("button", {
+        name: "Enregistrer & Suivant →",
+      }),
+    ).not.toBeInTheDocument();
+
+    // Fill slot 5 on the final incomplete echo and save -> modal closes and banner disappears
+    await user.selectOptions(
+      within(screen.getByRole("dialog")).getByLabelText("Substat 5 — Type"),
+      "FlatAtk",
+    );
+    await user.selectOptions(
+      within(screen.getByRole("dialog")).getByLabelText("Substat 5 — Valeur (flat)"),
+      "50",
+    );
+    await user.click(
+      within(screen.getByRole("dialog")).getByRole("button", { name: "Mettre à jour l'écho" }),
+    );
+
+    await waitFor(() => {
+      expect(mockUpsert).toHaveBeenCalledTimes(2);
+    });
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    await waitFor(() => {
+      expect(screen.queryByTestId("incomplete-echo-banner")).not.toBeInTheDocument();
+    });
+  });
 });

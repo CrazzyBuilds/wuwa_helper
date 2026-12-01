@@ -102,20 +102,28 @@ export interface EchoManualFormProps {
   sonataOptions: ReadonlyArray<SonataSetDefinition>;
   editingEcho: Echo | null;
   isModal?: boolean;
+  incompleteQueuePosition?: number;
+  incompleteQueueTotal?: number;
+  hasNextIncomplete?: boolean;
   onUpsertEcho: (echo: Echo) => Promise<void>;
   onCancelEdit: () => void;
   onClearStatus: () => void;
   onSaved: (echo: Echo, wasEditing: boolean) => Promise<void>;
+  onSaveAndNext?: (echo: Echo) => Promise<void>;
 }
 
 export function EchoManualForm({
   sonataOptions,
   editingEcho,
   isModal = false,
+  incompleteQueuePosition,
+  incompleteQueueTotal,
+  hasNextIncomplete = false,
   onUpsertEcho,
   onCancelEdit,
   onClearStatus,
   onSaved,
+  onSaveAndNext,
 }: EchoManualFormProps) {
   const [manualForm, setManualForm] = useState<ManualEchoFormState>(createDefaultManualForm);
   const [isSavingManual, setIsSavingManual] = useState(false);
@@ -193,8 +201,7 @@ export function EchoManualForm({
     onCancelEdit();
   };
 
-  const handleManualSubmit = async (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
+  const saveCurrentEcho = async (advanceToNext: boolean) => {
     setManualError(null);
     onClearStatus();
 
@@ -289,18 +296,27 @@ export function EchoManualForm({
     setIsSavingManual(true);
     try {
       await onUpsertEcho(payload);
-      if (wasEditing) {
-        setManualForm(createDefaultManualForm());
-        onCancelEdit();
+      if (advanceToNext && onSaveAndNext) {
+        await onSaveAndNext(payload);
       } else {
-        setManualForm((prev) => ({ ...prev, id: "", name: "" }));
+        if (wasEditing) {
+          setManualForm(createDefaultManualForm());
+          onCancelEdit();
+        } else {
+          setManualForm((prev) => ({ ...prev, id: "", name: "" }));
+        }
+        await onSaved(payload, wasEditing);
       }
-      await onSaved(payload, wasEditing);
     } catch (err) {
       setManualError(parseIpcError(err));
     } finally {
       setIsSavingManual(false);
     }
+  };
+
+  const handleManualSubmit = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    await saveCurrentEcho(false);
   };
 
   const hasCustomSonata =
@@ -312,9 +328,18 @@ export function EchoManualForm({
     <>
       <div className={isModal ? "echo-modal-header" : undefined}>
         <div>
-          <h2 id="manual-echo-heading" className="card-title">
-            {editingEchoId ? "Modification d'un Écho" : "Ajout rapide d'un Écho"}
-          </h2>
+          <div className="echo-modal-title-row">
+            <h2 id="manual-echo-heading" className="card-title">
+              {editingEchoId ? "Modification d'un Écho" : "Ajout rapide d'un Écho"}
+            </h2>
+            {isModal &&
+              incompleteQueuePosition !== undefined &&
+              incompleteQueueTotal !== undefined && (
+                <span className="badge-incomplete-queue" data-testid="echo-modal-incomplete-badge">
+                  Écho {incompleteQueuePosition} / {incompleteQueueTotal} incomplet
+                </span>
+              )}
+          </div>
           <p className="card-description">
             {editingEchoId
               ? "Sélectionnez les paliers officiels 5★ Wuthering Waves et enregistrez en un clic."
@@ -535,6 +560,17 @@ export function EchoManualForm({
                 ? "Mettre à jour l'écho"
                 : "Ajouter l'Écho"}
           </button>
+          {isModal && editingEchoId && hasNextIncomplete && onSaveAndNext && (
+            <button
+              type="button"
+              className="btn btn-amber"
+              data-testid="save-and-next-echo-btn"
+              onClick={() => void saveCurrentEcho(true)}
+              disabled={isSavingManual}
+            >
+              {isSavingManual ? "Enregistrement..." : "Enregistrer & Suivant →"}
+            </button>
+          )}
           {editingEchoId && (
             <button
               type="button"
