@@ -873,24 +873,32 @@ export interface NormalizedRect {
 export interface RoiOverrides {
   stage_timer: NormalizedRect | null;
   echo_details_panel: NormalizedRect | null;
+  resonator_panel?: NormalizedRect | null;
 }
 
 export const DEFAULT_ROI_OVERRIDES: RoiOverrides = {
   stage_timer: null,
   echo_details_panel: null,
+  resonator_panel: null,
 };
 
 export const DEFAULT_HUD_ROIS: Record<
   HudProfileId,
-  { stage_timer: NormalizedRect; echo_details_panel: NormalizedRect }
+  {
+    stage_timer: NormalizedRect;
+    echo_details_panel: NormalizedRect;
+    resonator_panel: NormalizedRect;
+  }
 > = {
   "16:9": {
     stage_timer: { x: 0.44, y: 0.1, w: 0.12, h: 0.068 },
     echo_details_panel: { x: 0.67, y: 0.1, w: 0.33, h: 0.81 },
+    resonator_panel: { x: 0.085, y: 0.085, w: 0.3, h: 0.42 },
   },
   "21:9": {
     stage_timer: { x: 0.47, y: 0.02, w: 0.06, h: 0.035 },
     echo_details_panel: { x: 0.72, y: 0.14, w: 0.24, h: 0.72 },
+    resonator_panel: { x: 0.145, y: 0.085, w: 0.24, h: 0.42 },
   },
 };
 
@@ -928,6 +936,55 @@ export interface EchoCaptureDiagnosticsResult {
   echo_preprocessed_png_base64: string;
   raw_ocr_text: string | null;
   parsed_card: ParsedDiscordCard | null;
+}
+
+export type RosterScanSourceScreen =
+  | "resonator_overview"
+  | "resonator_weapon"
+  | "backpack_weapon"
+  | "unknown";
+
+export interface ScannedRosterItem {
+  source_screen: RosterScanSourceScreen | string;
+  resonator_id: string | null;
+  resonator_name: string | null;
+  resonator_level: number | null;
+  sequence: number | null;
+  weapon_id: string | null;
+  weapon_name: string | null;
+  weapon_level: number | null;
+  weapon_rank: number | null;
+  warnings: string[];
+  raw_ocr_text?: string | null;
+}
+
+export interface RosterScanResult {
+  scanned: ScannedRosterItem;
+  saved_build: SavedResonatorBuild | null;
+  updated: boolean;
+}
+
+export interface RosterCaptureDiagnosticsResult {
+  capture_target: string;
+  hud_profile: string;
+  frame_width: number;
+  frame_height: number;
+  mean_luma: number;
+  looks_black: boolean;
+  resonator_roi: NormalizedRect;
+  raw_crop_png_base64: string;
+  preprocessed_png_base64: string;
+  raw_ocr_text: string | null;
+  parsed: ScannedRosterItem | null;
+}
+
+export interface ImportCommunityRosterSummary {
+  source_format: string;
+  echoes_imported: number;
+  builds_imported: number;
+  skipped_echoes: ImportItemIssue[];
+  skipped_characters: ImportItemIssue[];
+  builds: SavedResonatorBuild[];
 }
 
 export const DEFAULT_HOTKEY_CONFIG: HotkeyConfig = {
@@ -1006,6 +1063,7 @@ export const TELEMETRY_RUN_COMPLETED_EVENT = "telemetry://run-completed";
 export const TELEMETRY_STATUS_CHANGED_EVENT = "telemetry://status-changed";
 export const SCANNER_ECHO_DETECTED_EVENT = "scanner://echo-detected";
 export const SCANNER_ECHO_TOAST_EVENT = "scanner://echo-toast";
+export const SCANNER_ROSTER_DETECTED_EVENT = "scanner://roster-detected";
 export const SETTINGS_HOTKEYS_CHANGED_EVENT = "settings://hotkeys-changed";
 export const SETTINGS_OVERLAY_CHANGED_EVENT = "settings://overlay-changed";
 
@@ -1421,4 +1479,44 @@ export function startWatchAndScanEchoes(invoker?: CommandInvoker): Promise<boole
 
 export function stopWatchAndScanEchoes(invoker?: CommandInvoker): Promise<boolean> {
   return invokeCommand<boolean>("stop_watch_and_scan_echoes", undefined, invoker);
+}
+
+export function scanScreenRosterOnce(
+  activeResonatorId?: string | null,
+  invoker?: CommandInvoker,
+): Promise<RosterScanResult> {
+  return invokeCommand<RosterScanResult>(
+    "scan_screen_roster_once",
+    { active_resonator_id: activeResonatorId ?? null },
+    invoker,
+  );
+}
+
+export function testRosterCaptureDiagnostics(
+  invoker?: CommandInvoker,
+): Promise<RosterCaptureDiagnosticsResult> {
+  return invokeCommand<RosterCaptureDiagnosticsResult>(
+    "test_roster_capture_diagnostics",
+    undefined,
+    invoker,
+  );
+}
+
+export function startWatchAndScanRoster(invoker?: CommandInvoker): Promise<boolean> {
+  return invokeCommand<boolean>("start_watch_and_scan_roster", undefined, invoker);
+}
+
+export function stopWatchAndScanRoster(invoker?: CommandInvoker): Promise<boolean> {
+  return invokeCommand<boolean>("stop_watch_and_scan_roster", undefined, invoker);
+}
+
+export function importCommunityRosterJson(
+  rawJson: string,
+  invoker?: CommandInvoker,
+): Promise<ImportCommunityRosterSummary> {
+  return invokeCommand<ImportCommunityRosterSummary>(
+    "import_community_roster_json_cmd",
+    { raw_json: rawJson },
+    invoker,
+  );
 }

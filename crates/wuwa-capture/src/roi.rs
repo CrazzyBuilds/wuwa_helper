@@ -71,6 +71,15 @@ impl NormalizedRect {
     }
 }
 
+fn default_resonator_panel_16_9() -> NormalizedRect {
+    NormalizedRect {
+        x: 0.085,
+        y: 0.085,
+        w: 0.30,
+        h: 0.42,
+    }
+}
+
 /// Normalized HUD Region-of-Interest calibration profile for Wuthering Waves endgame modes.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct HudCalibrationProfile {
@@ -92,6 +101,9 @@ pub struct HudCalibrationProfile {
     pub whiwa_score: NormalizedRect,
     /// Right-side Echo details panel (used by Watch & Scan passive detection).
     pub echo_details_panel: NormalizedRect,
+    /// Left-side Character Menu Overview / Weapon info card (used by passive Roster Watch & Scan).
+    #[serde(default = "default_resonator_panel_16_9")]
+    pub resonator_panel: NormalizedRect,
     /// Centered bright-white Leave / Exit Confirmation pause dialog box.
     pub pause_modal: NormalizedRect,
 }
@@ -151,6 +163,7 @@ impl HudCalibrationProfile {
                 w: 0.33,
                 h: 0.81,
             },
+            resonator_panel: default_resonator_panel_16_9(),
             pause_modal: NormalizedRect {
                 x: 0.24,
                 y: 0.30,
@@ -212,6 +225,12 @@ impl HudCalibrationProfile {
                 y: 0.14,
                 w: 0.24,
                 h: 0.72,
+            },
+            resonator_panel: NormalizedRect {
+                x: 0.145,
+                y: 0.085,
+                w: 0.24,
+                h: 0.42,
             },
             pause_modal: NormalizedRect {
                 x: 0.31,
@@ -1382,6 +1401,7 @@ mod tests {
                 profile.concerto_gauge,
                 profile.whiwa_score,
                 profile.echo_details_panel,
+                profile.resonator_panel,
                 profile.pause_modal,
             ] {
                 assert!(roi.to_pixel_bounds(1920, 1080).is_ok());

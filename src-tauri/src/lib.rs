@@ -230,6 +230,11 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             commands::scan_screen_echo_once,
             commands::start_watch_and_scan_echoes,
             commands::stop_watch_and_scan_echoes,
+            commands::scan_screen_roster_once,
+            commands::test_roster_capture_diagnostics,
+            commands::start_watch_and_scan_roster,
+            commands::stop_watch_and_scan_roster,
+            commands::import_community_roster_json_cmd,
         ])
         .run(tauri::generate_context!())?;
 

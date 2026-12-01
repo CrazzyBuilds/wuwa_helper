@@ -12,6 +12,7 @@ import {
   type OverlaySettings,
   type RunAnalysisInput,
   SCANNER_ECHO_TOAST_EVENT,
+  SCANNER_ROSTER_DETECTED_EVENT,
   SETTINGS_HOTKEYS_CHANGED_EVENT,
   SETTINGS_OVERLAY_CHANGED_EVENT,
   type SavedResonatorBuild,
@@ -44,6 +45,7 @@ import {
   getOverlayState,
   getStaticCatalog,
   getToaVigorPlan,
+  importCommunityRosterJson,
   importEchoesJson,
   importFullProfileJson,
   listCaptureTargets,
@@ -59,14 +61,18 @@ import {
   saveToaVigorPlan,
   scanImageBase64DiscordCard,
   scanScreenEchoOnce,
+  scanScreenRosterOnce,
   setKeyboardLayout,
   setOverlayLocked,
   startLiveTelemetry,
   startWatchAndScanEchoes,
+  startWatchAndScanRoster,
   stopLiveTelemetry,
   stopWatchAndScanEchoes,
+  stopWatchAndScanRoster,
   testCaptureDiagnostics,
   testEchoCaptureDiagnostics,
+  testRosterCaptureDiagnostics,
   triageEchoInventory,
   updateCaptureSettings,
   updateOverlaySettings,
@@ -730,5 +736,31 @@ describe("Phase 2 typed Tauri IPC client helpers", () => {
     await triageEchoInventory(invoker);
 
     expect(calls).toEqual([{ cmd: "triage_echo_inventory", args: undefined }]);
+  });
+
+  it("dispatches Lot 15.1 passive roster scanner & community roster importer commands with exact names", async () => {
+    const calls: Array<{ cmd: string; args?: Record<string, unknown> }> = [];
+    const invoker: CommandInvoker = async <T>(cmd: string, args?: Record<string, unknown>) => {
+      calls.push({ cmd, args });
+      return {} as T;
+    };
+
+    expect(SCANNER_ROSTER_DETECTED_EVENT).toBe("scanner://roster-detected");
+
+    await scanScreenRosterOnce("jinhsi", invoker);
+    await scanScreenRosterOnce(undefined, invoker);
+    await testRosterCaptureDiagnostics(invoker);
+    await startWatchAndScanRoster(invoker);
+    await stopWatchAndScanRoster(invoker);
+    await importCommunityRosterJson('{"characters":[]}', invoker);
+
+    expect(calls).toEqual([
+      { cmd: "scan_screen_roster_once", args: { active_resonator_id: "jinhsi" } },
+      { cmd: "scan_screen_roster_once", args: { active_resonator_id: null } },
+      { cmd: "test_roster_capture_diagnostics", args: undefined },
+      { cmd: "start_watch_and_scan_roster", args: undefined },
+      { cmd: "stop_watch_and_scan_roster", args: undefined },
+      { cmd: "import_community_roster_json_cmd", args: { raw_json: '{"characters":[]}' } },
+    ]);
   });
 });

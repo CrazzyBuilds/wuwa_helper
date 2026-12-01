@@ -490,6 +490,10 @@ fn validate_and_normalize_capture_settings(
             "echo_details_panel",
             settings.roi_overrides.echo_details_panel,
         )?,
+        resonator_panel: validate_and_normalize_roi_override(
+            "resonator_panel",
+            settings.roi_overrides.resonator_panel,
+        )?,
     };
 
     Ok(CaptureSettings {

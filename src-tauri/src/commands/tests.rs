@@ -1733,6 +1733,7 @@ fn full_profile_backup_roundtrip_and_atomic_rejection_on_invalid_payloads() {
                 h: 0.04,
             }),
             echo_details_panel: None,
+            resonator_panel: None,
         },
     };
     update_capture_settings_impl(&source_state, capture.clone()).expect("seed capture");
@@ -2564,6 +2565,7 @@ fn test_capture_diagnostics_reports_resolution_brightness_black_frame_and_png_pr
         roi_overrides: RoiOverrides {
             stage_timer: Some(custom_timer_roi),
             echo_details_panel: None,
+            resonator_panel: None,
         },
         ..CaptureSettings::default()
     };
@@ -2634,22 +2636,34 @@ fn roi_overrides_roundtrip_and_invalid_rect_rejection() {
         w: 0.34,
         h: 0.78,
     };
+    let resonator_override = NormalizedRect {
+        x: 0.09,
+        y: 0.09,
+        w: 0.29,
+        h: 0.40,
+    };
     let valid = CaptureSettings {
         roi_overrides: RoiOverrides {
             stage_timer: Some(timer_override),
             echo_details_panel: Some(echo_override),
+            resonator_panel: Some(resonator_override),
         },
         ..CaptureSettings::default()
     };
     let saved = update_capture_settings_impl(&state, valid).expect("save valid roi overrides");
     assert_eq!(saved.roi_overrides.stage_timer, Some(timer_override));
     assert_eq!(saved.roi_overrides.echo_details_panel, Some(echo_override));
+    assert_eq!(
+        saved.roi_overrides.resonator_panel,
+        Some(resonator_override)
+    );
 
     let reloaded = get_capture_settings_impl(&state).expect("reload roi overrides");
     assert_eq!(reloaded, saved);
     let resolved = resolved_hud_profile(&reloaded);
     assert_eq!(resolved.stage_timer, timer_override);
     assert_eq!(resolved.echo_details_panel, echo_override);
+    assert_eq!(resolved.resonator_panel, resonator_override);
 
     // Reject NaN, Inf, out-of-range x/y, and out-of-range w/h with INVALID_INPUT
     let invalid_rects = [
@@ -2701,7 +2715,7 @@ fn roi_overrides_roundtrip_and_invalid_rect_rejection() {
         let bad_timer = CaptureSettings {
             roi_overrides: RoiOverrides {
                 stage_timer: Some(bad_rect),
-                echo_details_panel: None,
+                ..RoiOverrides::default()
             },
             ..CaptureSettings::default()
         };
@@ -2711,13 +2725,24 @@ fn roi_overrides_roundtrip_and_invalid_rect_rejection() {
 
         let bad_echo = CaptureSettings {
             roi_overrides: RoiOverrides {
-                stage_timer: None,
                 echo_details_panel: Some(bad_rect),
+                ..RoiOverrides::default()
             },
             ..CaptureSettings::default()
         };
         let err = update_capture_settings_impl(&state, bad_echo)
             .expect_err("invalid echo_details_panel override must fail");
+        assert_eq!(err.code, "INVALID_INPUT");
+
+        let bad_resonator = CaptureSettings {
+            roi_overrides: RoiOverrides {
+                resonator_panel: Some(bad_rect),
+                ..RoiOverrides::default()
+            },
+            ..CaptureSettings::default()
+        };
+        let err = update_capture_settings_impl(&state, bad_resonator)
+            .expect_err("invalid resonator_panel override must fail");
         assert_eq!(err.code, "INVALID_INPUT");
     }
 }
@@ -2751,6 +2776,7 @@ fn test_echo_capture_diagnostics_returns_valid_pngs_parsed_echoes_and_black_fram
         roi_overrides: RoiOverrides {
             stage_timer: None,
             echo_details_panel: Some(custom_echo_roi),
+            resonator_panel: None,
         },
         ..CaptureSettings::default()
     };
@@ -3529,4 +3555,192 @@ fn persist_scanned_echoes_dedup_saves_unseen_ignores_duplicates_and_builds_toast
     assert_eq!(err_toast.saved_count, 0);
     assert!(err_toast.detail.contains("CAPTURE_UNAVAILABLE"));
     assert_eq!(SCANNER_ECHO_TOAST_EVENT, "scanner://echo-toast");
+}
+
+#[test]
+fn merge_scanned_roster_links_overview_then_weapon_tab_and_preserves_fields() {
+    let state = test_state();
+
+    // Pass 1: Character Menu -> Overview scan for Jinhsi Lv.90 S2 (no weapon on this tab)
+    let overview_scan = wuwa_data::import::parse_roster_screen_ocr(
+        "Jinhsi\nLv. 90/90\nSequence 2",
+        state.dataset(),
+    )
+    .expect("parse overview");
+    let build_after_overview = merge_scanned_roster_into_build(&state, &overview_scan, None)
+        .expect("merge overview")
+        .expect("saved build");
+    assert_eq!(build_after_overview.resonator_id, "jinhsi");
+    assert_eq!(build_after_overview.level, 90);
+    assert_eq!(build_after_overview.sequence_node, 2);
+    assert!(build_after_overview.weapon_id.is_some());
+    assert_eq!(build_after_overview.weapon_rank, 1);
+
+    // Pass 2: Character Menu -> Weapon tab scan (only weapon + rank visible; uses fallback_resonator_id)
+    let weapon_scan = wuwa_data::import::parse_roster_screen_ocr(
+        "Ages of Harvest\nLv. 90/90\nSyntonize Rank 3",
+        state.dataset(),
+    )
+    .expect("parse weapon tab");
+    let build_after_weapon = merge_scanned_roster_into_build(&state, &weapon_scan, Some("jinhsi"))
+        .expect("merge weapon tab")
+        .expect("updated build");
+    assert_eq!(build_after_weapon.resonator_id, "jinhsi");
+    assert_eq!(build_after_weapon.level, 90); // preserved!
+    assert_eq!(build_after_weapon.sequence_node, 2); // preserved!
+    assert_eq!(
+        build_after_weapon.weapon_id.as_deref(),
+        Some("ages_of_harvest")
+    );
+    assert_eq!(build_after_weapon.weapon_rank, 3);
+
+    // Reload from SQLite and verify persistence
+    let stored = list_resonator_builds_impl(&state).expect("list builds");
+    assert_eq!(stored.len(), 1);
+    assert_eq!(stored[0].resonator_id, "jinhsi");
+    assert_eq!(stored[0].weapon_id.as_deref(), Some("ages_of_harvest"));
+    assert_eq!(stored[0].weapon_rank, 3);
+    assert_eq!(stored[0].sequence_node, 2);
+}
+
+#[test]
+fn test_roster_capture_diagnostics_and_right_panel_fallback() {
+    use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
+    use base64::Engine as _;
+    use wuwa_capture::replay::MemoryFrameSource;
+
+    let state = test_state();
+    let profile = HudCalibrationProfile::default_16_9();
+    let bright_frame = SyntheticHudBuilder::new(1920, 1080, profile.clone())
+        .timestamp_ms(5_000)
+        .background([40, 46, 62, 255])
+        .build()
+        .expect("bright frame");
+    let black_frame =
+        Frame::try_new(6_000, 640, 360, vec![0u8; 640 * 360 * 4]).expect("black frame");
+
+    let mut source = MemoryFrameSource::new([bright_frame.clone(), black_frame]);
+    let ocr = StubOcrEngine::fixed("Phrolova\nLv. 90/90\nSequence 1");
+
+    let custom_roi = NormalizedRect {
+        x: 0.09,
+        y: 0.08,
+        w: 0.29,
+        h: 0.41,
+    };
+    let settings = CaptureSettings {
+        capture_target: "auto".to_string(),
+        hud_profile: "16:9".to_string(),
+        roi_overrides: RoiOverrides {
+            resonator_panel: Some(custom_roi),
+            ..RoiOverrides::default()
+        },
+        ..CaptureSettings::default()
+    };
+
+    let diag = test_roster_capture_diagnostics_with_sources(
+        &mut source,
+        Some(&ocr),
+        &settings,
+        state.dataset(),
+    )
+    .expect("roster diagnostics");
+    assert_eq!(diag.resonator_roi, custom_roi);
+    assert!(!diag.looks_black);
+    assert!(diag.mean_luma > 25.0);
+    assert!(diag
+        .raw_crop_png_base64
+        .starts_with("data:image/png;base64,"));
+    assert!(diag
+        .preprocessed_png_base64
+        .starts_with("data:image/png;base64,"));
+    for data_url in [&diag.raw_crop_png_base64, &diag.preprocessed_png_base64] {
+        let b64 = data_url
+            .strip_prefix("data:image/png;base64,")
+            .expect("png prefix");
+        let bytes = BASE64_STANDARD.decode(b64).expect("decode b64");
+        let img = image::load_from_memory(&bytes).expect("valid png");
+        assert!(img.width() > 0 && img.height() > 0);
+    }
+    let parsed = diag.parsed.expect("parsed roster item");
+    assert_eq!(parsed.resonator_id.as_deref(), Some("phrolova"));
+    assert_eq!(parsed.resonator_level, Some(90));
+    assert_eq!(parsed.sequence, Some(1));
+
+    // Black frame detection
+    let diag_black = test_roster_capture_diagnostics_with_sources(
+        &mut source,
+        None,
+        &CaptureSettings::default(),
+        state.dataset(),
+    )
+    .expect("black frame diagnostics");
+    assert!(diag_black.looks_black);
+    assert!(diag_black.mean_luma < 1.0);
+    assert_eq!(diag_black.parsed, None);
+
+    // One-shot scan via scan_screen_roster_with_sources persists to SQLite
+    let mut scan_source = MemoryFrameSource::new([bright_frame]);
+    let scan_ocr = StubOcrEngine::fixed("Lethean Elegy\nLv. 90/90\nRank 2\nEquipped by Phrolova");
+    let scan_res =
+        scan_screen_roster_with_sources(&state, &mut scan_source, &scan_ocr, &profile, None)
+            .expect("one-shot roster scan");
+    assert!(scan_res.updated);
+    assert_eq!(scan_res.scanned.source_screen, "backpack_weapon");
+    let saved = scan_res.saved_build.expect("saved build");
+    assert_eq!(saved.resonator_id, "phrolova");
+    assert_eq!(saved.weapon_id.as_deref(), Some("lethean_elegy"));
+    assert_eq!(saved.weapon_rank, 2);
+}
+
+#[test]
+fn import_community_roster_json_cmd_persists_echoes_and_builds_in_sqlite() {
+    let state = test_state();
+    let payload = r#"{
+        "characters": [
+            {
+                "name": "Camellya",
+                "level": 90,
+                "sequence": 1,
+                "weapon": { "name": "Red Spring", "rank": 2 }
+            },
+            {
+                "name": "NotARealResonator",
+                "level": 50
+            }
+        ],
+        "echoes": [
+            {
+                "id": "roster-echo-1",
+                "name": "Dreamless",
+                "cost": 4,
+                "sonata": "Sun-sinking Eclipse",
+                "main_stat": { "stat": "Crit Rate", "value": "22%" },
+                "substats": [
+                    { "stat": "Crit DMG", "value": "19.8%" },
+                    { "stat": "ATK%", "value": "9.4%" }
+                ],
+                "equippedBy": "Camellya"
+            }
+        ]
+    }"#;
+
+    let summary = import_community_roster_json_impl(&state, payload)
+        .expect("import community roster into sqlite");
+    assert_eq!(summary.builds_imported, 1);
+    assert_eq!(summary.echoes_imported, 1);
+    assert_eq!(summary.skipped_characters.len(), 1);
+    assert!(summary.skipped_echoes.is_empty());
+    assert_eq!(summary.builds.len(), 1);
+
+    let stored_builds = list_resonator_builds_impl(&state).expect("list stored builds");
+    assert_eq!(stored_builds.len(), 1);
+    assert_eq!(stored_builds[0].resonator_id, "camellya");
+    assert_eq!(stored_builds[0].weapon_id.as_deref(), Some("red_spring"));
+    assert_eq!(stored_builds[0].weapon_rank, 2);
+    assert_eq!(stored_builds[0].sequence_node, 1);
+
+    let stored_echoes = list_echoes_impl(&state).expect("list stored echoes");
+    assert_eq!(stored_echoes.len(), 1);
+    assert_eq!(stored_echoes[0].id, "roster-echo-1");
 }

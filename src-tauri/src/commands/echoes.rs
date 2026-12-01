@@ -29,9 +29,9 @@ use super::{compute_frame_mean_brightness, encode_rgba_preview_png_data_url};
 use crate::error::IpcError;
 use crate::state::{resolved_hud_profile, AppState, CaptureSettings};
 
-const WATCH_SCAN_CHANGE_THRESHOLD: f64 = 0.04;
-const WATCH_SCAN_POLL_INTERVAL: Duration = Duration::from_millis(250);
-pub(super) const ECHO_DIAG_PREVIEW_MAX_DIM: u32 = 480;
+pub(crate) const WATCH_SCAN_CHANGE_THRESHOLD: f64 = 0.04;
+pub(crate) const WATCH_SCAN_POLL_INTERVAL: Duration = Duration::from_millis(250);
+pub(crate) const ECHO_DIAG_PREVIEW_MAX_DIM: u32 = 480;
 
 /// Tauri event emitted to both `"overlay"` and `"dashboard"` windows after global F10 or Watch & Scan OCR.
 pub const SCANNER_ECHO_TOAST_EVENT: &str = "scanner://echo-toast";

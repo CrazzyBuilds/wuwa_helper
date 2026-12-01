@@ -3992,3 +3992,17 @@ kbd {
   font-size: 1.05rem;
   line-height: 1;
 }
+
+.roster-community-import {
+  padding: 14px 16px;
+  border-radius: 10px;
+  background: rgba(14, 20, 32, 0.72);
+  border: 1px solid var(--border-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.roster-community-import .subsection-title {
+  margin: 0;
+}

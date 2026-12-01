@@ -1753,4 +1753,182 @@ describe("TeamsRosterPage", () => {
     expect(screen.getByTestId("member-seq-badge-cantarella")).toHaveTextContent("S1");
     expect(screen.getByTestId("member-seq-badge-shorekeeper")).toHaveTextContent("S0");
   });
+
+  it("supports 0-Touch roster scanning, Watch & Scan toggle, ROI visual preview & calibration, and community JSON roster import", async () => {
+    const user = userEvent.setup();
+    let storedBuilds: SavedResonatorBuild[] = [];
+    const mockListBuilds = vi
+      .fn<() => Promise<SavedResonatorBuild[]>>()
+      .mockImplementation(async () => [...storedBuilds]);
+    const mockListEchoes = vi.fn<() => Promise<Echo[]>>().mockResolvedValue(SAMPLE_ECHOES);
+    const mockOnEchoesChanged = vi.fn<(echoes: Echo[]) => void>();
+
+    const mockScanOnce = vi.fn().mockImplementation(async (activeId?: string | null) => {
+      const savedBuild: SavedResonatorBuild = {
+        id: `build-${activeId ?? "phrolova"}`,
+        resonator_id: activeId ?? "phrolova",
+        level: 90,
+        sequence_node: 2,
+        weapon_id: "lethean_elegy",
+        weapon_rank: 3,
+        updated_at: "2026-12-01T08:00:00Z",
+      };
+      storedBuilds = [savedBuild];
+      return {
+        scanned: {
+          source_screen: "resonator_weapon",
+          resonator_id: null,
+          resonator_name: null,
+          resonator_level: null,
+          sequence: null,
+          weapon_id: "lethean_elegy",
+          weapon_name: "Lethean Elegy",
+          weapon_level: 90,
+          weapon_rank: 3,
+          warnings: [],
+          raw_ocr_text: "Lethean Elegy\nLv. 90/90\nSyntonize Rank 3",
+        },
+        saved_build: savedBuild,
+        updated: true,
+      };
+    });
+
+    const mockStartWatch = vi.fn().mockResolvedValue(true);
+    const mockStopWatch = vi.fn().mockResolvedValue(true);
+    const mockTestDiag = vi.fn().mockResolvedValue({
+      capture_target: "auto",
+      hud_profile: "16:9",
+      frame_width: 1920,
+      frame_height: 1080,
+      mean_luma: 48.5,
+      looks_black: false,
+      resonator_roi: { x: 0.085, y: 0.085, w: 0.3, h: 0.42 },
+      raw_crop_png_base64: "data:image/png;base64,iVBORw0KGgo=",
+      preprocessed_png_base64: "data:image/png;base64,iVBORw0KGgo=",
+      raw_ocr_text: "Phrolova\nLv. 90/90\nSequence 2",
+      parsed: {
+        source_screen: "resonator_overview",
+        resonator_id: "phrolova",
+        resonator_name: "Phrolova",
+        resonator_level: 90,
+        sequence: 2,
+        weapon_id: null,
+        weapon_name: null,
+        weapon_level: null,
+        weapon_rank: null,
+        warnings: [],
+      },
+    });
+    const mockGetCaptureSettings = vi.fn().mockResolvedValue({
+      capture_target: "auto",
+      hud_profile: "16:9",
+      hotkeys: {
+        toggle_run: "F7",
+        toggle_overlay: "F8",
+        toggle_overlay_lock: "F9",
+        scan_echo: "F10",
+      },
+      roi_overrides: {
+        stage_timer: null,
+        echo_details_panel: null,
+        resonator_panel: null,
+      },
+    });
+    const mockUpdateCaptureSettings = vi.fn().mockImplementation(async (settings) => settings);
+    const mockImportCommunity = vi.fn().mockImplementation(async () => {
+      const importedBuild: SavedResonatorBuild = {
+        id: "build-shorekeeper",
+        resonator_id: "shorekeeper",
+        level: 90,
+        sequence_node: 1,
+        weapon_id: "stellar_symphony",
+        weapon_rank: 1,
+        updated_at: "2026-12-01T08:05:00Z",
+      };
+      storedBuilds = [...storedBuilds, importedBuild];
+      return {
+        source_format: "community_roster_json",
+        echoes_imported: 2,
+        builds_imported: 1,
+        skipped_echoes: [],
+        skipped_characters: [],
+        builds: [importedBuild],
+      };
+    });
+
+    render(
+      <TeamsRosterPage
+        catalog={SAMPLE_CATALOG}
+        onListResonatorBuilds={mockListBuilds}
+        onListTeams={vi.fn().mockResolvedValue([])}
+        onListEchoes={mockListEchoes}
+        onEchoesChanged={mockOnEchoesChanged}
+        onScanScreenRosterOnce={mockScanOnce}
+        onStartWatchAndScanRoster={mockStartWatch}
+        onStopWatchAndScanRoster={mockStopWatch}
+        onTestRosterCaptureDiagnostics={mockTestDiag}
+        onGetCaptureSettings={mockGetCaptureSettings}
+        onUpdateCaptureSettings={mockUpdateCaptureSettings}
+        onImportCommunityRosterJson={mockImportCommunity}
+      />,
+    );
+
+    // 1. One-click scan passes selected resonator ID ("phrolova") and refreshes builds
+    await user.click(screen.getByRole("button", { name: "Scanner écran Perso / Arme" }));
+    await waitFor(() => {
+      expect(mockScanOnce).toHaveBeenCalledWith("phrolova");
+    });
+    expect(await screen.findByTestId("build-card-phrolova")).toHaveTextContent("Lethean Elegy R3");
+
+    // 2. Watch & Scan Passif toggle starts and stops cleanly
+    const watchBtn = screen.getByTestId("roster-watch-toggle-btn");
+    await user.click(watchBtn);
+    await waitFor(() => {
+      expect(mockStartWatch).toHaveBeenCalledTimes(1);
+    });
+    expect(screen.getByTestId("roster-watch-active-badge")).toBeInTheDocument();
+
+    await user.click(watchBtn);
+    await waitFor(() => {
+      expect(mockStopWatch).toHaveBeenCalledTimes(1);
+    });
+
+    // 3. Visual ROI preview + fine-tuning save
+    await user.click(screen.getByRole("button", { name: "Aperçu Visuel ROI" }));
+    expect(await screen.findByTestId("roster-diag-preview")).toBeInTheDocument();
+    expect(screen.getByTestId("roster-diag-raw-img")).toHaveAttribute(
+      "src",
+      "data:image/png;base64,iVBORw0KGgo=",
+    );
+    expect(screen.getByTestId("roster-diag-raw-ocr")).toHaveTextContent("Phrolova");
+
+    const xInput = screen.getByLabelText("X (%)");
+    await user.clear(xInput);
+    await user.type(xInput, "10");
+    await user.click(screen.getByRole("button", { name: "Sauvegarder ROI" }));
+    await waitFor(() => {
+      expect(mockUpdateCaptureSettings).toHaveBeenCalledWith(
+        expect.objectContaining({
+          roi_overrides: expect.objectContaining({
+            resonator_panel: expect.objectContaining({ x: 0.1 }),
+          }),
+        }),
+      );
+    });
+
+    // 4. Community JSON import refreshes both Roster builds and shared Echoes
+    const jsonArea = screen.getByLabelText("Payload JSON complet (characters / weapons / echoes)");
+    await user.click(jsonArea);
+    await user.paste('{"characters":[{"name":"Shorekeeper","level":90}],"echoes":[]}');
+    await user.click(screen.getByRole("button", { name: "Importer Roster & Échos JSON" }));
+
+    expect(await screen.findByTestId("community-import-summary")).toHaveTextContent(
+      "1 build(s) importé(s)",
+    );
+    expect(screen.getByTestId("community-import-summary")).toHaveTextContent(
+      "2 écho(s) importé(s)",
+    );
+    expect(await screen.findByTestId("build-card-shorekeeper")).toBeInTheDocument();
+    expect(mockOnEchoesChanged).toHaveBeenCalledWith(SAMPLE_ECHOES);
+  });
 });

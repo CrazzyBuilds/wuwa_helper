@@ -310,6 +310,7 @@ export function TelemetryPage({
   const [captureDiag, setCaptureDiag] = useState<CaptureDiagnosticsResult | null>(null);
   const [captureDiagError, setCaptureDiagError] = useState<IpcError | null>(null);
   const captureSettingsDetailsRef = useRef<HTMLDetailsElement>(null);
+  const resonatorRoiOverrideRef = useRef<NormalizedRect | null>(null);
 
   // Overlay HUD appearance settings
   const [overlaySettingsForm, setOverlaySettingsForm] =
@@ -549,6 +550,7 @@ export function TelemetryPage({
           setHotkeysForm(loaded.hotkeys);
           const loadedTimer = loaded.roi_overrides?.stage_timer ?? null;
           const loadedEcho = loaded.roi_overrides?.echo_details_panel ?? null;
+          resonatorRoiOverrideRef.current = loaded.roi_overrides?.resonator_panel ?? null;
           setTimerRoiCustomized(loadedTimer !== null);
           setEchoRoiCustomized(loadedEcho !== null);
           setTimerRoiDraft(
@@ -809,6 +811,9 @@ export function TelemetryPage({
     const roiOverrides: RoiOverrides = {
       stage_timer: stageTimerOverride,
       echo_details_panel: echoPanelOverride,
+      ...(resonatorRoiOverrideRef.current
+        ? { resonator_panel: resonatorRoiOverrideRef.current }
+        : {}),
     };
 
     setIsSavingSettings(true);
@@ -831,6 +836,7 @@ export function TelemetryPage({
       setHotkeysForm(saved.hotkeys);
       const savedTimer = saved.roi_overrides?.stage_timer ?? null;
       const savedEcho = saved.roi_overrides?.echo_details_panel ?? null;
+      resonatorRoiOverrideRef.current = saved.roi_overrides?.resonator_panel ?? null;
       setTimerRoiCustomized(savedTimer !== null);
       setEchoRoiCustomized(savedEcho !== null);
       setTimerRoiDraft(rectToRoiDraft(savedTimer ?? DEFAULT_HUD_ROIS[savedProfile].stage_timer));

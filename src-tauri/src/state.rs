@@ -85,6 +85,9 @@ pub struct RoiOverrides {
     pub stage_timer: Option<NormalizedRect>,
     /// Optional custom normalized rectangle for the Echo details panel ROI.
     pub echo_details_panel: Option<NormalizedRect>,
+    /// Optional custom normalized rectangle for the Character Menu Resonator/Weapon panel ROI.
+    #[serde(default)]
+    pub resonator_panel: Option<NormalizedRect>,
 }
 
 /// Persisted screen capture target, HUD aspect-ratio profile, global shortcut, and ROI settings.
@@ -227,6 +230,13 @@ pub fn resolved_hud_profile(settings: &CaptureSettings) -> HudCalibrationProfile
         .and_then(sanitize_roi_override)
     {
         profile.echo_details_panel = custom_echo;
+    }
+    if let Some(custom_resonator) = settings
+        .roi_overrides
+        .resonator_panel
+        .and_then(sanitize_roi_override)
+    {
+        profile.resonator_panel = custom_resonator;
     }
     profile
 }
@@ -1017,6 +1027,12 @@ mod tests {
                     w: 0.3500001,
                     h: 0.80,
                 }),
+                resonator_panel: Some(NormalizedRect {
+                    x: 0.09,
+                    y: 0.09,
+                    w: 0.28,
+                    h: 0.40,
+                }),
             },
             ..CaptureSettings::default()
         };
@@ -1035,6 +1051,8 @@ mod tests {
         assert!((resolved.echo_details_panel.y - 0.12).abs() < 1e-6);
         assert!(resolved.echo_details_panel.x + resolved.echo_details_panel.w <= 1.0);
         assert!((resolved.echo_details_panel.h - 0.80).abs() < 1e-6);
+        assert!((resolved.resonator_panel.x - 0.09).abs() < 1e-6);
+        assert!((resolved.resonator_panel.w - 0.28).abs() < 1e-6);
         assert_eq!(
             resolved.boss_hp_bar,
             HudCalibrationProfile::default_16_9().boss_hp_bar
@@ -1055,6 +1073,12 @@ mod tests {
                 w: 0.35, // x + w = 1.15 > 1.0 + 1e-6
                 h: 0.50,
             }),
+            resonator_panel: Some(NormalizedRect {
+                x: -0.1,
+                y: 0.08,
+                w: 0.25,
+                h: 0.40,
+            }),
         };
         let fallback = resolved_hud_profile(&settings);
         assert_eq!(
@@ -1064,6 +1088,10 @@ mod tests {
         assert_eq!(
             fallback.echo_details_panel,
             HudCalibrationProfile::default_21_9().echo_details_panel
+        );
+        assert_eq!(
+            fallback.resonator_panel,
+            HudCalibrationProfile::default_21_9().resonator_panel
         );
     }
 

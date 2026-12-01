@@ -1,5 +1,6 @@
 //! Inventory snapshot export/import, flexible community JSON echo importers, and Discord build-card OCR text parser.
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
@@ -8,6 +9,7 @@ use wuwa_domain::echo::{Echo, EchoCost, MainStatKind, SubstatKind, SubstatRoll};
 use wuwa_domain::model::Element;
 
 use crate::error::DataError;
+use crate::static_data::StaticDataset;
 use crate::storage::SavedResonatorBuild;
 
 /// Current native snapshot JSON schema version.
@@ -68,6 +70,51 @@ pub struct ParsedDiscordCard {
     /// Original raw OCR text passed to the parser, useful for diagnostics and UI inspection.
     #[serde(default)]
     pub raw_ocr_text: Option<String>,
+}
+
+/// Structured result parsed from OCR text of an in-game Character Menu (Overview or Weapon tab)
+/// or Backpack → Weapons detail panel.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScannedRosterItem {
+    /// Detected UI screen context: `"resonator_overview"`, `"resonator_weapon"`, `"backpack_weapon"`, or `"unknown"`.
+    pub source_screen: String,
+    /// Matched canonical Resonator ID from the static dataset, if detected.
+    pub resonator_id: Option<String>,
+    /// Matched canonical Resonator display name, if detected.
+    pub resonator_name: Option<String>,
+    /// Extracted Resonator level (`1..=90`), if present.
+    pub resonator_level: Option<u8>,
+    /// Extracted Resonance Chain sequence node (`0..=6`), if present.
+    pub sequence: Option<u8>,
+    /// Matched canonical Weapon ID from the static dataset, if detected.
+    pub weapon_id: Option<String>,
+    /// Matched canonical Weapon display name, if detected.
+    pub weapon_name: Option<String>,
+    /// Extracted Weapon level (`1..=90`), if present.
+    pub weapon_level: Option<u8>,
+    /// Extracted Weapon Syntonization rank (`1..=5`), if present.
+    pub weapon_rank: Option<u8>,
+    /// Non-fatal parsing warnings.
+    pub warnings: Vec<String>,
+    /// Original raw OCR text passed to the parser, useful for diagnostics and UI inspection.
+    #[serde(default)]
+    pub raw_ocr_text: Option<String>,
+}
+
+/// Outcome of importing a full community roster JSON payload (`WuWa_Inventory_Kamera`, etc.)
+/// containing characters, weapons, and/or echoes.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ImportCommunityRosterResult {
+    /// Auto-detected source schema label (e.g., `"community_roster_json"`, `"wuwa_helper_v1"`).
+    pub source_format: String,
+    /// Successfully parsed and validated Echoes.
+    pub echoes: Vec<Echo>,
+    /// Successfully matched and normalized Resonator builds.
+    pub builds: Vec<SavedResonatorBuild>,
+    /// Individual Echoes skipped due to parsing or validation failures.
+    pub skipped_echoes: Vec<ImportItemIssue>,
+    /// Individual character entries skipped (e.g., unknown Resonator name or malformed object).
+    pub skipped_characters: Vec<ImportItemIssue>,
 }
 
 /// Serializes Echoes and saved Resonator builds into a pretty-printed native [`InventorySnapshot`] JSON string.
@@ -1178,12 +1225,13 @@ fn parse_substat_from_label(
     Err(format!("unknown substat label '{label}'"))
 }
 
-/// Computes the Levenshtein edit distance between two ASCII-normalized strings.
-fn levenshtein_distance(a: &str, b: &str) -> usize {
-    let a_bytes = a.as_bytes();
-    let b_bytes = b.as_bytes();
-    let a_len = a_bytes.len();
-    let b_len = b_bytes.len();
+/// Computes the exact Unicode Levenshtein edit distance between `a` and `b`.
+#[must_use]
+pub fn levenshtein_distance(a: &str, b: &str) -> usize {
+    let a_chars: Vec<char> = a.chars().collect();
+    let b_chars: Vec<char> = b.chars().collect();
+    let a_len = a_chars.len();
+    let b_len = b_chars.len();
 
     if a_len == 0 {
         return b_len;
@@ -1195,9 +1243,9 @@ fn levenshtein_distance(a: &str, b: &str) -> usize {
     let mut prev: Vec<usize> = (0..=b_len).collect();
     let mut curr = vec![0usize; b_len + 1];
 
-    for (i, &a_ch) in a_bytes.iter().enumerate() {
+    for (i, &a_ch) in a_chars.iter().enumerate() {
         curr[0] = i + 1;
-        for (j, &b_ch) in b_bytes.iter().enumerate() {
+        for (j, &b_ch) in b_chars.iter().enumerate() {
             let cost = usize::from(a_ch != b_ch);
             curr[j + 1] = (prev[j + 1] + 1).min(curr[j] + 1).min(prev[j] + cost);
         }
@@ -2593,6 +2641,1283 @@ fn strip_prefix_ci<'a>(text: &'a str, prefixes: &[&str]) -> Option<&'a str> {
     None
 }
 
+// ============================================================================
+// Passive Resonator / Weapon OCR Parser & Community Roster JSON Importer
+// ============================================================================
+
+const ROSTER_FUZZY_STOPWORDS: &[&str] = &[
+    "overview",
+    "attributes",
+    "attribute",
+    "weapon",
+    "weapons",
+    "arme",
+    "armes",
+    "echo",
+    "echoes",
+    "echos",
+    "forte",
+    "resonance",
+    "chain",
+    "sequence",
+    "syntonize",
+    "syntonization",
+    "syntonisation",
+    "rank",
+    "rang",
+    "level",
+    "niveau",
+    "equipped",
+    "equiped",
+    "equipe",
+    "equip",
+    "broadblade",
+    "sword",
+    "pistols",
+    "pistol",
+    "gauntlets",
+    "gauntlet",
+    "rectifier",
+    "spectro",
+    "havoc",
+    "fusion",
+    "glacio",
+    "electro",
+    "aero",
+    "base",
+    "main",
+    "stat",
+    "stats",
+    "crit",
+    "rate",
+    "damage",
+    "bonus",
+    "energy",
+    "regen",
+    "info",
+    "icon",
+    "auto",
+    "lock",
+    "load",
+    "line",
+    "hand",
+    "type",
+    "data",
+    "heal",
+    "buff",
+    "cost",
+    "part",
+    "menu",
+    "back",
+    "more",
+    "next",
+    "prev",
+    "slot",
+    "team",
+    "view",
+    "mode",
+    "swap",
+    "switch",
+    "upgrade",
+    "ascend",
+    "enhance",
+    "details",
+    "detail",
+    "skill",
+    "passive",
+    "backpack",
+    "inventory",
+    "character",
+    "resonator",
+    "resonators",
+];
+
+fn is_roster_fuzzy_stopword(key: &str) -> bool {
+    ROSTER_FUZZY_STOPWORDS.contains(&key)
+}
+
+fn tokenize_roster_words(raw: &str) -> Vec<String> {
+    let mut words = Vec::new();
+    let mut current = String::new();
+    for ch in raw.chars() {
+        let folded = match ch {
+            'a'..='z' | '0'..='9' => Some(ch),
+            'A'..='Z' => Some(ch.to_ascii_lowercase()),
+            'é' | 'è' | 'ê' | 'ë' | 'É' | 'È' | 'Ê' | 'Ë' => Some('e'),
+            'à' | 'â' | 'ä' | 'À' | 'Â' | 'Ä' => Some('a'),
+            'î' | 'ï' | 'Î' | 'Ï' => Some('i'),
+            'ô' | 'ö' | 'Ô' | 'Ö' => Some('o'),
+            'ù' | 'û' | 'ü' | 'Ù' | 'Û' | 'Ü' => Some('u'),
+            'ç' | 'Ç' => Some('c'),
+            '\'' | '\u{2019}' => continue, // Keep contractions joined (e.g. Defier's -> defiers)
+            _ => None,
+        };
+        if let Some(c) = folded {
+            current.push(c);
+        } else if !current.is_empty() {
+            words.push(std::mem::take(&mut current));
+        }
+    }
+    if !current.is_empty() {
+        words.push(current);
+    }
+    words
+}
+
+/// Returns the canonical WuWa weapon type for a known Resonator ID, used when filling a
+/// compatible default weapon during community import or Overview-only scanning.
+#[must_use]
+fn resonator_canonical_weapon_type(resonator_id: &str) -> Option<&'static str> {
+    match resonator_id {
+        "jinhsi" | "jiyan" | "calcharo" | "lupa" | "augusta" | "taoqi" | "mornye" | "aemeath"
+        | "chisa" => Some("Broadblade"),
+        "camellya" | "sanhua" | "changli" | "rover_havoc" | "rover_spectro" | "rover_aero"
+        | "brant" | "cartethyia" | "qiuyuan" | "danjin" | "yangyang" => Some("Sword"),
+        "carlotta" | "mortefi" | "ciaccona" | "galbrena" | "chixia" | "lynae" => Some("Pistols"),
+        "xiangli_yao" | "roccia" | "zani" | "iuno" | "jianxin" | "yuanwu" | "lingyang"
+        | "luuk_herssen" => Some("Gauntlets"),
+        "shorekeeper" | "yinlin" | "zhezhi" | "verina" | "phoebe" | "encore" | "phrolova"
+        | "cantarella" | "baizhi" => Some("Rectifier"),
+        _ => None,
+    }
+}
+
+/// Picks a compatible default weapon ID from `dataset.weapons` matching the Resonator's canonical
+/// weapon type (falling back to the first weapon in the catalog if none matches).
+#[must_use]
+pub fn default_weapon_id_for_resonator(
+    resonator_id: &str,
+    dataset: &StaticDataset,
+) -> Option<String> {
+    if let Some(weapon_type) = resonator_canonical_weapon_type(resonator_id) {
+        if let Some(found) = dataset
+            .weapons
+            .iter()
+            .find(|w| w.weapon_type.eq_ignore_ascii_case(weapon_type))
+        {
+            return Some(found.id.clone());
+        }
+    }
+    dataset.weapons.first().map(|w| w.id.clone())
+}
+
+#[derive(Debug, Clone)]
+struct NameMatchCandidate<'a> {
+    id: &'a str,
+    name: &'a str,
+    key: String,
+    id_key: String,
+    word_count: usize,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct MatchScore {
+    /// Lower is better: 0 = exact full line, 1 = exact word-window, 2 = long substring, 3 = fuzzy.
+    tier: u8,
+    /// Edit distance (`0` for exact/substring, `1..=2` for fuzzy).
+    distance: usize,
+    /// Candidate key length (longer is preferred on tie).
+    cand_len: usize,
+}
+
+impl MatchScore {
+    fn is_strictly_better_than(self, other: Self) -> bool {
+        (self.tier, self.distance, std::cmp::Reverse(self.cand_len))
+            < (
+                other.tier,
+                other.distance,
+                std::cmp::Reverse(other.cand_len),
+            )
+    }
+}
+
+fn build_resonator_candidates(dataset: &StaticDataset) -> Vec<NameMatchCandidate<'_>> {
+    dataset
+        .resonators
+        .iter()
+        .map(|r| {
+            let words = tokenize_roster_words(&r.name);
+            NameMatchCandidate {
+                id: r.id.as_str(),
+                name: r.name.as_str(),
+                key: normalize_stat_key(&r.name),
+                id_key: normalize_stat_key(&r.id),
+                word_count: words.len().max(1),
+            }
+        })
+        .collect()
+}
+
+fn build_weapon_candidates(dataset: &StaticDataset) -> Vec<NameMatchCandidate<'_>> {
+    dataset
+        .weapons
+        .iter()
+        .map(|w| {
+            let words = tokenize_roster_words(&w.name);
+            NameMatchCandidate {
+                id: w.id.as_str(),
+                name: w.name.as_str(),
+                key: normalize_stat_key(&w.name),
+                id_key: normalize_stat_key(&w.id),
+                word_count: words.len().max(1),
+            }
+        })
+        .collect()
+}
+
+fn score_line_against_candidate(
+    line_key: &str,
+    line_words: &[String],
+    cand: &NameMatchCandidate<'_>,
+) -> Option<MatchScore> {
+    if line_key.is_empty() || cand.key.is_empty() {
+        return None;
+    }
+
+    let cand_len = cand.key.chars().count();
+
+    // Tier 0: Exact normalized full-line match on display name or ID.
+    if line_key == cand.key || line_key == cand.id_key {
+        return Some(MatchScore {
+            tier: 0,
+            distance: 0,
+            cand_len,
+        });
+    }
+
+    // Tier 1: Contiguous word-window exact match (handles extra UI prefixes/suffixes on same line
+    // and OCR space splits/merges like "Shore keeper" or "Agesof Harvest").
+    let min_w = cand.word_count.saturating_sub(1).max(1);
+    let max_w = (cand.word_count + 1).min(line_words.len());
+    for w_len in min_w..=max_w {
+        if w_len == 0 || w_len > line_words.len() {
+            continue;
+        }
+        for window in line_words.windows(w_len) {
+            let joined = window.concat();
+            if joined == cand.key || joined == cand.id_key {
+                return Some(MatchScore {
+                    tier: 1,
+                    distance: 0,
+                    cand_len,
+                });
+            }
+        }
+    }
+
+    // Tier 2: Substring match for longer names (>= 6 chars) to handle attached OCR icons
+    // (e.g., "oJinhsi", "★Phrolova", "LetheanElegyLv90").
+    if cand_len >= 6 && line_key.contains(&cand.key) {
+        return Some(MatchScore {
+            tier: 2,
+            distance: 0,
+            cand_len,
+        });
+    }
+
+    // Tier 3: Tight fuzzy Levenshtein match (<= 1 for < 8 chars, <= 2 for >= 8 chars).
+    if cand_len < 4 {
+        return None;
+    }
+    let max_dist = if cand_len < 8 { 1 } else { 2 };
+
+    let mut best_dist: Option<usize> = None;
+
+    let line_len = line_key.chars().count();
+    if !is_roster_fuzzy_stopword(line_key)
+        && line_len >= 4
+        && line_len.abs_diff(cand_len) <= max_dist
+    {
+        let d = levenshtein_distance(line_key, &cand.key);
+        if d <= max_dist {
+            best_dist = Some(d);
+        }
+    }
+
+    for w_len in min_w..=max_w {
+        if w_len == 0 || w_len > line_words.len() {
+            continue;
+        }
+        for window in line_words.windows(w_len) {
+            if window.len() == 1 && is_roster_fuzzy_stopword(&window[0]) {
+                continue;
+            }
+            let joined = window.concat();
+            let joined_len = joined.chars().count();
+            if joined_len < 4
+                || is_roster_fuzzy_stopword(&joined)
+                || joined_len.abs_diff(cand_len) > max_dist
+            {
+                continue;
+            }
+            let d = levenshtein_distance(&joined, &cand.key);
+            if d <= max_dist && best_dist.is_none_or(|prev| d < prev) {
+                best_dist = Some(d);
+            }
+        }
+    }
+
+    best_dist.map(|distance| MatchScore {
+        tier: 3,
+        distance,
+        cand_len,
+    })
+}
+
+fn match_best_candidate<'a>(
+    text: &str,
+    candidates: &[NameMatchCandidate<'a>],
+) -> Option<(&'a str, &'a str, MatchScore)> {
+    let line_key = normalize_stat_key(text);
+    if line_key.is_empty() || is_roster_fuzzy_stopword(&line_key) {
+        return None;
+    }
+    let line_words = tokenize_roster_words(text);
+
+    let mut best: Option<(&'a str, &'a str, MatchScore)> = None;
+    let mut fuzzy_tie = false;
+
+    for cand in candidates {
+        let Some(score) = score_line_against_candidate(&line_key, &line_words, cand) else {
+            continue;
+        };
+        match best {
+            None => {
+                best = Some((cand.id, cand.name, score));
+                fuzzy_tie = false;
+            }
+            Some((_, _, best_score)) => {
+                if score.is_strictly_better_than(best_score) {
+                    best = Some((cand.id, cand.name, score));
+                    fuzzy_tie = false;
+                } else if score.tier == 3
+                    && best_score.tier == 3
+                    && score.distance == best_score.distance
+                    && score.cand_len == best_score.cand_len
+                {
+                    fuzzy_tie = true;
+                }
+            }
+        }
+    }
+
+    if fuzzy_tie {
+        return None;
+    }
+    best
+}
+
+fn match_rover_by_context<'a>(
+    raw_text: &str,
+    dataset: &'a StaticDataset,
+) -> Option<(&'a str, &'a str, bool)> {
+    let words = tokenize_roster_words(raw_text);
+    let has_rover = words.iter().any(|w| {
+        w == "rover"
+            || (w.len() == 5
+                && levenshtein_distance(w, "rover") <= 1
+                && !is_roster_fuzzy_stopword(w))
+    });
+    if !has_rover {
+        return None;
+    }
+
+    let has_havoc = words.iter().any(|w| w == "havoc" || w == "destruction");
+    let has_spectro = words.iter().any(|w| w == "spectro");
+    let has_aero = words.iter().any(|w| w == "aero");
+
+    let (target_id, ambiguous) = if has_spectro && !has_havoc && !has_aero {
+        ("rover_spectro", false)
+    } else if has_aero && !has_havoc && !has_spectro {
+        ("rover_aero", false)
+    } else if has_havoc && !has_spectro && !has_aero {
+        ("rover_havoc", false)
+    } else {
+        ("rover_havoc", true)
+    };
+
+    dataset
+        .resonator(target_id)
+        .map(|res| (res.id.as_str(), res.name.as_str(), ambiguous))
+}
+
+/// Extracts a Resonator name fragment from lines like `"Equipped by Jinhsi"` or `"Équipé par Phrolova"`.
+fn extract_equipped_by_fragment(line: &str) -> Option<&str> {
+    let trimmed = line.trim();
+    if let Some(rest) = strip_prefix_ci(
+        trimmed,
+        &[
+            "equipped by",
+            "equiped by",
+            "equipped:",
+            "equipped",
+            "équipé par",
+            "équipée par",
+            "equipe par",
+            "equipee par",
+            "équipé sur",
+            "equipe sur",
+            "porté par",
+            "porte par",
+        ],
+    ) {
+        let cleaned = rest.trim_start_matches([':', '-', '—', '–', ' ']).trim();
+        if !cleaned.is_empty() {
+            return Some(cleaned);
+        }
+    }
+
+    // Also handle mid-line occurrence such as "[Icon] Equipped by Camellya"
+    let lower = trimmed.to_ascii_lowercase();
+    for needle in ["equipped by ", "equiped by ", "equipe par "] {
+        if let Some(pos) = lower.find(needle) {
+            let after = trimmed.get(pos + needle.len()..)?.trim();
+            let cleaned = after.trim_start_matches([':', '-', ' ']).trim();
+            if !cleaned.is_empty() {
+                return Some(cleaned);
+            }
+        }
+    }
+    None
+}
+
+fn parse_leading_u8(s: &str) -> Option<(u8, &str)> {
+    let trimmed = s.trim_start();
+    let digit_end = trimmed.bytes().take_while(u8::is_ascii_digit).count();
+    if digit_end == 0 || digit_end > 3 {
+        return None;
+    }
+    let val = trimmed[..digit_end].parse::<u8>().ok()?;
+    Some((val, &trimmed[digit_end..]))
+}
+
+const VALID_WUWA_LEVEL_CAPS: [u8; 7] = [20, 40, 50, 60, 70, 80, 90];
+
+/// Extracts a valid WuWa level (`1..=90`) from a single OCR line, supporting:
+/// `Lv. 90/90`, `Lv.90`, `LV 80 / 90`, `Level 80`, `Niv. 90`, `Niveau 70`, and standalone `90/90`.
+fn extract_level_from_line(line: &str) -> Option<u8> {
+    let trimmed = line.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+
+    // Scan for explicit level prefix tokens (`Lv`, `Lv.`, `Level`, `Niv`, `Niv.`, `Niveau`, `Iv.`, `1v.`).
+    let chars: Vec<(usize, char)> = trimmed.char_indices().collect();
+    for (idx, &(byte_pos, ch)) in chars.iter().enumerate() {
+        let is_word_start = idx == 0 || !chars[idx - 1].1.is_ascii_alphanumeric();
+        if !is_word_start {
+            continue;
+        }
+        let rest = &trimmed[byte_pos..];
+        let after_prefix = if let Some(r) =
+            strip_prefix_ci(rest, &["level", "niveau", "niv.", "niv", "lv.", "lv"])
+        {
+            Some(r)
+        } else if (ch == 'I' || ch == 'l' || ch == '1' || ch == '|')
+            && rest
+                .get(1..2)
+                .is_some_and(|next| next.eq_ignore_ascii_case("v"))
+        {
+            let tail = rest.get(2..).unwrap_or("");
+            Some(tail.trim_start_matches('.').trim_start())
+        } else {
+            None
+        };
+
+        if let Some(after) = after_prefix {
+            let after_sep = after.trim_start_matches(['.', ':', ' ']);
+            if let Some((lvl, _)) = parse_leading_u8(after_sep) {
+                if (1..=90).contains(&lvl) {
+                    return Some(lvl);
+                }
+            }
+        }
+    }
+
+    // Fallback: standalone `N/CAP` where CAP is a WuWa ascension cap (20, 40, 50, 60, 70, 80, 90).
+    let bytes = trimmed.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i].is_ascii_digit() && (i == 0 || !bytes[i - 1].is_ascii_alphanumeric()) {
+            let num_start = i;
+            while i < bytes.len() && bytes[i].is_ascii_digit() {
+                i += 1;
+            }
+            let num_str = &trimmed[num_start..i];
+            let mut j = i;
+            while j < bytes.len() && bytes[j] == b' ' {
+                j += 1;
+            }
+            if j < bytes.len() && bytes[j] == b'/' {
+                j += 1;
+                while j < bytes.len() && bytes[j] == b' ' {
+                    j += 1;
+                }
+                let cap_start = j;
+                while j < bytes.len() && bytes[j].is_ascii_digit() {
+                    j += 1;
+                }
+                let cap_str = &trimmed[cap_start..j];
+                let trailing_ok = j == bytes.len() || !bytes[j].is_ascii_alphanumeric();
+                if trailing_ok && !cap_str.is_empty() {
+                    if let (Ok(lvl), Ok(cap)) = (num_str.parse::<u8>(), cap_str.parse::<u8>()) {
+                        if (1..=90).contains(&lvl)
+                            && VALID_WUWA_LEVEL_CAPS.contains(&cap)
+                            && lvl <= cap
+                        {
+                            return Some(lvl);
+                        }
+                    }
+                }
+            }
+        } else {
+            i += 1;
+        }
+    }
+
+    None
+}
+
+/// Extracts a Weapon Syntonization Rank (`1..=5`) from a single OCR line.
+/// Supports `Syntonize Rank 1`, `Syntonisation 4`, `Rank. 5`, `Rank 3`, `Rang 2`, and standalone `R1`..`R5`.
+fn extract_weapon_rank_from_line(line: &str) -> Option<u8> {
+    let trimmed = line.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+
+    let chars: Vec<(usize, char)> = trimmed.char_indices().collect();
+    for (idx, &(byte_pos, _)) in chars.iter().enumerate() {
+        let is_word_start = idx == 0 || !chars[idx - 1].1.is_ascii_alphanumeric();
+        if !is_word_start {
+            continue;
+        }
+        let rest = &trimmed[byte_pos..];
+        if let Some(after) = strip_prefix_ci(
+            rest,
+            &[
+                "syntonization rank",
+                "syntonize rank",
+                "rang de syntonisation",
+                "syntonisation",
+                "syntonize",
+                "rank.",
+                "rank",
+                "rang.",
+                "rang",
+            ],
+        ) {
+            let cleaned = after.trim_start_matches(['.', ':', '#', ' ']);
+            if let Some((rank, tail)) = parse_leading_u8(cleaned) {
+                let tail_ok = tail.is_empty() || !tail.as_bytes()[0].is_ascii_alphabetic();
+                if tail_ok && (1..=5).contains(&rank) {
+                    return Some(rank);
+                }
+            }
+        }
+    }
+
+    // Standalone word-bounded `R1`..`R5` (e.g. `R1`, `(R5)`, `Lv.90 R2`).
+    for token in trimmed.split(|ch: char| !ch.is_ascii_alphanumeric()) {
+        if token.len() == 2 {
+            let bytes = token.as_bytes();
+            if matches!(bytes[0], b'R' | b'r') && (b'1'..=b'5').contains(&bytes[1]) {
+                return Some(bytes[1] - b'0');
+            }
+        }
+    }
+
+    None
+}
+
+/// Extracts a Resonance Chain / Sequence node (`0..=6`) from a single OCR line.
+/// Supports `Sequence 2`, `Séquence 3`, `Resonance Chain 3`, `Chaîne de Résonance 2`, `S0`..`S6`, `RC0`..`RC6`.
+fn extract_sequence_from_line(line: &str) -> Option<u8> {
+    let trimmed = line.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+
+    let chars: Vec<(usize, char)> = trimmed.char_indices().collect();
+    for (idx, &(byte_pos, _)) in chars.iter().enumerate() {
+        let is_word_start = idx == 0 || !chars[idx - 1].1.is_ascii_alphanumeric();
+        if !is_word_start {
+            continue;
+        }
+        let rest = &trimmed[byte_pos..];
+        if let Some(after) = strip_prefix_ci(
+            rest,
+            &[
+                "resonance chain",
+                "chaîne de résonance",
+                "chaine de resonance",
+                "sequence node",
+                "séquence",
+                "sequence",
+                "seq.",
+                "seq",
+                "chaîne",
+                "chaine",
+                "chain",
+            ],
+        ) {
+            let cleaned = after.trim_start_matches(['.', ':', '#', ' ']);
+            if let Some((seq, tail)) = parse_leading_u8(cleaned) {
+                let tail_ok = tail.is_empty() || !tail.as_bytes()[0].is_ascii_alphabetic();
+                if tail_ok && seq <= 6 {
+                    return Some(seq);
+                }
+            }
+        }
+    }
+
+    // Standalone word-bounded `S0`..`S6` or `RC0`..`RC6`.
+    for token in trimmed.split(|ch: char| !ch.is_ascii_alphanumeric()) {
+        let bytes = token.as_bytes();
+        if bytes.len() == 2 && matches!(bytes[0], b'S' | b's') && (b'0'..=b'6').contains(&bytes[1])
+        {
+            return Some(bytes[1] - b'0');
+        }
+        if bytes.len() == 3
+            && matches!(bytes[0], b'R' | b'r')
+            && matches!(bytes[1], b'C' | b'c')
+            && (b'0'..=b'6').contains(&bytes[2])
+        {
+            return Some(bytes[2] - b'0');
+        }
+    }
+
+    None
+}
+
+/// Parses OCR text captured from a Wuthering Waves Character Menu (Overview or Weapon tab)
+/// or Backpack → Weapons detail panel against the loaded [`StaticDataset`].
+///
+/// Uses exact, word-boundary substring, and tight Levenshtein fuzzy matching (`<= 1` for `< 8`
+/// chars, `<= 2` for `>= 8` chars) to identify Resonators and Weapons while preventing false
+/// collisions on generic HUD labels.
+///
+/// Returns [`DataError::Validation`] if `raw_text` is empty or whitespace-only.
+pub fn parse_roster_screen_ocr(
+    raw_text: &str,
+    dataset: &StaticDataset,
+) -> Result<ScannedRosterItem, DataError> {
+    if raw_text.trim().is_empty() {
+        return Err(DataError::Validation(
+            "roster screen OCR text must not be empty".to_string(),
+        ));
+    }
+
+    let resonator_candidates = build_resonator_candidates(dataset);
+    let weapon_candidates = build_weapon_candidates(dataset);
+
+    let lines: Vec<&str> = raw_text
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect();
+
+    let mut warnings: Vec<String> = Vec::new();
+    let mut equipped_by_found = false;
+
+    let mut best_resonator: Option<(String, String, MatchScore, usize)> = None;
+    let mut best_weapon: Option<(String, String, MatchScore, usize)> = None;
+    let mut detected_levels: Vec<(usize, u8)> = Vec::new();
+    let mut weapon_rank: Option<u8> = None;
+    let mut sequence: Option<u8> = None;
+
+    for (line_idx, line) in lines.iter().enumerate() {
+        if let Some(equipped_fragment) = extract_equipped_by_fragment(line) {
+            equipped_by_found = true;
+            if let Some((id, name, score)) =
+                match_best_candidate(equipped_fragment, &resonator_candidates)
+            {
+                let boosted = MatchScore {
+                    tier: 0,
+                    distance: score.distance,
+                    cand_len: score.cand_len,
+                };
+                best_resonator = Some((id.to_string(), name.to_string(), boosted, line_idx));
+            } else if let Some((id, name, ambiguous)) =
+                match_rover_by_context(equipped_fragment, dataset)
+            {
+                let boosted = MatchScore {
+                    tier: 0,
+                    distance: 0,
+                    cand_len: name.len(),
+                };
+                best_resonator = Some((id.to_string(), name.to_string(), boosted, line_idx));
+                if ambiguous {
+                    warnings.push(
+                        "Rover element not explicit in OCR text; defaulted to Rover (Havoc)"
+                            .to_string(),
+                    );
+                }
+            }
+        } else if let Some((id, name, score)) = match_best_candidate(line, &resonator_candidates) {
+            let should_replace = best_resonator
+                .as_ref()
+                .is_none_or(|(_, _, prev_score, _)| score.is_strictly_better_than(*prev_score));
+            if should_replace {
+                best_resonator = Some((id.to_string(), name.to_string(), score, line_idx));
+            }
+        }
+
+        if let Some((id, name, score)) = match_best_candidate(line, &weapon_candidates) {
+            let should_replace = best_weapon
+                .as_ref()
+                .is_none_or(|(_, _, prev_score, _)| score.is_strictly_better_than(*prev_score));
+            if should_replace {
+                best_weapon = Some((id.to_string(), name.to_string(), score, line_idx));
+            }
+        }
+
+        if let Some(lvl) = extract_level_from_line(line) {
+            detected_levels.push((line_idx, lvl));
+        }
+
+        if weapon_rank.is_none() {
+            if let Some(rank) = extract_weapon_rank_from_line(line) {
+                weapon_rank = Some(rank);
+            }
+        }
+
+        if sequence.is_none() {
+            if let Some(seq) = extract_sequence_from_line(line) {
+                sequence = Some(seq);
+            }
+        }
+    }
+
+    // Fallback for bare "Rover" with element context elsewhere in the screen text.
+    if best_resonator.is_none() {
+        if let Some((id, name, ambiguous)) = match_rover_by_context(raw_text, dataset) {
+            let rover_line = lines
+                .iter()
+                .position(|l| l.to_ascii_lowercase().contains("rover"))
+                .unwrap_or(0);
+            best_resonator = Some((
+                id.to_string(),
+                name.to_string(),
+                MatchScore {
+                    tier: 1,
+                    distance: 0,
+                    cand_len: name.len(),
+                },
+                rover_line,
+            ));
+            if ambiguous {
+                warnings.push(
+                    "Rover element not explicit in OCR text; defaulted to Rover (Havoc)"
+                        .to_string(),
+                );
+            }
+        }
+    }
+
+    let (resonator_id, resonator_name, res_line) = match best_resonator {
+        Some((id, name, _, idx)) => (Some(id), Some(name), Some(idx)),
+        None => (None, None, None),
+    };
+    let (weapon_id, weapon_name, wep_line) = match best_weapon {
+        Some((id, name, _, idx)) => (Some(id), Some(name), Some(idx)),
+        None => (None, None, None),
+    };
+
+    // Disambiguate resonator_level vs weapon_level.
+    let (mut resonator_level, mut weapon_level): (Option<u8>, Option<u8>) = (None, None);
+    match (res_line, wep_line) {
+        (Some(_), None) => {
+            resonator_level = detected_levels.first().map(|&(_, lvl)| lvl);
+        }
+        (None, Some(_)) => {
+            weapon_level = detected_levels.first().map(|&(_, lvl)| lvl);
+        }
+        (Some(r_idx), Some(w_idx)) => {
+            if equipped_by_found {
+                // On Backpack → Weapons, the shown level always belongs to the inspected weapon.
+                weapon_level = detected_levels.first().map(|&(_, lvl)| lvl);
+            } else {
+                for &(l_idx, lvl) in &detected_levels {
+                    let dist_r = l_idx.abs_diff(r_idx);
+                    let dist_w = l_idx.abs_diff(w_idx);
+                    if dist_r < dist_w && resonator_level.is_none() {
+                        resonator_level = Some(lvl);
+                    } else if dist_w < dist_r && weapon_level.is_none() {
+                        weapon_level = Some(lvl);
+                    } else if r_idx <= w_idx {
+                        if resonator_level.is_none() {
+                            resonator_level = Some(lvl);
+                        } else if weapon_level.is_none() {
+                            weapon_level = Some(lvl);
+                        }
+                    } else if weapon_level.is_none() {
+                        weapon_level = Some(lvl);
+                    } else if resonator_level.is_none() {
+                        resonator_level = Some(lvl);
+                    }
+                }
+            }
+        }
+        (None, None) => {
+            if weapon_rank.is_some() {
+                weapon_level = detected_levels.first().map(|&(_, lvl)| lvl);
+            } else if sequence.is_some() {
+                resonator_level = detected_levels.first().map(|&(_, lvl)| lvl);
+            }
+        }
+    }
+
+    let source_screen = if equipped_by_found && weapon_id.is_some() {
+        "backpack_weapon"
+    } else if weapon_id.is_some() {
+        "resonator_weapon"
+    } else if resonator_id.is_some() {
+        "resonator_overview"
+    } else {
+        "unknown"
+    };
+
+    if source_screen == "unknown" {
+        warnings.push("No known Resonator or Weapon recognized in OCR text".to_string());
+    }
+
+    Ok(ScannedRosterItem {
+        source_screen: source_screen.to_string(),
+        resonator_id,
+        resonator_name,
+        resonator_level,
+        sequence,
+        weapon_id,
+        weapon_name,
+        weapon_level,
+        weapon_rank,
+        warnings,
+        raw_ocr_text: Some(raw_text.to_string()),
+    })
+}
+
+fn extract_optional_u8(obj: &Map<String, Value>, keys: &[&str]) -> Option<u8> {
+    for key in keys {
+        let Some(val) = obj.get(*key) else {
+            continue;
+        };
+        if let Some(num) = val.as_u64() {
+            return Some(u8::try_from(num).unwrap_or(u8::MAX));
+        }
+        if let Some(num) = val.as_i64() {
+            if num >= 0 {
+                return Some(u8::try_from(num).unwrap_or(u8::MAX));
+            }
+        }
+        if let Some(num) = val.as_f64() {
+            if num.is_finite() && num >= 0.0 {
+                return Some(num.round().clamp(0.0, f64::from(u8::MAX)) as u8);
+            }
+        }
+        if let Some(text) = val.as_str() {
+            let trimmed = text.trim();
+            if let Ok(parsed) = trimmed.parse::<u8>() {
+                return Some(parsed);
+            }
+            if let Some(lvl) = extract_level_from_line(trimmed) {
+                return Some(lvl);
+            }
+            if let Some(rank) = extract_weapon_rank_from_line(trimmed) {
+                return Some(rank);
+            }
+            if let Some(seq) = extract_sequence_from_line(trimmed) {
+                return Some(seq);
+            }
+        }
+    }
+    None
+}
+
+fn match_resonator_in_dataset<'a>(
+    raw: &str,
+    candidates: &[NameMatchCandidate<'a>],
+    dataset: &'a StaticDataset,
+) -> Option<&'a str> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Some(direct) = dataset.resonator(trimmed) {
+        return Some(direct.id.as_str());
+    }
+    if let Some((id, _, _)) = match_best_candidate(trimmed, candidates) {
+        return Some(id);
+    }
+    match_rover_by_context(trimmed, dataset).map(|(id, _, _)| id)
+}
+
+fn match_weapon_in_dataset<'a>(
+    raw: &str,
+    candidates: &[NameMatchCandidate<'a>],
+    dataset: &'a StaticDataset,
+) -> Option<&'a str> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Some(direct) = dataset.weapon(trimmed) {
+        return Some(direct.id.as_str());
+    }
+    match_best_candidate(trimmed, candidates).map(|(id, _, _)| id)
+}
+
+fn collect_equipped_weapons_map(
+    root_map: &Map<String, Value>,
+    res_candidates: &[NameMatchCandidate<'_>],
+    wep_candidates: &[NameMatchCandidate<'_>],
+    dataset: &StaticDataset,
+) -> HashMap<String, (String, u8)> {
+    let mut equipped: HashMap<String, (String, u8)> = HashMap::new();
+    let Some(weapons_val) = root_map.get("weapons").or_else(|| root_map.get("Weapons")) else {
+        return equipped;
+    };
+
+    let entries: Vec<&Value> = match weapons_val {
+        Value::Array(arr) => arr.iter().collect(),
+        Value::Object(obj) => obj.values().collect(),
+        _ => return equipped,
+    };
+
+    for entry in entries {
+        let Some(wobj) = entry.as_object() else {
+            continue;
+        };
+        let Some(owner_raw) = extract_optional_string(
+            wobj,
+            &[
+                "equippedBy",
+                "equipped_by",
+                "location",
+                "owner",
+                "character",
+                "resonator",
+                "resonator_id",
+                "resonatorId",
+            ],
+        ) else {
+            continue;
+        };
+        let Some(resonator_id) = match_resonator_in_dataset(&owner_raw, res_candidates, dataset)
+        else {
+            continue;
+        };
+        let Some(wep_raw) =
+            extract_optional_string(wobj, &["weapon_id", "weaponId", "id", "name", "key"])
+        else {
+            continue;
+        };
+        let Some(weapon_id) = match_weapon_in_dataset(&wep_raw, wep_candidates, dataset) else {
+            continue;
+        };
+        let rank = extract_optional_u8(
+            wobj,
+            &[
+                "rank",
+                "weapon_rank",
+                "weaponRank",
+                "syntonize",
+                "syntonization",
+                "refinement",
+            ],
+        )
+        .unwrap_or(1)
+        .clamp(1, 5);
+        equipped.insert(resonator_id.to_string(), (weapon_id.to_string(), rank));
+    }
+
+    equipped
+}
+
+fn parse_community_character_entry(
+    index: usize,
+    key_hint: Option<&str>,
+    entry: &Value,
+    res_candidates: &[NameMatchCandidate<'_>],
+    wep_candidates: &[NameMatchCandidate<'_>],
+    equipped_weapons: &HashMap<String, (String, u8)>,
+    dataset: &StaticDataset,
+) -> Result<SavedResonatorBuild, ImportItemIssue> {
+    let Some(obj) = entry.as_object() else {
+        return Err(ImportItemIssue {
+            index,
+            echo_id: key_hint.map(str::to_string),
+            reason: "character entry must be a JSON object".to_string(),
+        });
+    };
+
+    let raw_name = extract_optional_string(
+        obj,
+        &[
+            "resonator_id",
+            "resonatorId",
+            "name",
+            "character",
+            "resonator",
+            "id",
+            "key",
+        ],
+    )
+    .or_else(|| key_hint.and_then(non_empty_option));
+
+    let Some(raw_name) = raw_name else {
+        return Err(ImportItemIssue {
+            index,
+            echo_id: None,
+            reason: "character entry is missing a name or resonator_id".to_string(),
+        });
+    };
+
+    let Some(resonator_id) = match_resonator_in_dataset(&raw_name, res_candidates, dataset) else {
+        return Err(ImportItemIssue {
+            index,
+            echo_id: Some(raw_name.clone()),
+            reason: format!("unrecognized resonator '{raw_name}'"),
+        });
+    };
+
+    let level = extract_optional_u8(obj, &["level", "lvl", "lv", "resonator_level"])
+        .unwrap_or(90)
+        .clamp(1, 90);
+
+    let sequence_node = extract_optional_u8(
+        obj,
+        &[
+            "sequence_node",
+            "sequenceNode",
+            "sequence",
+            "chain",
+            "resonanceChain",
+            "resonance_chain",
+            "constellation",
+            "waveband",
+        ],
+    )
+    .unwrap_or(0)
+    .clamp(0, 6);
+
+    // Resolve inline weapon (nested object or flat fields), then top-level equipped weapons,
+    // then a compatible default weapon from the static catalog.
+    let mut resolved_weapon_id: Option<String> = None;
+    let mut resolved_weapon_rank: Option<u8> = None;
+
+    if let Some(weapon_val) = obj.get("weapon").or_else(|| obj.get("Weapon")) {
+        if let Some(wobj) = weapon_val.as_object() {
+            if let Some(w_raw) =
+                extract_optional_string(wobj, &["weapon_id", "weaponId", "name", "id", "key"])
+            {
+                resolved_weapon_id =
+                    match_weapon_in_dataset(&w_raw, wep_candidates, dataset).map(str::to_string);
+            }
+            resolved_weapon_rank = extract_optional_u8(
+                wobj,
+                &[
+                    "rank",
+                    "weapon_rank",
+                    "weaponRank",
+                    "syntonize",
+                    "syntonization",
+                    "refinement",
+                ],
+            );
+        } else if let Some(w_str) = weapon_val.as_str() {
+            resolved_weapon_id =
+                match_weapon_in_dataset(w_str, wep_candidates, dataset).map(str::to_string);
+        }
+    }
+
+    if resolved_weapon_id.is_none() {
+        if let Some(w_raw) =
+            extract_optional_string(obj, &["weapon_id", "weaponId", "weapon_name", "weaponName"])
+        {
+            resolved_weapon_id =
+                match_weapon_in_dataset(&w_raw, wep_candidates, dataset).map(str::to_string);
+        }
+    }
+
+    if resolved_weapon_rank.is_none() {
+        resolved_weapon_rank = extract_optional_u8(
+            obj,
+            &[
+                "weapon_rank",
+                "weaponRank",
+                "rank",
+                "syntonize",
+                "refinement",
+            ],
+        );
+    }
+
+    if resolved_weapon_id.is_none() {
+        if let Some((w_id, w_rank)) = equipped_weapons.get(resonator_id) {
+            resolved_weapon_id = Some(w_id.clone());
+            if resolved_weapon_rank.is_none() {
+                resolved_weapon_rank = Some(*w_rank);
+            }
+        }
+    }
+
+    let weapon_id =
+        resolved_weapon_id.or_else(|| default_weapon_id_for_resonator(resonator_id, dataset));
+    let weapon_rank = resolved_weapon_rank.unwrap_or(1).clamp(1, 5);
+
+    Ok(SavedResonatorBuild {
+        id: format!("build-{resonator_id}"),
+        resonator_id: resonator_id.to_string(),
+        level,
+        sequence_node,
+        weapon_id,
+        weapon_rank,
+        updated_at: String::new(),
+    })
+}
+
+/// Imports a full community roster JSON payload (such as `WuWa_Inventory_Kamera`, community
+/// scanner exports, or native snapshots) containing `characters` (array or object map),
+/// optional `weapons`, and optional `echoes`.
+///
+/// Unrecognized characters or invalid Echoes are collected in `skipped_characters` /
+/// `skipped_echoes` without aborting the batch.
+pub fn import_community_roster_json(
+    raw: &str,
+    dataset: &StaticDataset,
+) -> Result<ImportCommunityRosterResult, DataError> {
+    let root: Value = serde_json::from_str(raw).map_err(|source| DataError::Json {
+        path: PathBuf::from(IMPORT_JSON_PATH),
+        source,
+    })?;
+
+    let Value::Object(map) = root else {
+        return Err(DataError::Validation(
+            "community roster JSON must be a JSON object containing 'characters', 'weapons', or 'echoes'"
+                .to_string(),
+        ));
+    };
+
+    let has_characters = map.contains_key("characters")
+        || map.contains_key("Characters")
+        || map.contains_key("resonators")
+        || map.contains_key("Resonators")
+        || map.contains_key("builds");
+    let has_echoes = map.contains_key("echoes") || map.contains_key("Echoes");
+    let has_weapons = map.contains_key("weapons") || map.contains_key("Weapons");
+
+    if !has_characters && !has_echoes && !has_weapons {
+        return Err(DataError::Validation(
+            "unrecognized community roster JSON: expected 'characters', 'resonators', 'weapons', or 'echoes'"
+                .to_string(),
+        ));
+    }
+
+    let res_candidates = build_resonator_candidates(dataset);
+    let wep_candidates = build_weapon_candidates(dataset);
+    let equipped_weapons =
+        collect_equipped_weapons_map(&map, &res_candidates, &wep_candidates, dataset);
+
+    let mut builds: Vec<SavedResonatorBuild> = Vec::new();
+    let mut build_idx_by_res: HashMap<String, usize> = HashMap::new();
+    let mut skipped_characters: Vec<ImportItemIssue> = Vec::new();
+
+    let mut upsert_build_dedup = |build: SavedResonatorBuild| {
+        if let Some(&existing_idx) = build_idx_by_res.get(&build.resonator_id) {
+            builds[existing_idx] = build;
+        } else {
+            let idx = builds.len();
+            build_idx_by_res.insert(build.resonator_id.clone(), idx);
+            builds.push(build);
+        }
+    };
+
+    if let Some(chars_val) = map
+        .get("characters")
+        .or_else(|| map.get("Characters"))
+        .or_else(|| map.get("resonators"))
+        .or_else(|| map.get("Resonators"))
+        .or_else(|| map.get("builds"))
+    {
+        match chars_val {
+            Value::Array(items) => {
+                for (index, item) in items.iter().enumerate() {
+                    match parse_community_character_entry(
+                        index,
+                        None,
+                        item,
+                        &res_candidates,
+                        &wep_candidates,
+                        &equipped_weapons,
+                        dataset,
+                    ) {
+                        Ok(build) => upsert_build_dedup(build),
+                        Err(issue) => skipped_characters.push(issue),
+                    }
+                }
+            }
+            Value::Object(char_map) => {
+                for (index, (key, item)) in char_map.iter().enumerate() {
+                    match parse_community_character_entry(
+                        index,
+                        Some(key.as_str()),
+                        item,
+                        &res_candidates,
+                        &wep_candidates,
+                        &equipped_weapons,
+                        dataset,
+                    ) {
+                        Ok(build) => upsert_build_dedup(build),
+                        Err(issue) => skipped_characters.push(issue),
+                    }
+                }
+            }
+            _ => {
+                return Err(DataError::Validation(
+                    "'characters' field must be a JSON array or object map".to_string(),
+                ));
+            }
+        }
+    } else if has_weapons {
+        // Weapons-only export with equippedBy owners: synthesize builds for each owner.
+        let mut sorted_owners: Vec<(&String, &(String, u8))> = equipped_weapons.iter().collect();
+        sorted_owners.sort_by(|a, b| a.0.cmp(b.0));
+        for (resonator_id, (weapon_id, weapon_rank)) in sorted_owners {
+            upsert_build_dedup(SavedResonatorBuild {
+                id: format!("build-{resonator_id}"),
+                resonator_id: resonator_id.clone(),
+                level: 90,
+                sequence_node: 0,
+                weapon_id: Some(weapon_id.clone()),
+                weapon_rank: *weapon_rank,
+                updated_at: String::new(),
+            });
+        }
+    }
+
+    let mut echoes: Vec<Echo> = Vec::new();
+    let mut skipped_echoes: Vec<ImportItemIssue> = Vec::new();
+    let mut source_format = "community_roster_json".to_string();
+
+    if has_echoes {
+        let echo_result = import_echoes_from_json(raw)?;
+        if echo_result.source_format == "wuwa_helper_v1" {
+            source_format = "wuwa_helper_v1".to_string();
+        }
+        echoes = echo_result.imported;
+        skipped_echoes = echo_result.skipped;
+    }
+
+    Ok(ImportCommunityRosterResult {
+        source_format,
+        echoes,
+        builds,
+        skipped_echoes,
+        skipped_characters,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3787,5 +5112,198 @@ QHP 8.6%
                 value: 0.086
             }
         );
+    }
+
+    fn real_v1_dataset() -> StaticDataset {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/v1");
+        StaticDataset::load_from_dir(&dir).expect("load real data/v1 dataset")
+    }
+
+    #[test]
+    fn levenshtein_distance_computes_exact_edit_counts() {
+        assert_eq!(levenshtein_distance("", ""), 0);
+        assert_eq!(levenshtein_distance("jinhsi", ""), 6);
+        assert_eq!(levenshtein_distance("", "jinhsi"), 6);
+        assert_eq!(levenshtein_distance("jinhsi", "jinhsi"), 0);
+        assert_eq!(levenshtein_distance("jinhsi", "jinhsl"), 1);
+        assert_eq!(levenshtein_distance("agesofharvest", "agesofharvst"), 1);
+        assert_eq!(levenshtein_distance("shorekeeper", "shorekeper"), 1);
+        assert_eq!(levenshtein_distance("kitten", "sitting"), 3);
+    }
+
+    #[test]
+    fn parse_roster_screen_ocr_handles_overview_weapon_backpack_and_fuzzy_matching() {
+        let dataset = real_v1_dataset();
+
+        // Rejects empty/whitespace text
+        assert!(parse_roster_screen_ocr("   \n\t ", &dataset).is_err());
+
+        // 1. Character Menu Overview (fuzzy 1-char OCR typo on Jinhsi + Lv. 90/90 + Sequence 2)
+        let overview_ocr =
+            "Overview\nJinhsl\nLv. 90/90\nResonance Chain 2\nATK 2450\nCrit. Rate 72.4%";
+        let overview =
+            parse_roster_screen_ocr(overview_ocr, &dataset).expect("parse overview screen");
+        assert_eq!(overview.source_screen, "resonator_overview");
+        assert_eq!(overview.resonator_id.as_deref(), Some("jinhsi"));
+        assert_eq!(overview.resonator_name.as_deref(), Some("Jinhsi"));
+        assert_eq!(overview.resonator_level, Some(90));
+        assert_eq!(overview.sequence, Some(2));
+        assert_eq!(overview.weapon_id, None);
+
+        // 2. Character Menu Weapon Tab (fuzzy 2-char typo on >=8 char weapon name + Syntonize Rank)
+        let weapon_tab_ocr = "Weapon\nAges of Harvst\nLv. 90/90\nATK 587\nSyntonize Rank 3";
+        let weapon_tab =
+            parse_roster_screen_ocr(weapon_tab_ocr, &dataset).expect("parse weapon tab screen");
+        assert_eq!(weapon_tab.source_screen, "resonator_weapon");
+        assert_eq!(weapon_tab.resonator_id, None);
+        assert_eq!(weapon_tab.weapon_id.as_deref(), Some("ages_of_harvest"));
+        assert_eq!(weapon_tab.weapon_name.as_deref(), Some("Ages of Harvest"));
+        assert_eq!(weapon_tab.weapon_level, Some(90));
+        assert_eq!(weapon_tab.weapon_rank, Some(3));
+
+        // 3. Backpack -> Weapons (English `Equipped by` + `Rank. 5`)
+        let backpack_en =
+            "Lethean Elegy\nLv. 80/90\nRank. 5\nEquipped by Phrolova\nCrit. Rate 24.3%";
+        let bp_en = parse_roster_screen_ocr(backpack_en, &dataset).expect("parse backpack weapon");
+        assert_eq!(bp_en.source_screen, "backpack_weapon");
+        assert_eq!(bp_en.weapon_id.as_deref(), Some("lethean_elegy"));
+        assert_eq!(bp_en.weapon_level, Some(80));
+        assert_eq!(bp_en.weapon_rank, Some(5));
+        assert_eq!(bp_en.resonator_id.as_deref(), Some("phrolova"));
+        assert_eq!(bp_en.resonator_level, None);
+
+        // 4. Backpack -> Weapons (French `Équipé par` + `Rang 2` + `Niv. 90`)
+        let backpack_fr = "Red Spring\nNiv. 90/90\nRang 2\nÉquipé par Camellya";
+        let bp_fr = parse_roster_screen_ocr(backpack_fr, &dataset).expect("parse FR backpack");
+        assert_eq!(bp_fr.source_screen, "backpack_weapon");
+        assert_eq!(bp_fr.weapon_id.as_deref(), Some("red_spring"));
+        assert_eq!(bp_fr.weapon_level, Some(90));
+        assert_eq!(bp_fr.weapon_rank, Some(2));
+        assert_eq!(bp_fr.resonator_id.as_deref(), Some("camellya"));
+
+        // 5. Combined screen disambiguating Resonator level vs Weapon level + S/R tokens
+        let combined = "Carlotta S1\nLevel 90\nThe Last Dance\nLv. 80 R4";
+        let comb = parse_roster_screen_ocr(combined, &dataset).expect("parse combined");
+        assert_eq!(comb.resonator_id.as_deref(), Some("carlotta"));
+        assert_eq!(comb.resonator_level, Some(90));
+        assert_eq!(comb.sequence, Some(1));
+        assert_eq!(comb.weapon_id.as_deref(), Some("the_last_dance"));
+        assert_eq!(comb.weapon_level, Some(80));
+        assert_eq!(comb.weapon_rank, Some(4));
+
+        // 6. Rover context resolution
+        let rover_ocr = "Rover\nSpectro\n90/90\nS6";
+        let rover = parse_roster_screen_ocr(rover_ocr, &dataset).expect("parse rover");
+        assert_eq!(rover.resonator_id.as_deref(), Some("rover_spectro"));
+        assert_eq!(rover.resonator_level, Some(90));
+        assert_eq!(rover.sequence, Some(6));
+
+        // 7. Generic HUD stopwords must NOT false-match short names (Lupa, Iuno, Zani, Brant)
+        let noise_ocr = "Overview\nAttributes\nRank\nBase Info\nAuto Lock\nMenu\nATK 1200";
+        let noise = parse_roster_screen_ocr(noise_ocr, &dataset).expect("parse noise");
+        assert_eq!(noise.source_screen, "unknown");
+        assert_eq!(noise.resonator_id, None);
+        assert_eq!(noise.weapon_id, None);
+        assert!(!noise.warnings.is_empty());
+    }
+
+    #[test]
+    fn import_community_roster_json_supports_array_and_object_map_schemas() {
+        let dataset = real_v1_dataset();
+
+        // Schema A: WuWa_Inventory_Kamera array characters + separate weapons + echoes + unknown char
+        let kamera_array = r#"{
+            "characters": [
+                {
+                    "name": "Jinhsi",
+                    "level": 90,
+                    "sequence": 2,
+                    "weapon": { "name": "Ages of Harvest", "level": 90, "rank": 3 }
+                },
+                {
+                    "name": "Phrolova",
+                    "level": 120,
+                    "chain": 9
+                },
+                {
+                    "name": "TotallyUnknownBossChar",
+                    "level": 90
+                }
+            ],
+            "weapons": [
+                {
+                    "name": "Lethean Elegy",
+                    "rank": 2,
+                    "equippedBy": "Phrolova"
+                }
+            ],
+            "echoes": [
+                {
+                    "id": "cam-echo-1",
+                    "name": "Jue",
+                    "cost": 4,
+                    "sonata": "Celestial Light",
+                    "main_stat": { "stat": "Crit Rate", "value": "22%" },
+                    "substats": [
+                        { "stat": "Crit DMG", "value": "18.6%" }
+                    ],
+                    "equippedBy": "Jinhsi"
+                }
+            ]
+        }"#;
+
+        let res_a =
+            import_community_roster_json(kamera_array, &dataset).expect("import array roster");
+        assert_eq!(res_a.builds.len(), 2);
+        assert_eq!(res_a.skipped_characters.len(), 1);
+        assert_eq!(
+            res_a.skipped_characters[0].echo_id.as_deref(),
+            Some("TotallyUnknownBossChar")
+        );
+        assert_eq!(res_a.echoes.len(), 1);
+        assert_eq!(res_a.echoes[0].id, "cam-echo-1");
+
+        let jinhsi = res_a
+            .builds
+            .iter()
+            .find(|b| b.resonator_id == "jinhsi")
+            .expect("jinhsi build");
+        assert_eq!(jinhsi.level, 90);
+        assert_eq!(jinhsi.sequence_node, 2);
+        assert_eq!(jinhsi.weapon_id.as_deref(), Some("ages_of_harvest"));
+        assert_eq!(jinhsi.weapon_rank, 3);
+
+        let phrolova = res_a
+            .builds
+            .iter()
+            .find(|b| b.resonator_id == "phrolova")
+            .expect("phrolova build");
+        assert_eq!(phrolova.level, 90); // clamped from 120 to 90
+        assert_eq!(phrolova.sequence_node, 6); // clamped from 9 to 6
+        assert_eq!(phrolova.weapon_id.as_deref(), Some("lethean_elegy")); // resolved from top-level weapons!
+        assert_eq!(phrolova.weapon_rank, 2);
+
+        // Schema B: Object-map characters with missing weapon -> compatible default weapon filled
+        let kamera_map = r#"{
+            "characters": {
+                "Shorekeeper": { "level": 80, "resonanceChain": 1 },
+                "Camellya": { "level": 90, "sequence": 0, "weapon": { "name": "Red Spring", "rank": 5 } }
+            }
+        }"#;
+        let res_b = import_community_roster_json(kamera_map, &dataset).expect("import map roster");
+        assert_eq!(res_b.builds.len(), 2);
+        assert!(res_b.skipped_characters.is_empty());
+
+        let sk = res_b
+            .builds
+            .iter()
+            .find(|b| b.resonator_id == "shorekeeper")
+            .expect("shorekeeper build");
+        assert_eq!(sk.level, 80);
+        assert_eq!(sk.sequence_node, 1);
+        let sk_wep_id = sk.weapon_id.as_deref().expect("default weapon filled");
+        let sk_wep = dataset.weapon(sk_wep_id).expect("default weapon exists");
+        assert_eq!(sk_wep.weapon_type, "Rectifier");
+        assert_eq!(sk.weapon_rank, 1);
     }
 }

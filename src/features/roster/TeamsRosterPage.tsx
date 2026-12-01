@@ -1,12 +1,18 @@
+import { listen } from "@tauri-apps/api/event";
 import { type FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   type ActiveBuffs,
+  type CaptureSettings,
   type Echo,
   type EnemyProfile,
+  type ImportCommunityRosterSummary,
   type IpcError,
   type OptimizeTeamEchoesRequest,
   type ResonatorDefinition,
+  type RosterCaptureDiagnosticsResult,
+  type RosterScanResult,
   type RotationSummary,
+  SCANNER_ROSTER_DETECTED_EVENT,
   type SavedResonatorBuild,
   type SavedStageBuffPreset,
   type SavedTeam,
@@ -25,7 +31,10 @@ import {
   deleteTeam,
   equipTeamEchoLoadouts,
   evaluateTeamRotation,
+  getCaptureSettings,
   getToaVigorPlan,
+  importCommunityRosterJson,
+  isTauriRuntime,
   listCustomStageBuffs,
   listEchoes,
   listResonatorBuilds,
@@ -33,6 +42,11 @@ import {
   optimizeTeamEchoes,
   parseIpcError,
   saveToaVigorPlan,
+  scanScreenRosterOnce,
+  startWatchAndScanRoster,
+  stopWatchAndScanRoster,
+  testRosterCaptureDiagnostics,
+  updateCaptureSettings,
   upsertCustomStageBuff,
   upsertResonatorBuild,
   upsertTeam,
@@ -49,6 +63,7 @@ import {
   getWeaponStatsForRank,
   mergeActiveBuffs,
 } from "../../shared/wuwaHelpers";
+import { RosterScannerSection } from "./RosterScannerSection";
 import { TeamEchoAllocatorSection, renderMemberActivePassives } from "./TeamEchoAllocatorSection";
 import { ToaVigorPlannerSection } from "./ToaVigorPlannerSection";
 
@@ -70,6 +85,13 @@ export interface TeamsRosterPageProps {
   onEvaluateTeamRotation?: (input: TeamRotationInput) => Promise<RotationSummary>;
   onOptimizeTeamEchoes?: (request: OptimizeTeamEchoesRequest) => Promise<TeamEchoAllocationResult>;
   onEquipTeamEchoLoadouts?: (assignments: TeamEquipAssignment[]) => Promise<number>;
+  onScanScreenRosterOnce?: (activeResonatorId?: string | null) => Promise<RosterScanResult>;
+  onTestRosterCaptureDiagnostics?: () => Promise<RosterCaptureDiagnosticsResult>;
+  onStartWatchAndScanRoster?: () => Promise<boolean>;
+  onStopWatchAndScanRoster?: () => Promise<boolean>;
+  onImportCommunityRosterJson?: (rawJson: string) => Promise<ImportCommunityRosterSummary>;
+  onGetCaptureSettings?: () => Promise<CaptureSettings>;
+  onUpdateCaptureSettings?: (settings: CaptureSettings) => Promise<CaptureSettings>;
   onEchoesChanged?: (echoes: Echo[]) => void;
   onSendTeamToTelemetry?: (preset: TelemetryTeamPreset) => void;
 }
@@ -245,6 +267,13 @@ export function TeamsRosterPage({
   onEvaluateTeamRotation = evaluateTeamRotation,
   onOptimizeTeamEchoes = optimizeTeamEchoes,
   onEquipTeamEchoLoadouts = equipTeamEchoLoadouts,
+  onScanScreenRosterOnce = scanScreenRosterOnce,
+  onTestRosterCaptureDiagnostics = testRosterCaptureDiagnostics,
+  onStartWatchAndScanRoster = startWatchAndScanRoster,
+  onStopWatchAndScanRoster = stopWatchAndScanRoster,
+  onImportCommunityRosterJson = importCommunityRosterJson,
+  onGetCaptureSettings = getCaptureSettings,
+  onUpdateCaptureSettings = updateCaptureSettings,
   onEchoesChanged,
   onSendTeamToTelemetry,
 }: TeamsRosterPageProps) {
@@ -268,6 +297,7 @@ export function TeamsRosterPage({
   const [isSavingBuild, setIsSavingBuild] = useState(false);
   const [buildStatus, setBuildStatus] = useState<string | null>(null);
   const [buildError, setBuildError] = useState<IpcError | null>(null);
+  const [liveRosterDetectedCount, setLiveRosterDetectedCount] = useState(0);
 
   // Section B — Team form & Simulator
   const [selectedTemplateId, setSelectedTemplateId] = useState<string>(META_TEAM_TEMPLATES[0].id);
@@ -553,6 +583,41 @@ export function TeamsRosterPage({
     void refreshTeams();
     void refreshStagePresets();
   }, [refreshBuilds, refreshStagePresets, refreshTeams]);
+
+  // Listen to passive Watch & Scan Roster events to refresh saved builds live.
+  useEffect(() => {
+    if (!isTauriRuntime()) {
+      return;
+    }
+
+    let cancelled = false;
+    let unlistenRoster: (() => void) | null = null;
+
+    void listen<RosterScanResult>(SCANNER_ROSTER_DETECTED_EVENT, (event) => {
+      if (cancelled) {
+        return;
+      }
+      if (event.payload.updated) {
+        setLiveRosterDetectedCount((prev) => prev + 1);
+      }
+      void refreshBuilds();
+    })
+      .then((unlisten) => {
+        if (cancelled) {
+          unlisten();
+        } else {
+          unlistenRoster = unlisten;
+        }
+      })
+      .catch(() => {
+        // Ignore event subscription errors outside desktop runtime.
+      });
+
+    return () => {
+      cancelled = true;
+      unlistenRoster?.();
+    };
+  }, [refreshBuilds]);
 
   // Hydrate catalog defaults when catalog arrives asynchronously
   useEffect(() => {
@@ -976,6 +1041,21 @@ export function TeamsRosterPage({
           <span>{loadError.message}</span>
         </div>
       )}
+
+      {/* Section 0 — 0-Touch Passive Resonator & Weapon Scanner + Community JSON Importer */}
+      <RosterScannerSection
+        activeResonatorId={buildResonatorId}
+        liveDetectedCount={liveRosterDetectedCount}
+        onScanScreenRosterOnce={onScanScreenRosterOnce}
+        onTestRosterCaptureDiagnostics={onTestRosterCaptureDiagnostics}
+        onStartWatchAndScanRoster={onStartWatchAndScanRoster}
+        onStopWatchAndScanRoster={onStopWatchAndScanRoster}
+        onImportCommunityRosterJson={onImportCommunityRosterJson}
+        onGetCaptureSettings={onGetCaptureSettings}
+        onUpdateCaptureSettings={onUpdateCaptureSettings}
+        onBuildsUpdated={refreshBuilds}
+        onEchoesUpdated={handleRefreshEchoesAfterTeamEquip}
+      />
 
       {/* Section A — Mes Résonateurs (Builds sauvegardés) */}
       <section className="card card-wide" aria-labelledby="roster-builds-heading">

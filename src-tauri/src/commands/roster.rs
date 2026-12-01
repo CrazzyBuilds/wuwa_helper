@@ -1,11 +1,25 @@
-//! Static catalog, Resonator builds CRUD, Teams CRUD, Custom Stage Buff Presets CRUD, and ToA Vigor Plan commands.
+//! Static catalog, Resonator builds CRUD, Teams CRUD, Custom Stage Buff Presets CRUD, ToA Vigor Plan,
+//! passive 0-Touch Resonator/Weapon scanner, and community roster JSON importer commands.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::Ordering;
+use std::sync::Arc;
+use std::thread;
 
 use serde::{Deserialize, Serialize};
-use tauri::State;
+use tauri::{AppHandle, Emitter, Manager, State};
+use wuwa_capture::platform::{default_frame_source_for_target, default_ocr_engine};
+use wuwa_capture::ports::{CaptureError, Frame, FrameSource, OcrEngine};
+use wuwa_capture::roi::{
+    crop_roi_rgba, detect_frame_change, preprocess_dark_panel_for_ocr, HudCalibrationProfile,
+    NormalizedRect,
+};
+use wuwa_data::import::{
+    default_weapon_id_for_resonator, import_community_roster_json, parse_roster_screen_ocr,
+    ImportItemIssue, ScannedRosterItem,
+};
 use wuwa_data::static_data::{
-    ResonatorDefinition, SonataSetDefinition, ToaFloorDefinition, WeaponDefinition,
+    ResonatorDefinition, SonataSetDefinition, StaticDataset, ToaFloorDefinition, WeaponDefinition,
 };
 use wuwa_data::storage::{SavedResonatorBuild, SavedTeam};
 use wuwa_domain::model::Element;
@@ -13,8 +27,16 @@ use wuwa_domain::toa::{
     evaluate_toa_vigor_plan, ToaFloorAssignment, ToaVigorEvaluation, ToaVigorPlan,
 };
 
+use super::echoes::{
+    emit_echo_scan_toast, EchoScanToastPayload, ECHO_DIAG_PREVIEW_MAX_DIM,
+    WATCH_SCAN_CHANGE_THRESHOLD, WATCH_SCAN_POLL_INTERVAL,
+};
+use super::{compute_frame_mean_brightness, encode_rgba_preview_png_data_url};
 use crate::error::IpcError;
-use crate::state::{AppState, SavedStageBuffPreset};
+use crate::state::{resolved_hud_profile, AppState, CaptureSettings, SavedStageBuffPreset};
+
+/// Tauri event emitted to `"dashboard"` whenever a passive or one-shot Roster scan updates a build.
+pub const SCANNER_ROSTER_DETECTED_EVENT: &str = "scanner://roster-detected";
 
 const HIGH_RESISTANCE_THRESHOLD: f64 = 0.35;
 
@@ -416,4 +438,791 @@ pub fn delete_custom_stage_buff(
     preset_id: String,
 ) -> Result<bool, IpcError> {
     delete_custom_stage_buff_impl(state.inner(), &preset_id)
+}
+
+// ============================================================================
+// Lot 15.1 — 0-Touch Passive Resonator & Weapon Scanner + Community Roster Importer
+// ============================================================================
+
+/// Result returned after a one-shot or Watch & Scan Resonator/Weapon OCR capture.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RosterScanResult {
+    /// Parsed Resonator/Weapon fields from OCR.
+    pub scanned: ScannedRosterItem,
+    /// Persisted [`SavedResonatorBuild`] if a target Resonator was resolved and saved.
+    pub saved_build: Option<SavedResonatorBuild>,
+    /// `true` when SQLite was updated with a new or modified build.
+    pub updated: bool,
+}
+
+/// Visual & OCR diagnostic snapshot for the Character Menu Resonator/Weapon panel ROI.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RosterCaptureDiagnosticsResult {
+    /// Active capture target identifier (`"auto"`, `"window:<id>"`, or `"monitor:<id>"`).
+    pub capture_target: String,
+    /// Active HUD calibration profile (`"16:9"` or `"21:9"`).
+    pub hud_profile: String,
+    /// Captured full frame width in pixels.
+    pub frame_width: u32,
+    /// Captured full frame height in pixels.
+    pub frame_height: u32,
+    /// Mean Rec.709 frame luminance across `[0.0..=255.0]` (`< 3.0` indicates a black frame).
+    pub mean_luma: f64,
+    /// `true` when `mean_luma < 3.0` (e.g., DX12 exclusive fullscreen or blocked capture).
+    pub looks_black: bool,
+    /// Active normalized ROI used to crop `resonator_panel`.
+    pub resonator_roi: NormalizedRect,
+    /// PNG data URL (`data:image/png;base64,...`) of the raw `resonator_panel` ROI crop.
+    pub raw_crop_png_base64: String,
+    /// PNG data URL (`data:image/png;base64,...`) of the inverted dark-on-white preprocessed crop.
+    pub preprocessed_png_base64: String,
+    /// Raw OCR text produced during dual-pass analysis, if available.
+    pub raw_ocr_text: Option<String>,
+    /// Parsed [`ScannedRosterItem`], if OCR succeeded.
+    pub parsed: Option<ScannedRosterItem>,
+}
+
+/// Summary returned after importing a full community roster JSON payload into SQLite.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImportCommunityRosterSummary {
+    /// Auto-detected input schema label.
+    pub source_format: String,
+    /// Number of valid Echoes persisted to SQLite.
+    pub echoes_imported: usize,
+    /// Number of Resonator builds persisted to SQLite.
+    pub builds_imported: usize,
+    /// Individual Echoes skipped due to parsing or validation failures.
+    pub skipped_echoes: Vec<ImportItemIssue>,
+    /// Individual characters skipped (unrecognized Resonator or invalid object).
+    pub skipped_characters: Vec<ImportItemIssue>,
+    /// Saved Resonator builds persisted to SQLite.
+    pub builds: Vec<SavedResonatorBuild>,
+}
+
+fn score_scanned_roster(item: &ScannedRosterItem) -> isize {
+    let mut score: isize = 0;
+    if item.resonator_id.is_some() {
+        score += 100;
+    }
+    if item.weapon_id.is_some() {
+        score += 100;
+    }
+    if item.resonator_level.is_some() {
+        score += 25;
+    }
+    if item.weapon_level.is_some() {
+        score += 25;
+    }
+    if item.weapon_rank.is_some() {
+        score += 20;
+    }
+    if item.sequence.is_some() {
+        score += 20;
+    }
+    let warning_penalty =
+        isize::try_from(item.warnings.len().saturating_mul(2)).unwrap_or(isize::MAX);
+    score.saturating_sub(warning_penalty)
+}
+
+fn scan_roster_panel_dual_pass_with_preprocessed(
+    w: u32,
+    h: u32,
+    rgba: &[u8],
+    preprocessed: &Frame,
+    timestamp_ms: u64,
+    ocr: &dyn OcrEngine,
+    dataset: &StaticDataset,
+) -> Result<ScannedRosterItem, IpcError> {
+    let pass1_ocr = ocr.read_text(preprocessed);
+    let pass1_parsed = match &pass1_ocr {
+        Ok(text) => Some(parse_roster_screen_ocr(text, dataset)),
+        Err(_) => None,
+    };
+
+    if let Some(Ok(item1)) = &pass1_parsed {
+        let has_entity = item1.resonator_id.is_some() || item1.weapon_id.is_some();
+        let has_detail = item1.resonator_level.is_some()
+            || item1.weapon_level.is_some()
+            || item1.weapon_rank.is_some()
+            || item1.sequence.is_some();
+        if has_entity && has_detail && item1.warnings.is_empty() {
+            return Ok(item1.clone());
+        }
+    }
+
+    let raw_crop = Frame::try_new(timestamp_ms, w, h, rgba.to_vec())?;
+    let pass2_ocr = ocr.read_text(&raw_crop);
+    let pass2_parsed = match &pass2_ocr {
+        Ok(text) => Some(parse_roster_screen_ocr(text, dataset)),
+        Err(_) => None,
+    };
+
+    match (pass1_parsed, pass2_parsed) {
+        (Some(Ok(i1)), Some(Ok(i2))) => {
+            if score_scanned_roster(&i1) >= score_scanned_roster(&i2) {
+                Ok(i1)
+            } else {
+                Ok(i2)
+            }
+        }
+        (Some(Ok(i1)), _) => Ok(i1),
+        (_, Some(Ok(i2))) => Ok(i2),
+        (Some(Err(parse_err)), _) => Err(IpcError::from(parse_err)),
+        (_, Some(Err(parse_err))) => Err(IpcError::from(parse_err)),
+        (None, None) => match pass1_ocr {
+            Err(ocr_err) => Err(IpcError::from(ocr_err)),
+            Ok(_) => match pass2_ocr {
+                Err(ocr_err) => Err(IpcError::from(ocr_err)),
+                Ok(_) => Err(IpcError::new(
+                    "OCR_FAILED",
+                    "roster panel OCR returned no readable text",
+                )),
+            },
+        },
+    }
+}
+
+fn scan_roster_panel_dual_pass(
+    w: u32,
+    h: u32,
+    rgba: &[u8],
+    timestamp_ms: u64,
+    ocr: &dyn OcrEngine,
+    dataset: &StaticDataset,
+) -> Result<ScannedRosterItem, IpcError> {
+    let preprocessed = preprocess_dark_panel_for_ocr(w, h, rgba, 16, timestamp_ms)?;
+    scan_roster_panel_dual_pass_with_preprocessed(
+        w,
+        h,
+        rgba,
+        &preprocessed,
+        timestamp_ms,
+        ocr,
+        dataset,
+    )
+}
+
+fn scan_frame_for_roster(
+    frame: &Frame,
+    profile: &HudCalibrationProfile,
+    ocr: &dyn OcrEngine,
+    dataset: &StaticDataset,
+) -> Result<ScannedRosterItem, IpcError> {
+    let (lw, lh, lrgba) = crop_roi_rgba(frame, profile.resonator_panel)?;
+    let left_result = scan_roster_panel_dual_pass(lw, lh, &lrgba, frame.timestamp_ms, ocr, dataset);
+
+    if let Ok(ref left_item) = left_result {
+        if left_item.resonator_id.is_some() || left_item.weapon_id.is_some() {
+            return Ok(left_item.clone());
+        }
+    }
+
+    // Fallback: try right-side Backpack → Weapons detail panel (`echo_details_panel`).
+    let (rw, rh, rrgba) = crop_roi_rgba(frame, profile.echo_details_panel)?;
+    let right_result =
+        scan_roster_panel_dual_pass(rw, rh, &rrgba, frame.timestamp_ms, ocr, dataset);
+
+    match (left_result, right_result) {
+        (_, Ok(mut right_item))
+            if right_item.resonator_id.is_some() || right_item.weapon_id.is_some() =>
+        {
+            if right_item.weapon_id.is_some() && right_item.source_screen == "resonator_weapon" {
+                right_item.source_screen = "backpack_weapon".to_string();
+            }
+            Ok(right_item)
+        }
+        (Ok(left_item), _) => Ok(left_item),
+        (Err(_), Ok(right_item)) => Ok(right_item),
+        (Err(left_err), Err(_)) => Err(left_err),
+    }
+}
+
+/// Merges a [`ScannedRosterItem`] into the player's SQLite `resonator_builds` table.
+///
+/// Resolves the target Resonator from `scanned.resonator_id`, or falls back to
+/// `fallback_resonator_id` when scanning the Character → Weapon tab right after Overview.
+/// Preserves existing saved fields not present on the current tab, or creates a new build
+/// with a compatible default weapon from `state.dataset()` when no weapon was scanned yet.
+pub fn merge_scanned_roster_into_build(
+    state: &AppState,
+    scanned: &ScannedRosterItem,
+    fallback_resonator_id: Option<&str>,
+) -> Result<Option<SavedResonatorBuild>, IpcError> {
+    let dataset = state.dataset();
+    let has_actionable_data = scanned.resonator_id.is_some()
+        || scanned.weapon_id.is_some()
+        || scanned.weapon_rank.is_some()
+        || scanned.resonator_level.is_some()
+        || scanned.sequence.is_some();
+
+    if !has_actionable_data {
+        return Ok(None);
+    }
+
+    let resolved_resonator_id = scanned
+        .resonator_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|id| !id.is_empty() && dataset.resonator(id).is_some())
+        .or_else(|| {
+            fallback_resonator_id
+                .map(str::trim)
+                .filter(|id| !id.is_empty() && dataset.resonator(id).is_some())
+        });
+
+    let Some(target_resonator_id) = resolved_resonator_id else {
+        return Ok(None);
+    };
+
+    let repo = state.lock_repo()?;
+    let existing = repo
+        .list_resonator_builds()?
+        .into_iter()
+        .find(|b| b.resonator_id == target_resonator_id);
+
+    let mut build = match existing {
+        Some(mut prev) => {
+            if let Some(level) = scanned.resonator_level {
+                prev.level = level.clamp(1, 90);
+            }
+            if let Some(seq) = scanned.sequence {
+                prev.sequence_node = seq.min(6);
+            }
+            if let Some(ref weapon_id) = scanned.weapon_id {
+                if dataset.weapon(weapon_id).is_some() {
+                    prev.weapon_id = Some(weapon_id.clone());
+                    if prev.weapon_rank == 0 {
+                        prev.weapon_rank = 1;
+                    }
+                }
+            }
+            if let Some(rank) = scanned.weapon_rank {
+                prev.weapon_rank = rank.clamp(1, 5);
+            }
+            if prev.weapon_id.is_none() {
+                prev.weapon_id = default_weapon_id_for_resonator(target_resonator_id, dataset);
+                prev.weapon_rank = prev.weapon_rank.clamp(1, 5);
+            }
+            prev.updated_at = String::new();
+            prev
+        }
+        None => {
+            let weapon_id = scanned
+                .weapon_id
+                .as_deref()
+                .filter(|id| dataset.weapon(id).is_some())
+                .map(str::to_string)
+                .or_else(|| default_weapon_id_for_resonator(target_resonator_id, dataset));
+            let weapon_rank = scanned.weapon_rank.unwrap_or(1).clamp(1, 5);
+            SavedResonatorBuild {
+                id: format!("build-{target_resonator_id}"),
+                resonator_id: target_resonator_id.to_string(),
+                level: scanned.resonator_level.unwrap_or(90).clamp(1, 90),
+                sequence_node: scanned.sequence.unwrap_or(0).min(6),
+                weapon_id,
+                weapon_rank,
+                updated_at: String::new(),
+            }
+        }
+    };
+
+    repo.upsert_resonator_build(&build)?;
+
+    if let Some(persisted) = repo
+        .list_resonator_builds()?
+        .into_iter()
+        .find(|b| b.id == build.id)
+    {
+        build = persisted;
+    }
+
+    Ok(Some(build))
+}
+
+fn build_roster_scan_toast(
+    source: &str,
+    dataset: &StaticDataset,
+    result: Result<&RosterScanResult, &IpcError>,
+    is_duplicate: bool,
+) -> EchoScanToastPayload {
+    match result {
+        Err(err) => EchoScanToastPayload {
+            source: source.to_string(),
+            status: "error".to_string(),
+            title: "Scan Perso / Arme — Erreur".to_string(),
+            detail: format!("{}: {}", err.code, err.message),
+            echo_name: None,
+            substat_count: 0,
+            saved_count: 0,
+            duplicate_count: 0,
+        },
+        Ok(scan) => {
+            if is_duplicate {
+                let title = scan
+                    .scanned
+                    .resonator_name
+                    .clone()
+                    .or_else(|| scan.scanned.weapon_name.clone())
+                    .unwrap_or_else(|| "Scan Perso / Arme".to_string());
+                return EchoScanToastPayload {
+                    source: source.to_string(),
+                    status: "duplicate".to_string(),
+                    title,
+                    detail: "↺ Déjà synchronisé dans le Roster".to_string(),
+                    echo_name: None,
+                    substat_count: 0,
+                    saved_count: 0,
+                    duplicate_count: 1,
+                };
+            }
+
+            if let Some(ref build) = scan.saved_build {
+                let res_name = dataset
+                    .resonator(&build.resonator_id)
+                    .map(|r| r.name.clone())
+                    .unwrap_or_else(|| build.resonator_id.clone());
+                let weapon_label = build
+                    .weapon_id
+                    .as_deref()
+                    .and_then(|wid| dataset.weapon(wid))
+                    .map(|w| format!(" · {} R{}", w.name, build.weapon_rank))
+                    .unwrap_or_default();
+                let detail = format!(
+                    "Lv.{} · S{}{weapon_label} · enregistré",
+                    build.level, build.sequence_node
+                );
+                return EchoScanToastPayload {
+                    source: source.to_string(),
+                    status: "saved".to_string(),
+                    title: res_name,
+                    detail,
+                    echo_name: None,
+                    substat_count: 0,
+                    saved_count: 1,
+                    duplicate_count: 0,
+                };
+            }
+
+            if let Some(ref weapon_name) = scan.scanned.weapon_name {
+                let rank_suffix = scan
+                    .scanned
+                    .weapon_rank
+                    .map(|r| format!(" R{r}"))
+                    .unwrap_or_default();
+                return EchoScanToastPayload {
+                    source: source.to_string(),
+                    status: "partial".to_string(),
+                    title: format!("{weapon_name}{rank_suffix}"),
+                    detail: "Arme détectée — sélectionnez un Résonateur pour l'associer"
+                        .to_string(),
+                    echo_name: None,
+                    substat_count: 0,
+                    saved_count: 0,
+                    duplicate_count: 0,
+                };
+            }
+
+            let detail = scan.scanned.warnings.first().cloned().unwrap_or_else(|| {
+                "Aucun Résonateur ou Arme détecté dans la zone capturée".to_string()
+            });
+            EchoScanToastPayload {
+                source: source.to_string(),
+                status: "error".to_string(),
+                title: "Scan Perso / Arme".to_string(),
+                detail,
+                echo_name: None,
+                substat_count: 0,
+                saved_count: 0,
+                duplicate_count: 0,
+            }
+        }
+    }
+}
+
+fn roster_scan_signature(
+    scanned: &ScannedRosterItem,
+    effective_resonator_id: Option<&str>,
+) -> String {
+    format!(
+        "{}|{}|{:?}|{:?}|{}|{:?}|{:?}",
+        scanned.source_screen,
+        effective_resonator_id.unwrap_or(""),
+        scanned.resonator_level,
+        scanned.sequence,
+        scanned.weapon_id.as_deref().unwrap_or(""),
+        scanned.weapon_level,
+        scanned.weapon_rank,
+    )
+}
+
+/// Pure testable helper capturing one frame, running dual-pass OCR on `resonator_panel`
+/// (with fallback to right-side `echo_details_panel` for Backpack → Weapons), and merging
+/// the detected Resonator/Weapon into SQLite.
+pub fn scan_screen_roster_with_sources(
+    state: &AppState,
+    frame_source: &mut dyn FrameSource,
+    ocr: &dyn OcrEngine,
+    profile: &HudCalibrationProfile,
+    active_resonator_id: Option<&str>,
+) -> Result<RosterScanResult, IpcError> {
+    let frame = frame_source.next_frame()?.ok_or_else(|| {
+        IpcError::from(CaptureError::Unavailable(
+            "no screen frame available from capture source".to_string(),
+        ))
+    })?;
+
+    let scanned = scan_frame_for_roster(&frame, profile, ocr, state.dataset())?;
+    let saved_build = merge_scanned_roster_into_build(state, &scanned, active_resonator_id)?;
+    let updated = saved_build.is_some();
+
+    Ok(RosterScanResult {
+        scanned,
+        saved_build,
+        updated,
+    })
+}
+
+/// Captures a single screen frame using persisted capture settings and merges detected
+/// Resonator/Weapon info into SQLite.
+pub fn scan_screen_roster_once_impl(
+    state: &AppState,
+    active_resonator_id: Option<&str>,
+) -> Result<RosterScanResult, IpcError> {
+    let settings = state.load_capture_settings().unwrap_or_default();
+    let mut frame_source = default_frame_source_for_target(Some(settings.capture_target.as_str()))?;
+    let ocr = default_ocr_engine()?;
+    let profile = resolved_hud_profile(&settings);
+    scan_screen_roster_with_sources(
+        state,
+        frame_source.as_mut(),
+        ocr.as_ref(),
+        &profile,
+        active_resonator_id,
+    )
+}
+
+/// Tauri command wrapper capturing and parsing the currently visible Resonator or Weapon screen,
+/// persisting into SQLite, and emitting `"scanner://roster-detected"` + `"scanner://echo-toast"`.
+#[tauri::command(rename_all = "snake_case")]
+pub fn scan_screen_roster_once(
+    state: State<'_, AppState>,
+    app: AppHandle,
+    active_resonator_id: Option<String>,
+) -> Result<RosterScanResult, IpcError> {
+    match scan_screen_roster_once_impl(state.inner(), active_resonator_id.as_deref()) {
+        Ok(result) => {
+            let toast = build_roster_scan_toast("roster_scan", state.dataset(), Ok(&result), false);
+            emit_echo_scan_toast(&app, &toast);
+            if result.saved_build.is_some() {
+                let _ = app.emit_to("dashboard", SCANNER_ROSTER_DETECTED_EVENT, &result);
+            }
+            Ok(result)
+        }
+        Err(err) => {
+            let toast = build_roster_scan_toast("roster_scan", state.dataset(), Err(&err), false);
+            emit_echo_scan_toast(&app, &toast);
+            Err(err)
+        }
+    }
+}
+
+/// Pure testable implementation of 1-click visual & OCR Resonator panel capture diagnostics.
+pub fn test_roster_capture_diagnostics_with_sources(
+    frame_source: &mut dyn FrameSource,
+    ocr: Option<&dyn OcrEngine>,
+    settings: &CaptureSettings,
+    dataset: &StaticDataset,
+) -> Result<RosterCaptureDiagnosticsResult, IpcError> {
+    let frame = frame_source.next_frame()?.ok_or_else(|| {
+        IpcError::from(CaptureError::Unavailable(
+            "no screen frame available from capture source".to_string(),
+        ))
+    })?;
+
+    let profile = resolved_hud_profile(settings);
+    let resonator_roi = profile.resonator_panel;
+    let mean_luma = compute_frame_mean_brightness(&frame);
+    let looks_black = mean_luma < 3.0;
+
+    let (crop_w, crop_h, crop_rgba) = crop_roi_rgba(&frame, resonator_roi)?;
+    let preprocessed =
+        preprocess_dark_panel_for_ocr(crop_w, crop_h, &crop_rgba, 16, frame.timestamp_ms)?;
+
+    let raw_crop_png_base64 =
+        encode_rgba_preview_png_data_url(crop_w, crop_h, &crop_rgba, ECHO_DIAG_PREVIEW_MAX_DIM)?;
+    let preprocessed_png_base64 = encode_rgba_preview_png_data_url(
+        preprocessed.width(),
+        preprocessed.height(),
+        preprocessed.rgba(),
+        ECHO_DIAG_PREVIEW_MAX_DIM,
+    )?;
+
+    let (raw_ocr_text, parsed) = match ocr {
+        Some(engine) => match scan_roster_panel_dual_pass_with_preprocessed(
+            crop_w,
+            crop_h,
+            &crop_rgba,
+            &preprocessed,
+            frame.timestamp_ms,
+            engine,
+            dataset,
+        ) {
+            Ok(item) => {
+                let raw = item
+                    .raw_ocr_text
+                    .clone()
+                    .filter(|text| !text.trim().is_empty());
+                (raw, Some(item))
+            }
+            Err(_) => (None, None),
+        },
+        None => (None, None),
+    };
+
+    Ok(RosterCaptureDiagnosticsResult {
+        capture_target: settings.capture_target.clone(),
+        hud_profile: settings.hud_profile.clone(),
+        frame_width: frame.width(),
+        frame_height: frame.height(),
+        mean_luma,
+        looks_black,
+        resonator_roi,
+        raw_crop_png_base64,
+        preprocessed_png_base64,
+        raw_ocr_text,
+        parsed,
+    })
+}
+
+/// Captures a single frame using persisted capture settings and returns brightness,
+/// `resonator_panel` raw/preprocessed PNG previews, raw OCR text, and parsed Roster item.
+pub fn test_roster_capture_diagnostics_impl(
+    state: &AppState,
+) -> Result<RosterCaptureDiagnosticsResult, IpcError> {
+    let settings = state.load_capture_settings().unwrap_or_default();
+    let mut frame_source = default_frame_source_for_target(Some(settings.capture_target.as_str()))?;
+    let ocr = default_ocr_engine().ok();
+    test_roster_capture_diagnostics_with_sources(
+        frame_source.as_mut(),
+        ocr.as_deref(),
+        &settings,
+        state.dataset(),
+    )
+}
+
+/// Tauri command wrapper running 1-click visual & OCR Resonator panel capture diagnostics.
+#[tauri::command]
+pub fn test_roster_capture_diagnostics(
+    state: State<'_, AppState>,
+) -> Result<RosterCaptureDiagnosticsResult, IpcError> {
+    test_roster_capture_diagnostics_impl(state.inner())
+}
+
+/// Starts a passive 4 Hz watch-and-scan worker monitoring the Character Menu (`resonator_panel`)
+/// and right-side Backpack Weapons (`echo_details_panel`) ROIs.
+///
+/// Remembers `last_resonator_id` across Overview → Weapon tab transitions so manually browsing
+/// a Resonator's Overview then Weapon tab automatically records level, sequence, weapon, and rank
+/// in SQLite. Reuses the single shared scanner slot (`try_reserve_scanner_stop`).
+#[tauri::command]
+pub fn start_watch_and_scan_roster(
+    state: State<'_, AppState>,
+    app: AppHandle,
+) -> Result<bool, IpcError> {
+    let capture_settings = state.load_capture_settings().unwrap_or_default();
+    let profile = resolved_hud_profile(&capture_settings);
+
+    let Some(stop_flag) = state.try_reserve_scanner_stop()? else {
+        return Ok(false);
+    };
+
+    let mut frame_source =
+        match default_frame_source_for_target(Some(capture_settings.capture_target.as_str())) {
+            Ok(source) => source,
+            Err(err) => {
+                state.release_scanner_stop(&stop_flag);
+                return Err(IpcError::from(err));
+            }
+        };
+    let ocr = match default_ocr_engine() {
+        Ok(engine) => engine,
+        Err(err) => {
+            state.release_scanner_stop(&stop_flag);
+            return Err(IpcError::from(err));
+        }
+    };
+
+    let worker_stop = Arc::clone(&stop_flag);
+    let worker_app = app.clone();
+
+    let join_handle = match thread::Builder::new()
+        .name("wuwa-watch-scan-roster".to_string())
+        .spawn(move || {
+            let mut prev_frame: Option<Frame> = None;
+            let mut pending_stable_scan = false;
+            let mut last_resonator_id: Option<String> = None;
+            let mut seen_signatures: HashSet<String> = HashSet::new();
+            let mut last_screen_signature: Option<String> = None;
+
+            while !worker_stop.load(Ordering::Relaxed) {
+                if let Ok(Some(curr_frame)) = frame_source.next_frame() {
+                    if let Some(ref prev) = prev_frame {
+                        let left_change =
+                            detect_frame_change(prev, &curr_frame, profile.resonator_panel)
+                                .unwrap_or(0.0);
+                        let right_change =
+                            detect_frame_change(prev, &curr_frame, profile.echo_details_panel)
+                                .unwrap_or(0.0);
+                        let max_change = left_change.max(right_change);
+
+                        if max_change > WATCH_SCAN_CHANGE_THRESHOLD {
+                            pending_stable_scan = true;
+                        } else if pending_stable_scan {
+                            pending_stable_scan = false;
+
+                            if let Some(app_state) = worker_app.try_state::<AppState>() {
+                                if let Ok(scanned) = scan_frame_for_roster(
+                                    &curr_frame,
+                                    &profile,
+                                    ocr.as_ref(),
+                                    app_state.dataset(),
+                                ) {
+                                    if scanned.resonator_id.is_some() {
+                                        last_resonator_id = scanned.resonator_id.clone();
+                                    }
+
+                                    let effective_res = scanned
+                                        .resonator_id
+                                        .as_deref()
+                                        .or(last_resonator_id.as_deref());
+
+                                    if scanned.resonator_id.is_some() || scanned.weapon_id.is_some()
+                                    {
+                                        let sig = roster_scan_signature(&scanned, effective_res);
+                                        if !seen_signatures.insert(sig.clone()) {
+                                            if last_screen_signature.as_deref()
+                                                != Some(sig.as_str())
+                                            {
+                                                last_screen_signature = Some(sig);
+                                                let dup_result = RosterScanResult {
+                                                    scanned,
+                                                    saved_build: None,
+                                                    updated: false,
+                                                };
+                                                let toast = build_roster_scan_toast(
+                                                    "watch_scan_roster",
+                                                    app_state.dataset(),
+                                                    Ok(&dup_result),
+                                                    true,
+                                                );
+                                                emit_echo_scan_toast(&worker_app, &toast);
+                                            }
+                                        } else {
+                                            last_screen_signature = Some(sig);
+                                            match merge_scanned_roster_into_build(
+                                                app_state.inner(),
+                                                &scanned,
+                                                last_resonator_id.as_deref(),
+                                            ) {
+                                                Ok(saved_build) => {
+                                                    let updated = saved_build.is_some();
+                                                    let result = RosterScanResult {
+                                                        scanned,
+                                                        saved_build,
+                                                        updated,
+                                                    };
+                                                    let toast = build_roster_scan_toast(
+                                                        "watch_scan_roster",
+                                                        app_state.dataset(),
+                                                        Ok(&result),
+                                                        false,
+                                                    );
+                                                    if result.updated {
+                                                        let _ = worker_app.emit_to(
+                                                            "dashboard",
+                                                            SCANNER_ROSTER_DETECTED_EVENT,
+                                                            &result,
+                                                        );
+                                                    }
+                                                    emit_echo_scan_toast(&worker_app, &toast);
+                                                }
+                                                Err(err) => {
+                                                    let toast = build_roster_scan_toast(
+                                                        "watch_scan_roster",
+                                                        app_state.dataset(),
+                                                        Err(&err),
+                                                        false,
+                                                    );
+                                                    emit_echo_scan_toast(&worker_app, &toast);
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        pending_stable_scan = true;
+                    }
+                    prev_frame = Some(curr_frame);
+                }
+
+                thread::sleep(WATCH_SCAN_POLL_INTERVAL);
+            }
+        }) {
+        Ok(handle) => handle,
+        Err(err) => {
+            state.release_scanner_stop(&stop_flag);
+            return Err(IpcError::new(
+                "WORKER_SPAWN_FAILED",
+                format!("failed to spawn watch-and-scan roster worker thread: {err}"),
+            ));
+        }
+    };
+
+    state.attach_scanner_worker(&stop_flag, join_handle)?;
+    Ok(true)
+}
+
+/// Stops the passive watch-and-scan Roster background thread if running.
+#[tauri::command]
+pub fn stop_watch_and_scan_roster(state: State<'_, AppState>) -> Result<bool, IpcError> {
+    state.stop_scanner_worker()
+}
+
+/// Pure testable implementation importing a full community roster JSON payload
+/// (`WuWa_Inventory_Kamera`, etc.) into SQLite (`echoes` + `resonator_builds`).
+pub fn import_community_roster_json_impl(
+    state: &AppState,
+    raw_json: &str,
+) -> Result<ImportCommunityRosterSummary, IpcError> {
+    let parsed = import_community_roster_json(raw_json, state.dataset())?;
+
+    {
+        let mut repo = state.lock_repo()?;
+        if !parsed.echoes.is_empty() {
+            repo.upsert_echoes_batch(&parsed.echoes)?;
+        }
+        for build in &parsed.builds {
+            repo.upsert_resonator_build(build)?;
+        }
+    }
+
+    Ok(ImportCommunityRosterSummary {
+        source_format: parsed.source_format,
+        echoes_imported: parsed.echoes.len(),
+        builds_imported: parsed.builds.len(),
+        skipped_echoes: parsed.skipped_echoes,
+        skipped_characters: parsed.skipped_characters,
+        builds: parsed.builds,
+    })
+}
+
+/// Tauri command wrapper importing a full community roster JSON payload (`WuWa_Inventory_Kamera`).
+#[tauri::command(rename_all = "snake_case")]
+pub fn import_community_roster_json_cmd(
+    state: State<'_, AppState>,
+    raw_json: String,
+) -> Result<ImportCommunityRosterSummary, IpcError> {
+    import_community_roster_json_impl(state.inner(), &raw_json)
 }
