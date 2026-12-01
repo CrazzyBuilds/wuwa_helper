@@ -1718,4 +1718,89 @@ describe("TelemetryPage", () => {
     );
     expect(reportTab).toHaveAttribute("aria-selected", "true");
   });
+
+  it("renders Activité Combat (Actions/s) chart, Wave mode badge, '— (< 1 rota)', and Lourde/Saut pills on wave/no-boss runs", async () => {
+    const waveReport: RunDiagnosticReport = {
+      ...SAMPLE_REPORT,
+      mode: "WhiWa",
+      floor_name: "Whimpering Wastes — Vagues Sans Barre Boss",
+      duration_secs: 20,
+      boss_hp_remaining_pct: 100,
+      observed_dps: 0,
+      theoretical_team_dps: null,
+      required_dps: null,
+      execution_efficiency_pct: null,
+      pace_delta_secs: null,
+      measured_avg_rotation_secs: null,
+      target_rotation_secs: 25,
+      downtime_secs: 1.5,
+      dodge_count: 2,
+      total_inputs: 16,
+      timeline: [],
+      findings: [],
+      verdict: "SkillIssueClearable",
+      summary_message:
+        "Whimpering Wastes: WhiWa Grade A — Score 1420 / 2250 cible S (71.0 pts/s, projection 8520).",
+      whiwa_summary: {
+        final_score: 1420,
+        target_s_score: 2250,
+        target_ss_score: 2750,
+        target_sss_score: 3250,
+        points_per_sec: 71.0,
+        projected_score: 8520,
+        grade: "A",
+      },
+      input_summary: {
+        total_inputs: 16,
+        swap_count: 2,
+        basic_attack_count: 5,
+        heavy_attack_count: 3,
+        skill_count: 2,
+        liberation_count: 1,
+        echo_count: 1,
+        dodge_count: 2,
+        jump_count: 2,
+        actions_per_minute: 48.0,
+        action_log: [
+          { timestamp_secs: 0.4, action: "Basic" },
+          { timestamp_secs: 0.8, action: "Heavy" },
+          { timestamp_secs: 1.5, action: "Skill" },
+          { timestamp_secs: 3.0, action: "Jump" },
+          { timestamp_secs: 4.2, action: "Swap P2" },
+          { timestamp_secs: 5.0, action: "Heavy" },
+          { timestamp_secs: 8.5, action: "Lib" },
+          { timestamp_secs: 11.2, action: "Echo" },
+          { timestamp_secs: 14.0, action: "Jump" },
+          { timestamp_secs: 18.4, action: "Heavy" },
+        ],
+      },
+    };
+
+    render(
+      <TelemetryPage
+        catalog={SAMPLE_CATALOG}
+        initialReport={waveReport}
+        onGetCaptureCapabilities={vi.fn().mockResolvedValue(WINDOWS_CAPABILITIES)}
+        onListCombatRuns={vi.fn().mockResolvedValue([])}
+        onListTeams={vi.fn().mockResolvedValue([])}
+      />,
+    );
+
+    expect(await screen.findByText("Activité Combat & Cadence (Actions/s)")).toBeInTheDocument();
+    expect(screen.getByTestId("combat-cadence-chart")).toBeInTheDocument();
+    expect(screen.getByTestId("chart-cadence-line")).toBeInTheDocument();
+    expect(screen.getByTestId("cadence-whiwa-pace-legend")).toHaveTextContent(
+      /1,420 pts.*71\.0 pts\/s/,
+    );
+    expect(screen.queryByTestId("telemetry-timeline-chart")).not.toBeInTheDocument();
+
+    expect(screen.getByTestId("kpi-wave-mode-label")).toHaveTextContent(
+      "Mode Vagues / Sans barre Boss",
+    );
+    expect(screen.getByTestId("kpi-avg-rotation")).toHaveTextContent("— (< 1 rota)");
+
+    const captured = screen.getByTestId("telemetry-captured-inputs");
+    expect(within(captured).getByTestId("captured-input-heavy")).toHaveTextContent(/Lourde.*3/);
+    expect(within(captured).getByTestId("captured-input-jump")).toHaveTextContent(/Saut.*2/);
+  });
 });

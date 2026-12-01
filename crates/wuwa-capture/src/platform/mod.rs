@@ -183,6 +183,96 @@ pub(crate) fn upscale_rgba_2x(width: u32, height: u32, rgba: &[u8]) -> Option<(u
     Some((out_w_u32, out_h_u32, out))
 }
 
+/// Minimum continuous hold duration (ms) on the attack button (`LMB` / Gamepad `X`) to emit
+/// a [`CombatAction::HeavyAttack`] event.
+pub const HEAVY_ATTACK_HOLD_MS: u64 = 320;
+
+/// Pure, cross-platform tracker that emits a held [`CombatAction`] (such as
+/// [`CombatAction::HeavyAttack`]) once a button remains continuously pressed for at least
+/// `threshold_ms` milliseconds without repeating until released and re-pressed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HoldActionTracker {
+    pressed_since_ms: Option<u64>,
+    fired: bool,
+    threshold_ms: u64,
+    action: CombatAction,
+}
+
+impl HoldActionTracker {
+    /// Creates a new tracker configured for [`CombatAction::HeavyAttack`] at
+    /// [`HEAVY_ATTACK_HOLD_MS`] (`320ms`).
+    #[must_use]
+    pub const fn new() -> Self {
+        Self::with_threshold(HEAVY_ATTACK_HOLD_MS, CombatAction::HeavyAttack)
+    }
+
+    /// Creates a tracker with a custom hold threshold and emitted [`CombatAction`].
+    #[must_use]
+    pub const fn with_threshold(threshold_ms: u64, action: CombatAction) -> Self {
+        Self {
+            pressed_since_ms: None,
+            fired: false,
+            threshold_ms,
+            action,
+        }
+    }
+
+    /// Seeds initial startup/reconnect button state so an attack button already held down
+    /// before polling began does not trigger a phantom hold event until released and re-pressed.
+    pub fn seed_held(&mut self, is_down: bool) {
+        if is_down {
+            self.pressed_since_ms = Some(0);
+            self.fired = true;
+        } else {
+            self.reset();
+        }
+    }
+
+    /// Resets held state (e.g., when a gamepad disconnects).
+    pub fn reset(&mut self) {
+        self.pressed_since_ms = None;
+        self.fired = false;
+    }
+
+    /// Updates the tracker with the current button state at `now_ms`.
+    ///
+    /// - On rising edge (`!was_down && is_down`): records `pressed_since_ms = Some(now_ms)` and
+    ///   returns `None` (the caller still emits the tap action such as [`CombatAction::BasicAttack`]).
+    /// - While held and `!fired` once `now_ms.saturating_sub(start_ms) >= threshold_ms`: marks
+    ///   `fired = true` and returns `Some(action)` exactly once per hold.
+    /// - On release (`!is_down`): resets internal state so a subsequent hold can fire again.
+    #[must_use]
+    pub fn update(&mut self, is_down: bool, now_ms: u64) -> Option<CombatAction> {
+        if !is_down {
+            self.pressed_since_ms = None;
+            self.fired = false;
+            return None;
+        }
+
+        match self.pressed_since_ms {
+            None => {
+                self.pressed_since_ms = Some(now_ms);
+                self.fired = false;
+                None
+            }
+            Some(start_ms) => {
+                if !self.fired && now_ms.saturating_sub(start_ms) >= self.threshold_ms {
+                    self.fired = true;
+                    Some(self.action)
+                } else {
+                    None
+                }
+            }
+        }
+    }
+}
+
+impl Default for HoldActionTracker {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 /// Returns the ASCII virtual-key code bound to Echo activation for the given [`KeyboardLayout`].
 ///
 /// On AZERTY keyboards, `'A'` activates the Echo skill while `'Q'` is left-strafe and is never polled.
@@ -550,6 +640,47 @@ mod tests {
         assert_eq!(echo_vkey_for_layout(KeyboardLayout::Azerty), b'A' as i32);
         assert_ne!(echo_vkey_for_layout(KeyboardLayout::Azerty), b'Q' as i32);
         assert_eq!(echo_vkey_for_layout(KeyboardLayout::Qwerty), b'Q' as i32);
+    }
+
+    #[test]
+    fn hold_action_tracker_distinguishes_short_tap_from_heavy_attack_hold_and_rearms_on_release() {
+        let mut tracker = HoldActionTracker::new();
+        assert_eq!(tracker, HoldActionTracker::default());
+
+        // Short tap (< 320ms): rising edge at 1_000, still held at 1_319, released at 1_320 -> no HeavyAttack.
+        assert_eq!(tracker.update(true, 1_000), None);
+        assert_eq!(tracker.update(true, 1_200), None);
+        assert_eq!(tracker.update(true, 1_319), None);
+        assert_eq!(tracker.update(false, 1_320), None);
+
+        // Long press (>= 320ms): rising edge at 2_000, held through 2_320 -> emits HeavyAttack once.
+        assert_eq!(tracker.update(true, 2_000), None);
+        assert_eq!(tracker.update(true, 2_300), None);
+        assert_eq!(
+            tracker.update(true, 2_000 + HEAVY_ATTACK_HOLD_MS),
+            Some(CombatAction::HeavyAttack)
+        );
+        // Continuing to hold must NOT emit duplicates.
+        assert_eq!(tracker.update(true, 2_600), None);
+        assert_eq!(tracker.update(true, 3_000), None);
+
+        // Release and re-hold -> fires HeavyAttack cleanly a second time.
+        assert_eq!(tracker.update(false, 3_100), None);
+        assert_eq!(tracker.update(true, 3_200), None);
+        assert_eq!(tracker.update(true, 3_519), None);
+        assert_eq!(tracker.update(true, 3_520), Some(CombatAction::HeavyAttack));
+        assert_eq!(tracker.update(true, 3_900), None);
+
+        // Seeded already-held button at startup does not fire until released and pressed again.
+        let mut seeded = HoldActionTracker::new();
+        seeded.seed_held(true);
+        assert_eq!(seeded.update(true, 500), None);
+        assert_eq!(seeded.update(false, 600), None);
+        assert_eq!(seeded.update(true, 700), None);
+        assert_eq!(
+            seeded.update(true, 700 + HEAVY_ATTACK_HOLD_MS),
+            Some(CombatAction::HeavyAttack)
+        );
     }
 
     #[test]

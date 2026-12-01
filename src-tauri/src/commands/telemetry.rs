@@ -15,7 +15,8 @@ use wuwa_capture::replay::{StubOcrEngine, SyntheticHudBuilder};
 use wuwa_capture::roi::{
     crop_roi_rgba, detect_pause_modal, extract_telemetry_sample,
     extract_telemetry_sample_with_debug, extract_whiwa_score_with_debug,
-    threshold_hud_timer_to_bw_padded, HudCalibrationProfile, NormalizedRect,
+    threshold_hud_timer_to_bw_padded, threshold_whiwa_score_to_bw_padded, HudCalibrationProfile,
+    NormalizedRect,
 };
 use wuwa_data::storage::CombatRunRecord;
 use wuwa_domain::telemetry::{
@@ -1200,13 +1201,10 @@ pub fn test_capture_diagnostics_with_sources(
     let (whiwa_crop_w, whiwa_crop_h, whiwa_crop_rgba) = crop_roi_rgba(&frame, profile.whiwa_score)?;
     let whiwa_score_crop_png_base64 =
         encode_rgba_to_png_data_url(whiwa_crop_w, whiwa_crop_h, &whiwa_crop_rgba)?;
-    let whiwa_bw_frame = threshold_hud_timer_to_bw_padded(
+    let whiwa_bw_frame = threshold_whiwa_score_to_bw_padded(
         whiwa_crop_w,
         whiwa_crop_h,
         &whiwa_crop_rgba,
-        185,
-        55,
-        24,
         frame.timestamp_ms,
     )?;
     let whiwa_score_bw_png_base64 = encode_rgba_to_png_data_url(

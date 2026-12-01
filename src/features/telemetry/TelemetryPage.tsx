@@ -55,10 +55,12 @@ import {
 import { type TelemetryTeamPreset, formatNumber } from "../../shared/wuwaHelpers";
 import { RunComparatorSection, VERDICT_META } from "./RunComparatorSection";
 import {
+  CombatCadenceChart,
   FieldTimeRibbon,
   ProgressionTrendsPanel,
   TelemetryTimelineChart,
   formatRunTimestamp,
+  hasBossHpTelemetry,
 } from "./TelemetryCharts";
 import {
   buildReportExportFilename,
@@ -1208,6 +1210,12 @@ export function TelemetryPage({
   const selectedFloor = toaFloors.find((floor) => floor.id === selectedFloorId);
 
   const verdictMeta = report ? VERDICT_META[report.verdict] : null;
+  const reportHasBossHp = report ? hasBossHpTelemetry(report) : false;
+  const hasCompletedRotation =
+    report !== null &&
+    report.measured_avg_rotation_secs !== null &&
+    Number.isFinite(report.measured_avg_rotation_secs) &&
+    report.measured_avg_rotation_secs > 0;
   const showLiveStrip = isLiveRunning || liveSnapshot !== null;
   const livePhaseMeta = getLivePhaseMeta(liveSnapshot?.status ?? (autoMode ? "WAITING" : "ACTIVE"));
   const liveElapsedSecs =
@@ -1833,7 +1841,15 @@ export function TelemetryPage({
               <div className="telemetry-kpi-grid" data-testid="telemetry-kpi-grid">
                 <div className="result-tile">
                   <div className="result-label">DPS Observé</div>
-                  <div className="result-value">{formatNumber(report.observed_dps, 0)}</div>
+                  <div className="result-value" data-testid="kpi-observed-dps">
+                    {reportHasBossHp ? (
+                      formatNumber(report.observed_dps, 0)
+                    ) : (
+                      <span className="telemetry-kpi-wave-badge" data-testid="kpi-wave-mode-label">
+                        Mode Vagues / Sans barre Boss
+                      </span>
+                    )}
+                  </div>
                 </div>
                 <div className="result-tile">
                   <div className="result-label">DPS Théorique</div>
@@ -1859,10 +1875,13 @@ export function TelemetryPage({
                 </div>
                 <div className="result-tile">
                   <div className="result-label">Rotation Moy. vs Cible</div>
-                  <div className="result-value telemetry-value-compact">
-                    {report.measured_avg_rotation_secs !== null
+                  <div
+                    className="result-value telemetry-value-compact"
+                    data-testid="kpi-avg-rotation"
+                  >
+                    {hasCompletedRotation && report.measured_avg_rotation_secs !== null
                       ? `${report.measured_avg_rotation_secs.toFixed(1)}s`
-                      : "--"}{" "}
+                      : "— (< 1 rota)"}{" "}
                     <span className="text-muted">/ {report.target_rotation_secs.toFixed(1)}s</span>
                   </div>
                 </div>
@@ -1879,14 +1898,27 @@ export function TelemetryPage({
               </div>
 
               <div className="telemetry-section-block">
-                <h3 className="subsection-title">
-                  Courbe Temps Réel — PV Boss % &amp; DPS Observé
-                </h3>
-                <TelemetryTimelineChart
-                  timeline={report.timeline}
-                  requiredDps={report.required_dps}
-                  theoreticalDps={report.theoretical_team_dps}
-                />
+                {reportHasBossHp ? (
+                  <>
+                    <h3 className="subsection-title">
+                      Courbe Temps Réel — PV Boss % &amp; DPS Observé
+                    </h3>
+                    <TelemetryTimelineChart
+                      timeline={report.timeline}
+                      requiredDps={report.required_dps}
+                      theoreticalDps={report.theoretical_team_dps}
+                    />
+                  </>
+                ) : (
+                  <>
+                    <h3 className="subsection-title">Activité Combat &amp; Cadence (Actions/s)</h3>
+                    <CombatCadenceChart
+                      actionLog={report.input_summary?.action_log ?? []}
+                      durationSecs={report.duration_secs}
+                      whiwaSummary={report.whiwa_summary ?? null}
+                    />
+                  </>
+                )}
               </div>
 
               <div className="telemetry-section-block">

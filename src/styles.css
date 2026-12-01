@@ -1666,6 +1666,18 @@ kbd {
   fill: #fbbf24;
 }
 
+.telemetry-chart-ref-text--cadence {
+  fill: #a78bfa;
+}
+
+.telemetry-kpi-wave-badge {
+  display: inline-block;
+  font-size: 0.78rem;
+  font-weight: 600;
+  line-height: 1.25;
+  color: var(--accent-cyan, #38bdf8);
+}
+
 .telemetry-chart-legend {
   margin-top: 10px;
   display: flex;
@@ -1702,6 +1714,10 @@ kbd {
 
 .telemetry-swatch-theoretical {
   background: #34d399;
+}
+
+.telemetry-swatch-cadence {
+  background: #a78bfa;
 }
 
 .field-ribbon-track {

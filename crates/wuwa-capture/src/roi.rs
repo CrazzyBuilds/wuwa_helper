@@ -502,6 +502,75 @@ pub fn threshold_hud_timer_to_bw_padded(
     Frame::try_new(timestamp_ms, out_w_u32, out_h_u32, out)
 }
 
+/// Converts a Whimpering Wastes score RGBA8 crop into a high-contrast black-on-white padded
+/// [`Frame`] preserving both white labels (`"Total Points:"`) and WuWa's bright gold score
+/// digits while rejecting blue/teal/magenta combat VFX.
+///
+/// Marks a pixel as black ink `(0, 0, 0, 255)` on a pure white `(255, 255, 255, 255)` canvas
+/// padded by `24` white pixels on every side when it matches either:
+/// - bright low-saturation white (`r >= 175 && g >= 175 && b >= 175 && (max - min) <= 85`), OR
+/// - WuWa bright gold (`r >= 185 && g >= 150 && r >= b + 35 && g >= b + 20`).
+pub fn threshold_whiwa_score_to_bw_padded(
+    width: u32,
+    height: u32,
+    rgba: &[u8],
+    timestamp_ms: u64,
+) -> Result<Frame, CaptureError> {
+    const BORDER: u32 = 24;
+    let invalid = || CaptureError::InvalidFrame { width, height };
+    if width == 0 || height == 0 {
+        return Err(invalid());
+    }
+
+    let src_w = usize::try_from(width).map_err(|_| invalid())?;
+    let src_h = usize::try_from(height).map_err(|_| invalid())?;
+    let expected_len = src_w
+        .checked_mul(src_h)
+        .and_then(|px| px.checked_mul(4))
+        .ok_or_else(invalid)?;
+    if rgba.len() != expected_len {
+        return Err(invalid());
+    }
+
+    let pad_total = BORDER.checked_mul(2).ok_or_else(invalid)?;
+    let out_w_u32 = width.checked_add(pad_total).ok_or_else(invalid)?;
+    let out_h_u32 = height.checked_add(pad_total).ok_or_else(invalid)?;
+    let out_w = usize::try_from(out_w_u32).map_err(|_| invalid())?;
+    let out_h = usize::try_from(out_h_u32).map_err(|_| invalid())?;
+    let border_us = usize::try_from(BORDER).map_err(|_| invalid())?;
+    let out_len = out_w
+        .checked_mul(out_h)
+        .and_then(|px| px.checked_mul(4))
+        .ok_or_else(invalid)?;
+
+    let mut out = vec![255u8; out_len];
+
+    for y in 0..src_h {
+        let src_row = y * src_w;
+        let dst_row = (y + border_us) * out_w + border_us;
+        for x in 0..src_w {
+            let src_idx = (src_row + x) * 4;
+            let r = rgba[src_idx];
+            let g = rgba[src_idx + 1];
+            let b = rgba[src_idx + 2];
+            let max_ch = r.max(g).max(b);
+            let min_ch = r.min(g).min(b);
+            let is_bright_white = r >= 175 && g >= 175 && b >= 175 && (max_ch - min_ch) <= 85;
+            let is_wuwa_gold =
+                r >= 185 && g >= 150 && r >= b.saturating_add(35) && g >= b.saturating_add(20);
+            if is_bright_white || is_wuwa_gold {
+                let dst_idx = (dst_row + x) * 4;
+                out[dst_idx] = 0;
+                out[dst_idx + 1] = 0;
+                out[dst_idx + 2] = 0;
+                out[dst_idx + 3] = 255;
+            }
+        }
+    }
+
+    Frame::try_new(timestamp_ms, out_w_u32, out_h_u32, out)
+}
+
 /// Classification of a single vertical slice inside the boss HP bar ROI.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum HpColumnKind {
@@ -1336,8 +1405,9 @@ pub fn extract_whiwa_score_with_debug(
             .map(str::to_string)
     };
 
-    // Pass 1: Color-filtered HUD B&W binarization (strips colored combat damage numbers/VFX).
-    let pass1_text = threshold_hud_timer_to_bw_padded(w, h, &rgba, 185, 55, 24, frame.timestamp_ms)
+    // Pass 1: WhiWa Gold + White HUD score binarization (keeps gold score digits & white labels,
+    // strips blue/teal/magenta combat VFX).
+    let pass1_text = threshold_whiwa_score_to_bw_padded(w, h, &rgba, frame.timestamp_ms)
         .ok()
         .and_then(|bw_frame| ocr.read_text(&bw_frame).ok());
     let pass1_trimmed = trim_non_empty(&pass1_text);
@@ -2200,5 +2270,85 @@ mod tests {
             extract_whiwa_score_with_debug(&frame, profile.whiwa_score, &ocr_raw);
         assert_eq!(parsed_raw, Some(3_120));
         assert_eq!(raw_text.as_deref(), Some("3 120"));
+    }
+
+    #[test]
+    fn threshold_whiwa_score_to_bw_padded_keeps_gold_and_white_while_rejecting_vfx_and_water() {
+        // 5x1 RGBA:
+        // (0,0) bright WuWa gold score digit (240, 210,  80) -> black ink
+        // (1,0) bright white label pixel     (245, 245, 245) -> black ink
+        // (2,0) magenta combat VFX           (240,  60, 180) -> white (rejected)
+        // (3,0) blue arena water             ( 40, 120, 170) -> white (rejected)
+        // (4,0) teal combat VFX              ( 35, 205, 215) -> white (rejected)
+        let rgba: Vec<u8> = vec![
+            240, 210, 80, 255, // gold score
+            245, 245, 245, 255, // white label
+            240, 60, 180, 255, // magenta VFX
+            40, 120, 170, 255, // blue water
+            35, 205, 215, 255, // teal VFX
+        ];
+
+        let border = 24u32;
+        let out = threshold_whiwa_score_to_bw_padded(5, 1, &rgba, 777)
+            .expect("whiwa gold+white bw padded frame");
+        assert_eq!(out.timestamp_ms, 777);
+        assert_eq!(out.width(), 5 + 2 * border);
+        assert_eq!(out.height(), 1 + 2 * border);
+
+        let pixel_at = |x: u32, y: u32| -> [u8; 4] {
+            let idx = (y as usize * out.width() as usize + x as usize) * 4;
+            [
+                out.rgba()[idx],
+                out.rgba()[idx + 1],
+                out.rgba()[idx + 2],
+                out.rgba()[idx + 3],
+            ]
+        };
+
+        // White padding border preserved
+        assert_eq!(pixel_at(0, 0), [255, 255, 255, 255]);
+        assert_eq!(
+            pixel_at(out.width() - 1, out.height() - 1),
+            [255, 255, 255, 255]
+        );
+
+        // Inner pixels offset by 24px border
+        assert_eq!(pixel_at(border, border), [0, 0, 0, 255]); // gold kept
+        assert_eq!(pixel_at(border + 1, border), [0, 0, 0, 255]); // white kept
+        assert_eq!(pixel_at(border + 2, border), [255, 255, 255, 255]); // magenta rejected
+        assert_eq!(pixel_at(border + 3, border), [255, 255, 255, 255]); // blue water rejected
+        assert_eq!(pixel_at(border + 4, border), [255, 255, 255, 255]); // teal VFX rejected
+
+        // Invalid dimensions / buffer lengths rejected cleanly
+        assert!(threshold_whiwa_score_to_bw_padded(0, 1, &[], 0).is_err());
+        assert!(threshold_whiwa_score_to_bw_padded(5, 1, &[0; 8], 0).is_err());
+    }
+
+    #[test]
+    fn parse_timer_text_handles_whiwa_countdown_label_mm_ss_cc_and_mm_ss_while_rejecting_bare_scores(
+    ) {
+        assert!(
+            parse_timer_text("Countdown\n01:20:05").is_some_and(|v| (v - 80.05).abs() < 1e-9),
+            "expected 80.05 for Countdown\\n01:20:05"
+        );
+        assert!(
+            parse_timer_text("Countdown\n01:20").is_some_and(|v| (v - 80.0).abs() < 1e-9),
+            "expected 80.0 for Countdown\\n01:20"
+        );
+        assert!(
+            parse_timer_text("01:20").is_some_and(|v| (v - 80.0).abs() < 1e-9),
+            "expected 80.0 for 01:20"
+        );
+        assert!(
+            parse_timer_text("02:00").is_some_and(|v| (v - 120.0).abs() < 1e-9),
+            "expected 120.0 for 02:00"
+        );
+        assert!(
+            parse_timer_text("04:58:09").is_some_and(|v| (v - 298.09).abs() < 1e-9),
+            "expected 298.09 for 04:58:09"
+        );
+        assert_eq!(parse_timer_text("Total Points: 50"), None);
+        assert_eq!(parse_timer_text("50"), None);
+        assert_eq!(parse_timer_text("1420"), None);
     }
 }

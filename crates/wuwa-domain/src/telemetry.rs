@@ -97,6 +97,11 @@ const AUTO_RUN_MODAL_RECENT_WINDOW_MS: u64 = 10_000;
 /// Consecutive frames at `<= 0.5%` boss HP required to trigger Auto-Stop (`Completed`).
 const AUTO_RUN_ZERO_HP_STREAK_COMPLETE: u8 = 2;
 
+/// Minimum observed boss HP percentage (`> 5.0%`) required before a `<= 0.5%` boss HP streak
+/// can trigger Boss-Killed Auto-Stop (prevents dark sky/water on mob-wave arenas from falsely
+/// ending a run).
+const AUTO_RUN_ACTIVE_BOSS_HP_THRESHOLD_PCT: f64 = 5.0;
+
 /// Maximum number of chronological input entries persisted in [`InputActionSummary::action_log`].
 const MAX_RECORDED_INPUT_LOG_ENTRIES: usize = 200;
 
@@ -189,6 +194,10 @@ pub struct AutoRunController {
     pub last_pause_modal_ms: Option<u64>,
     /// Last observed finite boss HP percentage (`0.0..=100.0`).
     pub last_boss_hp_pct: Option<f64>,
+    /// Whether an active boss HP bar (`> 5.0%`) was observed for the current run attempt.
+    /// Prevents dark mob-wave arenas with false `0.0%` readings from triggering Boss-Killed stop.
+    #[serde(default)]
+    pub saw_active_boss_hp: bool,
     /// Count of consecutive frames with `boss_hp_pct <= 0.5`.
     pub zero_hp_streak: u8,
     /// Timestamp (ms) when the current pause interval began.
@@ -209,6 +218,7 @@ impl AutoRunController {
             missing_timer_streak: 0,
             last_pause_modal_ms: None,
             last_boss_hp_pct: None,
+            saw_active_boss_hp: false,
             zero_hp_streak: 0,
             paused_started_ms: None,
             accumulated_pause_ms: 0,
@@ -249,12 +259,13 @@ impl AutoRunController {
                 }
                 _ => false,
             };
-            let hp_jumped_up = match (self.last_boss_hp_pct, boss_hp_pct) {
-                (Some(prev), Some(curr)) => {
-                    curr - prev + FLOAT_EPSILON >= AUTO_RUN_HP_RESET_JUMP_PCT
-                }
-                _ => false,
-            };
+            let hp_jumped_up = self.saw_active_boss_hp
+                && match (self.last_boss_hp_pct, boss_hp_pct) {
+                    (Some(prev), Some(curr)) => {
+                        curr - prev + FLOAT_EPSILON >= AUTO_RUN_HP_RESET_JUMP_PCT
+                    }
+                    _ => false,
+                };
 
             if timer_jumped_up || hp_jumped_up {
                 self.reset_internal();
@@ -285,6 +296,11 @@ impl AutoRunController {
                             self.timer_missing_since_ms = None;
                             self.missing_timer_streak = 0;
                             self.last_pause_modal_ms = None;
+                            self.saw_active_boss_hp = boss_hp_pct
+                                .is_some_and(|hp| hp > AUTO_RUN_ACTIVE_BOSS_HP_THRESHOLD_PCT)
+                                || self
+                                    .last_boss_hp_pct
+                                    .is_some_and(|hp| hp > AUTO_RUN_ACTIVE_BOSS_HP_THRESHOLD_PCT);
                             self.zero_hp_streak = 0;
                             self.paused_started_ms = None;
                             self.accumulated_pause_ms = 0;
@@ -320,11 +336,18 @@ impl AutoRunController {
 
                 if let Some(hp) = boss_hp_pct {
                     self.last_boss_hp_pct = Some(hp);
+                    if hp > AUTO_RUN_ACTIVE_BOSS_HP_THRESHOLD_PCT {
+                        self.saw_active_boss_hp = true;
+                    }
                     if hp <= BOSS_CLEARED_HP_PCT + FLOAT_EPSILON {
-                        self.zero_hp_streak = self.zero_hp_streak.saturating_add(1);
-                        if self.zero_hp_streak >= AUTO_RUN_ZERO_HP_STREAK_COMPLETE {
-                            self.reset_internal();
-                            return AutoRunTransition::Completed;
+                        if self.saw_active_boss_hp {
+                            self.zero_hp_streak = self.zero_hp_streak.saturating_add(1);
+                            if self.zero_hp_streak >= AUTO_RUN_ZERO_HP_STREAK_COMPLETE {
+                                self.reset_internal();
+                                return AutoRunTransition::Completed;
+                            }
+                        } else {
+                            self.zero_hp_streak = 0;
                         }
                     } else {
                         self.zero_hp_streak = 0;
@@ -401,6 +424,9 @@ impl AutoRunController {
                         self.missing_timer_streak = 0;
                         if let Some(hp) = boss_hp_pct {
                             self.last_boss_hp_pct = Some(hp);
+                            if hp > AUTO_RUN_ACTIVE_BOSS_HP_THRESHOLD_PCT {
+                                self.saw_active_boss_hp = true;
+                            }
                         }
                         self.zero_hp_streak = 0;
                         return AutoRunTransition::Resumed;
@@ -420,6 +446,7 @@ impl AutoRunController {
         self.missing_timer_streak = 0;
         self.last_pause_modal_ms = None;
         self.last_boss_hp_pct = None;
+        self.saw_active_boss_hp = false;
         self.zero_hp_streak = 0;
         self.paused_started_ms = None;
         self.accumulated_pause_ms = 0;
@@ -964,13 +991,13 @@ enum SlotObservationSource {
     SwapInput,
 }
 
-/// Reconstructs contiguous field-time segments and per-slot shares by fusing
-/// `Swap(1..=3)` inputs with visual `active_slot` samples.
+/// Reconstructs contiguous field-time segments and per-slot shares by prioritizing explicit
+/// `Swap(1..=3)` inputs and falling back to visual `active_slot` samples only when no swaps
+/// were recorded in the run window.
 ///
-/// When visual `active_slot` detection is unavailable (`None`) or static (stuck on a
-/// single slot for the entire run) while `Swap(1..=3)` inputs were recorded, `Swap`
-/// input timestamps act as authoritative slot transitions so stuck visual frames do not
-/// override actual character switches.
+/// In live combat, VFX flashes frequently brighten team portrait ROIs across multiple slots,
+/// so whenever `Swap(1..=3)` keystrokes/D-pad events exist in the window they are treated as
+/// authoritative ground truth for field-time share and rotation cycle calculation.
 fn reconstruct_field_time(
     confident_samples: &[&FrameTelemetrySample],
     sorted_inputs: &[InputEvent],
@@ -978,18 +1005,6 @@ fn reconstruct_field_time(
     end_ts_ms: u64,
     member_names: &[String; 3],
 ) -> (Vec<FieldTimeSegment>, Vec<SlotFieldShare>) {
-    let mut seen_visual_slots = [false; 3];
-    let mut single_visual_slot: Option<u8> = None;
-    for sample in confident_samples {
-        if sample.timestamp_ms >= start_ts_ms && sample.timestamp_ms <= end_ts_ms {
-            if let Some(slot) = sample.active_slot.filter(|&s| is_valid_slot(s)) {
-                seen_visual_slots[usize::from(slot - 1)] = true;
-                single_visual_slot = Some(slot);
-            }
-        }
-    }
-    let distinct_visual_slots = seen_visual_slots.iter().filter(|&&seen| seen).count();
-
     let swap_inputs_in_window: Vec<(u64, u8)> = sorted_inputs
         .iter()
         .filter(|e| e.timestamp_ms >= start_ts_ms && e.timestamp_ms <= end_ts_ms)
@@ -999,7 +1014,7 @@ fn reconstruct_field_time(
         })
         .collect();
 
-    let use_swap_authoritative = distinct_visual_slots <= 1 && !swap_inputs_in_window.is_empty();
+    let use_swap_authoritative = !swap_inputs_in_window.is_empty();
 
     let pre_start_swap_slot = sorted_inputs
         .iter()
@@ -1014,14 +1029,7 @@ fn reconstruct_field_time(
         });
 
     let initial_slot = if use_swap_authoritative {
-        let first_window_swap = swap_inputs_in_window.first().map(|&(_, slot)| slot);
-        pre_start_swap_slot
-            .or(match (single_visual_slot, first_window_swap) {
-                (Some(vis), Some(first_swap)) if vis == first_swap && vis != 1 => Some(1),
-                (Some(vis), _) => Some(vis),
-                (None, _) => None,
-            })
-            .unwrap_or(1)
+        pre_start_swap_slot.unwrap_or(1)
     } else {
         confident_samples
             .first()
@@ -1141,27 +1149,35 @@ fn reconstruct_field_time(
     (field_segments, field_shares)
 }
 
-/// Estimates average rotation duration from intervals between returns to slot 1
-/// that are at least `MIN_ROTATION_RETURN_SECS` (`8.0s`).
+/// Estimates average rotation duration from genuine completed return cycles to slot 1
+/// (after visiting at least one other slot and lasting `>= MIN_ROTATION_RETURN_SECS` = `8.0s`).
+///
+/// Returns `None` when zero full cycles were completed (e.g., short runs or single-slot runs).
 fn estimate_avg_rotation_secs(field_segments: &[FieldTimeSegment]) -> Option<f64> {
     let mut last_anchor_secs: Option<f64> = None;
+    let mut visited_other_slot = false;
     let mut total_interval_secs = 0.0;
     let mut cycle_count: u32 = 0;
 
     for seg in field_segments {
         if seg.slot != 1 {
+            if last_anchor_secs.is_some() {
+                visited_other_slot = true;
+            }
             continue;
         }
         match last_anchor_secs {
             None => {
                 last_anchor_secs = Some(seg.start_secs);
+                visited_other_slot = false;
             }
             Some(anchor) => {
                 let interval = seg.start_secs - anchor;
-                if interval + FLOAT_EPSILON >= MIN_ROTATION_RETURN_SECS {
+                if visited_other_slot && interval + FLOAT_EPSILON >= MIN_ROTATION_RETURN_SECS {
                     total_interval_secs += interval;
                     cycle_count += 1;
                     last_anchor_secs = Some(seg.start_secs);
+                    visited_other_slot = false;
                 }
             }
         }
@@ -3665,5 +3681,128 @@ mod tests {
         })
         .expect("zero duration analysis");
         assert_eq!(report_zero.input_summary.actions_per_minute, 0.0);
+    }
+
+    #[test]
+    fn swap_inputs_override_noisy_visual_slot_flips_for_field_time_and_rotation() {
+        // Noisy combat VFX causes visual active_slot to jump erratically across slots 1, 2, 3
+        // every second (distinct_visual_slots == 3), while ground-truth player inputs execute
+        // a clean 24s rotation: P1 (0..10s) -> P2 (10..17s) -> P3 (17..24s) -> P1 (24..36s).
+        let mut noisy_samples = Vec::new();
+        for sec in 0..=36u64 {
+            let noisy_slot = ((sec % 3) + 1) as u8;
+            let hp = 100.0 - (sec as f64 / 36.0) * 40.0;
+            noisy_samples.push(sample(sec * 1_000, Some(hp), Some(noisy_slot), None, 0.92));
+        }
+
+        let inputs = vec![
+            InputEvent {
+                timestamp_ms: 10_000,
+                action: CombatAction::Swap(2),
+            },
+            InputEvent {
+                timestamp_ms: 17_000,
+                action: CombatAction::Swap(3),
+            },
+            InputEvent {
+                timestamp_ms: 24_000,
+                action: CombatAction::Swap(1),
+            },
+        ];
+
+        let report = analyze_combat_run(&RunAnalysisInput {
+            mode: EndgameMode::Toa,
+            floor_name: "Swap Authoritative Test".to_string(),
+            total_boss_hp: Some(3_000_000.0),
+            three_star_time_limit_secs: Some(120),
+            theoretical_team_dps: Some(40_000.0),
+            target_rotation_secs: 25.0,
+            member_names: default_members(),
+            samples: noisy_samples,
+            inputs,
+            whiwa_target_s_score: None,
+        })
+        .expect("swap authoritative analysis");
+
+        // Slot 1: 0..10s + 24..36s = 22s; Slot 2: 7s; Slot 3: 7s.
+        assert_eq!(report.field_segments.len(), 4);
+        assert!((report.field_shares[0].total_secs - 22.0).abs() < 1e-6);
+        assert!((report.field_shares[1].total_secs - 7.0).abs() < 1e-6);
+        assert!((report.field_shares[2].total_secs - 7.0).abs() < 1e-6);
+        assert!(
+            report
+                .measured_avg_rotation_secs
+                .is_some_and(|avg| (avg - 24.0).abs() < 1e-6),
+            "expected exact 24.0s rotation from swaps, got {:?}",
+            report.measured_avg_rotation_secs
+        );
+
+        // Short run with zero return to slot 1 -> measured_avg_rotation_secs MUST be None.
+        let short_report = analyze_combat_run(&RunAnalysisInput {
+            mode: EndgameMode::WhiWa,
+            floor_name: "Short Wave Run".to_string(),
+            total_boss_hp: None,
+            three_star_time_limit_secs: Some(120),
+            theoretical_team_dps: None,
+            target_rotation_secs: 25.0,
+            member_names: default_members(),
+            samples: vec![
+                sample(0, None, Some(1), None, 0.9),
+                sample(12_000, None, Some(3), None, 0.9),
+            ],
+            inputs: vec![InputEvent {
+                timestamp_ms: 6_000,
+                action: CombatAction::Swap(2),
+            }],
+            whiwa_target_s_score: None,
+        })
+        .expect("short run analysis");
+        assert_eq!(short_report.measured_avg_rotation_secs, None);
+    }
+
+    #[test]
+    fn auto_run_does_not_falsely_complete_on_zero_boss_hp_without_prior_active_boss_hp() {
+        // Dark mob-wave / WhiWa arena: boss_hp_pct falsely reads Some(0.0) on dark sky/water
+        // across many consecutive frames while the countdown timer ticks normally.
+        // Because no active boss HP (> 5.0%) was ever observed, AutoRunController MUST stay Running!
+        let mut ctrl = AutoRunController::new();
+        assert_eq!(
+            ctrl.update(0, Some(120.0), Some(0.0), false),
+            AutoRunTransition::None
+        );
+        assert_eq!(
+            ctrl.update(200, Some(119.8), Some(0.0), false),
+            AutoRunTransition::Started
+        );
+        assert!(!ctrl.saw_active_boss_hp);
+
+        for tick in 1..=10u64 {
+            let ts = 200 + tick * 200;
+            let timer = 119.8 - (tick as f64) * 0.2;
+            assert_eq!(
+                ctrl.update(ts, Some(timer), Some(0.0), false),
+                AutoRunTransition::None,
+                "dark arena 0.0% HP must not end wave run at tick {tick}"
+            );
+            assert_eq!(ctrl.phase(), AutoRunPhase::Running);
+            assert_eq!(ctrl.zero_hp_streak, 0);
+        }
+
+        // Once an actual boss spawns (boss HP > 5.0%), subsequent 0.0% streak cleanly completes.
+        assert_eq!(
+            ctrl.update(10_000, Some(110.0), Some(42.0), false),
+            AutoRunTransition::None
+        );
+        assert!(ctrl.saw_active_boss_hp);
+        assert_eq!(
+            ctrl.update(20_000, Some(100.0), Some(0.0), false),
+            AutoRunTransition::None
+        );
+        assert_eq!(
+            ctrl.update(20_100, Some(99.9), Some(0.0), false),
+            AutoRunTransition::Completed
+        );
+        assert_eq!(ctrl.phase(), AutoRunPhase::Waiting);
+        assert!(!ctrl.saw_active_boss_hp);
     }
 }

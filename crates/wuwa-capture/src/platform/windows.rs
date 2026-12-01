@@ -26,7 +26,8 @@ use xcap::{Monitor, Window};
 use crate::platform::{
     compute_monitor_relative_region, echo_vkey_for_layout, group_ocr_words_into_rows,
     is_wuwa_window_title, parse_capture_target_id, poll_xinput_edges, upscale_rgba_2x,
-    CaptureTargetInfo, ParsedCaptureTarget, PlatformCapabilities, XInputEdgeState,
+    CaptureTargetInfo, HoldActionTracker, ParsedCaptureTarget, PlatformCapabilities,
+    XInputEdgeState, XINPUT_X,
 };
 use crate::ports::{
     CaptureError, CombatAction, Frame, FrameSource, InputEvent, InputSource, KeyboardLayout,
@@ -595,7 +596,9 @@ pub struct WindowsInputPoller {
     started_at: Instant,
     tracked_keys: [(i32, CombatAction); 10],
     prev_down: [bool; 10],
+    lmb_hold_tracker: HoldActionTracker,
     gamepad_states: [Option<XInputEdgeState>; 4],
+    gamepad_attack_hold_trackers: [HoldActionTracker; 4],
 }
 
 /// Backwards-compatible alias for [`WindowsInputPoller`].
@@ -609,20 +612,32 @@ impl WindowsInputPoller {
     pub fn with_layout(layout: KeyboardLayout) -> Self {
         let tracked_keys = tracked_keys_for_layout(layout);
         let mut prev_down = [false; 10];
+        let mut lmb_hold_tracker = HoldActionTracker::new();
         for (idx, &(vkey, _)) in tracked_keys.iter().enumerate() {
-            prev_down[idx] = is_vkey_pressed(vkey);
+            let down = is_vkey_pressed(vkey);
+            prev_down[idx] = down;
+            if vkey == VK_LBUTTON.0 as i32 {
+                lmb_hold_tracker.seed_held(down);
+            }
         }
         let mut gamepad_states = [None; 4];
+        let mut gamepad_attack_hold_trackers = [HoldActionTracker::new(); 4];
         for (slot, state_slot) in gamepad_states.iter_mut().enumerate() {
             if let Ok(user_index) = u32::try_from(slot) {
-                *state_slot = read_xinput_state(user_index);
+                let state = read_xinput_state(user_index);
+                if let Some(curr) = state {
+                    gamepad_attack_hold_trackers[slot].seed_held((curr.buttons & XINPUT_X) != 0);
+                }
+                *state_slot = state;
             }
         }
         Self {
             started_at: Instant::now(),
             tracked_keys,
             prev_down,
+            lmb_hold_tracker,
             gamepad_states,
+            gamepad_attack_hold_trackers,
         }
     }
 
@@ -652,6 +667,14 @@ impl InputSource for WindowsInputPoller {
                     action,
                 });
             }
+            if vkey == VK_LBUTTON.0 as i32 {
+                if let Some(held_action) = self.lmb_hold_tracker.update(is_down, timestamp_ms) {
+                    events.push(InputEvent {
+                        timestamp_ms,
+                        action: held_action,
+                    });
+                }
+            }
             self.prev_down[idx] = is_down;
         }
 
@@ -661,12 +684,30 @@ impl InputSource for WindowsInputPoller {
             };
             match read_xinput_state(user_index) {
                 Some(curr) => match prev_slot {
-                    Some(prev) => poll_xinput_edges(prev, curr, timestamp_ms, &mut events),
+                    Some(prev) => {
+                        poll_xinput_edges(prev, curr, timestamp_ms, &mut events);
+                        let attack_down = (curr.buttons & XINPUT_X) != 0;
+                        if let Some(held_action) = self.gamepad_attack_hold_trackers[slot]
+                            .update(attack_down, timestamp_ms)
+                        {
+                            events.push(InputEvent {
+                                timestamp_ms,
+                                action: held_action,
+                            });
+                        }
+                    }
                     // Newly connected controller: seed current state without emitting phantom events.
-                    None => *prev_slot = Some(curr),
+                    None => {
+                        *prev_slot = Some(curr);
+                        self.gamepad_attack_hold_trackers[slot]
+                            .seed_held((curr.buttons & XINPUT_X) != 0);
+                    }
                 },
                 // Disconnected controller (`status != 0`): reset slot so reconnect re-seeds cleanly.
-                None => *prev_slot = None,
+                None => {
+                    *prev_slot = None;
+                    self.gamepad_attack_hold_trackers[slot].reset();
+                }
             }
         }
 

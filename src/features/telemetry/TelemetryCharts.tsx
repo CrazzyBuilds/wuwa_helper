@@ -1,5 +1,12 @@
 import { useId, useMemo, useState } from "react";
-import type { CombatRunRecord, DpsTimelinePoint, SlotFieldShare } from "../../shared/ipc";
+import type {
+  CombatRunRecord,
+  DpsTimelinePoint,
+  RecordedInputPoint,
+  RunDiagnosticReport,
+  SlotFieldShare,
+  WhiwaScoreSummary,
+} from "../../shared/ipc";
 import { formatNumber, formatSignedPercent } from "../../shared/wuwaHelpers";
 import {
   type RunTrendPoint,
@@ -254,6 +261,262 @@ export function TelemetryTimelineChart({
           <span className="telemetry-legend-item">
             <span className="telemetry-legend-swatch telemetry-swatch-theoretical" />
             DPS Théorique
+          </span>
+        )}
+      </div>
+    </div>
+  );
+}
+
+export function hasBossHpTelemetry(report: RunDiagnosticReport): boolean {
+  const hasObservedDps = Number.isFinite(report.observed_dps) && report.observed_dps > 0;
+  const hasPositiveBossHp = report.timeline.some(
+    (point) => Number.isFinite(point.boss_hp_pct) && point.boss_hp_pct > 0,
+  );
+  return hasObservedDps || hasPositiveBossHp;
+}
+
+export interface CadenceBucket {
+  startSecs: number;
+  endSecs: number;
+  midSecs: number;
+  count: number;
+  actionsPerSec: number;
+}
+
+export function buildCombatCadenceBuckets(
+  actionLog: ReadonlyArray<RecordedInputPoint>,
+  durationSecs: number,
+): { bucketSecs: number; totalSecs: number; buckets: CadenceBucket[] } {
+  const validTimestamps = actionLog
+    .map((point) => point.timestamp_secs)
+    .filter((ts) => Number.isFinite(ts) && ts >= 0);
+
+  const maxActionTs = validTimestamps.length > 0 ? Math.max(...validTimestamps) : 0;
+  const safeDuration = Number.isFinite(durationSecs) && durationSecs > 0 ? durationSecs : 0;
+  const totalSecs = Math.max(1, safeDuration, maxActionTs);
+
+  const bucketSecs = totalSecs <= 24 ? 2 : totalSecs <= 45 ? 3 : totalSecs <= 70 ? 4 : 5;
+  const bucketCount = Math.max(1, Math.ceil(totalSecs / bucketSecs));
+  const counts = new Array<number>(bucketCount).fill(0);
+
+  for (const ts of validTimestamps) {
+    const idx = Math.min(bucketCount - 1, Math.max(0, Math.floor(ts / bucketSecs)));
+    counts[idx] += 1;
+  }
+
+  const buckets: CadenceBucket[] = counts.map((count, idx) => {
+    const startSecs = idx * bucketSecs;
+    const endSecs = Math.min(totalSecs, (idx + 1) * bucketSecs);
+    const midSecs = (startSecs + endSecs) / 2;
+    const effectiveWidth = Math.max(1, Math.min(bucketSecs, totalSecs));
+    return {
+      startSecs,
+      endSecs,
+      midSecs,
+      count,
+      actionsPerSec: count / effectiveWidth,
+    };
+  });
+
+  return { bucketSecs, totalSecs, buckets };
+}
+
+export interface CombatCadenceChartProps {
+  actionLog: ReadonlyArray<RecordedInputPoint>;
+  durationSecs: number;
+  whiwaSummary?: WhiwaScoreSummary | null;
+}
+
+export function CombatCadenceChart({
+  actionLog,
+  durationSecs,
+  whiwaSummary = null,
+}: CombatCadenceChartProps) {
+  const chartTitleId = useId();
+  const gradientId = useId();
+
+  const validActionCount = useMemo(
+    () =>
+      actionLog.filter((pt) => Number.isFinite(pt.timestamp_secs) && pt.timestamp_secs >= 0).length,
+    [actionLog],
+  );
+
+  const { bucketSecs, totalSecs, buckets } = useMemo(
+    () => buildCombatCadenceBuckets(actionLog, durationSecs),
+    [actionLog, durationSecs],
+  );
+
+  if (validActionCount === 0) {
+    return (
+      <p className="empty-state" data-testid="combat-cadence-empty">
+        Aucune action de combat horodatée sur ce run (Mode Vagues / Sans barre Boss).
+      </p>
+    );
+  }
+
+  const width = 680;
+  const height = 220;
+  const padLeft = 52;
+  const padRight = 24;
+  const padTop = 20;
+  const padBottom = 34;
+  const plotW = width - padLeft - padRight;
+  const plotH = height - padTop - padBottom;
+
+  const avgActionsPerSec = validActionCount / totalSecs;
+  const peakAps = Math.max(0.5, avgActionsPerSec, ...buckets.map((b) => b.actionsPerSec));
+  const maxAps = Math.ceil(peakAps * 1.18 * 2) / 2;
+
+  const xForTime = (t: number) =>
+    padLeft + (Math.max(0, Math.min(totalSecs, t)) / totalSecs) * plotW;
+  const yForAps = (aps: number) =>
+    padTop + plotH - (Math.max(0, Math.min(maxAps, aps)) / maxAps) * plotH;
+
+  const lineCoords = buckets.map((bucket) => ({
+    bucket,
+    x: xForTime(bucket.midSecs),
+    y: yForAps(bucket.actionsPerSec),
+  }));
+  const linePoints = lineCoords.map((pt) => `${pt.x.toFixed(1)},${pt.y.toFixed(1)}`).join(" ");
+  const areaPoints = `${lineCoords[0].x.toFixed(1)},${(padTop + plotH).toFixed(1)} ${linePoints} ${lineCoords[lineCoords.length - 1].x.toFixed(1)},${(padTop + plotH).toFixed(1)}`;
+  const avgY = yForAps(avgActionsPerSec);
+  const gridRatios = [0, 0.5, 1];
+
+  return (
+    <div className="telemetry-chart-wrapper">
+      <svg
+        viewBox={`0 0 ${width} ${height}`}
+        className="telemetry-chart-svg"
+        role="img"
+        aria-labelledby={chartTitleId}
+        data-testid="combat-cadence-chart"
+      >
+        <title id={chartTitleId}>
+          Activité combat et cadence en actions par seconde sur la durée du run
+        </title>
+        <defs>
+          <linearGradient id={gradientId} x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stopColor="#38bdf8" stopOpacity="0.28" />
+            <stop offset="100%" stopColor="#38bdf8" stopOpacity="0.02" />
+          </linearGradient>
+        </defs>
+
+        {gridRatios.map((ratio) => {
+          const y = padTop + plotH * (1 - ratio);
+          const label = `${(maxAps * ratio).toFixed(1)}/s`;
+          return (
+            <g key={`cadence-grid-${ratio}`}>
+              <line
+                x1={padLeft}
+                y1={y}
+                x2={width - padRight}
+                y2={y}
+                stroke="rgba(148, 163, 184, 0.16)"
+                strokeWidth="1"
+              />
+              <text
+                x={padLeft - 8}
+                y={y + 4}
+                textAnchor="end"
+                className="telemetry-chart-axis-text"
+              >
+                {label}
+              </text>
+            </g>
+          );
+        })}
+
+        {buckets.map((bucket) => {
+          const x0 = xForTime(bucket.startSecs);
+          const x1 = xForTime(bucket.endSecs);
+          const barW = Math.max(4, x1 - x0 - 3);
+          const y = yForAps(bucket.actionsPerSec);
+          const barH = Math.max(0, padTop + plotH - y);
+          return (
+            <rect
+              key={`cadence-bar-${bucket.startSecs}`}
+              x={x0 + 1.5}
+              y={y}
+              width={barW}
+              height={barH}
+              rx={3}
+              fill="rgba(56, 189, 248, 0.24)"
+              stroke="rgba(56, 189, 248, 0.45)"
+              strokeWidth="1"
+            >
+              <title>
+                {`${bucket.startSecs.toFixed(0)}s–${bucket.endSecs.toFixed(0)}s : ${bucket.actionsPerSec.toFixed(2)} act/s (${bucket.count} actions)`}
+              </title>
+            </rect>
+          );
+        })}
+
+        <polygon points={areaPoints} fill={`url(#${gradientId})`} />
+
+        <line
+          x1={padLeft}
+          y1={avgY}
+          x2={width - padRight}
+          y2={avgY}
+          stroke="#a78bfa"
+          strokeWidth="1.5"
+          strokeDasharray="5 4"
+        />
+        <text
+          x={width - padRight - 6}
+          y={Math.max(padTop + 11, avgY - 4)}
+          textAnchor="end"
+          className="telemetry-chart-ref-text telemetry-chart-ref-text--cadence"
+        >
+          Moy. {avgActionsPerSec.toFixed(2)} act/s
+        </text>
+
+        <polyline
+          fill="none"
+          stroke="#38bdf8"
+          strokeWidth="2.4"
+          strokeLinejoin="round"
+          strokeLinecap="round"
+          points={linePoints}
+          data-testid="chart-cadence-line"
+        />
+
+        <text x={padLeft} y={height - 10} textAnchor="start" className="telemetry-chart-axis-text">
+          0s
+        </text>
+        <text
+          x={padLeft + plotW / 2}
+          y={height - 10}
+          textAnchor="middle"
+          className="telemetry-chart-axis-text"
+        >
+          {(totalSecs / 2).toFixed(0)}s
+        </text>
+        <text
+          x={width - padRight}
+          y={height - 10}
+          textAnchor="end"
+          className="telemetry-chart-axis-text"
+        >
+          {totalSecs.toFixed(0)}s
+        </text>
+      </svg>
+
+      <div className="telemetry-chart-legend">
+        <span className="telemetry-legend-item">
+          <span className="telemetry-legend-swatch telemetry-swatch-dps" />
+          Cadence (Actions/s · tranches de {bucketSecs}s)
+        </span>
+        <span className="telemetry-legend-item">
+          <span className="telemetry-legend-swatch telemetry-swatch-cadence" />
+          Moyenne ({avgActionsPerSec.toFixed(2)} act/s)
+        </span>
+        {whiwaSummary && (
+          <span className="telemetry-legend-item" data-testid="cadence-whiwa-pace-legend">
+            <span className="telemetry-legend-swatch telemetry-swatch-theoretical" />
+            WhiWa : {formatNumber(whiwaSummary.final_score, 0)} pts (
+            {whiwaSummary.points_per_sec.toFixed(1)} pts/s · Grade {whiwaSummary.grade})
           </span>
         )}
       </div>
