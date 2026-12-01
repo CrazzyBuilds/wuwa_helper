@@ -763,6 +763,7 @@ export interface InputActionSummary {
   echo_count: number;
   dodge_count: number;
   jump_count: number;
+  actions_per_minute?: number;
   action_log: RecordedInputPoint[];
 }
 
@@ -789,6 +790,7 @@ export interface RunDiagnosticReport {
   summary_message: string;
   whiwa_summary?: WhiwaScoreSummary | null;
   input_summary?: InputActionSummary;
+  note?: string | null;
 }
 
 export interface LiveOverlaySnapshot {
@@ -829,6 +831,7 @@ export interface CombatRunRecord {
   theoretical_dps: number | null;
   required_dps: number | null;
   events: unknown[];
+  note?: string | null;
   created_at: string;
 }
 
@@ -874,12 +877,14 @@ export interface RoiOverrides {
   stage_timer: NormalizedRect | null;
   echo_details_panel: NormalizedRect | null;
   resonator_panel?: NormalizedRect | null;
+  whiwa_score?: NormalizedRect | null;
 }
 
 export const DEFAULT_ROI_OVERRIDES: RoiOverrides = {
   stage_timer: null,
   echo_details_panel: null,
   resonator_panel: null,
+  whiwa_score: null,
 };
 
 export const DEFAULT_HUD_ROIS: Record<
@@ -888,17 +893,20 @@ export const DEFAULT_HUD_ROIS: Record<
     stage_timer: NormalizedRect;
     echo_details_panel: NormalizedRect;
     resonator_panel: NormalizedRect;
+    whiwa_score: NormalizedRect;
   }
 > = {
   "16:9": {
     stage_timer: { x: 0.44, y: 0.1, w: 0.12, h: 0.068 },
     echo_details_panel: { x: 0.67, y: 0.1, w: 0.33, h: 0.81 },
     resonator_panel: { x: 0.085, y: 0.085, w: 0.3, h: 0.42 },
+    whiwa_score: { x: 0.01, y: 0.24, w: 0.16, h: 0.12 },
   },
   "21:9": {
     stage_timer: { x: 0.47, y: 0.02, w: 0.06, h: 0.035 },
     echo_details_panel: { x: 0.72, y: 0.14, w: 0.24, h: 0.72 },
     resonator_panel: { x: 0.145, y: 0.085, w: 0.24, h: 0.42 },
+    whiwa_score: { x: 0.02, y: 0.12, w: 0.095, h: 0.055 },
   },
 };
 
@@ -922,6 +930,11 @@ export interface CaptureDiagnosticsResult {
   pause_modal_visible: boolean;
   timer_crop_png_base64: string;
   timer_bw_png_base64: string;
+  whiwa_score_roi?: NormalizedRect | null;
+  whiwa_score_crop_png_base64?: string | null;
+  whiwa_score_bw_png_base64?: string | null;
+  raw_whiwa_score_ocr?: string | null;
+  parsed_whiwa_score?: number | null;
 }
 
 export interface EchoCaptureDiagnosticsResult {
@@ -1423,6 +1436,14 @@ export function getCombatRunReport(
 
 export function deleteCombatRun(id: string, invoker?: CommandInvoker): Promise<boolean> {
   return invokeCommand<boolean>("delete_combat_run", { id }, invoker);
+}
+
+export function updateCombatRunNote(
+  runId: string,
+  note: string,
+  invoker?: CommandInvoker,
+): Promise<boolean> {
+  return invokeCommand<boolean>("update_combat_run_note", { run_id: runId, note }, invoker);
 }
 
 export function analyzeCombatRun(

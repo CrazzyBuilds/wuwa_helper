@@ -494,6 +494,10 @@ fn validate_and_normalize_capture_settings(
             "resonator_panel",
             settings.roi_overrides.resonator_panel,
         )?,
+        whiwa_score: validate_and_normalize_roi_override(
+            "whiwa_score",
+            settings.roi_overrides.whiwa_score,
+        )?,
     };
 
     Ok(CaptureSettings {

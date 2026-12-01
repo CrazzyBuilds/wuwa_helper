@@ -115,6 +115,12 @@ export function formatRunReportMarkdown(report: RunDiagnosticReport): string {
     `- **Mode :** ${formatModeLabel(report.mode)}`,
     `- **Verdict :** ${verdictLabel} (\`${report.verdict}\`)`,
     `- **Résumé :** ${report.summary_message}`,
+  ];
+  const trimmedNote = report.note?.trim();
+  if (trimmedNote) {
+    lines.push(`- **Note :** ${trimmedNote}`);
+  }
+  lines.push(
     "",
     "## Métriques clés",
     "",
@@ -140,7 +146,7 @@ export function formatRunReportMarkdown(report: RunDiagnosticReport): string {
     `| Downtime | ${formatMdNumber(report.downtime_secs, 1)}s |`,
     `| Esquives | ${report.dodge_count} |`,
     `| Inputs capturés | ${report.total_inputs} |`,
-  ];
+  );
 
   if (report.whiwa_summary) {
     const w = report.whiwa_summary;
@@ -158,11 +164,17 @@ export function formatRunReportMarkdown(report: RunDiagnosticReport): string {
 
   if (report.input_summary) {
     const inp = report.input_summary;
+    const apm =
+      inp.actions_per_minute !== undefined && Number.isFinite(inp.actions_per_minute)
+        ? inp.actions_per_minute
+        : report.duration_secs > 0
+          ? inp.total_inputs / (report.duration_secs / 60)
+          : 0;
     lines.push(
       "",
       "## Inputs capturés",
       "",
-      `- **Total :** ${inp.total_inputs}`,
+      `- **Total :** ${inp.total_inputs} (${formatMdNumber(apm, 1)} APM)`,
       `- **Swaps :** ${inp.swap_count} | **Skill :** ${inp.skill_count} | **Libération :** ${inp.liberation_count} | **Écho :** ${inp.echo_count}`,
       `- **Esquive :** ${inp.dodge_count} | **Basique :** ${inp.basic_attack_count} | **Lourde :** ${inp.heavy_attack_count} | **Saut :** ${inp.jump_count}`,
     );

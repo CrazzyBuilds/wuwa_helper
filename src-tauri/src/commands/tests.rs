@@ -954,6 +954,7 @@ fn get_and_delete_combat_run_report_roundtrip_and_handle_not_found_and_legacy_su
             "downtime_secs": 4.2,
             "dodge_count": 5,
         })],
+        note: None,
         created_at: "2026-11-28T10:00:00Z".to_string(),
     };
     {
@@ -1734,6 +1735,7 @@ fn full_profile_backup_roundtrip_and_atomic_rejection_on_invalid_payloads() {
             }),
             echo_details_panel: None,
             resonator_panel: None,
+            whiwa_score: None,
         },
     };
     update_capture_settings_impl(&source_state, capture.clone()).expect("seed capture");
@@ -2566,6 +2568,7 @@ fn test_capture_diagnostics_reports_resolution_brightness_black_frame_and_png_pr
             stage_timer: Some(custom_timer_roi),
             echo_details_panel: None,
             resonator_panel: None,
+            whiwa_score: None,
         },
         ..CaptureSettings::default()
     };
@@ -2642,11 +2645,18 @@ fn roi_overrides_roundtrip_and_invalid_rect_rejection() {
         w: 0.29,
         h: 0.40,
     };
+    let whiwa_override = NormalizedRect {
+        x: 0.02,
+        y: 0.22,
+        w: 0.15,
+        h: 0.11,
+    };
     let valid = CaptureSettings {
         roi_overrides: RoiOverrides {
             stage_timer: Some(timer_override),
             echo_details_panel: Some(echo_override),
             resonator_panel: Some(resonator_override),
+            whiwa_score: Some(whiwa_override),
         },
         ..CaptureSettings::default()
     };
@@ -2657,6 +2667,7 @@ fn roi_overrides_roundtrip_and_invalid_rect_rejection() {
         saved.roi_overrides.resonator_panel,
         Some(resonator_override)
     );
+    assert_eq!(saved.roi_overrides.whiwa_score, Some(whiwa_override));
 
     let reloaded = get_capture_settings_impl(&state).expect("reload roi overrides");
     assert_eq!(reloaded, saved);
@@ -2664,6 +2675,7 @@ fn roi_overrides_roundtrip_and_invalid_rect_rejection() {
     assert_eq!(resolved.stage_timer, timer_override);
     assert_eq!(resolved.echo_details_panel, echo_override);
     assert_eq!(resolved.resonator_panel, resonator_override);
+    assert_eq!(resolved.whiwa_score, whiwa_override);
 
     // Reject NaN, Inf, out-of-range x/y, and out-of-range w/h with INVALID_INPUT
     let invalid_rects = [
@@ -2744,6 +2756,17 @@ fn roi_overrides_roundtrip_and_invalid_rect_rejection() {
         let err = update_capture_settings_impl(&state, bad_resonator)
             .expect_err("invalid resonator_panel override must fail");
         assert_eq!(err.code, "INVALID_INPUT");
+
+        let bad_whiwa = CaptureSettings {
+            roi_overrides: RoiOverrides {
+                whiwa_score: Some(bad_rect),
+                ..RoiOverrides::default()
+            },
+            ..CaptureSettings::default()
+        };
+        let err = update_capture_settings_impl(&state, bad_whiwa)
+            .expect_err("invalid whiwa_score override must fail");
+        assert_eq!(err.code, "INVALID_INPUT");
     }
 }
 
@@ -2777,6 +2800,7 @@ fn test_echo_capture_diagnostics_returns_valid_pngs_parsed_echoes_and_black_fram
             stage_timer: None,
             echo_details_panel: Some(custom_echo_roi),
             resonator_panel: None,
+            whiwa_score: None,
         },
         ..CaptureSettings::default()
     };
@@ -3783,4 +3807,111 @@ Drearn of the Lost (3/3)
     assert_eq!(scanned.echoes[0].name, "Nightmare: Mourning Aix");
     assert_eq!(scanned.echoes[0].sonata_set, "Halo of Starry Radiance");
     assert_eq!(scanned.echoes[0].cost, EchoCost::Cost4);
+}
+
+#[test]
+fn test_capture_diagnostics_includes_whiwa_score_previews_and_hardened_ocr() {
+    use wuwa_capture::replay::MemoryFrameSource;
+
+    let profile = HudCalibrationProfile::default_16_9();
+    let frame = SyntheticHudBuilder::new(1280, 720, profile.clone())
+        .timestamp_ms(5_000)
+        .background([55, 65, 85, 255])
+        .build()
+        .expect("synthetic frame");
+    let mut source = MemoryFrameSource::new([frame]);
+
+    let custom_whiwa_roi = NormalizedRect {
+        x: 0.02,
+        y: 0.22,
+        w: 0.14,
+        h: 0.10,
+    };
+    let (_, _, timer_w, timer_h) = profile
+        .stage_timer
+        .to_pixel_bounds(1280, 720)
+        .expect("timer bounds");
+    let ocr = StubOcrEngine::with_fn(move |crop| {
+        if crop.width() == timer_w + 48 && crop.height() == timer_h + 48 {
+            Ok("01:45:20".to_string())
+        } else {
+            Ok("Score: 2,45O".to_string())
+        }
+    });
+
+    let settings = CaptureSettings {
+        capture_target: "auto".to_string(),
+        hud_profile: "16:9".to_string(),
+        roi_overrides: RoiOverrides {
+            whiwa_score: Some(custom_whiwa_roi),
+            ..RoiOverrides::default()
+        },
+        ..CaptureSettings::default()
+    };
+
+    let diag = test_capture_diagnostics_with_sources(&mut source, Some(&ocr), &settings)
+        .expect("capture diagnostics with whiwa");
+    assert_eq!(diag.whiwa_score_roi, Some(custom_whiwa_roi));
+    assert_eq!(diag.raw_whiwa_score_ocr.as_deref(), Some("Score: 2,45O"));
+    assert_eq!(diag.parsed_whiwa_score, Some(2_450));
+
+    for data_url in [
+        diag.whiwa_score_crop_png_base64
+            .as_deref()
+            .expect("whiwa crop png"),
+        diag.whiwa_score_bw_png_base64
+            .as_deref()
+            .expect("whiwa bw png"),
+    ] {
+        let b64 = data_url
+            .strip_prefix("data:image/png;base64,")
+            .expect("png data url prefix");
+        let bytes = BASE64_STANDARD.decode(b64).expect("decode png base64");
+        let decoded = image::load_from_memory(&bytes).expect("decode valid PNG");
+        assert!(decoded.width() > 0 && decoded.height() > 0);
+    }
+}
+
+#[test]
+fn update_combat_run_note_persists_in_sqlite_and_validates_limits() {
+    let state = test_state();
+
+    let _ = run_demo_telemetry_simulation_impl(&state, Some("toa_v1_hazard_f1"), Some(28_000.0))
+        .expect("demo run");
+    let runs = list_combat_runs_impl(&state, 10).expect("list runs");
+    assert_eq!(runs.len(), 1);
+    let run_id = runs[0].id.clone();
+    assert_eq!(runs[0].note, None);
+
+    assert!(
+        update_combat_run_note_impl(&state, &run_id, "  Food buff + 24s rot  ")
+            .expect("update note")
+    );
+
+    let updated_runs = list_combat_runs_impl(&state, 10).expect("relist runs");
+    assert_eq!(updated_runs[0].note.as_deref(), Some("Food buff + 24s rot"));
+
+    let report = get_combat_run_report_impl(&state, &run_id).expect("load report with note");
+    assert_eq!(report.note.as_deref(), Some("Food buff + 24s rot"));
+
+    // Clear note with empty/whitespace string
+    assert!(update_combat_run_note_impl(&state, &run_id, "   ").expect("clear note"));
+    let cleared_runs = list_combat_runs_impl(&state, 10).expect("list cleared runs");
+    assert_eq!(cleared_runs[0].note, None);
+    let cleared_report =
+        get_combat_run_report_impl(&state, &run_id).expect("load report after clear");
+    assert_eq!(cleared_report.note, None);
+
+    // Missing run ID returns Ok(false)
+    assert!(!update_combat_run_note_impl(&state, "nonexistent-run", "test").expect("missing id"));
+
+    // Blank run ID or > 280 char note rejected with INVALID_INPUT
+    let blank_err =
+        update_combat_run_note_impl(&state, "  ", "note").expect_err("blank id must fail");
+    assert_eq!(blank_err.code, "INVALID_INPUT");
+
+    let long_note = "a".repeat(281);
+    let long_err =
+        update_combat_run_note_impl(&state, &run_id, &long_note).expect_err("long note must fail");
+    assert_eq!(long_err.code, "INVALID_INPUT");
 }

@@ -88,6 +88,9 @@ pub struct RoiOverrides {
     /// Optional custom normalized rectangle for the Character Menu Resonator/Weapon panel ROI.
     #[serde(default)]
     pub resonator_panel: Option<NormalizedRect>,
+    /// Optional custom normalized rectangle for the Whimpering Wastes score ROI.
+    #[serde(default)]
+    pub whiwa_score: Option<NormalizedRect>,
 }
 
 /// Persisted screen capture target, HUD aspect-ratio profile, global shortcut, and ROI settings.
@@ -237,6 +240,13 @@ pub fn resolved_hud_profile(settings: &CaptureSettings) -> HudCalibrationProfile
         .and_then(sanitize_roi_override)
     {
         profile.resonator_panel = custom_resonator;
+    }
+    if let Some(custom_whiwa) = settings
+        .roi_overrides
+        .whiwa_score
+        .and_then(sanitize_roi_override)
+    {
+        profile.whiwa_score = custom_whiwa;
     }
     profile
 }
@@ -1033,6 +1043,12 @@ mod tests {
                     w: 0.28,
                     h: 0.40,
                 }),
+                whiwa_score: Some(NormalizedRect {
+                    x: 0.02,
+                    y: 0.22,
+                    w: 0.15,
+                    h: 0.10,
+                }),
             },
             ..CaptureSettings::default()
         };
@@ -1053,6 +1069,8 @@ mod tests {
         assert!((resolved.echo_details_panel.h - 0.80).abs() < 1e-6);
         assert!((resolved.resonator_panel.x - 0.09).abs() < 1e-6);
         assert!((resolved.resonator_panel.w - 0.28).abs() < 1e-6);
+        assert!((resolved.whiwa_score.x - 0.02).abs() < 1e-6);
+        assert!((resolved.whiwa_score.y - 0.22).abs() < 1e-6);
         assert_eq!(
             resolved.boss_hp_bar,
             HudCalibrationProfile::default_16_9().boss_hp_bar
@@ -1079,6 +1097,12 @@ mod tests {
                 w: 0.25,
                 h: 0.40,
             }),
+            whiwa_score: Some(NormalizedRect {
+                x: 0.01,
+                y: 0.20,
+                w: 0.005, // < 0.01
+                h: 0.10,
+            }),
         };
         let fallback = resolved_hud_profile(&settings);
         assert_eq!(
@@ -1092,6 +1116,10 @@ mod tests {
         assert_eq!(
             fallback.resonator_panel,
             HudCalibrationProfile::default_21_9().resonator_panel
+        );
+        assert_eq!(
+            fallback.whiwa_score,
+            HudCalibrationProfile::default_21_9().whiwa_score
         );
     }
 

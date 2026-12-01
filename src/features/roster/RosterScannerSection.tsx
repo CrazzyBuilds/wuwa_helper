@@ -274,6 +274,9 @@ export function RosterScannerSection({
           stage_timer: captureSettings.roi_overrides?.stage_timer ?? null,
           echo_details_panel: captureSettings.roi_overrides?.echo_details_panel ?? null,
           resonator_panel: parsed,
+          ...(captureSettings.roi_overrides?.whiwa_score
+            ? { whiwa_score: captureSettings.roi_overrides.whiwa_score }
+            : {}),
         },
       };
       const saved = await onUpdateCaptureSettings(nextSettings);
@@ -304,6 +307,9 @@ export function RosterScannerSection({
           stage_timer: captureSettings.roi_overrides?.stage_timer ?? null,
           echo_details_panel: captureSettings.roi_overrides?.echo_details_panel ?? null,
           resonator_panel: null,
+          ...(captureSettings.roi_overrides?.whiwa_score
+            ? { whiwa_score: captureSettings.roi_overrides.whiwa_score }
+            : {}),
         },
       };
       const saved = await onUpdateCaptureSettings(nextSettings);

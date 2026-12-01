@@ -138,9 +138,10 @@ describe("reportExport", () => {
     expect(md).toContain("_Aucune anomalie d'exécution majeure détectée sur ce run._");
   });
 
-  it("includes captured input summary counts in Markdown export when present", () => {
+  it("includes captured input summary counts, APM, and user note in Markdown export when present", () => {
     const md = formatRunReportMarkdown({
       ...SAMPLE_TOA_REPORT,
+      note: "Test food buff + 24s rotation",
       input_summary: {
         total_inputs: 42,
         swap_count: 6,
@@ -151,12 +152,14 @@ describe("reportExport", () => {
         echo_count: 4,
         dodge_count: 3,
         jump_count: 1,
+        actions_per_minute: 72.5,
         action_log: [],
       },
     });
 
+    expect(md).toContain("- **Note :** Test food buff + 24s rotation");
     expect(md).toContain("## Inputs capturés");
-    expect(md).toContain("- **Total :** 42");
+    expect(md).toContain("- **Total :** 42 (72.5 APM)");
     expect(md).toContain("- **Swaps :** 6 | **Skill :** 7 | **Libération :** 3 | **Écho :** 4");
     expect(md).toContain("- **Esquive :** 3 | **Basique :** 15 | **Lourde :** 3 | **Saut :** 1");
   });

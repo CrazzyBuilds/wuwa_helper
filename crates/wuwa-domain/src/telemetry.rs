@@ -112,6 +112,19 @@ const DEFAULT_WHIWA_TARGET_SSS_SCORE: u32 = 3_250;
 /// Default Whimpering Wastes stage time limit in seconds when unspecified.
 const DEFAULT_WHIWA_STAGE_SECS: u32 = 120;
 
+/// Maximum instantaneous WhiWa score jump accepted without 2-frame confirmation.
+const WHIWA_MAX_UNCONFIRMED_JUMP: u32 = 2_500;
+
+/// Maximum plausible WhiWa score accepted from telemetry samples (filters 6-digit damage hits).
+const WHIWA_MAX_PLAUSIBLE_SCORE: u32 = 50_000;
+
+/// Minimum inter-sample gap (ms) before offline analysis scales the single-step WhiWa jump
+/// allowance for sparse synthetic/replay timelines.
+const WHIWA_SPARSE_DT_MS: u64 = 5_000;
+
+/// Additional WhiWa points/second allowance when offline samples are spaced > 5 seconds apart.
+const WHIWA_SPARSE_MAX_PTS_PER_SEC: u64 = 100;
+
 /// Physical keyboard layout used to map Echo skill polling without colliding with movement keys.
 ///
 /// On AZERTY keyboards, `A` activates the Echo skill while `Q` is strafe-left.
@@ -664,6 +677,9 @@ pub struct InputActionSummary {
     pub dodge_count: u32,
     /// Total Jump inputs.
     pub jump_count: u32,
+    /// Average combat inputs per minute across the analyzed run duration (`0.0` if duration <= 0).
+    #[serde(default)]
+    pub actions_per_minute: f64,
     /// Chronological action log (capped at 200 entries) relative to run start.
     #[serde(default)]
     pub action_log: Vec<RecordedInputPoint>,
@@ -719,6 +735,9 @@ pub struct RunDiagnosticReport {
     /// Per-action counts and chronological timeline of captured combat inputs.
     #[serde(default)]
     pub input_summary: InputActionSummary,
+    /// Optional user-edited note attached to this combat run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
 }
 
 /// Configuration for the streaming [`LiveOverlayTracker`].
@@ -947,6 +966,11 @@ enum SlotObservationSource {
 
 /// Reconstructs contiguous field-time segments and per-slot shares by fusing
 /// `Swap(1..=3)` inputs with visual `active_slot` samples.
+///
+/// When visual `active_slot` detection is unavailable (`None`) or static (stuck on a
+/// single slot for the entire run) while `Swap(1..=3)` inputs were recorded, `Swap`
+/// input timestamps act as authoritative slot transitions so stuck visual frames do not
+/// override actual character switches.
 fn reconstruct_field_time(
     confident_samples: &[&FrameTelemetrySample],
     sorted_inputs: &[InputEvent],
@@ -954,48 +978,78 @@ fn reconstruct_field_time(
     end_ts_ms: u64,
     member_names: &[String; 3],
 ) -> (Vec<FieldTimeSegment>, Vec<SlotFieldShare>) {
-    let initial_slot = confident_samples
-        .first()
-        .and_then(|s| s.active_slot)
-        .filter(|&slot| is_valid_slot(slot))
-        .or_else(|| {
-            sorted_inputs
-                .iter()
-                .rev()
-                .find(|e| {
-                    e.timestamp_ms <= start_ts_ms
-                        && matches!(e.action, CombatAction::Swap(s) if is_valid_slot(s))
-                })
-                .and_then(|e| match e.action {
-                    CombatAction::Swap(slot) => Some(slot),
-                    _ => None,
-                })
-        })
-        .or_else(|| {
-            confident_samples
-                .iter()
-                .find_map(|s| s.active_slot.filter(|&slot| is_valid_slot(slot)))
-        })
-        .unwrap_or(1);
-
-    let mut observations: Vec<(u64, SlotObservationSource, u8)> = Vec::new();
-
+    let mut seen_visual_slots = [false; 3];
+    let mut single_visual_slot: Option<u8> = None;
     for sample in confident_samples {
         if sample.timestamp_ms >= start_ts_ms && sample.timestamp_ms <= end_ts_ms {
             if let Some(slot) = sample.active_slot.filter(|&s| is_valid_slot(s)) {
-                observations.push((sample.timestamp_ms, SlotObservationSource::Visual, slot));
+                seen_visual_slots[usize::from(slot - 1)] = true;
+                single_visual_slot = Some(slot);
+            }
+        }
+    }
+    let distinct_visual_slots = seen_visual_slots.iter().filter(|&&seen| seen).count();
+
+    let swap_inputs_in_window: Vec<(u64, u8)> = sorted_inputs
+        .iter()
+        .filter(|e| e.timestamp_ms >= start_ts_ms && e.timestamp_ms <= end_ts_ms)
+        .filter_map(|e| match e.action {
+            CombatAction::Swap(slot) if is_valid_slot(slot) => Some((e.timestamp_ms, slot)),
+            _ => None,
+        })
+        .collect();
+
+    let use_swap_authoritative = distinct_visual_slots <= 1 && !swap_inputs_in_window.is_empty();
+
+    let pre_start_swap_slot = sorted_inputs
+        .iter()
+        .rev()
+        .find(|e| {
+            e.timestamp_ms <= start_ts_ms
+                && matches!(e.action, CombatAction::Swap(s) if is_valid_slot(s))
+        })
+        .and_then(|e| match e.action {
+            CombatAction::Swap(slot) => Some(slot),
+            _ => None,
+        });
+
+    let initial_slot = if use_swap_authoritative {
+        let first_window_swap = swap_inputs_in_window.first().map(|&(_, slot)| slot);
+        pre_start_swap_slot
+            .or(match (single_visual_slot, first_window_swap) {
+                (Some(vis), Some(first_swap)) if vis == first_swap && vis != 1 => Some(1),
+                (Some(vis), _) => Some(vis),
+                (None, _) => None,
+            })
+            .unwrap_or(1)
+    } else {
+        confident_samples
+            .first()
+            .and_then(|s| s.active_slot)
+            .filter(|&slot| is_valid_slot(slot))
+            .or(pre_start_swap_slot)
+            .or_else(|| {
+                confident_samples
+                    .iter()
+                    .find_map(|s| s.active_slot.filter(|&slot| is_valid_slot(slot)))
+            })
+            .unwrap_or(1)
+    };
+
+    let mut observations: Vec<(u64, SlotObservationSource, u8)> = Vec::new();
+
+    if !use_swap_authoritative {
+        for sample in confident_samples {
+            if sample.timestamp_ms >= start_ts_ms && sample.timestamp_ms <= end_ts_ms {
+                if let Some(slot) = sample.active_slot.filter(|&s| is_valid_slot(s)) {
+                    observations.push((sample.timestamp_ms, SlotObservationSource::Visual, slot));
+                }
             }
         }
     }
 
-    for event in sorted_inputs {
-        if event.timestamp_ms >= start_ts_ms && event.timestamp_ms <= end_ts_ms {
-            if let CombatAction::Swap(slot) = event.action {
-                if is_valid_slot(slot) {
-                    observations.push((event.timestamp_ms, SlotObservationSource::SwapInput, slot));
-                }
-            }
-        }
+    for &(ts, slot) in &swap_inputs_in_window {
+        observations.push((ts, SlotObservationSource::SwapInput, slot));
     }
 
     observations.sort_by_key(|&(ts, src, _)| (ts, src));
@@ -1129,14 +1183,22 @@ struct InputCadenceMetrics {
     max_liberation_gap_secs: Option<f64>,
 }
 
-/// Builds the per-action counts and chronological input timeline (capped at 200 entries)
+/// Builds the per-action counts, APM, and chronological input timeline (capped at 200 entries)
 /// relative to `start_ts_ms`.
 fn build_input_action_summary(
     sorted_inputs: &[InputEvent],
     start_ts_ms: u64,
+    duration_secs: f64,
 ) -> InputActionSummary {
+    let total_inputs = u32::try_from(sorted_inputs.len()).unwrap_or(u32::MAX);
+    let actions_per_minute = if duration_secs.is_finite() && duration_secs > 0.0 {
+        f64::from(total_inputs) / (duration_secs / 60.0)
+    } else {
+        0.0
+    };
     let mut summary = InputActionSummary {
-        total_inputs: u32::try_from(sorted_inputs.len()).unwrap_or(u32::MAX),
+        total_inputs,
+        actions_per_minute,
         action_log: Vec::with_capacity(sorted_inputs.len().min(MAX_RECORDED_INPUT_LOG_ENTRIES)),
         ..InputActionSummary::default()
     };
@@ -1343,7 +1405,7 @@ fn resolve_whiwa_targets(whiwa_target_s_score: Option<u32>) -> (u32, u32, u32) {
 }
 
 /// Computes the [`WhiwaScoreSummary`] when `mode == EndgameMode::WhiWa` and at least one
-/// confident sample carries a `whiwa_score` reading.
+/// confident sample carries a plausible monotonic `whiwa_score` reading.
 fn build_whiwa_score_summary(
     input: &RunAnalysisInput,
     confident_samples: &[&FrameTelemetrySample],
@@ -1353,10 +1415,49 @@ fn build_whiwa_score_summary(
         return None;
     }
 
-    let final_score = confident_samples
-        .iter()
-        .filter_map(|sample| sample.whiwa_score)
-        .max()?;
+    let mut accepted_score: Option<u32> = None;
+    let mut last_accepted_ts_ms: Option<u64> = None;
+    let mut pending_spike: Option<u32> = None;
+
+    for sample in confident_samples {
+        let Some(score) = sample.whiwa_score else {
+            pending_spike = None;
+            continue;
+        };
+        if score > WHIWA_MAX_PLAUSIBLE_SCORE {
+            pending_spike = None;
+            continue;
+        }
+
+        let baseline = accepted_score.unwrap_or(0);
+        if score < baseline {
+            pending_spike = None;
+            continue;
+        }
+
+        let dt_ms =
+            last_accepted_ts_ms.map_or(0, |prev_ts| sample.timestamp_ms.saturating_sub(prev_ts));
+        let max_unconfirmed_jump = if dt_ms > WHIWA_SPARSE_DT_MS {
+            let extra = u32::try_from((dt_ms / 1_000).saturating_mul(WHIWA_SPARSE_MAX_PTS_PER_SEC))
+                .unwrap_or(u32::MAX);
+            WHIWA_MAX_UNCONFIRMED_JUMP.saturating_add(extra)
+        } else {
+            WHIWA_MAX_UNCONFIRMED_JUMP
+        };
+
+        let jump = score - baseline;
+        let confirmed_spike = pending_spike
+            .is_some_and(|pending| score.abs_diff(pending) <= WHIWA_MAX_UNCONFIRMED_JUMP);
+        if jump <= max_unconfirmed_jump || confirmed_spike {
+            accepted_score = Some(score);
+            last_accepted_ts_ms = Some(sample.timestamp_ms);
+            pending_spike = None;
+        } else {
+            pending_spike = Some(score);
+        }
+    }
+
+    let final_score = accepted_score?;
 
     let (target_s_score, target_ss_score, target_sss_score) =
         resolve_whiwa_targets(input.whiwa_target_s_score);
@@ -1548,7 +1649,7 @@ pub fn analyze_combat_run(input: &RunAnalysisInput) -> Result<RunDiagnosticRepor
 
     let Some((start_ts_ms, end_ts_ms)) = time_span else {
         let fallback_start_ts = sorted_inputs.first().map_or(0, |e| e.timestamp_ms);
-        let input_summary = build_input_action_summary(&sorted_inputs, fallback_start_ts);
+        let input_summary = build_input_action_summary(&sorted_inputs, fallback_start_ts, 0.0);
         let boss_hp_remaining_pct = confident_samples
             .last()
             .and_then(|s| s.boss_hp_pct)
@@ -1587,12 +1688,12 @@ pub fn analyze_combat_run(input: &RunAnalysisInput) -> Result<RunDiagnosticRepor
             ),
             whiwa_summary: None,
             input_summary,
+            note: None,
         });
     };
 
-    let input_summary = build_input_action_summary(&sorted_inputs, start_ts_ms);
-
     let duration_secs = end_ts_ms.saturating_sub(start_ts_ms) as f64 / 1000.0;
+    let input_summary = build_input_action_summary(&sorted_inputs, start_ts_ms, duration_secs);
     if duration_secs <= 0.0 {
         let boss_hp_remaining_pct = confident_samples
             .last()
@@ -1632,6 +1733,7 @@ pub fn analyze_combat_run(input: &RunAnalysisInput) -> Result<RunDiagnosticRepor
             ),
             whiwa_summary: None,
             input_summary,
+            note: None,
         });
     }
 
@@ -1762,6 +1864,7 @@ pub fn analyze_combat_run(input: &RunAnalysisInput) -> Result<RunDiagnosticRepor
         summary_message,
         whiwa_summary,
         input_summary,
+        note: None,
     })
 }
 
@@ -1780,6 +1883,7 @@ pub struct LiveOverlayTracker {
     outro_expires_at_ms: Option<u64>,
     last_boss_hp_pct: Option<f64>,
     last_whiwa_score: Option<u32>,
+    pending_whiwa_spike: Option<u32>,
     rolling_window: VecDeque<(f64, f64)>,
     last_rolling_dps: f64,
     last_cumulative_dps: f64,
@@ -1824,6 +1928,7 @@ impl LiveOverlayTracker {
             outro_expires_at_ms: None,
             last_boss_hp_pct: None,
             last_whiwa_score: None,
+            pending_whiwa_spike: None,
             rolling_window: VecDeque::new(),
             last_rolling_dps: 0.0,
             last_cumulative_dps: 0.0,
@@ -1936,7 +2041,28 @@ impl LiveOverlayTracker {
         }
 
         if let Some(score) = sample.whiwa_score {
-            self.last_whiwa_score = Some(score);
+            if score <= WHIWA_MAX_PLAUSIBLE_SCORE {
+                let baseline = self.last_whiwa_score.unwrap_or(0);
+                if score < baseline {
+                    // Score never regresses downward during a WhiWa run; ignore transient OCR drops.
+                    self.pending_whiwa_spike = None;
+                } else {
+                    let jump = score - baseline;
+                    let confirmed_spike = self.pending_whiwa_spike.is_some_and(|pending| {
+                        score.abs_diff(pending) <= WHIWA_MAX_UNCONFIRMED_JUMP
+                    });
+                    if jump <= WHIWA_MAX_UNCONFIRMED_JUMP || confirmed_spike {
+                        self.last_whiwa_score = Some(score);
+                        self.pending_whiwa_spike = None;
+                    } else {
+                        self.pending_whiwa_spike = Some(score);
+                    }
+                }
+            } else {
+                self.pending_whiwa_spike = None;
+            }
+        } else {
+            self.pending_whiwa_spike = None;
         }
 
         let effective_ts = self
@@ -3324,5 +3450,220 @@ mod tests {
         let _ = stale.update(100, None, None, false);
         let _ = stale.update(1_600, None, None, false);
         assert_eq!(stale.last_timer_secs, None);
+    }
+
+    #[test]
+    fn live_overlay_tracker_monotonic_whiwa_anti_spike_filter_guards_drops_and_stray_spikes() {
+        let mut tracker = LiveOverlayTracker::new(LiveOverlayConfig::default());
+        let make_whiwa = |ts_ms: u64, score: Option<u32>| FrameTelemetrySample {
+            timestamp_ms: ts_ms,
+            boss_hp_pct: None,
+            timer_remaining_secs: Some(120.0 - (ts_ms as f64 / 1000.0)),
+            active_slot: Some(1),
+            concerto_pct: None,
+            whiwa_score: score,
+            confidence: 0.9,
+        };
+
+        // Steady monotonic climb accepted immediately.
+        assert_eq!(
+            tracker
+                .ingest_sample(make_whiwa(1_000, Some(1_200)))
+                .whiwa_score,
+            Some(1_200)
+        );
+        assert_eq!(
+            tracker
+                .ingest_sample(make_whiwa(2_000, Some(2_450)))
+                .whiwa_score,
+            Some(2_450)
+        );
+
+        // Transient downward OCR drop (e.g. clipped leading digit 2450 -> 450) must NOT regress.
+        assert_eq!(
+            tracker
+                .ingest_sample(make_whiwa(2_100, Some(450)))
+                .whiwa_score,
+            Some(2_450)
+        );
+
+        // Single-frame stray spike (> +2500 pts) is held back; returning to normal clears pending.
+        assert_eq!(
+            tracker
+                .ingest_sample(make_whiwa(2_200, Some(8_900)))
+                .whiwa_score,
+            Some(2_450)
+        );
+        assert_eq!(
+            tracker
+                .ingest_sample(make_whiwa(2_300, Some(2_520)))
+                .whiwa_score,
+            Some(2_520)
+        );
+
+        // Implausible > 50_000 reading is always ignored even on 2 consecutive frames.
+        assert_eq!(
+            tracker
+                .ingest_sample(make_whiwa(2_400, Some(124_580)))
+                .whiwa_score,
+            Some(2_520)
+        );
+        assert_eq!(
+            tracker
+                .ingest_sample(make_whiwa(2_500, Some(124_580)))
+                .whiwa_score,
+            Some(2_520)
+        );
+
+        // Large jump > +2500 confirmed on 2 consecutive frames is accepted!
+        assert_eq!(
+            tracker
+                .ingest_sample(make_whiwa(3_000, Some(5_500)))
+                .whiwa_score,
+            Some(2_520)
+        );
+        assert_eq!(
+            tracker
+                .ingest_sample(make_whiwa(3_100, Some(5_550)))
+                .whiwa_score,
+            Some(5_550)
+        );
+
+        // Offline analyze_combat_run also rejects a single-frame spike in 10 Hz samples.
+        let report = analyze_combat_run(&RunAnalysisInput {
+            mode: EndgameMode::WhiWa,
+            floor_name: "WhiWa Anti-Spike".to_string(),
+            total_boss_hp: None,
+            three_star_time_limit_secs: Some(120),
+            theoretical_team_dps: None,
+            target_rotation_secs: 25.0,
+            member_names: default_members(),
+            samples: vec![
+                make_whiwa(0, Some(0)),
+                make_whiwa(10_000, Some(2_450)),
+                make_whiwa(10_100, Some(9_900)), // single-frame stray damage spike!
+                make_whiwa(10_200, Some(450)),   // transient clipped leading digit!
+                make_whiwa(10_300, Some(2_520)),
+            ],
+            inputs: vec![],
+            whiwa_target_s_score: Some(2_250),
+        })
+        .expect("whiwa anti-spike analysis");
+        let summary = report.whiwa_summary.expect("whiwa summary");
+        assert_eq!(summary.final_score, 2_520);
+    }
+
+    #[test]
+    fn analyze_combat_run_uses_swap_inputs_when_visual_slot_is_static_or_missing_and_computes_apm()
+    {
+        // Case 1: Visual active_slot stays statically stuck on Some(1) every 100ms across 30s,
+        // while the player pressed Swap(2) at 10s and Swap(3) at 20s (10s each = 33.33% per slot).
+        let mut static_visual_samples = Vec::new();
+        for tick in 0..=300u64 {
+            let ts_ms = tick * 100;
+            let hp = 100.0 - (tick as f64 / 300.0) * 30.0;
+            static_visual_samples.push(sample(ts_ms, Some(hp), Some(1), None, 0.95));
+        }
+
+        let mut inputs = vec![
+            InputEvent {
+                timestamp_ms: 10_000,
+                action: CombatAction::Swap(2),
+            },
+            InputEvent {
+                timestamp_ms: 20_000,
+                action: CombatAction::Swap(3),
+            },
+        ];
+        // Add 28 more inputs -> 30 total inputs over 30s => 60.0 APM!
+        for i in 0..28u64 {
+            inputs.push(InputEvent {
+                timestamp_ms: 500 + i * 1_000,
+                action: CombatAction::BasicAttack,
+            });
+        }
+
+        let report_static = analyze_combat_run(&RunAnalysisInput {
+            mode: EndgameMode::Toa,
+            floor_name: "Static Visual Fallback".to_string(),
+            total_boss_hp: Some(3_000_000.0),
+            three_star_time_limit_secs: Some(120),
+            theoretical_team_dps: Some(40_000.0),
+            target_rotation_secs: 25.0,
+            member_names: default_members(),
+            samples: static_visual_samples,
+            inputs: inputs.clone(),
+            whiwa_target_s_score: None,
+        })
+        .expect("static visual fallback analysis");
+
+        assert_eq!(report_static.field_segments.len(), 3);
+        assert_eq!(report_static.field_segments[0].slot, 1);
+        assert_eq!(report_static.field_segments[1].slot, 2);
+        assert_eq!(report_static.field_segments[2].slot, 3);
+        for share in &report_static.field_shares {
+            assert!(
+                (share.total_secs - 10.0).abs() < 1e-6,
+                "slot {} expected 10.0s, got {}",
+                share.slot,
+                share.total_secs
+            );
+            assert!(
+                (share.share_pct - (100.0 / 3.0)).abs() < 1e-4,
+                "slot {} expected 33.33%, got {}",
+                share.slot,
+                share.share_pct
+            );
+        }
+        assert_eq!(report_static.input_summary.total_inputs, 30);
+        assert!(
+            (report_static.input_summary.actions_per_minute - 60.0).abs() < 1e-6,
+            "expected 60.0 APM, got {}",
+            report_static.input_summary.actions_per_minute
+        );
+
+        // Case 2: Visual active_slot is None on every frame, Swap(2) at 10s, Swap(3) at 20s.
+        let none_visual_samples = vec![
+            sample(0, Some(100.0), None, None, 0.9),
+            sample(15_000, Some(85.0), None, None, 0.9),
+            sample(30_000, Some(70.0), None, None, 0.9),
+        ];
+        let report_none = analyze_combat_run(&RunAnalysisInput {
+            mode: EndgameMode::Toa,
+            floor_name: "Missing Visual Fallback".to_string(),
+            total_boss_hp: Some(3_000_000.0),
+            three_star_time_limit_secs: Some(120),
+            theoretical_team_dps: Some(40_000.0),
+            target_rotation_secs: 25.0,
+            member_names: default_members(),
+            samples: none_visual_samples,
+            inputs,
+            whiwa_target_s_score: None,
+        })
+        .expect("missing visual fallback analysis");
+        assert_eq!(report_none.field_segments.len(), 3);
+        assert!((report_none.field_shares[0].total_secs - 10.0).abs() < 1e-6);
+        assert!((report_none.field_shares[1].total_secs - 10.0).abs() < 1e-6);
+        assert!((report_none.field_shares[2].total_secs - 10.0).abs() < 1e-6);
+        assert!((report_none.input_summary.actions_per_minute - 60.0).abs() < 1e-6);
+
+        // Case 3: Zero-duration run reports 0.0 APM without NaN/Inf.
+        let report_zero = analyze_combat_run(&RunAnalysisInput {
+            mode: EndgameMode::Toa,
+            floor_name: "Zero Duration".to_string(),
+            total_boss_hp: None,
+            three_star_time_limit_secs: None,
+            theoretical_team_dps: None,
+            target_rotation_secs: 25.0,
+            member_names: default_members(),
+            samples: vec![sample(5_000, Some(100.0), Some(1), None, 0.95)],
+            inputs: vec![InputEvent {
+                timestamp_ms: 5_000,
+                action: CombatAction::Skill,
+            }],
+            whiwa_target_s_score: None,
+        })
+        .expect("zero duration analysis");
+        assert_eq!(report_zero.input_summary.actions_per_minute, 0.0);
     }
 }

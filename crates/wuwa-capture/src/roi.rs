@@ -1165,11 +1165,105 @@ pub fn parse_timer_text(ocr_text: &str) -> Option<f64> {
     None
 }
 
-/// Extracts a Whimpering Wastes integer score from OCR text, tolerating thousands
-/// separators such as commas (`"4,250"`) or spaces (`"4 250"`).
+/// Maximum plausible Whimpering Wastes score accepted by OCR parsing.
+/// Higher values (e.g. 6-digit combat damage numbers bleeding into the ROI) are ignored.
+const MAX_PLAUSIBLE_WHIWA_SCORE: u32 = 50_000;
+
+#[inline]
+const fn is_whiwa_thousands_sep(ch: char) -> bool {
+    matches!(ch, ',' | '.' | ' ' | '\u{00A0}' | '\u{202F}')
+}
+
+#[inline]
+const fn is_whiwa_score_glyph(ch: char) -> bool {
+    ch.is_ascii_digit() || matches!(ch, 'O' | 'o' | 'Q' | 'I' | 'l' | '|' | 'S' | 'B')
+}
+
+/// Normalizes common OCR digit confusions inside numeric score tokens:
+/// `O`/`o`/`Q` -> `'0'`, `I`/`l`/`|` -> `'1'`, `S` -> `'5'` (when adjacent to digits),
+/// and `B` -> `'8'` (when embedded in a numeric token).
+fn normalize_whiwa_score_ocr(raw: &str) -> String {
+    let chars: Vec<char> = raw.chars().collect();
+    let len = chars.len();
+    let mut out = chars.clone();
+    let mut i = 0;
+
+    while i < len {
+        if !(chars[i].is_ascii_alphanumeric() || chars[i] == '|') {
+            i += 1;
+            continue;
+        }
+
+        let start = i;
+        let mut only_score_glyphs = true;
+        let mut has_digit = false;
+        let mut has_fixable = false;
+
+        while i < len && (chars[i].is_ascii_alphanumeric() || chars[i] == '|') {
+            let ch = chars[i];
+            if ch.is_ascii_digit() {
+                has_digit = true;
+            } else if is_whiwa_score_glyph(ch) {
+                has_fixable = true;
+            } else {
+                only_score_glyphs = false;
+            }
+            i += 1;
+        }
+        let end = i;
+
+        if !only_score_glyphs || !has_fixable {
+            continue;
+        }
+
+        // Also normalize a 3-glyph thousands group directly following `<digit><sep>`
+        // (e.g. `"2,OOO"` -> `"2,000"`) or a leading 1..=2 glyph group right before
+        // `,`/`.'` + 3 score glyphs (e.g. `"l,450"` -> `"1,450"`).
+        let after_digit_sep = (end - start) == 3
+            && start >= 2
+            && is_whiwa_thousands_sep(chars[start - 1])
+            && chars[start - 2].is_ascii_digit();
+        let before_sep_thousands = (1..=2).contains(&(end - start))
+            && end + 3 < len
+            && matches!(chars[end], ',' | '.')
+            && is_whiwa_score_glyph(chars[end + 1])
+            && is_whiwa_score_glyph(chars[end + 2])
+            && is_whiwa_score_glyph(chars[end + 3])
+            && (end + 4 >= len || !chars[end + 4].is_ascii_alphanumeric());
+
+        if !(has_digit || after_digit_sep || before_sep_thousands) {
+            continue;
+        }
+
+        for idx in start..end {
+            let ch = chars[idx];
+            match ch {
+                'O' | 'o' | 'Q' => out[idx] = '0',
+                'I' | 'l' | '|' => out[idx] = '1',
+                'B' if has_digit => out[idx] = '8',
+                'S' => {
+                    let prev_is_digit = idx > start && chars[idx - 1].is_ascii_digit();
+                    let next_is_digit = idx + 1 < end && chars[idx + 1].is_ascii_digit();
+                    if prev_is_digit || next_is_digit {
+                        out[idx] = '5';
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    out.into_iter().collect()
+}
+
+/// Extracts a Whimpering Wastes integer score from OCR text, tolerating common OCR digit
+/// confusions (`O`/`o`/`Q` -> `0`, `I`/`l`/`|` -> `1`, `S` -> `5` adjacent to digits,
+/// `B` -> `8` inside numeric tokens) and thousands separators (`,`, `.`, spaces), while
+/// ignoring implausible combat damage spikes above `50_000`.
 #[must_use]
 pub fn parse_whiwa_score(ocr_text: &str) -> Option<u32> {
-    let chars: Vec<char> = ocr_text.chars().collect();
+    let normalized = normalize_whiwa_score_ocr(ocr_text);
+    let chars: Vec<char> = normalized.chars().collect();
     let len = chars.len();
     let mut i = 0;
     let mut best: Option<u32> = None;
@@ -1186,11 +1280,11 @@ pub fn parse_whiwa_score(ocr_text: &str) -> Option<u32> {
             i += 1;
         }
 
-        // Merge grouped thousands segments separated by ',' or a single space/NBSP
+        // Merge grouped thousands segments separated by ',', '.', or a single space/NBSP
         // followed by exactly 3 digits (not immediately followed by a 4th digit).
         while i < len {
             let sep = chars[i];
-            if matches!(sep, ',' | ' ' | '\u{00A0}' | '\u{202F}')
+            if is_whiwa_thousands_sep(sep)
                 && i + 3 < len
                 && chars[i + 1].is_ascii_digit()
                 && chars[i + 2].is_ascii_digit()
@@ -1207,11 +1301,69 @@ pub fn parse_whiwa_score(ocr_text: &str) -> Option<u32> {
         }
 
         if let Ok(value) = digits.parse::<u32>() {
-            best = Some(best.map_or(value, |cur| cur.max(value)));
+            if value <= MAX_PLAUSIBLE_WHIWA_SCORE {
+                best = Some(best.map_or(value, |cur| cur.max(value)));
+            }
         }
     }
 
     best
+}
+
+/// Alias for [`parse_whiwa_score`] provided for callers referencing `parse_whiwa_score_text`.
+#[inline]
+#[must_use]
+pub fn parse_whiwa_score_text(raw: &str) -> Option<u32> {
+    parse_whiwa_score(raw)
+}
+
+/// Runs multi-pass high-contrast B&W + raw fallback OCR on the Whimpering Wastes score ROI,
+/// returning `(parsed_score, trimmed_raw_ocr_text)`.
+#[must_use]
+pub fn extract_whiwa_score_with_debug(
+    frame: &Frame,
+    roi: NormalizedRect,
+    ocr: &dyn OcrEngine,
+) -> (Option<u32>, Option<String>) {
+    let Ok((w, h, rgba)) = crop_roi_rgba(frame, roi) else {
+        return (None, None);
+    };
+
+    let trim_non_empty = |opt: &Option<String>| {
+        opt.as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+    };
+
+    // Pass 1: Color-filtered HUD B&W binarization (strips colored combat damage numbers/VFX).
+    let pass1_text = threshold_hud_timer_to_bw_padded(w, h, &rgba, 185, 55, 24, frame.timestamp_ms)
+        .ok()
+        .and_then(|bw_frame| ocr.read_text(&bw_frame).ok());
+    let pass1_trimmed = trim_non_empty(&pass1_text);
+    if let Some(parsed) = pass1_text.as_deref().and_then(parse_whiwa_score) {
+        return (Some(parsed), pass1_trimmed);
+    }
+
+    // Pass 2: Broader bright-text luminance threshold for dimmer or gold-tinted HUD digits.
+    let pass2_text = threshold_bright_text_to_bw_padded(w, h, &rgba, 155, 24, frame.timestamp_ms)
+        .ok()
+        .and_then(|bw_frame| ocr.read_text(&bw_frame).ok());
+    let pass2_trimmed = trim_non_empty(&pass2_text);
+    if let Some(parsed) = pass2_text.as_deref().and_then(parse_whiwa_score) {
+        return (Some(parsed), pass2_trimmed);
+    }
+
+    // Pass 3: Raw RGBA crop fallback.
+    let pass3_text = Frame::try_new(frame.timestamp_ms, w, h, rgba)
+        .ok()
+        .and_then(|crop| ocr.read_text(&crop).ok());
+    let pass3_trimmed = trim_non_empty(&pass3_text);
+    if let Some(parsed) = pass3_text.as_deref().and_then(parse_whiwa_score) {
+        return (Some(parsed), pass3_trimmed);
+    }
+
+    (None, pass1_trimmed.or(pass2_trimmed).or(pass3_trimmed))
 }
 
 /// Runs all normalized ROI analyzers (and optional OCR on `stage_timer` and `whiwa_score`)
@@ -1273,11 +1425,7 @@ pub fn extract_telemetry_sample_with_debug(
             (None, None)
         };
 
-        let score = crop_roi_rgba(frame, profile.whiwa_score)
-            .ok()
-            .and_then(|(w, h, rgba)| Frame::try_new(frame.timestamp_ms, w, h, rgba).ok())
-            .and_then(|crop| engine.read_text(&crop).ok())
-            .and_then(|text| parse_whiwa_score(&text));
+        let (score, _) = extract_whiwa_score_with_debug(frame, profile.whiwa_score, engine);
 
         (timer, raw_timer, score)
     } else {
@@ -1989,5 +2137,68 @@ mod tests {
         );
         // Comma-only 2-part decimal should still be rejected
         assert_eq!(parse_timer_text("12,34"), None);
+    }
+
+    #[test]
+    fn parse_whiwa_score_text_hardens_ocr_confusions_separators_and_rejects_damage_spikes() {
+        assert_eq!(parse_whiwa_score_text("2,450"), Some(2_450));
+        assert_eq!(parse_whiwa_score_text("2 450"), Some(2_450));
+        assert_eq!(parse_whiwa_score_text("2.450"), Some(2_450));
+        assert_eq!(parse_whiwa_score_text("245O"), Some(2_450));
+        assert_eq!(parse_whiwa_score_text("2,45Q"), Some(2_450));
+        assert_eq!(parse_whiwa_score_text("2,OOO"), Some(2_000));
+        assert_eq!(parse_whiwa_score_text("Score: 3,120"), Some(3_120));
+        assert_eq!(parse_whiwa_score_text("l,450"), Some(1_450));
+        assert_eq!(parse_whiwa_score_text("I|20"), Some(1_120));
+        assert_eq!(parse_whiwa_score_text("2S40"), Some(2_540));
+        assert_eq!(parse_whiwa_score_text("2B50"), Some(2_850));
+
+        // Reject 6-digit combat damage numbers bleeding into the WhiWa score crop (> 50_000).
+        assert_eq!(parse_whiwa_score_text("124580"), None);
+        assert_eq!(parse_whiwa_score_text("124,580"), None);
+        // When both a 6-digit damage hit and a valid score appear, ignore the spike and keep the score.
+        assert_eq!(parse_whiwa_score_text("124580  Score: 3,120"), Some(3_120));
+        // Non-numeric words containing S/B/O/I must not turn into phantom scores.
+        assert_eq!(parse_whiwa_score_text("Grade S BOSS"), None);
+    }
+
+    #[test]
+    fn extract_whiwa_score_with_debug_prefers_bw_padded_crop_and_falls_back_to_raw() {
+        let profile = HudCalibrationProfile::default_16_9();
+        let frame = SyntheticHudBuilder::new(1280, 720, profile.clone())
+            .timestamp_ms(9_500)
+            .build()
+            .expect("frame");
+
+        let (_, _, score_w, score_h) = profile
+            .whiwa_score
+            .to_pixel_bounds(1280, 720)
+            .expect("whiwa bounds");
+
+        // Stub returns score only on the B&W padded crop (width + 48, height + 48).
+        let ocr_bw = StubOcrEngine::with_fn(move |crop| {
+            if crop.width() == score_w + 48 && crop.height() == score_h + 48 {
+                Ok("  Score: 2,45O \n".to_string())
+            } else {
+                Ok(String::new())
+            }
+        });
+        let (parsed_bw, raw_bw) =
+            extract_whiwa_score_with_debug(&frame, profile.whiwa_score, &ocr_bw);
+        assert_eq!(parsed_bw, Some(2_450));
+        assert_eq!(raw_bw.as_deref(), Some("Score: 2,45O"));
+
+        // Stub returns score only on the raw RGBA crop -> verifies raw fallback.
+        let ocr_raw = StubOcrEngine::with_fn(move |crop| {
+            if crop.width() == score_w && crop.height() == score_h {
+                Ok("3 120".to_string())
+            } else {
+                Ok(String::new())
+            }
+        });
+        let (parsed_raw, raw_text) =
+            extract_whiwa_score_with_debug(&frame, profile.whiwa_score, &ocr_raw);
+        assert_eq!(parsed_raw, Some(3_120));
+        assert_eq!(raw_text.as_deref(), Some("3 120"));
     }
 }

@@ -48,6 +48,7 @@ import {
   stopLiveTelemetry,
   testCaptureDiagnostics,
   updateCaptureSettings,
+  updateCombatRunNote,
   updateOverlaySettings,
 } from "../../shared/ipc";
 import { type TelemetryTeamPreset, formatNumber } from "../../shared/wuwaHelpers";
@@ -82,6 +83,7 @@ export interface TelemetryPageProps {
   onListCombatRuns?: (limit: number) => Promise<CombatRunRecord[]>;
   onGetCombatRunReport?: (id: string) => Promise<RunDiagnosticReport>;
   onDeleteCombatRun?: (id: string) => Promise<boolean>;
+  onUpdateCombatRunNote?: (runId: string, note: string) => Promise<boolean>;
   onListTeams?: () => Promise<SavedTeam[]>;
   onRunDemoTelemetrySimulation?: (
     floorId?: string | null,
@@ -216,6 +218,67 @@ function getLivePhaseMeta(status: string | undefined): { label: string; classNam
   }
 }
 
+type HistoryModeFilter = "all" | "toa" | "whiwa";
+
+function unwrapRunFirstPayload(run: CombatRunRecord): Record<string, unknown> | null {
+  const first = Array.isArray(run.events) ? run.events[0] : null;
+  if (typeof first !== "object" || first === null || Array.isArray(first)) {
+    return null;
+  }
+  const obj = first as Record<string, unknown>;
+  if (
+    obj.kind === "diagnostic_report_v1" &&
+    typeof obj.report === "object" &&
+    obj.report !== null &&
+    !Array.isArray(obj.report)
+  ) {
+    return obj.report as Record<string, unknown>;
+  }
+  return obj;
+}
+
+function getRunModeCategory(run: CombatRunRecord): "toa" | "whiwa" {
+  const payload = unwrapRunFirstPayload(run);
+  const payloadMode = typeof payload?.mode === "string" ? payload.mode.toLowerCase() : "";
+  if (payloadMode.includes("whiwa") || payloadMode.includes("whimpering")) {
+    return "whiwa";
+  }
+  const recordMode = (run.mode ?? "").trim().toLowerCase();
+  if (recordMode.includes("whiwa") || recordMode.includes("whimpering")) {
+    return "whiwa";
+  }
+  return "toa";
+}
+
+function extractRunNote(run: CombatRunRecord): string | null {
+  if (typeof run.note === "string" && run.note.trim().length > 0) {
+    return run.note.trim();
+  }
+  const payload = unwrapRunFirstPayload(run);
+  if (typeof payload?.note === "string" && payload.note.trim().length > 0) {
+    return payload.note.trim();
+  }
+  if (Array.isArray(run.events)) {
+    for (const entry of run.events) {
+      if (typeof entry === "object" && entry !== null && !Array.isArray(entry)) {
+        const obj = entry as Record<string, unknown>;
+        if (obj.kind === "run_note" && typeof obj.note === "string" && obj.note.trim().length > 0) {
+          return obj.note.trim();
+        }
+      }
+    }
+  }
+  return null;
+}
+
+function extractRunFloorName(run: CombatRunRecord): string {
+  const payload = unwrapRunFirstPayload(run);
+  if (typeof payload?.floor_name === "string" && payload.floor_name.trim().length > 0) {
+    return payload.floor_name.trim();
+  }
+  return run.floor_id ?? "";
+}
+
 function triggerTextFileDownload(filename: string, content: string, mimeType: string): boolean {
   if (
     typeof window === "undefined" ||
@@ -257,6 +320,7 @@ export function TelemetryPage({
   onListCombatRuns = listCombatRuns,
   onGetCombatRunReport = getCombatRunReport,
   onDeleteCombatRun = deleteCombatRun,
+  onUpdateCombatRunNote = updateCombatRunNote,
   onListTeams = listTeams,
   onRunDemoTelemetrySimulation = runDemoTelemetrySimulation,
   onStartLiveTelemetry = startLiveTelemetry,
@@ -301,8 +365,12 @@ export function TelemetryPage({
   const [echoRoiDraft, setEchoRoiDraft] = useState<RoiDraft>(() =>
     rectToRoiDraft(DEFAULT_HUD_ROIS["16:9"].echo_details_panel),
   );
+  const [whiwaRoiDraft, setWhiwaRoiDraft] = useState<RoiDraft>(() =>
+    rectToRoiDraft(DEFAULT_HUD_ROIS["16:9"].whiwa_score),
+  );
   const [timerRoiCustomized, setTimerRoiCustomized] = useState<boolean>(false);
   const [echoRoiCustomized, setEchoRoiCustomized] = useState<boolean>(false);
+  const [whiwaRoiCustomized, setWhiwaRoiCustomized] = useState<boolean>(false);
   const [isSavingSettings, setIsSavingSettings] = useState<boolean>(false);
   const [settingsSuccess, setSettingsSuccess] = useState<string | null>(null);
   const [settingsError, setSettingsError] = useState<IpcError | null>(null);
@@ -330,6 +398,12 @@ export function TelemetryPage({
   const [exportStatus, setExportStatus] = useState<string | null>(null);
   const [historyExportStatus, setHistoryExportStatus] = useState<string | null>(null);
   const [activeRunId, setActiveRunId] = useState<string | null>(null);
+  const [runNoteDraft, setRunNoteDraft] = useState<string>(initialReport?.note ?? "");
+  const [isSavingNote, setIsSavingNote] = useState<boolean>(false);
+  const [noteStatus, setNoteStatus] = useState<string | null>(null);
+  const [noteError, setNoteError] = useState<IpcError | null>(null);
+  const [historyModeFilter, setHistoryModeFilter] = useState<HistoryModeFilter>("all");
+  const [historySearchQuery, setHistorySearchQuery] = useState<string>("");
   const [openingRunId, setOpeningRunId] = useState<string | null>(null);
   const [exportingRunId, setExportingRunId] = useState<string | null>(null);
   const [deletingRunId, setDeletingRunId] = useState<string | null>(null);
@@ -440,17 +514,55 @@ export function TelemetryPage({
     setRunsError(null);
     setExportStatus(null);
     setHistoryExportStatus(null);
+    setNoteStatus(null);
+    setNoteError(null);
     setOpeningRunId(run.id);
     try {
       const loaded = await loadRunReportCached(run.id);
-      setReport(loaded);
+      const effectiveNote = loaded.note ?? extractRunNote(run);
+      const hydrated = effectiveNote ? { ...loaded, note: effectiveNote } : loaded;
+      setReport(hydrated);
       setActiveRunId(run.id);
+      setRunNoteDraft(effectiveNote ?? "");
       setStatusMessage(`Run historique ouvert (${loaded.floor_name}).`);
       setScrollToReportNonce((n) => n + 1);
     } catch (err) {
       setRunsError(parseIpcError(err));
     } finally {
       setOpeningRunId(null);
+    }
+  };
+
+  const handleSaveRunNote = async () => {
+    if (!activeRunId || !report) {
+      return;
+    }
+    setNoteError(null);
+    setNoteStatus(null);
+    setIsSavingNote(true);
+    try {
+      const trimmed = runNoteDraft.trim();
+      const updated = await onUpdateCombatRunNote(activeRunId, trimmed);
+      if (!updated) {
+        setNoteError({
+          code: "NOT_FOUND",
+          message: "Impossible de mettre à jour la note : run introuvable.",
+        });
+        return;
+      }
+      const nextNote = trimmed.length > 0 ? trimmed : null;
+      const updatedReport: RunDiagnosticReport = { ...report, note: nextNote };
+      setReport(updatedReport);
+      setRunNoteDraft(nextNote ?? "");
+      reportCacheRef.current.set(activeRunId, updatedReport);
+      setCombatRuns((prev) =>
+        prev.map((item) => (item.id === activeRunId ? { ...item, note: nextNote } : item)),
+      );
+      setNoteStatus(nextNote ? "Note enregistrée." : "Note effacée.");
+    } catch (err) {
+      setNoteError(parseIpcError(err));
+    } finally {
+      setIsSavingNote(false);
     }
   };
 
@@ -550,14 +662,19 @@ export function TelemetryPage({
           setHotkeysForm(loaded.hotkeys);
           const loadedTimer = loaded.roi_overrides?.stage_timer ?? null;
           const loadedEcho = loaded.roi_overrides?.echo_details_panel ?? null;
+          const loadedWhiwa = loaded.roi_overrides?.whiwa_score ?? null;
           resonatorRoiOverrideRef.current = loaded.roi_overrides?.resonator_panel ?? null;
           setTimerRoiCustomized(loadedTimer !== null);
           setEchoRoiCustomized(loadedEcho !== null);
+          setWhiwaRoiCustomized(loadedWhiwa !== null);
           setTimerRoiDraft(
             rectToRoiDraft(loadedTimer ?? DEFAULT_HUD_ROIS[nextProfile].stage_timer),
           );
           setEchoRoiDraft(
             rectToRoiDraft(loadedEcho ?? DEFAULT_HUD_ROIS[nextProfile].echo_details_panel),
+          );
+          setWhiwaRoiDraft(
+            rectToRoiDraft(loadedWhiwa ?? DEFAULT_HUD_ROIS[nextProfile].whiwa_score),
           );
         }
       })
@@ -763,6 +880,9 @@ export function TelemetryPage({
     if (!echoRoiCustomized) {
       setEchoRoiDraft(rectToRoiDraft(DEFAULT_HUD_ROIS[nextProfile].echo_details_panel));
     }
+    if (!whiwaRoiCustomized) {
+      setWhiwaRoiDraft(rectToRoiDraft(DEFAULT_HUD_ROIS[nextProfile].whiwa_score));
+    }
   };
 
   const handleTimerRoiFieldChange = (field: keyof RoiDraft, value: string) => {
@@ -775,13 +895,20 @@ export function TelemetryPage({
     setEchoRoiDraft((prev) => ({ ...prev, [field]: value }));
   };
 
+  const handleWhiwaRoiFieldChange = (field: keyof RoiDraft, value: string) => {
+    setWhiwaRoiCustomized(true);
+    setWhiwaRoiDraft((prev) => ({ ...prev, [field]: value }));
+  };
+
   const handleResetRoiDefaults = () => {
     setSettingsError(null);
     setSettingsSuccess(null);
     setTimerRoiCustomized(false);
     setEchoRoiCustomized(false);
+    setWhiwaRoiCustomized(false);
     setTimerRoiDraft(rectToRoiDraft(DEFAULT_HUD_ROIS[hudProfile].stage_timer));
     setEchoRoiDraft(rectToRoiDraft(DEFAULT_HUD_ROIS[hudProfile].echo_details_panel));
+    setWhiwaRoiDraft(rectToRoiDraft(DEFAULT_HUD_ROIS[hudProfile].whiwa_score));
   };
 
   const handleSaveCaptureSettings = async () => {
@@ -808,12 +935,23 @@ export function TelemetryPage({
       echoPanelOverride = parsed;
     }
 
+    let whiwaScoreOverride: NormalizedRect | null = null;
+    if (whiwaRoiCustomized) {
+      const parsed = parseRoiDraftToRect(whiwaRoiDraft, "Score WhiWa");
+      if ("code" in parsed) {
+        setSettingsError(parsed);
+        return;
+      }
+      whiwaScoreOverride = parsed;
+    }
+
     const roiOverrides: RoiOverrides = {
       stage_timer: stageTimerOverride,
       echo_details_panel: echoPanelOverride,
       ...(resonatorRoiOverrideRef.current
         ? { resonator_panel: resonatorRoiOverrideRef.current }
         : {}),
+      ...(whiwaScoreOverride ? { whiwa_score: whiwaScoreOverride } : {}),
     };
 
     setIsSavingSettings(true);
@@ -836,13 +974,16 @@ export function TelemetryPage({
       setHotkeysForm(saved.hotkeys);
       const savedTimer = saved.roi_overrides?.stage_timer ?? null;
       const savedEcho = saved.roi_overrides?.echo_details_panel ?? null;
+      const savedWhiwa = saved.roi_overrides?.whiwa_score ?? null;
       resonatorRoiOverrideRef.current = saved.roi_overrides?.resonator_panel ?? null;
       setTimerRoiCustomized(savedTimer !== null);
       setEchoRoiCustomized(savedEcho !== null);
+      setWhiwaRoiCustomized(savedWhiwa !== null);
       setTimerRoiDraft(rectToRoiDraft(savedTimer ?? DEFAULT_HUD_ROIS[savedProfile].stage_timer));
       setEchoRoiDraft(
         rectToRoiDraft(savedEcho ?? DEFAULT_HUD_ROIS[savedProfile].echo_details_panel),
       );
+      setWhiwaRoiDraft(rectToRoiDraft(savedWhiwa ?? DEFAULT_HUD_ROIS[savedProfile].whiwa_score));
       onHotkeysChanged?.(saved.hotkeys);
       setSettingsSuccess(
         `Paramètres enregistrés : profil HUD ${saved.hud_profile}, raccourcis globaux appliqués.`,
@@ -1031,6 +1172,27 @@ export function TelemetryPage({
   const liveTimerLabel = formatStageTimer(liveSnapshot?.timer_remaining_secs);
   const rawTimerOcrTrimmed = liveSnapshot?.raw_timer_ocr?.trim() ?? "";
   const liveRawTimerOcrDisplay = rawTimerOcrTrimmed ? `"${rawTimerOcrTrimmed}"` : "vide";
+
+  const normalizedSearchQuery = historySearchQuery.trim().toLowerCase();
+  const filteredCombatRuns = combatRuns.filter((run) => {
+    if (historyModeFilter !== "all" && getRunModeCategory(run) !== historyModeFilter) {
+      return false;
+    }
+    if (!normalizedSearchQuery) {
+      return true;
+    }
+    const floorId = (run.floor_id ?? "").toLowerCase();
+    const floorName = extractRunFloorName(run).toLowerCase();
+    const noteText = (extractRunNote(run) ?? "").toLowerCase();
+    const modeText = (run.mode ?? "").toLowerCase();
+    return (
+      floorId.includes(normalizedSearchQuery) ||
+      floorName.includes(normalizedSearchQuery) ||
+      noteText.includes(normalizedSearchQuery) ||
+      modeText.includes(normalizedSearchQuery)
+    );
+  });
+  const isHistoryFiltered = historyModeFilter !== "all" || normalizedSearchQuery.length > 0;
 
   return (
     <div className="page-stack">
@@ -1228,7 +1390,7 @@ export function TelemetryPage({
             <div className="roi-calibration-section" data-testid="capture-roi-calibration">
               <div className="capture-hotkeys-header">
                 <span className="capture-hotkeys-title">
-                  Calibration fine des zones ROI (Timer &amp; Écho)
+                  Calibration fine des zones ROI (Timer, Score WhiWa &amp; Écho)
                 </span>
                 <button
                   type="button"
@@ -1357,6 +1519,65 @@ export function TelemetryPage({
                   </div>
                 </div>
               </div>
+
+              <div className="roi-calibration-group">
+                <div className="roi-calibration-group-header">
+                  <span className="roi-calibration-group-label">Score WhiWa ROI (%)</span>
+                  <span className="text-muted">
+                    {whiwaRoiCustomized ? "Surcharge personnalisée" : `Défaut ${hudProfile}`}
+                  </span>
+                </div>
+                <div className="roi-calibration-grid">
+                  <div className="field">
+                    <label htmlFor="roi-whiwa-x">WhiWa X (%)</label>
+                    <input
+                      id="roi-whiwa-x"
+                      type="number"
+                      min={0}
+                      max={99}
+                      step="0.5"
+                      value={whiwaRoiDraft.x}
+                      onChange={(e) => handleWhiwaRoiFieldChange("x", e.target.value)}
+                    />
+                  </div>
+                  <div className="field">
+                    <label htmlFor="roi-whiwa-y">WhiWa Y (%)</label>
+                    <input
+                      id="roi-whiwa-y"
+                      type="number"
+                      min={0}
+                      max={99}
+                      step="0.5"
+                      value={whiwaRoiDraft.y}
+                      onChange={(e) => handleWhiwaRoiFieldChange("y", e.target.value)}
+                    />
+                  </div>
+                  <div className="field">
+                    <label htmlFor="roi-whiwa-w">WhiWa Largeur (%)</label>
+                    <input
+                      id="roi-whiwa-w"
+                      type="number"
+                      min={1}
+                      max={100}
+                      step="0.5"
+                      value={whiwaRoiDraft.w}
+                      onChange={(e) => handleWhiwaRoiFieldChange("w", e.target.value)}
+                    />
+                  </div>
+                  <div className="field">
+                    <label htmlFor="roi-whiwa-h">WhiWa Hauteur (%)</label>
+                    <input
+                      id="roi-whiwa-h"
+                      type="number"
+                      min={1}
+                      max={100}
+                      step="0.5"
+                      value={whiwaRoiDraft.h}
+                      onChange={(e) => handleWhiwaRoiFieldChange("h", e.target.value)}
+                    />
+                  </div>
+                </div>
+              </div>
             </div>
 
             <div className="capture-settings-actions">
@@ -1462,6 +1683,29 @@ export function TelemetryPage({
                       {formatStageTimer(captureDiag.parsed_timer_secs)}
                     </strong>
                   </div>
+                  {(captureDiag.raw_whiwa_score_ocr !== undefined ||
+                    captureDiag.parsed_whiwa_score !== undefined ||
+                    captureDiag.whiwa_score_crop_png_base64) && (
+                    <>
+                      <div className="capture-diagnostics-metric">
+                        <span className="telemetry-live-metric-label">OCR WhiWa brut</span>
+                        <strong data-testid="diag-raw-whiwa-ocr">
+                          {captureDiag.raw_whiwa_score_ocr?.trim()
+                            ? `"${captureDiag.raw_whiwa_score_ocr.trim()}"`
+                            : "vide"}
+                        </strong>
+                      </div>
+                      <div className="capture-diagnostics-metric">
+                        <span className="telemetry-live-metric-label">Score WhiWa parsé</span>
+                        <strong data-testid="diag-parsed-whiwa-score">
+                          {captureDiag.parsed_whiwa_score !== null &&
+                          captureDiag.parsed_whiwa_score !== undefined
+                            ? `${formatNumber(captureDiag.parsed_whiwa_score, 0)} pts`
+                            : "--"}
+                        </strong>
+                      </div>
+                    </>
+                  )}
                 </div>
 
                 <div className="capture-diagnostics-previews">
@@ -1483,6 +1727,28 @@ export function TelemetryPage({
                       data-testid="diag-timer-bw-img"
                     />
                   </figure>
+                  {captureDiag.whiwa_score_crop_png_base64 && (
+                    <figure className="capture-diagnostics-figure">
+                      <figcaption>Zone Score WhiWa brute (whiwa_score)</figcaption>
+                      <img
+                        src={captureDiag.whiwa_score_crop_png_base64}
+                        alt="Aperçu brut de la zone Score WhiWa capturée"
+                        className="capture-diagnostics-img"
+                        data-testid="diag-whiwa-crop-img"
+                      />
+                    </figure>
+                  )}
+                  {captureDiag.whiwa_score_bw_png_base64 && (
+                    <figure className="capture-diagnostics-figure">
+                      <figcaption>Filtre B&amp;W Score WhiWa envoyé à l'OCR</figcaption>
+                      <img
+                        src={captureDiag.whiwa_score_bw_png_base64}
+                        alt="Aperçu noir et blanc du Score WhiWa envoyé à l'OCR"
+                        className="capture-diagnostics-img"
+                        data-testid="diag-whiwa-bw-img"
+                      />
+                    </figure>
+                  )}
                 </div>
               </div>
             )}
@@ -2010,6 +2276,48 @@ export function TelemetryPage({
                 {exportStatus}
               </div>
             )}
+            {activeRunId && (
+              <div className="report-note-editor" data-testid="report-note-editor">
+                <label htmlFor="report-run-note-input" className="report-note-label">
+                  Note du run
+                </label>
+                <div className="report-note-input-row">
+                  <input
+                    id="report-run-note-input"
+                    type="text"
+                    maxLength={280}
+                    placeholder="Ajouter une note (ex. food buff, rotation 24s, test build)..."
+                    value={runNoteDraft}
+                    onChange={(e) => setRunNoteDraft(e.target.value)}
+                    data-testid="report-run-note-input"
+                  />
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    onClick={() => void handleSaveRunNote()}
+                    disabled={isSavingNote}
+                    data-testid="save-run-note-btn"
+                  >
+                    {isSavingNote ? "Enregistrement..." : "Enregistrer note"}
+                  </button>
+                </div>
+                {noteStatus && (
+                  <span
+                    className="report-note-status"
+                    aria-live="polite"
+                    data-testid="report-note-status"
+                  >
+                    {noteStatus}
+                  </span>
+                )}
+                {noteError && (
+                  <div className="error-banner" role="alert" data-testid="report-note-error">
+                    <span className="error-code">{noteError.code}</span>
+                    <span>{noteError.message}</span>
+                  </div>
+                )}
+              </div>
+            )}
           </div>
 
           {report.whiwa_summary && (
@@ -2137,8 +2445,17 @@ export function TelemetryPage({
                 echo_count: 0,
                 dodge_count: report.dodge_count,
                 jump_count: 0,
+                actions_per_minute:
+                  report.duration_secs > 0 ? report.total_inputs / (report.duration_secs / 60) : 0,
                 action_log: [],
               };
+              const apm =
+                summary.actions_per_minute !== undefined &&
+                Number.isFinite(summary.actions_per_minute)
+                  ? summary.actions_per_minute
+                  : report.duration_secs > 0
+                    ? summary.total_inputs / (report.duration_secs / 60)
+                    : 0;
               const pills = [
                 { key: "swaps", label: "Swaps", value: summary.swap_count },
                 { key: "skill", label: "Skill", value: summary.skill_count },
@@ -2152,7 +2469,12 @@ export function TelemetryPage({
               return (
                 <>
                   <div className="captured-inputs-header">
-                    <h3 className="subsection-title">Inputs capturés ({summary.total_inputs})</h3>
+                    <div className="captured-inputs-title-row">
+                      <h3 className="subsection-title">Inputs capturés ({summary.total_inputs})</h3>
+                      <span className="badge-sonata" data-testid="captured-inputs-apm">
+                        {apm.toFixed(1)} APM
+                      </span>
+                    </div>
                     {summary.action_log.length > 0 && (
                       <span className="text-muted">
                         {summary.action_log.length} action
@@ -2250,7 +2572,11 @@ export function TelemetryPage({
         <div className="section-header-row">
           <div>
             <h2 id="combat-runs-history-heading" className="card-title">
-              Historique des Runs SQLite ({combatRuns.length})
+              Historique des Runs SQLite (
+              {isHistoryFiltered
+                ? `${filteredCombatRuns.length} / ${combatRuns.length}`
+                : combatRuns.length}
+              )
             </h2>
             <p className="card-description">
               Sessions live et simulations démo persistées localement pour suivre votre progression.
@@ -2279,9 +2605,53 @@ export function TelemetryPage({
           </div>
         )}
 
+        {combatRuns.length > 0 && (
+          <div className="history-filters-bar" data-testid="history-filters-bar">
+            <fieldset
+              className="trend-filter-pills"
+              aria-label="Filtrer l'historique par mode"
+              data-testid="history-mode-filters"
+            >
+              {(
+                [
+                  { id: "all", label: "Tous" },
+                  { id: "toa", label: "ToA" },
+                  { id: "whiwa", label: "WhiWa" },
+                ] as const
+              ).map((pill) => (
+                <button
+                  key={pill.id}
+                  type="button"
+                  className={`trend-filter-pill ${
+                    historyModeFilter === pill.id ? "trend-filter-pill--active" : ""
+                  }`}
+                  aria-pressed={historyModeFilter === pill.id}
+                  onClick={() => setHistoryModeFilter(pill.id)}
+                  data-testid={`history-filter-${pill.id}`}
+                >
+                  {pill.label}
+                </button>
+              ))}
+            </fieldset>
+            <input
+              type="search"
+              className="history-search-input"
+              aria-label="Filtrer par étage ou note"
+              placeholder="Filtrer par étage ou note..."
+              value={historySearchQuery}
+              onChange={(e) => setHistorySearchQuery(e.target.value)}
+              data-testid="history-search-input"
+            />
+          </div>
+        )}
+
         {combatRuns.length === 0 ? (
           <p className="empty-state">
             Aucun run enregistré pour le moment. Lancez une simulation démo ToA ou une capture live.
+          </p>
+        ) : filteredCombatRuns.length === 0 ? (
+          <p className="empty-state" data-testid="history-filter-empty">
+            Aucun run ne correspond aux filtres actuels.
           </p>
         ) : (
           <div className="runs-table-wrap" data-testid="combat-runs-history">
@@ -2298,12 +2668,13 @@ export function TelemetryPage({
                 </tr>
               </thead>
               <tbody>
-                {combatRuns.map((run) => {
+                {filteredCombatRuns.map((run) => {
                   const isActiveRow = activeRunId === run.id;
                   const isBusyRow =
                     openingRunId === run.id ||
                     exportingRunId === run.id ||
                     deletingRunId === run.id;
+                  const runNote = extractRunNote(run);
                   return (
                     <tr
                       key={run.id}
@@ -2315,7 +2686,17 @@ export function TelemetryPage({
                       <td>
                         <span className="badge-sonata">{run.mode}</span>
                       </td>
-                      <td>{run.floor_id ?? "--"}</td>
+                      <td>
+                        <div>{run.floor_id ?? "--"}</div>
+                        {runNote && (
+                          <div
+                            className="run-history-note"
+                            data-testid={`combat-run-note-${run.id}`}
+                          >
+                            {runNote}
+                          </div>
+                        )}
+                      </td>
                       <td>{run.duration_secs.toFixed(1)}s</td>
                       <td>
                         <strong>{formatNumber(run.observed_dps, 0)}</strong>

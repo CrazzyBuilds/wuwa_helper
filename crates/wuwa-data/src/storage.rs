@@ -103,6 +103,9 @@ pub struct CombatRunRecord {
     pub required_dps: Option<f64>,
     /// Timeline combat events serialized into `events_json`.
     pub events: Vec<serde_json::Value>,
+    /// Optional user-edited note extracted from `events_json`.
+    #[serde(default)]
+    pub note: Option<String>,
     /// ISO-8601 UTC timestamp when the run was recorded (if empty on insert, filled by SQLite UTC clock).
     pub created_at: String,
 }
@@ -698,6 +701,56 @@ impl SqliteRepository {
         Ok(affected > 0)
     }
 
+    /// Updates (or clears when empty/whitespace) the user note stored inside `events_json`
+    /// for a persisted combat run without modifying the SQLite table schema.
+    ///
+    /// Returns `Ok(true)` if the run existed and was updated, or `Ok(false)` if not found.
+    pub fn update_combat_run_note(&self, id: &str, note: &str) -> Result<bool, DataError> {
+        let trimmed_id = id.trim();
+        if trimmed_id.is_empty() {
+            return Ok(false);
+        }
+
+        let mut stmt = self
+            .conn
+            .prepare("SELECT events_json FROM combat_runs WHERE id = ?1")?;
+        let mut rows = stmt.query([trimmed_id])?;
+        let Some(row) = rows.next()? else {
+            return Ok(false);
+        };
+        let events_json: String = row.get(0)?;
+        drop(rows);
+        drop(stmt);
+
+        let mut events: Vec<serde_json::Value> =
+            serde_json::from_str(&events_json).map_err(|source| DataError::Json {
+                path: PathBuf::from(COMBAT_EVENTS_PATH),
+                source,
+            })?;
+
+        let normalized_note = {
+            let trimmed = note.trim();
+            if trimmed.is_empty() {
+                None
+            } else {
+                Some(trimmed.to_string())
+            }
+        };
+
+        apply_note_to_events(&mut events, normalized_note);
+
+        let updated_json = serde_json::to_string(&events).map_err(|source| DataError::Json {
+            path: PathBuf::from(COMBAT_EVENTS_PATH),
+            source,
+        })?;
+
+        let affected = self.conn.execute(
+            "UPDATE combat_runs SET events_json = ?1 WHERE id = ?2",
+            params![updated_json, trimmed_id],
+        )?;
+        Ok(affected > 0)
+    }
+
     /// Reads a persisted application setting by key, returning `Ok(None)` if not present.
     pub fn get_setting(&self, key: &str) -> Result<Option<String>, DataError> {
         validate_non_empty("app_setting", "key", key)?;
@@ -758,6 +811,108 @@ fn extract_raw_combat_run_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<RawCo
     ))
 }
 
+fn extract_non_empty_note(value: Option<&serde_json::Value>) -> Option<String> {
+    value
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
+fn extract_note_from_events(events: &[serde_json::Value]) -> Option<String> {
+    if let Some(obj) = events.first().and_then(serde_json::Value::as_object) {
+        if obj.get("kind").and_then(serde_json::Value::as_str) == Some("diagnostic_report_v1") {
+            if let Some(note) = obj
+                .get("report")
+                .and_then(serde_json::Value::as_object)
+                .and_then(|report| extract_non_empty_note(report.get("note")))
+            {
+                return Some(note);
+            }
+        }
+        if let Some(note) = extract_non_empty_note(obj.get("note")) {
+            return Some(note);
+        }
+    }
+
+    for entry in events {
+        if let Some(obj) = entry.as_object() {
+            if obj.get("kind").and_then(serde_json::Value::as_str) == Some("run_note") {
+                if let Some(note) = extract_non_empty_note(obj.get("note")) {
+                    return Some(note);
+                }
+            }
+        }
+    }
+
+    None
+}
+
+fn apply_note_to_events(events: &mut Vec<serde_json::Value>, note: Option<String>) {
+    if let Some(obj) = events
+        .first_mut()
+        .and_then(serde_json::Value::as_object_mut)
+    {
+        let kind = obj
+            .get("kind")
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_string);
+
+        if kind.as_deref() == Some("diagnostic_report_v1") {
+            let _ = obj.remove("note");
+            if let Some(report_obj) = obj
+                .get_mut("report")
+                .and_then(serde_json::Value::as_object_mut)
+            {
+                match note {
+                    Some(text) => {
+                        let _ =
+                            report_obj.insert("note".to_string(), serde_json::Value::String(text));
+                    }
+                    None => {
+                        let _ = report_obj.remove("note");
+                    }
+                }
+                return;
+            }
+        } else if kind.as_deref() == Some("run_note") {
+            match note {
+                Some(text) => {
+                    let _ = obj.insert("note".to_string(), serde_json::Value::String(text));
+                }
+                None => {
+                    let _ = events.remove(0);
+                }
+            }
+            return;
+        } else {
+            match note {
+                Some(text) => {
+                    let _ = obj.insert("note".to_string(), serde_json::Value::String(text));
+                }
+                None => {
+                    let _ = obj.remove("note");
+                }
+            }
+            return;
+        }
+    }
+
+    events.retain(|entry| {
+        entry
+            .as_object()
+            .and_then(|obj| obj.get("kind"))
+            .and_then(serde_json::Value::as_str)
+            != Some("run_note")
+    });
+    if let Some(text) = note {
+        events.push(serde_json::json!({
+            "kind": "run_note",
+            "note": text,
+        }));
+    }
+}
+
 fn parse_combat_run_row(raw: RawCombatRunRow) -> Result<CombatRunRecord, DataError> {
     let (
         id,
@@ -778,6 +933,7 @@ fn parse_combat_run_row(raw: RawCombatRunRow) -> Result<CombatRunRecord, DataErr
             path: PathBuf::from(COMBAT_EVENTS_PATH),
             source,
         })?;
+    let note = extract_note_from_events(&events);
 
     Ok(CombatRunRecord {
         id,
@@ -790,6 +946,7 @@ fn parse_combat_run_row(raw: RawCombatRunRow) -> Result<CombatRunRecord, DataErr
         theoretical_dps,
         required_dps,
         events,
+        note,
         created_at,
     })
 }
@@ -1269,6 +1426,7 @@ mod tests {
             theoretical_dps: Some(18_200.0),
             required_dps: Some(14_333.3),
             events: vec![json!({"t": 0.0, "kind": "start"})],
+            note: None,
             created_at: "2026-11-28T18:00:00Z".to_string(),
         };
         let run_middle = CombatRunRecord {
@@ -1285,6 +1443,7 @@ mod tests {
                 json!({"t": 0.0, "kind": "start"}),
                 json!({"t": 12.4, "kind": "intro", "resonator": "jinhsi"}),
             ],
+            note: None,
             created_at: "2026-11-28T19:00:00Z".to_string(),
         };
         let run_newest = CombatRunRecord {
@@ -1298,6 +1457,7 @@ mod tests {
             theoretical_dps: None,
             required_dps: Some(16_533.3),
             events: vec![],
+            note: None,
             created_at: "2026-11-28T20:00:00Z".to_string(),
         };
 
@@ -1595,5 +1755,88 @@ mod tests {
         assert_eq!(lock_after("t-3"), None);
         assert_eq!(lock_after("t-4"), Some("jinhsi".to_string()));
         assert_eq!(lock_after("t-5"), Some("shorekeeper".to_string()));
+    }
+
+    #[test]
+    fn updates_and_clears_combat_run_note_across_payload_formats() {
+        let repo = SqliteRepository::open_in_memory().expect("open in-memory db");
+
+        let direct_run = CombatRunRecord {
+            id: "run-direct".to_string(),
+            mode: "tower_of_adversity".to_string(),
+            floor_id: Some("toa_v1_hazard_f1".to_string()),
+            team_id: None,
+            duration_secs: 92.0,
+            boss_hp_remaining_pct: 0.0,
+            observed_dps: 32_000.0,
+            theoretical_dps: Some(36_000.0),
+            required_dps: Some(30_000.0),
+            events: vec![json!({"floor_name": "Hazard F1", "verdict": "Cleared"})],
+            note: None,
+            created_at: "2026-12-01T10:00:00Z".to_string(),
+        };
+        let wrapped_run = CombatRunRecord {
+            id: "run-wrapped".to_string(),
+            events: vec![json!({
+                "kind": "diagnostic_report_v1",
+                "report": { "floor_name": "WhiWa 1", "verdict": "Cleared" }
+            })],
+            ..direct_run.clone()
+        };
+        let empty_events_run = CombatRunRecord {
+            id: "run-empty".to_string(),
+            events: vec![],
+            ..direct_run.clone()
+        };
+
+        repo.insert_combat_run(&direct_run).expect("insert direct");
+        repo.insert_combat_run(&wrapped_run)
+            .expect("insert wrapped");
+        repo.insert_combat_run(&empty_events_run)
+            .expect("insert empty");
+
+        assert!(repo
+            .update_combat_run_note("run-direct", "  Test food buff + 24s rot  ")
+            .expect("update direct note"));
+        assert!(repo
+            .update_combat_run_note("run-wrapped", "Best WhiWa SS clear")
+            .expect("update wrapped note"));
+        assert!(repo
+            .update_combat_run_note("run-empty", "Manual benchmark")
+            .expect("update empty note"));
+        assert!(!repo
+            .update_combat_run_note("missing-id", "Ignored")
+            .expect("missing run returns false"));
+
+        let direct_loaded = repo
+            .get_combat_run("run-direct")
+            .expect("get direct")
+            .expect("direct exists");
+        assert_eq!(
+            direct_loaded.note.as_deref(),
+            Some("Test food buff + 24s rot")
+        );
+
+        let wrapped_loaded = repo
+            .get_combat_run("run-wrapped")
+            .expect("get wrapped")
+            .expect("wrapped exists");
+        assert_eq!(wrapped_loaded.note.as_deref(), Some("Best WhiWa SS clear"));
+
+        let empty_loaded = repo
+            .get_combat_run("run-empty")
+            .expect("get empty")
+            .expect("empty exists");
+        assert_eq!(empty_loaded.note.as_deref(), Some("Manual benchmark"));
+
+        // Clearing with whitespace removes the note cleanly.
+        assert!(repo
+            .update_combat_run_note("run-direct", "   ")
+            .expect("clear note"));
+        let cleared = repo
+            .get_combat_run("run-direct")
+            .expect("get cleared")
+            .expect("direct exists");
+        assert_eq!(cleared.note, None);
     }
 }

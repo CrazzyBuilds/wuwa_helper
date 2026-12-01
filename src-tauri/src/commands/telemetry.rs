@@ -14,8 +14,8 @@ use wuwa_capture::ports::{CaptureError, Frame, FrameSource, OcrEngine};
 use wuwa_capture::replay::{StubOcrEngine, SyntheticHudBuilder};
 use wuwa_capture::roi::{
     crop_roi_rgba, detect_pause_modal, extract_telemetry_sample,
-    extract_telemetry_sample_with_debug, threshold_hud_timer_to_bw_padded, HudCalibrationProfile,
-    NormalizedRect,
+    extract_telemetry_sample_with_debug, extract_whiwa_score_with_debug,
+    threshold_hud_timer_to_bw_padded, HudCalibrationProfile, NormalizedRect,
 };
 use wuwa_data::storage::CombatRunRecord;
 use wuwa_domain::telemetry::{
@@ -35,6 +35,7 @@ static RUN_ID_COUNTER: AtomicU64 = AtomicU64::new(1);
 
 const LIVE_INPUT_POLL_INTERVAL: Duration = Duration::from_millis(20);
 const LIVE_FRAME_POLL_EVERY_TICKS: u32 = 5;
+const MAX_COMBAT_RUN_NOTE_CHARS: usize = 280;
 
 /// Event payload emitted on `"telemetry://status-changed"` when live telemetry starts or stops.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -109,6 +110,21 @@ pub struct CaptureDiagnosticsResult {
     pub timer_crop_png_base64: String,
     /// PNG data URL (`data:image/png;base64,...`) of the preprocessed B&W timer image fed to OCR.
     pub timer_bw_png_base64: String,
+    /// Active normalized ROI used to crop the Whimpering Wastes score counter.
+    #[serde(default)]
+    pub whiwa_score_roi: Option<NormalizedRect>,
+    /// PNG data URL (`data:image/png;base64,...`) of the raw `whiwa_score` ROI crop.
+    #[serde(default)]
+    pub whiwa_score_crop_png_base64: Option<String>,
+    /// PNG data URL (`data:image/png;base64,...`) of the thresholded B&W `whiwa_score` crop fed to OCR.
+    #[serde(default)]
+    pub whiwa_score_bw_png_base64: Option<String>,
+    /// Trimmed raw OCR text read from the `whiwa_score` ROI, if any.
+    #[serde(default)]
+    pub raw_whiwa_score_ocr: Option<String>,
+    /// Parsed Whimpering Wastes integer score from `whiwa_score` ROI, if recognized.
+    #[serde(default)]
+    pub parsed_whiwa_score: Option<u32>,
 }
 
 /// Pure implementation for listing persisted combat run records newest-first.
@@ -219,6 +235,7 @@ fn parse_stored_diagnostic_report(
                     summary_message,
                     whiwa_summary: None,
                     input_summary: InputActionSummary::default(),
+                    note: record.note.clone(),
                 });
             }
         }
@@ -266,6 +283,39 @@ pub fn delete_combat_run_impl(state: &AppState, id: &str) -> Result<bool, IpcErr
 #[tauri::command]
 pub fn delete_combat_run(state: State<'_, AppState>, id: String) -> Result<bool, IpcError> {
     delete_combat_run_impl(state.inner(), &id)
+}
+
+/// Pure implementation for updating (or clearing) a user note on a persisted combat run.
+pub fn update_combat_run_note_impl(
+    state: &AppState,
+    run_id: &str,
+    note: &str,
+) -> Result<bool, IpcError> {
+    let trimmed_id = run_id.trim();
+    if trimmed_id.is_empty() {
+        return Err(IpcError::invalid_input("run_id must not be empty"));
+    }
+
+    let trimmed_note = note.trim();
+    if trimmed_note.chars().count() > MAX_COMBAT_RUN_NOTE_CHARS {
+        return Err(IpcError::invalid_input(format!(
+            "combat run note must be <= {MAX_COMBAT_RUN_NOTE_CHARS} characters"
+        )));
+    }
+
+    let repo = state.lock_repo()?;
+    repo.update_combat_run_note(trimmed_id, trimmed_note)
+        .map_err(IpcError::from)
+}
+
+/// Tauri command wrapper for updating a user note on a persisted combat run.
+#[tauri::command(rename_all = "snake_case")]
+pub fn update_combat_run_note(
+    state: State<'_, AppState>,
+    run_id: String,
+    note: String,
+) -> Result<bool, IpcError> {
+    update_combat_run_note_impl(state.inner(), &run_id, &note)
 }
 
 /// Pure implementation for running offline "Build vs Skill" combat telemetry diagnostics.
@@ -324,6 +374,7 @@ fn persist_diagnostic_report(
         theoretical_dps: report.theoretical_team_dps,
         required_dps: report.required_dps,
         events,
+        note: report.note.clone(),
         created_at: String::new(),
     };
 
@@ -1145,6 +1196,28 @@ pub fn test_capture_diagnostics_with_sources(
     let timer_bw_png_base64 =
         encode_rgba_to_png_data_url(bw_frame.width(), bw_frame.height(), bw_frame.rgba())?;
 
+    let (whiwa_crop_w, whiwa_crop_h, whiwa_crop_rgba) = crop_roi_rgba(&frame, profile.whiwa_score)?;
+    let whiwa_score_crop_png_base64 =
+        encode_rgba_to_png_data_url(whiwa_crop_w, whiwa_crop_h, &whiwa_crop_rgba)?;
+    let whiwa_bw_frame = threshold_hud_timer_to_bw_padded(
+        whiwa_crop_w,
+        whiwa_crop_h,
+        &whiwa_crop_rgba,
+        185,
+        55,
+        24,
+        frame.timestamp_ms,
+    )?;
+    let whiwa_score_bw_png_base64 = encode_rgba_to_png_data_url(
+        whiwa_bw_frame.width(),
+        whiwa_bw_frame.height(),
+        whiwa_bw_frame.rgba(),
+    )?;
+    let (parsed_whiwa_score, raw_whiwa_score_ocr) = match ocr {
+        Some(engine) => extract_whiwa_score_with_debug(&frame, profile.whiwa_score, engine),
+        None => (None, None),
+    };
+
     Ok(CaptureDiagnosticsResult {
         capture_target: settings.capture_target.clone(),
         hud_profile: settings.hud_profile.clone(),
@@ -1158,6 +1231,11 @@ pub fn test_capture_diagnostics_with_sources(
         pause_modal_visible,
         timer_crop_png_base64,
         timer_bw_png_base64,
+        whiwa_score_roi: Some(profile.whiwa_score),
+        whiwa_score_crop_png_base64: Some(whiwa_score_crop_png_base64),
+        whiwa_score_bw_png_base64: Some(whiwa_score_bw_png_base64),
+        raw_whiwa_score_ocr,
+        parsed_whiwa_score,
     })
 }
 

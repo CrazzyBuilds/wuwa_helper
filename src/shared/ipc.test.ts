@@ -4,6 +4,7 @@ import {
   type CaptureSettings,
   type CommandInvoker,
   type CompareWeaponsRequest,
+  DEFAULT_HUD_ROIS,
   type DpsOptimizeEchoesRequest,
   type EchoTuningAdviceInput,
   type EstimateRefarmRequest,
@@ -75,6 +76,7 @@ import {
   testRosterCaptureDiagnostics,
   triageEchoInventory,
   updateCaptureSettings,
+  updateCombatRunNote,
   updateOverlaySettings,
   upsertCustomStageBuff,
   upsertResonatorBuild,
@@ -761,6 +763,26 @@ describe("Phase 2 typed Tauri IPC client helpers", () => {
       { cmd: "start_watch_and_scan_roster", args: undefined },
       { cmd: "stop_watch_and_scan_roster", args: undefined },
       { cmd: "import_community_roster_json_cmd", args: { raw_json: '{"characters":[]}' } },
+    ]);
+  });
+
+  it("dispatches Lot 15.3 updateCombatRunNote command and exposes default WhiWa score ROIs", async () => {
+    const calls: Array<{ cmd: string; args?: Record<string, unknown> }> = [];
+    const invoker: CommandInvoker = async <T>(cmd: string, args?: Record<string, unknown>) => {
+      calls.push({ cmd, args });
+      return true as T;
+    };
+
+    expect(DEFAULT_HUD_ROIS["16:9"].whiwa_score).toEqual({ x: 0.01, y: 0.24, w: 0.16, h: 0.12 });
+    expect(DEFAULT_HUD_ROIS["21:9"].whiwa_score).toEqual({ x: 0.02, y: 0.12, w: 0.095, h: 0.055 });
+
+    await updateCombatRunNote("run-99", "Food buff + 24s rot", invoker);
+
+    expect(calls).toEqual([
+      {
+        cmd: "update_combat_run_note",
+        args: { run_id: "run-99", note: "Food buff + 24s rot" },
+      },
     ]);
   });
 });

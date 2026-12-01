@@ -1465,4 +1465,171 @@ describe("TelemetryPage", () => {
       URL.revokeObjectURL = originalRevokeObjectUrl;
     }
   });
+
+  it("displays WhiWa Score ROI calibration & diagnostics preview, renders APM, filters History by mode/text, and edits/saves a run note", async () => {
+    const user = userEvent.setup();
+    const diagWithWhiwa: CaptureDiagnosticsResult = {
+      capture_target: "auto",
+      hud_profile: "16:9",
+      frame_width: 1920,
+      frame_height: 1080,
+      mean_brightness: 78.4,
+      is_likely_black_frame: false,
+      raw_timer_ocr: "01:55:10",
+      parsed_timer_secs: 115.1,
+      pause_modal_visible: false,
+      timer_crop_png_base64: "data:image/png;base64,TIMER_RAW",
+      timer_bw_png_base64: "data:image/png;base64,TIMER_BW",
+      whiwa_score_roi: { x: 0.01, y: 0.24, w: 0.16, h: 0.12 },
+      whiwa_score_crop_png_base64: "data:image/png;base64,WHIWA_RAW",
+      whiwa_score_bw_png_base64: "data:image/png;base64,WHIWA_BW",
+      raw_whiwa_score_ocr: "Score: 2,45O",
+      parsed_whiwa_score: 2450,
+    };
+
+    const historyRuns: CombatRunRecord[] = [
+      {
+        id: "run-toa-1",
+        mode: "tower_of_adversity",
+        floor_id: "hazard-4",
+        team_id: null,
+        duration_secs: 60,
+        boss_hp_remaining_pct: 0,
+        observed_dps: 41000,
+        theoretical_dps: 45000,
+        required_dps: 38000,
+        events: [{ ...SAMPLE_REPORT, floor_name: "Hazard Tower F4" }],
+        note: "Test sans food",
+        created_at: "2026-12-01T09:00:00Z",
+      },
+      {
+        id: "run-whiwa-1",
+        mode: "whimpering_wastes",
+        floor_id: "infinite-torrents",
+        team_id: null,
+        duration_secs: 120,
+        boss_hp_remaining_pct: 0,
+        observed_dps: 36000,
+        theoretical_dps: 45000,
+        required_dps: null,
+        events: [{ ...SAMPLE_REPORT, mode: "WhiWa", floor_name: "Infinite Torrents" }],
+        note: "Plunderer token SS",
+        created_at: "2026-12-01T10:00:00Z",
+      },
+    ];
+
+    const reportWithApm: RunDiagnosticReport = {
+      ...SAMPLE_REPORT,
+      duration_secs: 60,
+      note: "Test sans food",
+      input_summary: {
+        total_inputs: 84,
+        swap_count: 12,
+        basic_attack_count: 40,
+        heavy_attack_count: 6,
+        skill_count: 10,
+        liberation_count: 4,
+        echo_count: 4,
+        dodge_count: 6,
+        jump_count: 2,
+        actions_per_minute: 84.0,
+        action_log: [{ timestamp_secs: 1.0, action: "Swap P2" }],
+      },
+    };
+
+    const mockUpdateSettings = vi
+      .fn<(settings: CaptureSettings) => Promise<CaptureSettings>>()
+      .mockImplementation(async (settings) => settings);
+    const mockUpdateNote = vi
+      .fn<(runId: string, note: string) => Promise<boolean>>()
+      .mockResolvedValue(true);
+
+    render(
+      <TelemetryPage
+        catalog={SAMPLE_CATALOG}
+        onGetCaptureCapabilities={vi.fn().mockResolvedValue(WINDOWS_CAPABILITIES)}
+        onUpdateCaptureSettings={mockUpdateSettings}
+        onTestCaptureDiagnostics={vi.fn().mockResolvedValue(diagWithWhiwa)}
+        onListCombatRuns={vi.fn().mockResolvedValue(historyRuns)}
+        onGetCombatRunReport={vi.fn().mockResolvedValue(reportWithApm)}
+        onUpdateCombatRunNote={mockUpdateNote}
+        onListTeams={vi.fn().mockResolvedValue([])}
+      />,
+    );
+
+    // 1. Capture Diagnostics WhiWa Score preview + WhiWa ROI calibration
+    const panel = await screen.findByTestId("capture-settings-panel");
+    await user.click(within(panel).getByText("Paramètres Capture, Écran & Raccourcis"));
+
+    const whiwaX = within(panel).getByLabelText("WhiWa X (%)");
+    expect(whiwaX).toHaveValue(1);
+    await user.clear(whiwaX);
+    await user.type(whiwaX, "2.5");
+    await user.click(within(panel).getByRole("button", { name: "Enregistrer les paramètres" }));
+    await waitFor(() => {
+      expect(mockUpdateSettings).toHaveBeenCalledWith(
+        expect.objectContaining({
+          roi_overrides: expect.objectContaining({
+            whiwa_score: { x: 0.025, y: 0.24, w: 0.16, h: 0.12 },
+          }),
+        }),
+      );
+    });
+
+    await user.click(
+      within(panel).getByRole("button", { name: "Tester la capture (Aperçu Timer)" }),
+    );
+    const preview = await screen.findByTestId("capture-diagnostics-preview");
+    expect(within(preview).getByTestId("diag-raw-whiwa-ocr")).toHaveTextContent('"Score: 2,45O"');
+    expect(within(preview).getByTestId("diag-parsed-whiwa-score")).toHaveTextContent("2,450 pts");
+    expect(within(preview).getByTestId("diag-whiwa-crop-img")).toHaveAttribute(
+      "src",
+      "data:image/png;base64,WHIWA_RAW",
+    );
+    expect(within(preview).getByTestId("diag-whiwa-bw-img")).toHaveAttribute(
+      "src",
+      "data:image/png;base64,WHIWA_BW",
+    );
+
+    // 2. History mode filter pills & text search (by floor or note)
+    expect(await screen.findByTestId("combat-run-row-run-toa-1")).toBeInTheDocument();
+    expect(screen.getByTestId("combat-run-row-run-whiwa-1")).toBeInTheDocument();
+    expect(screen.getByTestId("combat-run-note-run-toa-1")).toHaveTextContent("Test sans food");
+
+    await user.click(screen.getByTestId("history-filter-whiwa"));
+    expect(screen.queryByTestId("combat-run-row-run-toa-1")).not.toBeInTheDocument();
+    expect(screen.getByTestId("combat-run-row-run-whiwa-1")).toBeInTheDocument();
+
+    await user.click(screen.getByTestId("history-filter-all"));
+    const searchInput = screen.getByTestId("history-search-input");
+    await user.type(searchInput, "plunderer");
+    expect(screen.queryByTestId("combat-run-row-run-toa-1")).not.toBeInTheDocument();
+    expect(screen.getByTestId("combat-run-row-run-whiwa-1")).toBeInTheDocument();
+
+    await user.clear(searchInput);
+    expect(screen.getByTestId("combat-run-row-run-toa-1")).toBeInTheDocument();
+
+    // 3. Open ToA run -> verify APM badge & inline Note edit/save persistence
+    await user.click(
+      within(screen.getByTestId("combat-run-row-run-toa-1")).getByRole("button", {
+        name: "Ouvrir",
+      }),
+    );
+
+    expect(await screen.findByTestId("captured-inputs-apm")).toHaveTextContent("84.0 APM");
+
+    const noteInput = await screen.findByTestId("report-run-note-input");
+    expect(noteInput).toHaveValue("Test sans food");
+    await user.clear(noteInput);
+    await user.type(noteInput, "Clear 3★ rotation 24s");
+    await user.click(screen.getByTestId("save-run-note-btn"));
+
+    await waitFor(() => {
+      expect(mockUpdateNote).toHaveBeenCalledWith("run-toa-1", "Clear 3★ rotation 24s");
+    });
+    expect(await screen.findByTestId("report-note-status")).toHaveTextContent("Note enregistrée.");
+    expect(screen.getByTestId("combat-run-note-run-toa-1")).toHaveTextContent(
+      "Clear 3★ rotation 24s",
+    );
+  });
 });
