@@ -9,6 +9,7 @@ import {
   type NormalizedRect,
   type RosterCaptureDiagnosticsResult,
   type RosterScanResult,
+  type ScannedResonatorStats,
   type ScannedRosterItem,
   getCaptureSettings,
   importCommunityRosterJson,
@@ -100,6 +101,42 @@ function formatScannedSummary(item: ScannedRosterItem): string {
     parts.push(`R${item.weapon_rank}`);
   }
   return parts.length > 0 ? parts.join(" · ") : "Aucun Perso / Arme reconnu";
+}
+
+function buildOverviewStatChips(
+  stats: ScannedResonatorStats | null | undefined,
+): Array<{ key: string; label: string; highlight?: boolean }> {
+  if (!stats) {
+    return [];
+  }
+  const chips: Array<{ key: string; label: string; highlight?: boolean }> = [];
+  if (typeof stats.hp === "number" && Number.isFinite(stats.hp)) {
+    chips.push({ key: "hp", label: `HP ${Math.round(stats.hp).toLocaleString("en-US")}` });
+  }
+  if (typeof stats.atk === "number" && Number.isFinite(stats.atk)) {
+    chips.push({ key: "atk", label: `ATK ${Math.round(stats.atk).toLocaleString("en-US")}` });
+  }
+  if (typeof stats.def === "number" && Number.isFinite(stats.def)) {
+    chips.push({ key: "def", label: `DEF ${Math.round(stats.def).toLocaleString("en-US")}` });
+  }
+  if (typeof stats.energy_regen_pct === "number" && Number.isFinite(stats.energy_regen_pct)) {
+    chips.push({ key: "er", label: `ER ${stats.energy_regen_pct.toFixed(1)}%` });
+  }
+  if (typeof stats.crit_rate_pct === "number" && Number.isFinite(stats.crit_rate_pct)) {
+    chips.push({
+      key: "cr",
+      label: `Crit. Rate ${stats.crit_rate_pct.toFixed(1)}%`,
+      highlight: true,
+    });
+  }
+  if (typeof stats.crit_dmg_pct === "number" && Number.isFinite(stats.crit_dmg_pct)) {
+    chips.push({
+      key: "cd",
+      label: `Crit. DMG ${stats.crit_dmg_pct.toFixed(1)}%`,
+      highlight: true,
+    });
+  }
+  return chips;
 }
 
 export interface RosterScannerSectionProps {
@@ -468,6 +505,18 @@ export function RosterScannerSection({
                     <span className="badge-zero-touch">Enregistré SQLite</span>
                   )}
                 </div>
+                {buildOverviewStatChips(lastScanResult.scanned.overview_stats).length > 0 && (
+                  <div className="roster-overview-stats" data-testid="roster-last-scan-stats">
+                    {buildOverviewStatChips(lastScanResult.scanned.overview_stats).map((chip) => (
+                      <span
+                        key={chip.key}
+                        className={`substat-chip substat-pill ${chip.highlight ? "substat-pill--crit" : ""}`.trim()}
+                      >
+                        {chip.label}
+                      </span>
+                    ))}
+                  </div>
+                )}
               </div>
             )}
 
@@ -517,6 +566,21 @@ export function RosterScannerSection({
                       </span>
                       <strong>{formatScannedSummary(diagResult.parsed)}</strong>
                     </div>
+                    {buildOverviewStatChips(diagResult.parsed.overview_stats).length > 0 && (
+                      <div
+                        className="roster-overview-stats"
+                        data-testid="roster-diag-overview-stats"
+                      >
+                        {buildOverviewStatChips(diagResult.parsed.overview_stats).map((chip) => (
+                          <span
+                            key={chip.key}
+                            className={`substat-chip substat-pill ${chip.highlight ? "substat-pill--crit" : ""}`.trim()}
+                          >
+                            {chip.label}
+                          </span>
+                        ))}
+                      </div>
+                    )}
                   </div>
                 )}
 

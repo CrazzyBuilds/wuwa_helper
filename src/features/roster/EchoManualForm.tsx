@@ -1,4 +1,4 @@
-import { type FormEvent, useEffect, useRef, useState } from "react";
+import { type FormEvent, type KeyboardEvent, useEffect, useMemo, useRef, useState } from "react";
 import {
   type Echo,
   type EchoCost,
@@ -10,9 +10,13 @@ import {
 } from "../../shared/ipc";
 import {
   ALL_SUBSTATS,
+  KNOWN_ECHO_CATALOG,
+  type KnownEchoCatalogEntry,
   MAIN_STAT_OPTIONS,
   SUBSTAT_LABELS,
   SUBSTAT_ROLL_OPTIONS,
+  formatEchoCost,
+  inferSonataElement,
   isFlatSubstat,
   mainStatKeyFromKind,
   mainStatKindFromKey,
@@ -128,7 +132,10 @@ export function EchoManualForm({
   const [manualForm, setManualForm] = useState<ManualEchoFormState>(createDefaultManualForm);
   const [isSavingManual, setIsSavingManual] = useState(false);
   const [manualError, setManualError] = useState<IpcError | null>(null);
+  const [isComboOpen, setIsComboOpen] = useState(false);
+  const [comboActiveIndex, setComboActiveIndex] = useState(-1);
   const prevEditingEchoRef = useRef<Echo | null>(null);
+  const comboContainerRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     if (editingEcho) {
@@ -152,6 +159,111 @@ export function EchoManualForm({
 
   const editingEchoId = editingEcho?.id ?? null;
   const editingEchoOriginalName = editingEcho?.name ?? null;
+
+  const filteredEchoSuggestions = useMemo(() => {
+    const query = manualForm.name.trim().toLowerCase();
+    if (!query) {
+      return KNOWN_ECHO_CATALOG.slice(0, 12);
+    }
+    const prefixMatches: KnownEchoCatalogEntry[] = [];
+    const substringMatches: KnownEchoCatalogEntry[] = [];
+    for (const entry of KNOWN_ECHO_CATALOG) {
+      const lower = entry.name.toLowerCase();
+      if (lower.startsWith(query)) {
+        prefixMatches.push(entry);
+      } else if (lower.includes(query)) {
+        substringMatches.push(entry);
+      }
+    }
+    return [...prefixMatches, ...substringMatches].slice(0, 12);
+  }, [manualForm.name]);
+
+  const showEchoSuggestions = isComboOpen && filteredEchoSuggestions.length > 0;
+
+  const handleSelectCatalogEcho = (entry: KnownEchoCatalogEntry) => {
+    setManualForm((prev) => {
+      if (editingEchoId !== null) {
+        return { ...prev, name: entry.name };
+      }
+
+      const defaults = defaultMainStatForCost(entry.cost);
+      let nextMainStatKey = defaults.key;
+      const nextMainStatPct = defaults.pct;
+      if (entry.cost === "Cost3" && entry.defaultSonata) {
+        const sonataElem = inferSonataElement(entry.defaultSonata);
+        if (sonataElem) {
+          nextMainStatKey = `ElementalDmg:${sonataElem}`;
+        }
+      }
+
+      let nextSonataSet = prev.sonataSet;
+      if (entry.defaultSonata) {
+        if (sonataOptions.length === 0) {
+          nextSonataSet = entry.defaultSonata;
+        } else {
+          const matched = sonataOptions.find(
+            (set) => set.name.toLowerCase() === entry.defaultSonata?.toLowerCase(),
+          );
+          if (matched) {
+            nextSonataSet = matched.name;
+          }
+        }
+      }
+
+      return {
+        ...prev,
+        name: entry.name,
+        cost: entry.cost,
+        sonataSet: nextSonataSet,
+        mainStatKey: nextMainStatKey,
+        mainStatPct: nextMainStatPct,
+      };
+    });
+    setIsComboOpen(false);
+    setComboActiveIndex(-1);
+  };
+
+  const handleEchoNameKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
+    if (event.key === "ArrowDown") {
+      event.preventDefault();
+      if (!isComboOpen) {
+        setIsComboOpen(true);
+        setComboActiveIndex(filteredEchoSuggestions.length > 0 ? 0 : -1);
+      } else if (filteredEchoSuggestions.length > 0) {
+        setComboActiveIndex((prev) => (prev + 1) % filteredEchoSuggestions.length);
+      }
+      return;
+    }
+
+    if (event.key === "ArrowUp") {
+      event.preventDefault();
+      if (!isComboOpen) {
+        setIsComboOpen(true);
+        setComboActiveIndex(
+          filteredEchoSuggestions.length > 0 ? filteredEchoSuggestions.length - 1 : -1,
+        );
+      } else if (filteredEchoSuggestions.length > 0) {
+        setComboActiveIndex((prev) => (prev <= 0 ? filteredEchoSuggestions.length - 1 : prev - 1));
+      }
+      return;
+    }
+
+    if (event.key === "Enter" && showEchoSuggestions && comboActiveIndex >= 0) {
+      const selected = filteredEchoSuggestions[comboActiveIndex];
+      if (selected) {
+        event.preventDefault();
+        handleSelectCatalogEcho(selected);
+      }
+      return;
+    }
+
+    if (event.key === "Escape" && isComboOpen) {
+      event.preventDefault();
+      event.stopPropagation();
+      setIsComboOpen(false);
+      setComboActiveIndex(-1);
+    }
+  };
 
   const handleManualCostChange = (cost: EchoCost) => {
     const defaults = defaultMainStatForCost(cost);
@@ -372,15 +484,79 @@ export function EchoManualForm({
 
       <form onSubmit={handleManualSubmit}>
         <div className="form-grid">
-          <div className="field">
+          <div className="field echo-combobox" ref={comboContainerRef}>
             <label htmlFor="manual-echo-name">Nom de l'Écho</label>
             <input
               id="manual-echo-name"
               type="text"
-              placeholder="ex. Jue, Mourning Aix..."
+              role="combobox"
+              aria-expanded={showEchoSuggestions}
+              aria-autocomplete="list"
+              aria-controls="manual-echo-name-listbox"
+              aria-activedescendant={
+                showEchoSuggestions && comboActiveIndex >= 0
+                  ? `manual-echo-name-option-${comboActiveIndex}`
+                  : undefined
+              }
+              autoComplete="off"
+              placeholder="ex. Jue, Nightmare: Tambourinist..."
               value={manualForm.name}
-              onChange={(e) => setManualForm((prev) => ({ ...prev, name: e.target.value }))}
+              onFocus={() => setIsComboOpen(true)}
+              onBlur={(event) => {
+                const nextFocused = event.relatedTarget as Node | null;
+                if (!nextFocused || !comboContainerRef.current?.contains(nextFocused)) {
+                  setIsComboOpen(false);
+                  setComboActiveIndex(-1);
+                }
+              }}
+              onKeyDown={handleEchoNameKeyDown}
+              onChange={(e) => {
+                setManualForm((prev) => ({ ...prev, name: e.target.value }));
+                setIsComboOpen(true);
+                setComboActiveIndex(-1);
+              }}
             />
+            {showEchoSuggestions && (
+              <div
+                id="manual-echo-name-listbox"
+                // biome-ignore lint/a11y/useSemanticElements: WAI-ARIA searchable combobox popup requires custom listbox.
+                role="listbox"
+                tabIndex={-1}
+                aria-label="Suggestions d'Échos WuWa"
+                className="echo-combobox-list"
+                data-testid="echo-name-combobox-list"
+              >
+                {filteredEchoSuggestions.map((entry, idx) => {
+                  const isActive = idx === comboActiveIndex;
+                  return (
+                    <button
+                      key={entry.name}
+                      id={`manual-echo-name-option-${idx}`}
+                      type="button"
+                      // biome-ignore lint/a11y/useSemanticElements: WAI-ARIA searchable combobox option button.
+                      role="option"
+                      tabIndex={-1}
+                      aria-selected={isActive}
+                      className={`echo-combobox-option ${isActive ? "echo-combobox-option--active" : ""}`}
+                      onMouseDown={(event) => {
+                        event.preventDefault();
+                        handleSelectCatalogEcho(entry);
+                      }}
+                    >
+                      <span className="echo-combobox-option-name">{entry.name}</span>
+                      <span className="echo-combobox-option-meta">
+                        <span className={`badge-cost badge-${entry.cost.toLowerCase()}`}>
+                          {formatEchoCost(entry.cost)}
+                        </span>
+                        {entry.defaultSonata && (
+                          <span className="text-muted">{entry.defaultSonata}</span>
+                        )}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
           </div>
 
           <div className="field">

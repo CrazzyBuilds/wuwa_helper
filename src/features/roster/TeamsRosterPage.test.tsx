@@ -1816,6 +1816,14 @@ describe("TeamsRosterPage", () => {
         weapon_name: null,
         weapon_level: null,
         weapon_rank: null,
+        overview_stats: {
+          hp: 15360,
+          atk: 2415,
+          def: 1180,
+          energy_regen_pct: 124.8,
+          crit_rate_pct: 74.2,
+          crit_dmg_pct: 232.4,
+        },
         warnings: [],
       },
     });
@@ -1901,6 +1909,8 @@ describe("TeamsRosterPage", () => {
       "data:image/png;base64,iVBORw0KGgo=",
     );
     expect(screen.getByTestId("roster-diag-raw-ocr")).toHaveTextContent("Phrolova");
+    expect(screen.getByTestId("roster-diag-overview-stats")).toHaveTextContent("Crit. DMG 232.4%");
+    expect(screen.getByTestId("roster-diag-overview-stats")).toHaveTextContent("Crit. Rate 74.2%");
 
     const xInput = screen.getByLabelText("X (%)");
     await user.clear(xInput);

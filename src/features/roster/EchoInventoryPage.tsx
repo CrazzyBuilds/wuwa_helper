@@ -110,6 +110,69 @@ function triggerJsonDownload(filename: string, content: string): void {
   URL.revokeObjectURL(url);
 }
 
+const SAMPLE_IMPORT_ECHOES_JSON = JSON.stringify(
+  {
+    schema_version: 1,
+    echoes: [
+      {
+        id: "sample-fenrico-1",
+        name: "Reminiscence: Fenrico",
+        cost: "Cost4",
+        sonata_set: "Dream of the Lost",
+        main_stat_kind: "CritDmg",
+        main_stat_value: 0.44,
+        substats: [
+          { kind: "CritRate", value: 0.087 },
+          { kind: "CritDmg", value: 0.186 },
+          { kind: "AtkPct", value: 0.086 },
+          { kind: "SkillDmgPct", value: 0.094 },
+          { kind: "EnergyRegen", value: 0.092 },
+        ],
+        locked_by_resonator: "phrolova",
+      },
+      {
+        id: "sample-tambourinist-2",
+        name: "Nightmare: Tambourinist",
+        cost: "Cost3",
+        sonata_set: "Dream of the Lost",
+        main_stat_kind: { ElementalDmg: "Havoc" },
+        main_stat_value: 0.3,
+        substats: [
+          { kind: "CritRate", value: 0.081 },
+          { kind: "CritDmg", value: 0.174 },
+          { kind: "AtkPct", value: 0.079 },
+          { kind: "LiberationDmgPct", value: 0.101 },
+          { kind: "FlatHp", value: 430 },
+        ],
+        locked_by_resonator: "phrolova",
+      },
+    ],
+  },
+  null,
+  2,
+);
+
+const SAMPLE_DISCORD_CREATE_OCR = [
+  "Resonator: Phrolova Lv. 90",
+  "Weapon: Lethean Elegy R1",
+  "",
+  "Echo 1: [Cost 4] Reminiscence: Fenrico (Dream of the Lost)",
+  "Main: Crit. DMG 44.0%",
+  "+ Crit. Rate 8.7%",
+  "+ Crit. DMG 18.6%",
+  "+ ATK 8.6%",
+  "+ Resonance Skill DMG Bonus 9.4%",
+  "+ Energy Regen 9.2%",
+  "",
+  "Echo 2: [Cost 3] Nightmare: Tambourinist (Dream of the Lost)",
+  "Main: Havoc DMG Bonus 30.0%",
+  "+ Crit. Rate 8.1%",
+  "+ Crit. DMG 17.4%",
+  "+ ATK 7.9%",
+  "+ Resonance Liberation DMG Bonus 10.1%",
+  "+ HP 430",
+].join("\n");
+
 function readFileAsBase64(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
@@ -335,6 +398,8 @@ export function EchoInventoryPage({
 
   const [exportedJson, setExportedJson] = useState<string | null>(null);
   const [isExporting, setIsExporting] = useState(false);
+  const [isCopyingJson, setIsCopyingJson] = useState(false);
+  const [exportCopyFeedback, setExportCopyFeedback] = useState<string | null>(null);
 
   const [profileJson, setProfileJson] = useState("");
   const [isExportingProfile, setIsExportingProfile] = useState(false);
@@ -502,6 +567,9 @@ export function EchoInventoryPage({
       return;
     }
     const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented) {
+        return;
+      }
       if (event.key === "Escape") {
         setIsAddModalOpen(false);
         setEditingEcho(null);
@@ -971,6 +1039,7 @@ export function EchoInventoryPage({
   const handleExportJson = async () => {
     setInventoryError(null);
     setStatusMessage(null);
+    setExportCopyFeedback(null);
     setIsExporting(true);
     try {
       const snapshot = await onExportInventoryJson();
@@ -987,6 +1056,66 @@ export function EchoInventoryPage({
     } finally {
       setIsExporting(false);
     }
+  };
+
+  const handleCopyExportedJson = async () => {
+    setInventoryError(null);
+    setStatusMessage(null);
+    setExportCopyFeedback(null);
+    setIsCopyingJson(true);
+    try {
+      const snapshot = exportedJson ?? (await onExportInventoryJson());
+      setExportedJson(snapshot);
+
+      let copied = false;
+      if (
+        typeof navigator !== "undefined" &&
+        typeof navigator.clipboard?.writeText === "function"
+      ) {
+        try {
+          await navigator.clipboard.writeText(snapshot);
+          copied = true;
+        } catch {
+          copied = false;
+        }
+      }
+
+      if (copied) {
+        setExportCopyFeedback("JSON copié dans le presse-papiers !");
+        setStatusMessage("Export JSON copié dans le presse-papiers.");
+        onNotify?.({
+          tone: "success",
+          title: "JSON copié",
+          detail: "L'export d'inventaire a été copié dans le presse-papiers.",
+        });
+      } else {
+        setExportCopyFeedback(
+          "Presse-papiers indisponible : utilisez la zone sélectionnable ci-dessous (Ctrl+A puis Ctrl+C).",
+        );
+        setStatusMessage("Aperçu JSON prêt ci-dessous pour copie manuelle.");
+      }
+    } catch (err) {
+      setInventoryError(parseIpcError(err));
+    } finally {
+      setIsCopyingJson(false);
+    }
+  };
+
+  const handleLoadSampleJson = () => {
+    setRawJson(SAMPLE_IMPORT_ECHOES_JSON);
+    setImportError(null);
+    setImportSummary(null);
+    setStatusMessage(
+      "Exemple JSON (2 Échos wuwa_helper_v1) chargé — cliquez sur « Importer JSON » pour tester.",
+    );
+  };
+
+  const handleLoadSampleDiscord = () => {
+    setDiscordText(SAMPLE_DISCORD_CREATE_OCR);
+    setOcrError(null);
+    setStatusMessage(
+      "Exemple Discord /create chargé — cliquez sur « Analyser la carte Discord » pour prévisualiser.",
+    );
   };
 
   const handleExportFullProfile = async () => {
@@ -1947,7 +2076,17 @@ export function EchoInventoryPage({
 
               <form onSubmit={handleParseDiscordCard} className="field-spaced">
                 <div className="field">
-                  <label htmlFor="discord-ocr-textarea">Texte OCR de la carte Discord</label>
+                  <div className="field-label-row">
+                    <label htmlFor="discord-ocr-textarea">Texte OCR de la carte Discord</label>
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      data-testid="load-sample-discord-btn"
+                      onClick={handleLoadSampleDiscord}
+                    >
+                      Charger un exemple Discord /create
+                    </button>
+                  </div>
                   <textarea
                     id="discord-ocr-textarea"
                     rows={5}
@@ -2067,11 +2206,21 @@ export function EchoInventoryPage({
                 </div>
 
                 <div className="field field-spaced">
-                  <label htmlFor="json-import-textarea">Payload JSON d'Échos</label>
+                  <div className="field-label-row">
+                    <label htmlFor="json-import-textarea">Payload JSON d'Échos</label>
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      data-testid="load-sample-json-btn"
+                      onClick={handleLoadSampleJson}
+                    >
+                      Charger un exemple JSON
+                    </button>
+                  </div>
                   <textarea
                     id="json-import-textarea"
                     rows={5}
-                    placeholder='{"schema_version":"wuwa_helper_v1","echoes":[...]}'
+                    placeholder='{"schema_version":1,"echoes":[...]}'
                     value={rawJson}
                     onChange={(e) => setRawJson(e.target.value)}
                   />
@@ -2145,6 +2294,15 @@ export function EchoInventoryPage({
                 <button
                   type="button"
                   className="btn"
+                  data-testid="copy-exported-json-btn"
+                  onClick={() => void handleCopyExportedJson()}
+                  disabled={isCopyingJson}
+                >
+                  {isCopyingJson ? "Copie..." : "Copier JSON"}
+                </button>
+                <button
+                  type="button"
+                  className="btn"
                   onClick={() => void handleExportFullProfile()}
                   disabled={isExportingProfile}
                 >
@@ -2156,18 +2314,40 @@ export function EchoInventoryPage({
             {exportedJson && (
               <div className="export-preview">
                 <div className="export-preview-header">
-                  <span>Aperçu de l'export JSON</span>
-                  <button
-                    type="button"
-                    className="btn btn-sm"
-                    onClick={() => setExportedJson(null)}
-                  >
-                    Fermer
-                  </button>
+                  <span>
+                    Aperçu de l'export JSON
+                    {exportCopyFeedback ? ` — ${exportCopyFeedback}` : ""}
+                  </span>
+                  <div className="action-group">
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      onClick={() => void handleCopyExportedJson()}
+                      disabled={isCopyingJson}
+                    >
+                      Copier
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      onClick={() => {
+                        setExportedJson(null);
+                        setExportCopyFeedback(null);
+                      }}
+                    >
+                      Fermer
+                    </button>
+                  </div>
                 </div>
-                <pre className="code-preview" data-testid="exported-json-preview">
-                  {exportedJson}
-                </pre>
+                <textarea
+                  readOnly
+                  rows={8}
+                  aria-label="Aperçu sélectionnable de l'export JSON"
+                  className="code-preview export-json-textarea"
+                  data-testid="exported-json-preview"
+                  value={exportedJson}
+                  onFocus={(e) => e.currentTarget.select()}
+                />
               </div>
             )}
 

@@ -1,13 +1,19 @@
 //! Typed Tauri IPC command handlers and pure testable implementations, organized by domain.
 
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
+
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use base64::Engine as _;
 use image::codecs::png::PngEncoder;
 use image::imageops::{resize, FilterType};
 use image::{ExtendedColorType, ImageEncoder, RgbaImage};
+#[cfg(target_os = "windows")]
+use tauri::Manager as _;
 use wuwa_capture::ports::Frame;
 
 use crate::error::IpcError;
+use crate::state::AppState;
 
 pub mod echoes;
 pub mod optimizer;
@@ -22,6 +28,82 @@ pub use settings::*;
 pub use telemetry::*;
 
 pub(super) const DEFAULT_TARGET_ROTATION_SECS: f64 = 25.0;
+
+#[cfg(target_os = "windows")]
+const DWM_CAPTURE_EXCLUSION_SETTLE: std::time::Duration = std::time::Duration::from_millis(35);
+
+/// RAII guard that temporarily hides the `"dashboard"` window from OS screen capture
+/// (`WDA_EXCLUDEFROMCAPTURE` on Windows) while a capture or Watch & Scan session is active,
+/// preventing WuWa Helper's own UI text from bleeding into `xcap` OCR reads.
+///
+/// Reference-counted via [`AppState::dashboard_capture_exclusion_count`] so concurrent or nested
+/// Watch & Scan workers and one-shot diagnostics only restore `set_content_protected(false)` once
+/// the last active guard drops.
+pub(crate) struct DashboardCaptureExclusionGuard {
+    #[cfg(target_os = "windows")]
+    app: Option<tauri::AppHandle>,
+    counter: Arc<AtomicUsize>,
+}
+
+impl DashboardCaptureExclusionGuard {
+    /// Acquires capture exclusion for the `"dashboard"` window and waits briefly on Windows for
+    /// DWM composition when transitioning from `0 -> 1`.
+    #[must_use]
+    pub(crate) fn acquire(app: &tauri::AppHandle, state: &AppState) -> Self {
+        let counter = state.dashboard_capture_exclusion_count();
+        let prev = counter.fetch_add(1, Ordering::SeqCst);
+        #[cfg(target_os = "windows")]
+        {
+            if prev == 0 {
+                if let Some(dashboard) = app.get_webview_window("dashboard") {
+                    let _ = dashboard.set_content_protected(true);
+                    std::thread::sleep(DWM_CAPTURE_EXCLUSION_SETTLE);
+                }
+            }
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            let _ = (app, prev);
+        }
+
+        Self {
+            #[cfg(target_os = "windows")]
+            app: Some(app.clone()),
+            counter,
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn acquire_counter_only(state: &AppState) -> Self {
+        let counter = state.dashboard_capture_exclusion_count();
+        counter.fetch_add(1, Ordering::SeqCst);
+        Self {
+            #[cfg(target_os = "windows")]
+            app: None,
+            counter,
+        }
+    }
+}
+
+impl Drop for DashboardCaptureExclusionGuard {
+    fn drop(&mut self) {
+        let prev = self.counter.fetch_sub(1, Ordering::SeqCst);
+        #[cfg(target_os = "windows")]
+        {
+            if prev == 1 && self.counter.load(Ordering::SeqCst) == 0 {
+                if let Some(ref app) = self.app {
+                    if let Some(dashboard) = app.get_webview_window("dashboard") {
+                        let _ = dashboard.set_content_protected(false);
+                    }
+                }
+            }
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            let _ = prev;
+        }
+    }
+}
 
 pub(super) fn default_true() -> bool {
     true

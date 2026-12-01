@@ -1097,18 +1097,18 @@ describe("TelemetryPage", () => {
 
     // Defaults prefilled from 16:9 HUD profile
     expect(timerX).toHaveValue(44);
-    expect(timerY).toHaveValue(10);
+    expect(timerY).toHaveValue(9.5);
     expect(timerW).toHaveValue(12);
-    expect(timerH).toHaveValue(6.8);
-    expect(echoX).toHaveValue(67);
+    expect(timerH).toHaveValue(7.2);
+    expect(echoX).toHaveValue(69.5);
     expect(echoY).toHaveValue(10);
-    expect(echoW).toHaveValue(33);
+    expect(echoW).toHaveValue(29.5);
     expect(echoH).toHaveValue(81);
 
     // Switching HUD profile to 21:9 updates uncustomized defaults
     await user.selectOptions(within(panel).getByLabelText("Profil HUD"), "21:9");
-    expect(timerX).toHaveValue(47);
-    expect(echoX).toHaveValue(72);
+    expect(timerX).toHaveValue(45.5);
+    expect(echoX).toHaveValue(74.5);
 
     // Switch back to 16:9 and customize Timer X and Echo X
     await user.selectOptions(within(panel).getByLabelText("Profil HUD"), "16:9");
@@ -1125,8 +1125,8 @@ describe("TelemetryPage", () => {
         hud_profile: "16:9",
         hotkeys: initialSettings.hotkeys,
         roi_overrides: {
-          stage_timer: { x: 0.455, y: 0.1, w: 0.12, h: 0.068 },
-          echo_details_panel: { x: 0.65, y: 0.1, w: 0.33, h: 0.81 },
+          stage_timer: { x: 0.455, y: 0.095, w: 0.12, h: 0.072 },
+          echo_details_panel: { x: 0.65, y: 0.1, w: 0.295, h: 0.81 },
         },
       });
     });
@@ -1134,7 +1134,7 @@ describe("TelemetryPage", () => {
     // Reset button restores defaults and saves null overrides
     await user.click(within(roiSection).getByTestId("reset-roi-defaults-btn"));
     expect(timerX).toHaveValue(44);
-    expect(echoX).toHaveValue(67);
+    expect(echoX).toHaveValue(69.5);
 
     await user.click(within(panel).getByRole("button", { name: "Enregistrer les paramètres" }));
     await waitFor(() => {
@@ -1590,7 +1590,7 @@ describe("TelemetryPage", () => {
     const panel = await screen.findByTestId("capture-settings-panel");
 
     const whiwaX = within(panel).getByLabelText("WhiWa X (%)");
-    expect(whiwaX).toHaveValue(1);
+    expect(whiwaX).toHaveValue(1.5);
     await user.clear(whiwaX);
     await user.type(whiwaX, "2.5");
     await user.click(within(panel).getByRole("button", { name: "Enregistrer les paramètres" }));
@@ -1598,7 +1598,7 @@ describe("TelemetryPage", () => {
       expect(mockUpdateSettings).toHaveBeenCalledWith(
         expect.objectContaining({
           roi_overrides: expect.objectContaining({
-            whiwa_score: { x: 0.025, y: 0.24, w: 0.16, h: 0.12 },
+            whiwa_score: { x: 0.025, y: 0.275, w: 0.145, h: 0.065 },
           }),
         }),
       );

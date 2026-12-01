@@ -1,6 +1,6 @@
 //! Shared Tauri managed application state.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::JoinHandle;
 
@@ -330,6 +330,7 @@ pub struct AppState {
     scanner_stop: Mutex<Option<Arc<AtomicBool>>>,
     scanner_worker: Mutex<Option<JoinHandle<()>>>,
     latest_overlay_snapshot: Mutex<Option<LiveOverlaySnapshot>>,
+    dashboard_capture_exclusion_count: Arc<AtomicUsize>,
 }
 
 impl AppState {
@@ -351,7 +352,21 @@ impl AppState {
             scanner_stop: Mutex::new(None),
             scanner_worker: Mutex::new(None),
             latest_overlay_snapshot: Mutex::new(None),
+            dashboard_capture_exclusion_count: Arc::new(AtomicUsize::new(0)),
         }
+    }
+
+    /// Returns a shared handle to the reference count of active dashboard capture-exclusion guards.
+    #[must_use]
+    pub fn dashboard_capture_exclusion_count(&self) -> Arc<AtomicUsize> {
+        Arc::clone(&self.dashboard_capture_exclusion_count)
+    }
+
+    /// Returns the number of currently active dashboard capture-exclusion guards.
+    #[must_use]
+    pub fn active_dashboard_capture_exclusions(&self) -> usize {
+        self.dashboard_capture_exclusion_count
+            .load(Ordering::SeqCst)
     }
 
     /// Acquires the repository mutex guard, mapping a poisoned lock to a typed [`IpcError`].

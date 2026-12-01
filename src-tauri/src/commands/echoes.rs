@@ -26,7 +26,9 @@ use wuwa_domain::echo::{
 };
 use wuwa_domain::model::Element;
 
-use super::{compute_frame_mean_brightness, encode_rgba_preview_png_data_url};
+use super::{
+    compute_frame_mean_brightness, encode_rgba_preview_png_data_url, DashboardCaptureExclusionGuard,
+};
 use crate::error::IpcError;
 use crate::state::{resolved_hud_profile, AppState, CaptureSettings};
 
@@ -526,7 +528,9 @@ pub fn test_echo_capture_diagnostics_impl(
 #[tauri::command]
 pub fn test_echo_capture_diagnostics(
     state: State<'_, AppState>,
+    app: AppHandle,
 ) -> Result<EchoCaptureDiagnosticsResult, IpcError> {
+    let _capture_guard = DashboardCaptureExclusionGuard::acquire(&app, state.inner());
     test_echo_capture_diagnostics_impl(state.inner())
 }
 
@@ -561,7 +565,11 @@ pub fn scan_screen_echo_once_impl(state: &AppState) -> Result<ParsedDiscordCard,
 
 /// Tauri command wrapper capturing and parsing the currently visible Echo details panel once.
 #[tauri::command]
-pub fn scan_screen_echo_once(state: State<'_, AppState>) -> Result<ParsedDiscordCard, IpcError> {
+pub fn scan_screen_echo_once(
+    state: State<'_, AppState>,
+    app: AppHandle,
+) -> Result<ParsedDiscordCard, IpcError> {
+    let _capture_guard = DashboardCaptureExclusionGuard::acquire(&app, state.inner());
     scan_screen_echo_once_impl(state.inner())
 }
 
@@ -753,6 +761,8 @@ pub fn handle_hotkey_echo_scan(handle: &AppHandle) {
         return;
     };
 
+    let _capture_guard = DashboardCaptureExclusionGuard::acquire(handle, app_state.inner());
+
     match scan_screen_echo_once_impl(app_state.inner()) {
         Ok(mut card) => {
             if card.echoes.is_empty() {
@@ -848,10 +858,12 @@ pub fn start_watch_and_scan_echoes(
 
     let worker_stop = Arc::clone(&stop_flag);
     let worker_app = app.clone();
+    let capture_guard = DashboardCaptureExclusionGuard::acquire(&app, state.inner());
 
     let join_handle = match thread::Builder::new()
         .name("wuwa-watch-scan-echoes".to_string())
         .spawn(move || {
+            let _capture_guard = capture_guard;
             let roi = echo_roi;
             let mut prev_frame: Option<Frame> = None;
             let mut pending_stable_scan = false;

@@ -5074,3 +5074,84 @@ textarea:focus-visible,
     grid-template-columns: 1fr;
   }
 }
+
+/* Lot 17.1 — Searchable Echo Name Combobox, Sample Buttons, Copy Export & Overview Stat Chips */
+.echo-combobox {
+  position: relative;
+}
+
+.echo-combobox-list {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 0;
+  right: 0;
+  z-index: 40;
+  max-height: 240px;
+  overflow-y: auto;
+  margin: 0;
+  padding: 4px;
+  list-style: none;
+  background: var(--bg-surface, #111827);
+  border: 1px solid var(--border-strong, rgba(148, 163, 184, 0.3));
+  border-radius: 10px;
+  box-shadow: 0 14px 32px rgba(0, 0, 0, 0.45);
+}
+
+.echo-combobox-option {
+  width: 100%;
+  border: 0;
+  background: transparent;
+  text-align: left;
+  font: inherit;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 10px;
+  border-radius: 7px;
+  cursor: pointer;
+  font-size: 0.86rem;
+  color: var(--text-primary);
+  transition: background 120ms ease;
+}
+
+.echo-combobox-option:hover,
+.echo-combobox-option--active {
+  background: rgba(56, 189, 248, 0.16);
+}
+
+.echo-combobox-option-name {
+  font-weight: 600;
+}
+
+.echo-combobox-option-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.76rem;
+  flex-shrink: 0;
+}
+
+.field-label-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.export-json-textarea {
+  width: 100%;
+  resize: vertical;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 0.8rem;
+  line-height: 1.45;
+  color: var(--text-primary);
+}
+
+.roster-overview-stats {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}

@@ -31,7 +31,9 @@ use super::echoes::{
     emit_echo_scan_toast, EchoScanToastPayload, ECHO_DIAG_PREVIEW_MAX_DIM,
     WATCH_SCAN_CHANGE_THRESHOLD, WATCH_SCAN_POLL_INTERVAL,
 };
-use super::{compute_frame_mean_brightness, encode_rgba_preview_png_data_url};
+use super::{
+    compute_frame_mean_brightness, encode_rgba_preview_png_data_url, DashboardCaptureExclusionGuard,
+};
 use crate::error::IpcError;
 use crate::state::{resolved_hud_profile, AppState, CaptureSettings, SavedStageBuffPreset};
 
@@ -445,7 +447,7 @@ pub fn delete_custom_stage_buff(
 // ============================================================================
 
 /// Result returned after a one-shot or Watch & Scan Resonator/Weapon OCR capture.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RosterScanResult {
     /// Parsed Resonator/Weapon fields from OCR.
     pub scanned: ScannedRosterItem,
@@ -518,6 +520,10 @@ fn score_scanned_roster(item: &ScannedRosterItem) -> isize {
     }
     if item.sequence.is_some() {
         score += 20;
+    }
+    if let Some(ref stats) = item.overview_stats {
+        let stat_bonus = isize::try_from(stats.count().saturating_mul(5)).unwrap_or(0);
+        score += stat_bonus;
     }
     let warning_penalty =
         isize::try_from(item.warnings.len().saturating_mul(2)).unwrap_or(isize::MAX);
@@ -909,6 +915,7 @@ pub fn scan_screen_roster_once(
     app: AppHandle,
     active_resonator_id: Option<String>,
 ) -> Result<RosterScanResult, IpcError> {
+    let _capture_guard = DashboardCaptureExclusionGuard::acquire(&app, state.inner());
     match scan_screen_roster_once_impl(state.inner(), active_resonator_id.as_deref()) {
         Ok(result) => {
             let toast = build_roster_scan_toast("roster_scan", state.dataset(), Ok(&result), false);
@@ -1014,7 +1021,9 @@ pub fn test_roster_capture_diagnostics_impl(
 #[tauri::command]
 pub fn test_roster_capture_diagnostics(
     state: State<'_, AppState>,
+    app: AppHandle,
 ) -> Result<RosterCaptureDiagnosticsResult, IpcError> {
+    let _capture_guard = DashboardCaptureExclusionGuard::acquire(&app, state.inner());
     test_roster_capture_diagnostics_impl(state.inner())
 }
 
@@ -1054,10 +1063,12 @@ pub fn start_watch_and_scan_roster(
 
     let worker_stop = Arc::clone(&stop_flag);
     let worker_app = app.clone();
+    let capture_guard = DashboardCaptureExclusionGuard::acquire(&app, state.inner());
 
     let join_handle = match thread::Builder::new()
         .name("wuwa-watch-scan-roster".to_string())
         .spawn(move || {
+            let _capture_guard = capture_guard;
             let mut prev_frame: Option<Frame> = None;
             let mut pending_stable_scan = false;
             let mut last_resonator_id: Option<String> = None;

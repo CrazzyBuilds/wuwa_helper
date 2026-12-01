@@ -773,8 +773,30 @@ describe("Phase 2 typed Tauri IPC client helpers", () => {
       return true as T;
     };
 
-    expect(DEFAULT_HUD_ROIS["16:9"].whiwa_score).toEqual({ x: 0.01, y: 0.24, w: 0.16, h: 0.12 });
-    expect(DEFAULT_HUD_ROIS["21:9"].whiwa_score).toEqual({ x: 0.02, y: 0.12, w: 0.095, h: 0.055 });
+    expect(DEFAULT_HUD_ROIS["16:9"].whiwa_score).toEqual({
+      x: 0.015,
+      y: 0.275,
+      w: 0.145,
+      h: 0.065,
+    });
+    expect(DEFAULT_HUD_ROIS["21:9"].whiwa_score).toEqual({
+      x: 0.012,
+      y: 0.275,
+      w: 0.115,
+      h: 0.065,
+    });
+    expect(DEFAULT_HUD_ROIS["16:9"].resonator_panel).toEqual({
+      x: 0.095,
+      y: 0.115,
+      w: 0.215,
+      h: 0.49,
+    });
+    expect(DEFAULT_HUD_ROIS["16:9"].echo_details_panel).toEqual({
+      x: 0.695,
+      y: 0.1,
+      w: 0.295,
+      h: 0.81,
+    });
 
     await updateCombatRunNote("run-99", "Food buff + 24s rot", invoker);
 

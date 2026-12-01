@@ -3915,3 +3915,25 @@ fn update_combat_run_note_persists_in_sqlite_and_validates_limits() {
         update_combat_run_note_impl(&state, &run_id, &long_note).expect_err("long note must fail");
     assert_eq!(long_err.code, "INVALID_INPUT");
 }
+
+#[test]
+fn dashboard_capture_exclusion_guard_tracks_nested_refcount_cleanly() {
+    let state = test_state();
+    assert_eq!(state.active_dashboard_capture_exclusions(), 0);
+
+    {
+        let _outer = super::DashboardCaptureExclusionGuard::acquire_counter_only(&state);
+        assert_eq!(state.active_dashboard_capture_exclusions(), 1);
+
+        {
+            let _inner = super::DashboardCaptureExclusionGuard::acquire_counter_only(&state);
+            assert_eq!(state.active_dashboard_capture_exclusions(), 2);
+        }
+
+        // Still excluded while outer Watch & Scan guard is alive.
+        assert_eq!(state.active_dashboard_capture_exclusions(), 1);
+    }
+
+    // Restored to 0 once all nested guards drop.
+    assert_eq!(state.active_dashboard_capture_exclusions(), 0);
+}

@@ -72,9 +72,56 @@ pub struct ParsedDiscordCard {
     pub raw_ocr_text: Option<String>,
 }
 
+/// Total Character Menu Overview stats extracted from OCR (HP, ATK, DEF, Energy Regen, Crit. Rate, Crit. DMG).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ScannedResonatorStats {
+    /// Total displayed HP (e.g., `15360.0`).
+    #[serde(default)]
+    pub hp: Option<f64>,
+    /// Total displayed ATK (e.g., `2415.0`).
+    #[serde(default)]
+    pub atk: Option<f64>,
+    /// Total displayed DEF (e.g., `1180.0`).
+    #[serde(default)]
+    pub def: Option<f64>,
+    /// Displayed Energy Regen percentage (e.g., `124.8` for `124.8%`).
+    #[serde(default)]
+    pub energy_regen_pct: Option<f64>,
+    /// Displayed Crit. Rate percentage (e.g., `74.2` for `74.2%`).
+    #[serde(default)]
+    pub crit_rate_pct: Option<f64>,
+    /// Displayed Crit. DMG percentage (e.g., `232.4` for `232.4%`).
+    #[serde(default)]
+    pub crit_dmg_pct: Option<f64>,
+}
+
+impl ScannedResonatorStats {
+    /// Returns `true` when at least one overview stat field was extracted.
+    #[must_use]
+    pub const fn has_any(&self) -> bool {
+        self.hp.is_some()
+            || self.atk.is_some()
+            || self.def.is_some()
+            || self.energy_regen_pct.is_some()
+            || self.crit_rate_pct.is_some()
+            || self.crit_dmg_pct.is_some()
+    }
+
+    /// Returns the number of extracted overview stat fields (`0..=6`).
+    #[must_use]
+    pub const fn count(&self) -> usize {
+        (self.hp.is_some() as usize)
+            + (self.atk.is_some() as usize)
+            + (self.def.is_some() as usize)
+            + (self.energy_regen_pct.is_some() as usize)
+            + (self.crit_rate_pct.is_some() as usize)
+            + (self.crit_dmg_pct.is_some() as usize)
+    }
+}
+
 /// Structured result parsed from OCR text of an in-game Character Menu (Overview or Weapon tab)
 /// or Backpack → Weapons detail panel.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ScannedRosterItem {
     /// Detected UI screen context: `"resonator_overview"`, `"resonator_weapon"`, `"backpack_weapon"`, or `"unknown"`.
     pub source_screen: String,
@@ -94,6 +141,9 @@ pub struct ScannedRosterItem {
     pub weapon_level: Option<u8>,
     /// Extracted Weapon Syntonization rank (`1..=5`), if present.
     pub weapon_rank: Option<u8>,
+    /// Optional Character Menu Overview stats (HP, ATK, DEF, Energy Regen, Crit. Rate, Crit. DMG).
+    #[serde(default)]
+    pub overview_stats: Option<ScannedResonatorStats>,
     /// Non-fatal parsing warnings.
     pub warnings: Vec<String>,
     /// Original raw OCR text passed to the parser, useful for diagnostics and UI inspection.
@@ -781,12 +831,102 @@ fn strip_percent_suffix(text: &str) -> (&str, bool) {
     (trimmed, false)
 }
 
+#[inline]
+const fn is_ocr_digit_char(ch: char) -> bool {
+    ch.is_ascii_digit() || matches!(ch, 'I' | 'l' | '|' | 'O' | 'o')
+}
+
+#[inline]
+const fn normalize_ocr_digit_char(ch: char) -> char {
+    match ch {
+        'I' | 'l' | '|' => '1',
+        'O' | 'o' => '0',
+        other => other,
+    }
+}
+
+/// Collapses horizontal whitespace directly adjacent to decimal separators `.` or `,`
+/// when surrounded by digits or OCR digit lookalikes (e.g., `"IO. 10/0"` -> `"IO.10/0"`,
+/// `"10 .1%"` -> `"10.1%"`).
+fn collapse_decimal_whitespace(input: &str) -> String {
+    let chars: Vec<char> = input.chars().collect();
+    let mut out = String::with_capacity(input.len());
+    let mut i = 0usize;
+    while i < chars.len() {
+        if chars[i].is_whitespace() {
+            let prev = out.chars().next_back();
+            let mut j = i;
+            while j < chars.len() && chars[j].is_whitespace() {
+                j += 1;
+            }
+            let next = chars.get(j).copied();
+            let adjacent_to_decimal = matches!(prev, Some('.' | ','))
+                && next.is_some_and(is_ocr_digit_char)
+                || matches!(next, Some('.' | ',')) && prev.is_some_and(is_ocr_digit_char);
+            if adjacent_to_decimal {
+                i = j;
+                continue;
+            }
+        }
+        out.push(chars[i]);
+        i += 1;
+    }
+    out
+}
+
+/// Strips an explicit trailing letter-based percent misread (`o/o`, `O/O`, with optional spaces
+/// around `/`) before `o`/`O` are normalized to `0`, so single-digit values like `8o/o` do not
+/// become `80/0`.
+fn strip_explicit_letter_percent_misread(text: &str) -> Option<&str> {
+    let trimmed = text.trim_end();
+    let bytes = trimmed.as_bytes();
+    let &last = bytes.last()?;
+    if !matches!(last, b'o' | b'O') {
+        return None;
+    }
+    let before_second = trimmed[..trimmed.len() - 1].trim_end();
+    let before_slash = before_second.strip_suffix('/')?.trim_end();
+    let &first = before_slash.as_bytes().last()?;
+    if !matches!(first, b'o' | b'O') {
+        return None;
+    }
+    let prefix = before_slash[..before_slash.len() - 1].trim_end();
+    if prefix.chars().next_back().is_some_and(is_ocr_digit_char) {
+        Some(prefix)
+    } else {
+        None
+    }
+}
+
 fn parse_numeric_str(raw: &str) -> Result<(f64, bool), String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return Err("stat value string is empty".to_string());
     }
-    let (without_pct, had_percent) = strip_percent_suffix(trimmed);
+
+    let collapsed = collapse_decimal_whitespace(trimmed);
+    let (body_raw, pre_stripped_pct) =
+        if let Some(prefix) = strip_explicit_letter_percent_misread(&collapsed) {
+            (prefix, true)
+        } else {
+            (collapsed.as_str(), false)
+        };
+
+    // Normalize common OCR digit confusions (`I`/`l`/`|` -> `1`, `O`/`o` -> `0`) inside numeric tokens.
+    let digit_normalized: String = body_raw.chars().map(normalize_ocr_digit_char).collect();
+    let (without_pct, had_percent_suffix) = if pre_stripped_pct {
+        (digit_normalized.trim_end(), true)
+    } else {
+        strip_percent_suffix(&digit_normalized)
+    };
+    let had_percent = pre_stripped_pct || had_percent_suffix;
+
+    // Require at least one genuine ASCII digit unless an explicit `%` / `0/0` / `/0` suffix was present,
+    // preventing pure alphabetic words like `"Ill"`, `"oil"`, or `"O"` from parsing as numbers.
+    if !had_percent && !trimmed.bytes().any(|b| b.is_ascii_digit()) {
+        return Err(format!("invalid numeric stat value '{raw}'"));
+    }
+
     let without_plus = without_pct
         .strip_prefix('+')
         .map(str::trim)
@@ -1025,6 +1165,32 @@ fn strip_noise_prefix_to_stat_label(label: &str, for_main_stat: bool) -> Option<
                             return Some(rest);
                         }
                     }
+                }
+            }
+        }
+    }
+
+    // Fallback for leaked UI/window text prefixes (e.g., `;quer définitb.tement Havoc DMG Bonus`):
+    // strip arbitrary leading prefix tokens when the remaining suffix is a multi-word stat label
+    // OR every dropped prefix token contains non-alphabetic OCR/UI punctuation noise.
+    for drop_count in 1..spans.len() {
+        let suffix_start = spans[drop_count].0;
+        let suffix = trimmed[suffix_start..].trim_start();
+        if suffix.is_empty() {
+            continue;
+        }
+        let suffix_words = spans.len() - drop_count;
+        let all_prefix_noisy = spans[..drop_count].iter().all(|&(s, e)| {
+            let tok = &trimmed[s..e];
+            is_ocr_icon_noise_token(tok) || !tok.chars().all(char::is_alphabetic)
+        });
+        if suffix_words >= 2 || all_prefix_noisy {
+            if matches_suffix(suffix) {
+                return Some(suffix);
+            }
+            if let Some(rest) = strip_attached_single_char_icon_prefix(suffix) {
+                if matches_suffix(rest) {
+                    return Some(rest);
                 }
             }
         }
@@ -1562,10 +1728,12 @@ fn pre_join_ocr_lines(raw_text: &str) -> Vec<String> {
         if i + 1 < raw_lines.len() {
             let current_stripped = strip_bullet_prefix(&current);
             let next_trimmed = raw_lines[i + 1];
-            if split_stat_label_and_value(current_stripped).is_none()
-                && is_partial_stat_prefix(current_stripped)
-                && starts_with_ci(next_trimmed, "dmg")
-            {
+            let can_join = split_stat_label_and_value(current_stripped).is_none()
+                && ((is_partial_stat_prefix(current_stripped)
+                    && starts_with_ci(next_trimmed, "dmg"))
+                    || (is_partial_dmg_prefix(current_stripped)
+                        && starts_with_ci(next_trimmed, "bonus")));
+            if can_join {
                 current.push(' ');
                 current.push_str(next_trimmed);
                 i += 1;
@@ -1726,6 +1894,38 @@ fn is_partial_stat_prefix(label: &str) -> bool {
     false
 }
 
+fn is_partial_dmg_prefix(label: &str) -> bool {
+    let matches_key = |candidate: &str| {
+        let key = normalize_stat_key(candidate);
+        matches!(
+            key.as_str(),
+            "resonanceliberationdmg"
+                | "resonanceskilldmg"
+                | "heavyattackdmg"
+                | "basicattackdmg"
+                | "havocdmg"
+                | "spectrodmg"
+                | "aerodmg"
+                | "glaciodmg"
+                | "fusiondmg"
+                | "electrodmg"
+        )
+    };
+    if matches_key(label) {
+        return true;
+    }
+    let mut parts = label.split_whitespace();
+    if let Some(first) = parts.next() {
+        if is_ocr_icon_noise_token(first) {
+            let rest = label.trim_start()[first.len()..].trim_start();
+            if !rest.is_empty() && matches_key(rest) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 /// Returns `true` for orphan wrapped stat continuation lines such as `"DMG Bonus"` or `"Bonus"`
 /// left behind on the next line after `"9 Resonance Liberation 8.6%"`.
 fn is_orphan_stat_continuation_line(line: &str) -> bool {
@@ -1749,12 +1949,10 @@ fn is_bare_stat_value(line: &str) -> bool {
     if trimmed.is_empty() || is_echo_metadata_line(trimmed) {
         return false;
     }
-    // Reject bare `+25` style enhancement levels without `%` (or `0/0` percent misread).
-    let (_, has_pct) = strip_percent_suffix(trimmed);
-    if trimmed.starts_with('+') && !has_pct {
-        return false;
+    match parse_numeric_str(trimmed) {
+        Ok((_, had_percent)) => !(trimmed.starts_with('+') && !had_percent),
+        Err(_) => false,
     }
-    parse_numeric_str(trimmed).is_ok()
 }
 
 fn strip_trailing_echo_icons(text: &str) -> &str {
@@ -2754,12 +2952,109 @@ fn is_echo_metadata_line(line: &str) -> bool {
     false
 }
 
+fn is_pure_ocr_digits(token: &str) -> bool {
+    let core = token
+        .strip_prefix('+')
+        .or_else(|| token.strip_prefix('-'))
+        .unwrap_or(token);
+    !core.is_empty() && core.chars().all(is_ocr_digit_char)
+}
+
+fn is_standalone_percent_tail(slice: &str) -> bool {
+    let compact: String = slice.chars().filter(|c| !c.is_whitespace()).collect();
+    matches!(
+        compact.as_str(),
+        "%" | "0/0" | "o/o" | "O/O" | "0/o" | "o/0" | "0/O" | "O/0" | "/0" | "/o" | "/O" | "/"
+    )
+}
+
 fn split_stat_label_and_value(line: &str) -> Option<(String, f64, bool)> {
     let trimmed = line.trim();
     if trimmed.is_empty() {
         return None;
     }
 
+    // Collect whitespace-delimited token byte spans for multi-token OCR numeric tails
+    // such as `"IO. 10/0"`, `"10. 1%"`, `"10 .1%"`, `"7.9 /0"`, or `"10.0 0/0"`.
+    let mut spans: Vec<(usize, usize)> = Vec::new();
+    let mut in_token = false;
+    let mut tok_start = 0usize;
+    for (idx, ch) in trimmed.char_indices() {
+        if ch.is_whitespace() {
+            if in_token {
+                spans.push((tok_start, idx));
+                in_token = false;
+            }
+        } else if !in_token {
+            tok_start = idx;
+            in_token = true;
+        }
+    }
+    if in_token {
+        spans.push((tok_start, trimmed.len()));
+    }
+
+    if spans.len() >= 2 {
+        let mut start_idx = spans.len() - 1;
+        while start_idx > 0 {
+            let tail_slice = trimmed[spans[start_idx].0..].trim();
+            if is_standalone_percent_tail(tail_slice) {
+                start_idx -= 1;
+                continue;
+            }
+
+            let curr_tok = &trimmed[spans[start_idx].0..spans[start_idx].1];
+            let prev_tok = &trimmed[spans[start_idx - 1].0..spans[start_idx - 1].1];
+
+            // Handle `"0"` / `"o"` / `"O"` directly following a trailing slash token (`"0 / 0"`).
+            if matches!(curr_tok, "0" | "o" | "O") && prev_tok.ends_with('/') {
+                start_idx -= 1;
+                continue;
+            }
+
+            // Handle space right after decimal separator: `"IO."` + `"10/0"` or `"10."` + `"1%"`.
+            if let Some(prev_before_dec) = prev_tok
+                .strip_suffix('.')
+                .or_else(|| prev_tok.strip_suffix(','))
+            {
+                if is_pure_ocr_digits(prev_before_dec)
+                    && curr_tok.chars().next().is_some_and(is_ocr_digit_char)
+                    && !curr_tok.contains('.')
+                    && !curr_tok.contains(',')
+                {
+                    start_idx -= 1;
+                    continue;
+                }
+            }
+
+            // Handle space right before decimal separator: `"10"` + `".1%"` or `"IO"` + `".10/0"`.
+            if (curr_tok.starts_with('.') || curr_tok.starts_with(','))
+                && is_pure_ocr_digits(prev_tok)
+            {
+                start_idx -= 1;
+                continue;
+            }
+
+            break;
+        }
+
+        let candidate = &trimmed[spans[start_idx].0..];
+        if let Ok((parsed, had_percent)) = parse_numeric_str(candidate) {
+            if start_idx == 0 {
+                // Entire line is a bare numeric value with no label (e.g., `"IO. 10/0"`).
+                return None;
+            }
+            let label = trimmed[..spans[start_idx].0]
+                .trim()
+                .trim_end_matches([':', '-', '=', '|'])
+                .trim();
+            if !label.is_empty() {
+                return Some((label.to_string(), parsed, had_percent));
+            }
+        }
+    }
+
+    // Fallback for label + value glued without whitespace (e.g. `"ATK18%"`, `"Crit.Rate10.5%"`).
     let (without_pct, had_percent) = strip_percent_suffix(trimmed);
 
     if without_pct.is_empty() {
@@ -3748,6 +4043,12 @@ pub fn parse_roster_screen_ocr(
         warnings.push("No known Resonator or Weapon recognized in OCR text".to_string());
     }
 
+    let overview_stats = if source_screen == "resonator_overview" {
+        extract_overview_stats(raw_text)
+    } else {
+        None
+    };
+
     Ok(ScannedRosterItem {
         source_screen: source_screen.to_string(),
         resonator_id,
@@ -3758,9 +4059,281 @@ pub fn parse_roster_screen_ocr(
         weapon_name,
         weapon_level,
         weapon_rank,
+        overview_stats,
         warnings,
         raw_ocr_text: Some(raw_text.to_string()),
     })
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OverviewStatField {
+    Hp,
+    Atk,
+    Def,
+    EnergyRegenPct,
+    CritRatePct,
+    CritDmgPct,
+}
+
+fn classify_overview_stat_label_direct(label: &str) -> Option<OverviewStatField> {
+    let key = normalize_stat_key(label);
+    match key.as_str() {
+        "hp" | "pv" | "health" | "vie" | "maxhp" | "iip" => Some(OverviewStatField::Hp),
+        "atk" | "atq" | "attack" | "attaque" => Some(OverviewStatField::Atk),
+        "def" | "defense" => Some(OverviewStatField::Def),
+        "energyregen"
+        | "energyregeneration"
+        | "energyrecharge"
+        | "er"
+        | "regenerationdenergie"
+        | "regenerationenergie"
+        | "regendenergie"
+        | "regenenergie"
+        | "rechargedenergie"
+        | "rechargeenergie" => Some(OverviewStatField::EnergyRegenPct),
+        "critrate" | "tauxcrit" | "tauxcritique" | "tauxdecrit" | "tauxdecoupcritique"
+        | "chancecrit" => Some(OverviewStatField::CritRatePct),
+        "critdmg"
+        | "critdamage"
+        | "degatscrit"
+        | "dgtcrit"
+        | "degatscritiques"
+        | "degatsdecoupcritique" => Some(OverviewStatField::CritDmgPct),
+        _ => None,
+    }
+}
+
+fn classify_overview_stat_label(label: &str) -> Option<OverviewStatField> {
+    let stripped = strip_bullet_prefix(label);
+    if let Some(field) = classify_overview_stat_label_direct(stripped) {
+        return Some(field);
+    }
+    if let Some(rest) = strip_attached_single_char_icon_prefix(stripped) {
+        if let Some(field) = classify_overview_stat_label_direct(rest) {
+            return Some(field);
+        }
+    }
+    if let Some(suffix) = strip_noise_prefix_to_stat_label(stripped, true)
+        .or_else(|| strip_noise_prefix_to_stat_label(stripped, false))
+    {
+        if let Some(field) = classify_overview_stat_label_direct(suffix) {
+            return Some(field);
+        }
+    }
+    None
+}
+
+/// Parses a Character Overview stat value string, supporting thousands-separated flat integers
+/// (`"15,360"`, `"15 360"`, `"2,415"`) as well as OCR percentage tokens (`"232.4%"`, `"232,4%"`,
+/// `"232.40/0"`, `"74.2/0"`).
+fn parse_overview_stat_value(raw: &str) -> Option<(f64, bool)> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+
+    // Check for thousands-separated integer without percent (e.g., `"15,360"`, `"2 415"`, `"1,180"`).
+    let collapsed_digits = trimmed.replace([',', ' ', '\u{00A0}', '\u{202F}'], "");
+    let looks_thousands_int = !trimmed.contains('%')
+        && !trimmed.contains('/')
+        && !trimmed.contains('.')
+        && trimmed.contains([',', ' ', '\u{00A0}', '\u{202F}'])
+        && collapsed_digits.bytes().any(|b| b.is_ascii_digit())
+        && collapsed_digits.chars().all(is_ocr_digit_char);
+    if looks_thousands_int {
+        let parts: Vec<&str> = trimmed
+            .split([',', ' ', '\u{00A0}', '\u{202F}'])
+            .filter(|p| !p.is_empty())
+            .collect();
+        if parts.len() >= 2 && parts[1..].iter().all(|p| p.chars().count() == 3) {
+            let norm: String = collapsed_digits
+                .chars()
+                .map(normalize_ocr_digit_char)
+                .collect();
+            if let Ok(val) = norm.parse::<f64>() {
+                if val.is_finite() {
+                    return Some((val, false));
+                }
+            }
+        }
+    }
+
+    parse_numeric_str(trimmed).ok()
+}
+
+fn split_overview_stat_line(line: &str) -> Option<(OverviewStatField, f64, bool)> {
+    let trimmed = line.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+
+    // Handle space-separated thousands on flat overview lines (e.g., `"HP 15 360"`, `"ATK 2 415"`).
+    let tokens: Vec<&str> = trimmed.split_whitespace().collect();
+    if tokens.len() >= 3 {
+        let last = tokens[tokens.len() - 1];
+        let prev = tokens[tokens.len() - 2];
+        if last.chars().count() == 3
+            && last.chars().all(is_ocr_digit_char)
+            && (1..=3).contains(&prev.chars().count())
+            && prev.chars().all(is_ocr_digit_char)
+        {
+            let label = tokens[..tokens.len() - 2].join(" ");
+            if let Some(field) = classify_overview_stat_label(&label) {
+                let combined = format!("{prev} {last}");
+                if let Some((val, had_pct)) = parse_overview_stat_value(&combined) {
+                    return Some((field, val, had_pct));
+                }
+            }
+        }
+    }
+
+    // Handle comma-thousands on flat overview lines (e.g., `"HP 15,360"`, `"ATK 2,415"`).
+    if tokens.len() >= 2 {
+        let last = tokens[tokens.len() - 1];
+        if last.contains(',') && !last.contains('%') && !last.contains('/') {
+            let label = tokens[..tokens.len() - 1].join(" ");
+            if let Some(field) = classify_overview_stat_label(&label) {
+                if let Some((val, had_pct)) = parse_overview_stat_value(last) {
+                    return Some((field, val, had_pct));
+                }
+            }
+        }
+    }
+
+    let (label, val, had_pct) = split_stat_label_and_value(trimmed)?;
+    let field = classify_overview_stat_label(&label)?;
+    Some((field, val, had_pct))
+}
+
+fn record_overview_stat(
+    stats: &mut ScannedResonatorStats,
+    field: OverviewStatField,
+    raw_value: f64,
+    had_percent: bool,
+) {
+    if !raw_value.is_finite() || raw_value <= 0.0 {
+        return;
+    }
+    match field {
+        OverviewStatField::Hp if !had_percent && (100.0..=200_000.0).contains(&raw_value) => {
+            if stats.hp.is_none() {
+                stats.hp = Some(raw_value.round());
+            }
+        }
+        OverviewStatField::Atk if !had_percent && (50.0..=50_000.0).contains(&raw_value) => {
+            if stats.atk.is_none() {
+                stats.atk = Some(raw_value.round());
+            }
+        }
+        OverviewStatField::Def if !had_percent && (50.0..=50_000.0).contains(&raw_value) => {
+            if stats.def.is_none() {
+                stats.def = Some(raw_value.round());
+            }
+        }
+        OverviewStatField::EnergyRegenPct => {
+            let val = if raw_value > 400.0 && raw_value <= 4000.0 {
+                raw_value / 10.0
+            } else {
+                raw_value
+            };
+            if (50.0..=400.0).contains(&val) && stats.energy_regen_pct.is_none() {
+                stats.energy_regen_pct = Some((val * 10.0).round() / 10.0);
+            }
+        }
+        OverviewStatField::CritRatePct => {
+            let val = if raw_value > 200.0 && raw_value <= 2000.0 {
+                raw_value / 10.0
+            } else {
+                raw_value
+            };
+            if (1.0..=200.0).contains(&val) && stats.crit_rate_pct.is_none() {
+                stats.crit_rate_pct = Some((val * 10.0).round() / 10.0);
+            }
+        }
+        OverviewStatField::CritDmgPct => {
+            let val = if raw_value > 600.0 && raw_value <= 6000.0 {
+                raw_value / 10.0
+            } else {
+                raw_value
+            };
+            if (50.0..=600.0).contains(&val) && stats.crit_dmg_pct.is_none() {
+                stats.crit_dmg_pct = Some((val * 10.0).round() / 10.0);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Extracts Character Menu Overview stats (`HP`, `ATK`, `DEF`, `Energy Regen`, `Crit. Rate`,
+/// `Crit. DMG`) from raw OCR text, handling same-line, split-line, and column-split layouts.
+fn extract_overview_stats(raw_text: &str) -> Option<ScannedResonatorStats> {
+    let raw_lines: Vec<&str> = raw_text
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !is_decorative_separator(line))
+        .collect();
+
+    let mut stats = ScannedResonatorStats::default();
+    let mut idx = 0usize;
+
+    while idx < raw_lines.len() {
+        let line = raw_lines[idx];
+
+        // 1. Direct same-line `"Crit. DMG 232.4%"` / `"HP 15,360"` match.
+        if let Some((field, value, had_pct)) = split_overview_stat_line(line) {
+            record_overview_stat(&mut stats, field, value, had_pct);
+            idx += 1;
+            continue;
+        }
+
+        // 2. Column-split block (`N >= 1` bare overview stat labels followed by `N` bare values).
+        if let Some(first_field) = classify_overview_stat_label(line) {
+            let mut fields = vec![first_field];
+            while idx + fields.len() < raw_lines.len() {
+                let candidate = raw_lines[idx + fields.len()];
+                if split_overview_stat_line(candidate).is_some() {
+                    break;
+                }
+                if let Some(f) = classify_overview_stat_label(candidate) {
+                    fields.push(f);
+                } else {
+                    break;
+                }
+            }
+
+            let val_start = idx + fields.len();
+            let mut values: Vec<(f64, bool)> = Vec::new();
+            while val_start + values.len() < raw_lines.len() {
+                let candidate = raw_lines[val_start + values.len()];
+                if is_echo_metadata_line(candidate) {
+                    break;
+                }
+                if let Some(parsed) = parse_overview_stat_value(candidate) {
+                    values.push(parsed);
+                } else {
+                    break;
+                }
+            }
+
+            if !values.is_empty() {
+                let pairs = fields.len().min(values.len());
+                for offset in 0..pairs {
+                    let (val, had_pct) = values[offset];
+                    record_overview_stat(&mut stats, fields[offset], val, had_pct);
+                }
+                idx = val_start + pairs;
+                continue;
+            }
+        }
+
+        idx += 1;
+    }
+
+    if stats.has_any() {
+        Some(stats)
+    } else {
+        None
+    }
 }
 
 fn extract_optional_u8(obj: &Map<String, Value>, keys: &[&str]) -> Option<u8> {
@@ -5732,5 +6305,221 @@ Echoes of Astrl Tide (5/5)
         card.echoes[0].sonata_set = "Unrelated Custom Junk".to_string();
         refine_parsed_echoes_with_dataset(&mut card, &dataset);
         assert_eq!(card.echoes[0].sonata_set, "Unrelated Custom Junk");
+    }
+
+    #[test]
+    fn golden_lot17_real_excarat_raw_ocr_recovers_all_five_substats_1800_and_io_10() {
+        let ocr = r#"
+Excarat +25
+COST 1
+X ATK 1800/0
+HP 2280
++ ATK 7.1%
++ Basic Attack DMG Bonus 9.4%
++ Crit. Rate 6.9%
++ Resonance Skill DMG Bonus 11.6%
++ Resonance Liberation DMG Bonus IO. 10/0
+Sonata Effect
+Havoc Eclipse (2/5)
+Equipped by Phrolova
+"#;
+        let parsed = parse_discord_card_ocr(ocr).expect("parse real Excarat dump");
+        assert!(
+            parsed.warnings.is_empty(),
+            "expected zero warnings, got {:?}",
+            parsed.warnings
+        );
+        assert_eq!(parsed.echoes.len(), 1);
+        let echo = &parsed.echoes[0];
+        assert_eq!(echo.name, "Excarat");
+        assert_eq!(echo.cost, EchoCost::Cost1);
+        assert_eq!(echo.sonata_set, "Havoc Eclipse");
+        assert_eq!(echo.locked_by_resonator.as_deref(), Some("Phrolova"));
+        assert_eq!(echo.main_stat_kind, MainStatKind::AtkPct);
+        assert!((echo.main_stat_value - 0.18).abs() < 1e-9);
+        assert_eq!(echo.substats.len(), 5);
+
+        let expected = [
+            (SubstatKind::AtkPct, 0.071),
+            (SubstatKind::BasicDmgPct, 0.094),
+            (SubstatKind::CritRate, 0.069),
+            (SubstatKind::SkillDmgPct, 0.116),
+            (SubstatKind::LiberationDmgPct, 0.101),
+        ];
+        for (actual, (exp_kind, exp_val)) in echo.substats.iter().zip(expected) {
+            assert_eq!(actual.kind, exp_kind);
+            assert!(
+                (actual.value - exp_val).abs() < 1e-9,
+                "expected {exp_kind:?} = {exp_val}, got {}",
+                actual.value
+            );
+        }
+
+        // Also verify standalone/column-split `IO. 10/0` parsing directly
+        let split_val = parse_numeric_str("IO. 10/0").expect("parse IO. 10/0");
+        assert!((split_val.0 - 10.1).abs() < 1e-9);
+        assert!(split_val.1);
+    }
+
+    #[test]
+    fn golden_lot17_real_nightmare_tambourinist_raw_ocr_strips_leaked_ui_prefix_and_reads_stats() {
+        let ocr = r#"
+Nightmare: Tambourinist +25
+COST 3
+;quer définitb.tement Havoc DMG Bonus 30.00/0
+ATK 100
++ Crit. Rate 8.7%
++ DEF 60
++ Crit. DMG 18.6%
+430
+Sonata Effect
+Dream of the Lost (3/3)
+Equipped by Phrolova
+"#;
+        let parsed = parse_discord_card_ocr(ocr).expect("parse real Nightmare: Tambourinist dump");
+        assert!(
+            parsed.warnings.is_empty(),
+            "expected zero warnings, got {:?}",
+            parsed.warnings
+        );
+        assert_eq!(parsed.echoes.len(), 1);
+        let echo = &parsed.echoes[0];
+        assert_eq!(echo.name, "Nightmare: Tambourinist");
+        assert_eq!(echo.cost, EchoCost::Cost3);
+        assert_eq!(echo.sonata_set, "Dream of the Lost");
+        assert_eq!(echo.locked_by_resonator.as_deref(), Some("Phrolova"));
+        assert_eq!(
+            echo.main_stat_kind,
+            MainStatKind::ElementalDmg(Element::Havoc)
+        );
+        assert!((echo.main_stat_value - 0.30).abs() < 1e-9);
+        assert_eq!(echo.substats.len(), 4);
+
+        let expected = [
+            (SubstatKind::CritRate, 0.087),
+            (SubstatKind::FlatDef, 60.0),
+            (SubstatKind::CritDmg, 0.186),
+            (SubstatKind::FlatHp, 430.0),
+        ];
+        for (actual, (exp_kind, exp_val)) in echo.substats.iter().zip(expected) {
+            assert_eq!(actual.kind, exp_kind);
+            assert!(
+                (actual.value - exp_val).abs() < 1e-9,
+                "expected {exp_kind:?} = {exp_val}, got {}",
+                actual.value
+            );
+        }
+    }
+
+    #[test]
+    fn golden_lot17_real_havoc_dreadmane_raw_ocr_handles_missing_space_attackdmg_and_3000() {
+        let ocr = r#"
+Havoc Dreadmane +25
+COST 3
+Havoc DMG Bonus 30.00/0
+ATK 100
++ ATK 8.6%
++ Crit. DMG 19.8%
++ Heavy AttackDMG Bonus 10.1%
++ Resonance Liberation DMG Bonus 8.6%
+Sonata Effect
+Havoc Eclipse (2/5)
+Equipped by Phrolova
+"#;
+        let parsed = parse_discord_card_ocr(ocr).expect("parse real Havoc Dreadmane dump");
+        assert!(
+            parsed.warnings.is_empty(),
+            "expected zero warnings, got {:?}",
+            parsed.warnings
+        );
+        assert_eq!(parsed.echoes.len(), 1);
+        let echo = &parsed.echoes[0];
+        assert_eq!(echo.name, "Havoc Dreadmane");
+        assert_eq!(echo.cost, EchoCost::Cost3);
+        assert_eq!(echo.sonata_set, "Havoc Eclipse");
+        assert_eq!(echo.locked_by_resonator.as_deref(), Some("Phrolova"));
+        assert_eq!(
+            echo.main_stat_kind,
+            MainStatKind::ElementalDmg(Element::Havoc)
+        );
+        assert!((echo.main_stat_value - 0.30).abs() < 1e-9);
+        assert_eq!(echo.substats.len(), 4);
+
+        let expected = [
+            (SubstatKind::AtkPct, 0.086),
+            (SubstatKind::CritDmg, 0.198),
+            (SubstatKind::HeavyDmgPct, 0.101),
+            (SubstatKind::LiberationDmgPct, 0.086),
+        ];
+        for (actual, (exp_kind, exp_val)) in echo.substats.iter().zip(expected) {
+            assert_eq!(actual.kind, exp_kind);
+            assert!(
+                (actual.value - exp_val).abs() < 1e-9,
+                "expected {exp_kind:?} = {exp_val}, got {}",
+                actual.value
+            );
+        }
+    }
+
+    #[test]
+    fn parse_roster_screen_ocr_extracts_all_six_overview_stats_including_crit_dmg_232_4() {
+        let dataset = real_v1_dataset();
+
+        // Layout A: Same-line overview rows (with comma thousands and % / 0/0)
+        let same_line = r#"
+Phrolova
+Lv. 90/90
+HP 15,360
+ATK 2,415
+DEF 1,180
+Energy Regen 124.8%
+Crit. Rate 74.2%
+Crit. DMG 232.4%
+"#;
+        let parsed_a =
+            parse_roster_screen_ocr(same_line, &dataset).expect("parse same-line overview");
+        assert_eq!(parsed_a.source_screen, "resonator_overview");
+        assert_eq!(parsed_a.resonator_id.as_deref(), Some("phrolova"));
+        assert_eq!(parsed_a.resonator_level, Some(90));
+        let stats_a = parsed_a
+            .overview_stats
+            .as_ref()
+            .expect("overview_stats present");
+        assert_eq!(stats_a.hp, Some(15_360.0));
+        assert_eq!(stats_a.atk, Some(2_415.0));
+        assert_eq!(stats_a.def, Some(1_180.0));
+        assert_eq!(stats_a.energy_regen_pct, Some(124.8));
+        assert_eq!(stats_a.crit_rate_pct, Some(74.2));
+        assert_eq!(stats_a.crit_dmg_pct, Some(232.4));
+
+        // Layout B: Column-split overview table (labels block followed by values block + OCR 0/0)
+        let column_split = r#"
+Phrolova
+Lv. 90/90
+HP
+ATK
+DEF
+Energy Regen
+Crit. Rate
+Crit. DMG
+15 360
+2415
+1180
+124.80/0
+74.2%
+232.40/0
+"#;
+        let parsed_b =
+            parse_roster_screen_ocr(column_split, &dataset).expect("parse column-split overview");
+        let stats_b = parsed_b
+            .overview_stats
+            .as_ref()
+            .expect("column-split overview_stats present");
+        assert_eq!(stats_b.hp, Some(15_360.0));
+        assert_eq!(stats_b.atk, Some(2_415.0));
+        assert_eq!(stats_b.def, Some(1_180.0));
+        assert_eq!(stats_b.energy_regen_pct, Some(124.8));
+        assert_eq!(stats_b.crit_rate_pct, Some(74.2));
+        assert_eq!(stats_b.crit_dmg_pct, Some(232.4));
     }
 }

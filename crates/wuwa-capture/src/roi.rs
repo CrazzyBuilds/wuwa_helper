@@ -73,10 +73,10 @@ impl NormalizedRect {
 
 fn default_resonator_panel_16_9() -> NormalizedRect {
     NormalizedRect {
-        x: 0.085,
-        y: 0.085,
-        w: 0.30,
-        h: 0.42,
+        x: 0.095,
+        y: 0.115,
+        w: 0.215,
+        h: 0.490,
     }
 }
 
@@ -116,16 +116,16 @@ impl HudCalibrationProfile {
         Self {
             name: "Default 16:9 (1920x1080)".to_string(),
             boss_hp_bar: NormalizedRect {
-                x: 0.30,
-                y: 0.065,
-                w: 0.40,
-                h: 0.022,
+                x: 0.354,
+                y: 0.049,
+                w: 0.298,
+                h: 0.015,
             },
             stage_timer: NormalizedRect {
                 x: 0.44,
-                y: 0.10,
+                y: 0.095,
                 w: 0.12,
-                h: 0.068,
+                h: 0.072,
             },
             slot_1_indicator: NormalizedRect {
                 x: 0.90,
@@ -152,15 +152,15 @@ impl HudCalibrationProfile {
                 h: 0.075,
             },
             whiwa_score: NormalizedRect {
-                x: 0.01,
-                y: 0.24,
-                w: 0.16,
-                h: 0.12,
+                x: 0.015,
+                y: 0.275,
+                w: 0.145,
+                h: 0.065,
             },
             echo_details_panel: NormalizedRect {
-                x: 0.67,
+                x: 0.695,
                 y: 0.10,
-                w: 0.33,
+                w: 0.295,
                 h: 0.81,
             },
             resonator_panel: default_resonator_panel_16_9(),
@@ -179,16 +179,16 @@ impl HudCalibrationProfile {
         Self {
             name: "Default 21:9 Ultrawide (3440x1440)".to_string(),
             boss_hp_bar: NormalizedRect {
-                x: 0.35,
-                y: 0.065,
-                w: 0.30,
-                h: 0.022,
+                x: 0.390,
+                y: 0.049,
+                w: 0.220,
+                h: 0.015,
             },
             stage_timer: NormalizedRect {
-                x: 0.47,
-                y: 0.020,
-                w: 0.06,
-                h: 0.035,
+                x: 0.455,
+                y: 0.095,
+                w: 0.090,
+                h: 0.072,
             },
             slot_1_indicator: NormalizedRect {
                 x: 0.92,
@@ -215,22 +215,22 @@ impl HudCalibrationProfile {
                 h: 0.075,
             },
             whiwa_score: NormalizedRect {
-                x: 0.02,
-                y: 0.12,
-                w: 0.095,
-                h: 0.055,
+                x: 0.012,
+                y: 0.275,
+                w: 0.115,
+                h: 0.065,
             },
             echo_details_panel: NormalizedRect {
-                x: 0.72,
-                y: 0.14,
-                w: 0.24,
-                h: 0.72,
+                x: 0.745,
+                y: 0.10,
+                w: 0.245,
+                h: 0.81,
             },
             resonator_panel: NormalizedRect {
-                x: 0.145,
-                y: 0.085,
-                w: 0.24,
-                h: 0.42,
+                x: 0.140,
+                y: 0.115,
+                w: 0.170,
+                h: 0.490,
             },
             pause_modal: NormalizedRect {
                 x: 0.31,

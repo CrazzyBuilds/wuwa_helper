@@ -1690,4 +1690,121 @@ describe("EchoInventoryPage", () => {
     expect(listTab).toHaveAttribute("aria-selected", "true");
     expect(screen.getByTestId("echo-inventory-list")).toBeInTheDocument();
   });
+
+  it("filters searchable Echo name combobox, auto-fills Cost 3 & Sonata for Nightmare: Tambourinist, and keeps modal open on Escape", async () => {
+    const user = userEvent.setup();
+    const catalogWithDream: StaticCatalogResponse = {
+      ...SAMPLE_CATALOG,
+      sonata_sets: [
+        ...SAMPLE_CATALOG.sonata_sets,
+        {
+          id: "dream_of_the_lost",
+          name: "Dream of the Lost",
+          two_piece_effect: "3-Piece Set.",
+          five_piece_effect: "Crit. Rate +20%.",
+          element_bonus: null,
+        },
+      ],
+    };
+    const mockList = vi.fn<() => Promise<Echo[]>>().mockResolvedValue([]);
+    const mockUpsert = vi.fn<(echo: Echo) => Promise<void>>().mockResolvedValue(undefined);
+
+    render(
+      <EchoInventoryPage
+        catalog={catalogWithDream}
+        onListEchoes={mockList}
+        onUpsertEcho={mockUpsert}
+      />,
+    );
+
+    await user.click(screen.getByTestId("open-add-echo-modal-btn"));
+    const dialog = screen.getByRole("dialog");
+
+    const nameInput = within(dialog).getByRole("combobox", { name: "Nom de l'Écho" });
+    await user.type(nameInput, "tamb");
+
+    const listbox = within(dialog).getByRole("listbox", { name: "Suggestions d'Échos WuWa" });
+    const nightmareOption = within(listbox).getByRole("option", {
+      name: /Nightmare: Tambourinist/i,
+    });
+    expect(nightmareOption).toBeInTheDocument();
+
+    // Pressing Escape closes the combobox dropdown without closing the modal dialog
+    await user.keyboard("{Escape}");
+    expect(within(dialog).queryByRole("listbox")).not.toBeInTheDocument();
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
+
+    // Reopen via ArrowDown and click Nightmare: Tambourinist -> auto-fills Cost 3 & Dream of the Lost
+    await user.keyboard("{ArrowDown}");
+    const reopenedList = within(dialog).getByRole("listbox");
+    await user.click(
+      within(reopenedList).getByRole("option", { name: /Nightmare: Tambourinist/i }),
+    );
+
+    expect(nameInput).toHaveValue("Nightmare: Tambourinist");
+    expect(within(dialog).getByLabelText("Coût")).toHaveValue("Cost3");
+    expect(within(dialog).getByLabelText("Set Sonata")).toHaveValue("Dream of the Lost");
+    expect(within(dialog).getByLabelText("Valeur stat principale (%)")).toHaveValue(30);
+  });
+
+  it("loads sample JSON and sample Discord /create text, and copies exported JSON via Copier JSON button", async () => {
+    const user = userEvent.setup();
+    const mockList = vi.fn<() => Promise<Echo[]>>().mockResolvedValue(SAMPLE_ECHOES);
+    const exportedPayload = '{"schema_version":1,"echoes":[{"id":"echo-jue-1"}]}';
+    const mockExport = vi.fn<() => Promise<string>>().mockResolvedValue(exportedPayload);
+    const mockImport = vi
+      .fn<(rawJson: string) => Promise<ImportEchoesSummary>>()
+      .mockResolvedValue({
+        source_format: "wuwa_helper_v1",
+        imported_count: 2,
+        imported_ids: ["sample-fenrico-1", "sample-tambourinist-2"],
+        skipped: [],
+      });
+
+    const writeTextSpy = vi.fn<(text: string) => Promise<void>>().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText: writeTextSpy },
+    });
+
+    render(
+      <EchoInventoryPage
+        catalog={SAMPLE_CATALOG}
+        initialSubTab="scan"
+        onListEchoes={mockList}
+        onImportEchoesJson={mockImport}
+        onExportInventoryJson={mockExport}
+      />,
+    );
+
+    // 1. One-click sample JSON fills valid wuwa_helper_v1 payload ready to import
+    await user.click(screen.getByTestId("load-sample-json-btn"));
+    const jsonTextarea = screen.getByLabelText("Payload JSON d'Échos") as HTMLTextAreaElement;
+    expect(jsonTextarea.value).toContain('"schema_version": 1');
+    expect(jsonTextarea.value).toContain("Reminiscence: Fenrico");
+    expect(jsonTextarea.value).toContain("Nightmare: Tambourinist");
+
+    await user.click(screen.getByRole("button", { name: "Importer JSON" }));
+    await waitFor(() => {
+      expect(mockImport).toHaveBeenCalledTimes(1);
+    });
+
+    // 2. One-click sample Discord /create fills realistic OCR text
+    await user.click(screen.getByTestId("load-sample-discord-btn"));
+    const discordTextarea = screen.getByLabelText(
+      "Texte OCR de la carte Discord",
+    ) as HTMLTextAreaElement;
+    expect(discordTextarea.value).toContain("Resonator: Phrolova Lv. 90");
+    expect(discordTextarea.value).toContain("Nightmare: Tambourinist");
+
+    // 3. Copier JSON exports, copies to clipboard, and shows selectable preview
+    await user.click(screen.getByTestId("copy-exported-json-btn"));
+    await waitFor(() => {
+      expect(mockExport).toHaveBeenCalledTimes(1);
+      expect(writeTextSpy).toHaveBeenCalledWith(exportedPayload);
+    });
+    const preview = await screen.findByTestId("exported-json-preview");
+    expect(preview).toHaveValue(exportedPayload);
+    expect(screen.getByText("Export JSON copié dans le presse-papiers.")).toBeInTheDocument();
+  });
 });

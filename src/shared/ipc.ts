@@ -897,16 +897,16 @@ export const DEFAULT_HUD_ROIS: Record<
   }
 > = {
   "16:9": {
-    stage_timer: { x: 0.44, y: 0.1, w: 0.12, h: 0.068 },
-    echo_details_panel: { x: 0.67, y: 0.1, w: 0.33, h: 0.81 },
-    resonator_panel: { x: 0.085, y: 0.085, w: 0.3, h: 0.42 },
-    whiwa_score: { x: 0.01, y: 0.24, w: 0.16, h: 0.12 },
+    stage_timer: { x: 0.44, y: 0.095, w: 0.12, h: 0.072 },
+    echo_details_panel: { x: 0.695, y: 0.1, w: 0.295, h: 0.81 },
+    resonator_panel: { x: 0.095, y: 0.115, w: 0.215, h: 0.49 },
+    whiwa_score: { x: 0.015, y: 0.275, w: 0.145, h: 0.065 },
   },
   "21:9": {
-    stage_timer: { x: 0.47, y: 0.02, w: 0.06, h: 0.035 },
-    echo_details_panel: { x: 0.72, y: 0.14, w: 0.24, h: 0.72 },
-    resonator_panel: { x: 0.145, y: 0.085, w: 0.24, h: 0.42 },
-    whiwa_score: { x: 0.02, y: 0.12, w: 0.095, h: 0.055 },
+    stage_timer: { x: 0.455, y: 0.095, w: 0.09, h: 0.072 },
+    echo_details_panel: { x: 0.745, y: 0.1, w: 0.245, h: 0.81 },
+    resonator_panel: { x: 0.14, y: 0.115, w: 0.17, h: 0.49 },
+    whiwa_score: { x: 0.012, y: 0.275, w: 0.115, h: 0.065 },
   },
 };
 
@@ -957,6 +957,15 @@ export type RosterScanSourceScreen =
   | "backpack_weapon"
   | "unknown";
 
+export interface ScannedResonatorStats {
+  hp?: number | null;
+  atk?: number | null;
+  def?: number | null;
+  energy_regen_pct?: number | null;
+  crit_rate_pct?: number | null;
+  crit_dmg_pct?: number | null;
+}
+
 export interface ScannedRosterItem {
   source_screen: RosterScanSourceScreen | string;
   resonator_id: string | null;
@@ -967,6 +976,7 @@ export interface ScannedRosterItem {
   weapon_name: string | null;
   weapon_level: number | null;
   weapon_rank: number | null;
+  overview_stats?: ScannedResonatorStats | null;
   warnings: string[];
   raw_ocr_text?: string | null;
 }

@@ -26,7 +26,8 @@ use wuwa_domain::telemetry::{
 };
 
 use super::{
-    compute_frame_mean_brightness, encode_rgba_to_png_data_url, DEFAULT_TARGET_ROTATION_SECS,
+    compute_frame_mean_brightness, encode_rgba_to_png_data_url, DashboardCaptureExclusionGuard,
+    DEFAULT_TARGET_ROTATION_SECS,
 };
 use crate::error::IpcError;
 use crate::state::{resolved_hud_profile, AppState, CaptureSettings, CollectedLiveTelemetry};
@@ -1254,6 +1255,8 @@ pub fn test_capture_diagnostics_impl(
 #[tauri::command]
 pub fn test_capture_diagnostics(
     state: State<'_, AppState>,
+    app: AppHandle,
 ) -> Result<CaptureDiagnosticsResult, IpcError> {
+    let _capture_guard = DashboardCaptureExclusionGuard::acquire(&app, state.inner());
     test_capture_diagnostics_impl(state.inner())
 }
