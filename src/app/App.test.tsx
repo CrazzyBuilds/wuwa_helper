@@ -1,6 +1,7 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { QUICKSTART_DISMISSED_STORAGE_KEY } from "../shared/QuickStartBanner";
 import type {
   CaptureSettings,
   CombatRunRecord,
@@ -112,6 +113,11 @@ const DEMO_CAPABILITIES: PlatformCapabilities = {
 describe("App tabbed dashboard shell", () => {
   beforeEach(() => {
     window.location.hash = "";
+    try {
+      window.localStorage.removeItem(QUICKSTART_DISMISSED_STORAGE_KEY);
+    } catch {
+      // Ignore restricted storage environments.
+    }
   });
 
   it("renders all 6 dashboard tabs and switches views cleanly", async () => {
@@ -491,5 +497,197 @@ describe("App tabbed dashboard shell", () => {
 
     await user.click(screen.getByRole("button", { name: "Fermer la notification" }));
     expect(stack).not.toHaveTextContent("Inventaire exporté");
+  });
+
+  it("renders QuickStartBanner when milestones are incomplete, navigates on step clicks, collapses and dismisses cleanly", async () => {
+    const user = userEvent.setup();
+    const echoes: Echo[] = [
+      {
+        id: "e-1",
+        name: "Jue",
+        cost: "Cost4",
+        sonata_set: "Celestial Light",
+        main_stat_kind: "CritRate",
+        main_stat_value: 0.22,
+        substats: [],
+        locked_by_resonator: null,
+      },
+      {
+        id: "e-2",
+        name: "Lightcrusher",
+        cost: "Cost3",
+        sonata_set: "Celestial Light",
+        main_stat_kind: { ElementalDmg: "Spectro" },
+        main_stat_value: 0.3,
+        substats: [],
+        locked_by_resonator: null,
+      },
+    ];
+
+    render(
+      <App
+        catalog={EMPTY_CATALOG}
+        onListEchoes={vi.fn<() => Promise<Echo[]>>().mockResolvedValue(echoes)}
+        onListResonatorBuilds={vi.fn<() => Promise<SavedResonatorBuild[]>>().mockResolvedValue([])}
+        onListTeams={vi.fn<() => Promise<SavedTeam[]>>().mockResolvedValue([])}
+        onGetCaptureCapabilities={vi
+          .fn<() => Promise<PlatformCapabilities>>()
+          .mockResolvedValue(DEMO_CAPABILITIES)}
+        onListCombatRuns={vi
+          .fn<(limit: number) => Promise<CombatRunRecord[]>>()
+          .mockResolvedValue([])}
+      />,
+    );
+
+    const banner = await screen.findByTestId("quickstart-banner");
+    expect(banner).toHaveTextContent("Démarrage rapide");
+    expect(screen.getByTestId("quickstart-progress-pill")).toHaveTextContent("0 / 3 étapes");
+    expect(screen.getByTestId("quickstart-step-echoes")).toHaveTextContent(
+      "2 / 5 échos — F10 ou Watch & Scan",
+    );
+
+    // Step 2 switches to Roster & Équipes
+    await user.click(screen.getByTestId("quickstart-step-builds"));
+    expect(screen.getByRole("tab", { name: "Roster & Équipes" })).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+
+    // Step 3 switches to Télémétrie & Runs
+    await user.click(screen.getByTestId("quickstart-step-runs"));
+    expect(screen.getByRole("tab", { name: "Télémétrie & Runs" })).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+
+    // Step 1 navigates back to Inventaire & Import and opens the scan sub-tab
+    await user.click(screen.getByTestId("quickstart-step-echoes"));
+    expect(screen.getByRole("tab", { name: "Inventaire & Import" })).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+    expect(await screen.findByTestId("inventory-subtab-scan")).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+
+    // Collapse & expand toggle
+    await user.click(screen.getByTestId("toggle-quickstart-btn"));
+    expect(screen.queryByTestId("quickstart-steps")).not.toBeInTheDocument();
+    await user.click(screen.getByTestId("toggle-quickstart-btn"));
+    expect(screen.getByTestId("quickstart-steps")).toBeInTheDocument();
+
+    // Permanent dismissal persists to localStorage
+    await user.click(screen.getByTestId("dismiss-quickstart-btn"));
+    expect(screen.queryByTestId("quickstart-banner")).not.toBeInTheDocument();
+    expect(window.localStorage.getItem(QUICKSTART_DISMISSED_STORAGE_KEY)).toBe("1");
+  });
+
+  it("auto-hides QuickStartBanner when all 3 onboarding milestones are already met", async () => {
+    const fiveEchoes: Echo[] = Array.from({ length: 5 }, (_, idx) => ({
+      id: `echo-${idx + 1}`,
+      name: `Echo ${idx + 1}`,
+      cost: "Cost3",
+      sonata_set: "Celestial Light",
+      main_stat_kind: "AtkPct",
+      main_stat_value: 0.3,
+      substats: [],
+      locked_by_resonator: null,
+    }));
+    const oneBuild: SavedResonatorBuild[] = [
+      {
+        id: "build-1",
+        resonator_id: "phrolova",
+        level: 90,
+        sequence_node: 0,
+        weapon_id: null,
+        weapon_rank: 1,
+        updated_at: "2026-12-01T10:00:00Z",
+      },
+    ];
+    const oneRun: CombatRunRecord[] = [
+      {
+        id: "run-1",
+        mode: "ToA",
+        floor_id: "hazard-4",
+        team_id: "team-1",
+        duration_secs: 60,
+        boss_hp_remaining_pct: 0,
+        observed_dps: 45000,
+        theoretical_dps: 48000,
+        required_dps: 25000,
+        events: [],
+        created_at: "2026-12-01T10:00:00Z",
+      },
+    ];
+
+    render(
+      <App
+        catalog={EMPTY_CATALOG}
+        onListEchoes={vi.fn<() => Promise<Echo[]>>().mockResolvedValue(fiveEchoes)}
+        onListResonatorBuilds={vi
+          .fn<() => Promise<SavedResonatorBuild[]>>()
+          .mockResolvedValue(oneBuild)}
+        onListTeams={vi.fn<() => Promise<SavedTeam[]>>().mockResolvedValue([])}
+        onListCombatRuns={vi
+          .fn<(limit: number) => Promise<CombatRunRecord[]>>()
+          .mockResolvedValue(oneRun)}
+      />,
+    );
+
+    expect(await screen.findByTestId("tab-badge-inventory")).toHaveTextContent("5");
+    expect(await screen.findByTestId("tab-badge-teams")).toHaveTextContent("1");
+    expect(await screen.findByTestId("tab-badge-telemetry")).toHaveTextContent("1");
+    expect(screen.queryByTestId("quickstart-banner")).not.toBeInTheDocument();
+  });
+
+  it("switches Dashboard tabs via Alt+1..6 shortcuts and ignores shortcuts while typing in an input", async () => {
+    render(
+      <App
+        catalog={EMPTY_CATALOG}
+        onListEchoes={vi.fn<() => Promise<Echo[]>>().mockResolvedValue([])}
+        onListResonatorBuilds={vi.fn<() => Promise<SavedResonatorBuild[]>>().mockResolvedValue([])}
+        onListTeams={vi.fn<() => Promise<SavedTeam[]>>().mockResolvedValue([])}
+        onGetCaptureCapabilities={vi
+          .fn<() => Promise<PlatformCapabilities>>()
+          .mockResolvedValue(DEMO_CAPABILITIES)}
+        onListCombatRuns={vi
+          .fn<(limit: number) => Promise<CombatRunRecord[]>>()
+          .mockResolvedValue([])}
+      />,
+    );
+
+    const tabInventory = screen.getByRole("tab", { name: "Inventaire & Import" });
+    const tabTeams = screen.getByRole("tab", { name: "Roster & Équipes" });
+    const tabTelemetry = screen.getByRole("tab", { name: "Télémétrie & Runs" });
+    const tabCalculator = screen.getByRole("tab", { name: "Calculateur Direct" });
+
+    expect(tabInventory).toHaveAttribute("title", "Alt+1");
+    expect(tabTeams).toHaveAttribute("title", "Alt+2");
+    expect(tabTelemetry).toHaveAttribute("title", "Alt+5");
+    expect(tabCalculator).toHaveAttribute("title", "Alt+6");
+
+    // Alt+2 switches to Roster & Équipes
+    fireEvent.keyDown(window, { key: "2", code: "Digit2", altKey: true });
+    expect(tabTeams).toHaveAttribute("aria-selected", "true");
+
+    // Alt+5 switches to Télémétrie & Runs
+    fireEvent.keyDown(window, { key: "5", code: "Digit5", altKey: true });
+    expect(tabTelemetry).toHaveAttribute("aria-selected", "true");
+
+    // Typing Alt+2 inside an <input> must NOT steal focus or switch tabs
+    const dpsInput = await screen.findByLabelText("DPS Théorique de l'équipe");
+    dpsInput.focus();
+    fireEvent.keyDown(dpsInput, { key: "2", code: "Digit2", altKey: true });
+    expect(tabTelemetry).toHaveAttribute("aria-selected", "true");
+    expect(tabTeams).toHaveAttribute("aria-selected", "false");
+
+    // Alt+1 returns to Inventaire & Import
+    fireEvent.keyDown(window, { key: "1", code: "Digit1", altKey: true });
+    expect(tabInventory).toHaveAttribute("aria-selected", "true");
+
+    // Ctrl+Alt+2 must NOT switch tabs
+    fireEvent.keyDown(window, { key: "2", code: "Digit2", altKey: true, ctrlKey: true });
+    expect(tabInventory).toHaveAttribute("aria-selected", "true");
   });
 });

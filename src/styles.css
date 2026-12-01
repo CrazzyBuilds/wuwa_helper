@@ -4859,3 +4859,218 @@ kbd {
 .dashboard-toast-close:hover {
   color: var(--text-primary);
 }
+
+/* Lot 16.3 — Quick-Start Onboarding Banner, Focus-Visible A11y & Visual Polish */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(148, 163, 184, 0.3) rgba(11, 15, 23, 0.45);
+}
+
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-track {
+  background: rgba(11, 15, 23, 0.45);
+  border-radius: 999px;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.28);
+  border-radius: 999px;
+  border: 2px solid transparent;
+  background-clip: content-box;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(148, 163, 184, 0.48);
+  border: 2px solid transparent;
+  background-clip: content-box;
+}
+
+.tab-button:focus-visible,
+.subtab-button:focus-visible,
+.btn:focus-visible,
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible,
+.quickstart-step:focus-visible,
+.echo-sort-btn:focus-visible,
+.dashboard-toast-close:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.card {
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.18);
+}
+
+.section-header-row {
+  margin-bottom: 6px;
+}
+
+.echo-row:hover {
+  background: rgba(56, 189, 248, 0.065);
+}
+
+.quickstart-banner {
+  max-width: 1240px;
+  margin-bottom: 18px;
+  padding: 14px 16px;
+  border-radius: 12px;
+  background: linear-gradient(135deg, rgba(18, 24, 38, 0.94) 0%, rgba(22, 31, 50, 0.88) 100%);
+  border: 1px solid rgba(56, 189, 248, 0.28);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.22);
+}
+
+.quickstart-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.quickstart-title-group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+.quickstart-title {
+  margin: 0;
+  font-size: 0.96rem;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+  color: var(--text-primary);
+}
+
+.quickstart-progress-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 9px;
+  border-radius: 999px;
+  font-size: 0.72rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  background: var(--info-bg);
+  border: 1px solid var(--info-border);
+  color: var(--accent);
+}
+
+.quickstart-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.quickstart-grid {
+  margin-top: 12px;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.quickstart-step {
+  appearance: none;
+  text-align: left;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 13px 14px;
+  border-radius: 10px;
+  background: rgba(14, 20, 32, 0.88);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-primary);
+  font-family: inherit;
+  cursor: pointer;
+  transition: transform 140ms ease, border-color 140ms ease, background-color 140ms ease, box-shadow
+    140ms ease;
+}
+
+.quickstart-step:hover {
+  transform: translateY(-2px);
+  border-color: rgba(56, 189, 248, 0.55);
+  background: rgba(22, 31, 50, 0.96);
+  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.28);
+}
+
+.quickstart-step--done {
+  background: rgba(16, 185, 129, 0.08);
+  border-color: rgba(16, 185, 129, 0.4);
+}
+
+.quickstart-step--done:hover {
+  border-color: rgba(52, 211, 153, 0.68);
+  background: rgba(16, 185, 129, 0.14);
+}
+
+.quickstart-step-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+}
+
+.quickstart-step-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 22px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 0.7rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  background: var(--info-bg);
+  border: 1px solid var(--info-border);
+  color: var(--accent);
+}
+
+.quickstart-step-badge--done {
+  background: var(--badge-bg);
+  border-color: var(--badge-border);
+  color: var(--badge-text);
+}
+
+.quickstart-step-arrow {
+  font-size: 0.82rem;
+  color: var(--accent);
+  opacity: 0.72;
+  transition: transform 140ms ease, opacity 140ms ease;
+}
+
+.quickstart-step:hover .quickstart-step-arrow {
+  transform: translateX(2px);
+  opacity: 1;
+}
+
+.quickstart-step--done .quickstart-step-arrow {
+  color: var(--badge-text);
+}
+
+.quickstart-step-title {
+  font-size: 0.88rem;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+.quickstart-step-desc {
+  font-size: 0.79rem;
+  color: var(--text-muted);
+  line-height: 1.4;
+}
+
+.quickstart-step--done .quickstart-step-desc {
+  color: #a7f3d0;
+}
+
+@media (max-width: 860px) {
+  .quickstart-grid {
+    grid-template-columns: 1fr;
+  }
+}

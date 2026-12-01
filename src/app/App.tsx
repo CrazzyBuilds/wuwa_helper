@@ -1,11 +1,13 @@
 import { listen } from "@tauri-apps/api/event";
 import { Suspense, lazy, useCallback, useEffect, useRef, useState } from "react";
 import { OverlayHud } from "../features/overlay/OverlayHud";
+import type { InventorySubTabId } from "../features/roster/EchoInventoryPage";
 import {
   DashboardToastStack,
   type NotifyToastFn,
   useDashboardToasts,
 } from "../shared/DashboardToastStack";
+import { QuickStartBanner } from "../shared/QuickStartBanner";
 
 const DamagePreview = lazy(() =>
   import("../features/optimizer/DamagePreview").then((module) => ({
@@ -148,6 +150,20 @@ const DASHBOARD_TABS: ReadonlyArray<TabDefinition> = [
   { id: "calculator", label: "Calculateur Direct" },
 ];
 
+function isEditableEventTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) {
+    return false;
+  }
+  const tagName = target.tagName;
+  if (tagName === "INPUT" || tagName === "TEXTAREA" || tagName === "SELECT") {
+    return true;
+  }
+  if (target.isContentEditable || target.getAttribute("contenteditable") === "true") {
+    return true;
+  }
+  return target.closest('[contenteditable="true"]') !== null;
+}
+
 export interface AppProps {
   initialTab?: DashboardTabId;
   catalog?: StaticCatalogResponse | null;
@@ -262,7 +278,40 @@ export function App({
   const [sharedEchoes, setSharedEchoes] = useState<Echo[] | undefined>(undefined);
   const [savedBuildsCount, setSavedBuildsCount] = useState<number | null>(null);
   const [savedRunsCount, setSavedRunsCount] = useState<number | null>(null);
+  const [countsHydrated, setCountsHydrated] = useState(false);
+  const [inventorySubTabRequest, setInventorySubTabRequest] = useState<{
+    subTab?: InventorySubTabId;
+    key: number;
+  }>({ key: 0 });
   const [telemetryTeamPreset, setTelemetryTeamPreset] = useState<TelemetryTeamPreset | null>(null);
+
+  const selectTab = useCallback((tabId: DashboardTabId) => {
+    setInventorySubTabRequest((prev) =>
+      prev.subTab !== undefined ? { subTab: undefined, key: prev.key } : prev,
+    );
+    setActiveTab(tabId);
+  }, []);
+
+  const handleOpenEchoScan = useCallback(() => {
+    setInventorySubTabRequest((prev) => ({ subTab: "scan", key: prev.key + 1 }));
+    setActiveTab("inventory");
+  }, []);
+
+  const handleOpenTeams = useCallback(() => {
+    selectTab("teams");
+  }, [selectTab]);
+
+  const handleOpenTelemetry = useCallback(() => {
+    selectTab("telemetry");
+  }, [selectTab]);
+
+  const handleBuildsChanged = useCallback((builds: SavedResonatorBuild[]) => {
+    setSavedBuildsCount(builds.length);
+  }, []);
+
+  const handleRunsChanged = useCallback((runs: CombatRunRecord[]) => {
+    setSavedRunsCount(runs.length);
+  }, []);
 
   const { toasts, pushToast, pushScanToast, dismissToast } = useDashboardToasts(initialScanToast);
   const prevInitialScanToastRef = useRef<EchoScanToastPayload | null>(initialScanToast);
@@ -289,7 +338,7 @@ export function App({
 
     let cancelled = false;
 
-    void onListEchoes()
+    const echoesPromise = onListEchoes()
       .then((items) => {
         if (!cancelled) {
           setSharedEchoes((prev) => prev ?? items);
@@ -299,7 +348,7 @@ export function App({
         // Ignore outside desktop runtime.
       });
 
-    void onListResonatorBuilds()
+    const buildsPromise = onListResonatorBuilds()
       .then((items) => {
         if (!cancelled) {
           setSavedBuildsCount(items.length);
@@ -309,7 +358,7 @@ export function App({
         // Ignore outside desktop runtime.
       });
 
-    void onListCombatRuns(50)
+    const runsPromise = onListCombatRuns(50)
       .then((items) => {
         if (!cancelled) {
           setSavedRunsCount(items.length);
@@ -319,10 +368,51 @@ export function App({
         // Ignore outside desktop runtime.
       });
 
+    void Promise.allSettled([echoesPromise, buildsPromise, runsPromise]).finally(() => {
+      if (!cancelled) {
+        setCountsHydrated(true);
+      }
+    });
+
     return () => {
       cancelled = true;
     };
   }, [hash, onListCombatRuns, onListEchoes, onListResonatorBuilds]);
+
+  // Dashboard keyboard shortcuts: Alt+1 .. Alt+6 switch main tabs.
+  useEffect(() => {
+    if (hash === "#/overlay") {
+      return;
+    }
+
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || !event.altKey || event.ctrlKey || event.metaKey) {
+        return;
+      }
+      if (isEditableEventTarget(event.target)) {
+        return;
+      }
+
+      let tabIndex = -1;
+      if (event.key >= "1" && event.key <= "6") {
+        tabIndex = Number(event.key) - 1;
+      } else if (/^Digit[1-6]$/.test(event.code)) {
+        tabIndex = Number(event.code.slice(5)) - 1;
+      }
+
+      if (tabIndex < 0 || tabIndex >= DASHBOARD_TABS.length) {
+        return;
+      }
+
+      event.preventDefault();
+      selectTab(DASHBOARD_TABS[tabIndex].id);
+    };
+
+    window.addEventListener("keydown", handleKeyDown);
+    return () => {
+      window.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [hash, selectTab]);
 
   useEffect(() => {
     if (hash === "#/overlay" || !isTauriRuntime()) {
@@ -554,7 +644,7 @@ export function App({
 
   const handleSendTeamToTelemetry = (preset: TelemetryTeamPreset) => {
     setTelemetryTeamPreset(preset);
-    setActiveTab("telemetry");
+    selectTab("telemetry");
   };
 
   const handleProfileRestored = () => {
@@ -580,14 +670,6 @@ export function App({
         // Ignore refresh error outside desktop runtime.
       });
   };
-
-  const handleBuildsChanged = useCallback((builds: SavedResonatorBuild[]) => {
-    setSavedBuildsCount(builds.length);
-  }, []);
-
-  const handleRunsChanged = useCallback((runs: CombatRunRecord[]) => {
-    setSavedRunsCount(runs.length);
-  }, []);
 
   const echoCount = sharedEchoes !== undefined ? sharedEchoes.length : null;
   const incompleteEchoCount =
@@ -643,7 +725,7 @@ export function App({
       )}
 
       <nav className="tab-bar" role="tablist" aria-label="Modules WuWa Helper">
-        {DASHBOARD_TABS.map((tab) => {
+        {DASHBOARD_TABS.map((tab, index) => {
           const isSelected = activeTab === tab.id;
           return (
             <button
@@ -653,8 +735,9 @@ export function App({
               role="tab"
               aria-selected={isSelected}
               aria-controls={`panel-${tab.id}`}
+              title={`Alt+${index + 1}`}
               className={`tab-button ${isSelected ? "tab-button-active" : ""}`}
-              onClick={() => setActiveTab(tab.id)}
+              onClick={() => selectTab(tab.id)}
             >
               <span>{tab.label}</span>
               {tab.id === "inventory" && echoCount !== null && (
@@ -695,6 +778,18 @@ export function App({
         })}
       </nav>
 
+      {countsHydrated && (
+        <QuickStartBanner
+          echoCount={echoCount ?? 0}
+          buildsCount={savedBuildsCount ?? 0}
+          runsCount={savedRunsCount ?? 0}
+          hotkeys={hotkeys}
+          onOpenEchoScan={handleOpenEchoScan}
+          onOpenTeams={handleOpenTeams}
+          onOpenTelemetry={handleOpenTelemetry}
+        />
+      )}
+
       <main
         id={`panel-${activeTab}`}
         role="tabpanel"
@@ -705,6 +800,8 @@ export function App({
           {activeTab === "inventory" && (
             <EchoInventoryPage
               catalog={catalog}
+              requestedSubTab={inventorySubTabRequest.subTab}
+              requestedSubTabKey={inventorySubTabRequest.key}
               onListEchoes={onListEchoes}
               onUpsertEcho={onUpsertEcho}
               onDeleteEcho={onDeleteEcho}

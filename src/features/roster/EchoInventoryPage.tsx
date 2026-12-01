@@ -63,6 +63,8 @@ type EchoSortDir = "asc" | "desc";
 export interface EchoInventoryPageProps {
   catalog?: StaticCatalogResponse | null;
   initialSubTab?: InventorySubTabId;
+  requestedSubTab?: InventorySubTabId;
+  requestedSubTabKey?: number;
   onListEchoes?: () => Promise<Echo[]>;
   onUpsertEcho?: (echo: Echo) => Promise<void>;
   onDeleteEcho?: (id: string) => Promise<boolean>;
@@ -244,6 +246,8 @@ export function mergeParsedCards(
 export function EchoInventoryPage({
   catalog = null,
   initialSubTab = "list",
+  requestedSubTab,
+  requestedSubTabKey = 0,
   onListEchoes = listEchoes,
   onUpsertEcho = upsertEcho,
   onDeleteEcho = deleteEcho,
@@ -262,7 +266,15 @@ export function EchoInventoryPage({
   onEchoesChanged,
   onNotify,
 }: EchoInventoryPageProps) {
-  const [activeSubTab, setActiveSubTab] = useState<InventorySubTabId>(initialSubTab);
+  const [activeSubTab, setActiveSubTab] = useState<InventorySubTabId>(
+    requestedSubTab ?? initialSubTab,
+  );
+
+  useEffect(() => {
+    if (requestedSubTab && requestedSubTabKey > 0) {
+      setActiveSubTab(requestedSubTab);
+    }
+  }, [requestedSubTab, requestedSubTabKey]);
   const [echoes, setEchoes] = useState<Echo[]>([]);
   const [isLoading, setIsLoading] = useState(false);
   const [inventoryError, setInventoryError] = useState<IpcError | null>(null);
