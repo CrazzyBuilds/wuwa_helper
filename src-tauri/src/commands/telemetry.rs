@@ -13,8 +13,9 @@ use wuwa_capture::platform::{
 use wuwa_capture::ports::{CaptureError, Frame, FrameSource, OcrEngine};
 use wuwa_capture::replay::{StubOcrEngine, SyntheticHudBuilder};
 use wuwa_capture::roi::{
-    crop_roi_rgba, detect_pause_modal, extract_telemetry_sample,
-    extract_telemetry_sample_with_debug, extract_whiwa_score_with_debug, parse_timer_text,
+    crop_roi_rgba, detect_active_slot, detect_pause_modal, detect_resonance_chain_sequence,
+    extract_telemetry_sample, extract_telemetry_sample_with_debug, extract_whiwa_score_with_debug,
+    measure_boss_hp_pct, measure_concerto_pct, parse_timer_text,
     threshold_bright_text_to_bw_padded, threshold_hud_timer_to_bw_padded,
     threshold_whiwa_cyan_timer_to_bw_padded, threshold_whiwa_score_to_bw_padded,
     HudCalibrationProfile, NormalizedRect,
@@ -128,6 +129,18 @@ pub struct CaptureDiagnosticsResult {
     /// Parsed Whimpering Wastes integer score from `whiwa_score` ROI, if recognized.
     #[serde(default)]
     pub parsed_whiwa_score: Option<u32>,
+    /// Measured Boss HP bar fill percentage (`0.0..=100.0`), if detected on the frame.
+    #[serde(default)]
+    pub boss_hp_pct: Option<f64>,
+    /// Detected active team slot (`1..=3`), if detected on the frame.
+    #[serde(default)]
+    pub active_slot: Option<u8>,
+    /// Measured Concerto Energy gauge percentage (`0.0..=100.0`), if detected on the frame.
+    #[serde(default)]
+    pub concerto_pct: Option<f64>,
+    /// Detected Resonance Chain sequence (`0..=6`) when capturing the Character Resonance Chain screen.
+    #[serde(default)]
+    pub resonance_chain_sequence: Option<u8>,
 }
 
 /// Pure implementation for listing persisted combat run records newest-first.
@@ -1307,6 +1320,11 @@ pub fn test_capture_diagnostics_with_sources(
         None => (None, None),
     };
 
+    let (boss_hp_pct, _) = measure_boss_hp_pct(&frame, profile.boss_hp_bar);
+    let (active_slot, _) = detect_active_slot(&frame, &profile);
+    let (concerto_pct, _) = measure_concerto_pct(&frame, profile.concerto_gauge);
+    let resonance_chain_sequence = detect_resonance_chain_sequence(&frame);
+
     Ok(CaptureDiagnosticsResult {
         capture_target: settings.capture_target.clone(),
         hud_profile: settings.hud_profile.clone(),
@@ -1325,6 +1343,10 @@ pub fn test_capture_diagnostics_with_sources(
         whiwa_score_bw_png_base64: Some(whiwa_score_bw_png_base64),
         raw_whiwa_score_ocr,
         parsed_whiwa_score,
+        boss_hp_pct,
+        active_slot,
+        concerto_pct,
+        resonance_chain_sequence,
     })
 }
 

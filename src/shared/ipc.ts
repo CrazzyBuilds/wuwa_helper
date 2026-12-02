@@ -348,6 +348,7 @@ export interface SavedResonatorBuild {
   sequence_node: number;
   weapon_id: string | null;
   weapon_rank: number;
+  weapon_level?: number;
   updated_at: string;
 }
 
@@ -937,6 +938,10 @@ export interface CaptureDiagnosticsResult {
   whiwa_score_bw_png_base64?: string | null;
   raw_whiwa_score_ocr?: string | null;
   parsed_whiwa_score?: number | null;
+  boss_hp_pct?: number | null;
+  active_slot?: number | null;
+  concerto_pct?: number | null;
+  resonance_chain_sequence?: number | null;
 }
 
 export interface EchoCaptureDiagnosticsResult {

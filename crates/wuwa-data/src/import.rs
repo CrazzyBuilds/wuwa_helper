@@ -4513,8 +4513,8 @@ fn collect_equipped_weapons_map(
     res_candidates: &[NameMatchCandidate<'_>],
     wep_candidates: &[NameMatchCandidate<'_>],
     dataset: &StaticDataset,
-) -> HashMap<String, (String, u8)> {
-    let mut equipped: HashMap<String, (String, u8)> = HashMap::new();
+) -> HashMap<String, (String, u8, u8)> {
+    let mut equipped: HashMap<String, (String, u8, u8)> = HashMap::new();
     let Some(weapons_val) = root_map.get("weapons").or_else(|| root_map.get("Weapons")) else {
         return equipped;
     };
@@ -4556,6 +4556,10 @@ fn collect_equipped_weapons_map(
         let Some(weapon_id) = match_weapon_in_dataset(&wep_raw, wep_candidates, dataset) else {
             continue;
         };
+        let weapon_level =
+            extract_optional_u8(wobj, &["level", "lvl", "lv", "weapon_level", "weaponLevel"])
+                .unwrap_or(90)
+                .clamp(1, 90);
         let rank = extract_optional_u8(
             wobj,
             &[
@@ -4569,7 +4573,10 @@ fn collect_equipped_weapons_map(
         )
         .unwrap_or(1)
         .clamp(1, 5);
-        equipped.insert(resonator_id.to_string(), (weapon_id.to_string(), rank));
+        equipped.insert(
+            resonator_id.to_string(),
+            (weapon_id.to_string(), weapon_level, rank),
+        );
     }
 
     equipped
@@ -4581,7 +4588,7 @@ fn parse_community_character_entry(
     entry: &Value,
     res_candidates: &[NameMatchCandidate<'_>],
     wep_candidates: &[NameMatchCandidate<'_>],
-    equipped_weapons: &HashMap<String, (String, u8)>,
+    equipped_weapons: &HashMap<String, (String, u8, u8)>,
     dataset: &StaticDataset,
 ) -> Result<SavedResonatorBuild, ImportItemIssue> {
     let Some(obj) = entry.as_object() else {
@@ -4645,6 +4652,7 @@ fn parse_community_character_entry(
     // Resolve inline weapon (nested object or flat fields), then top-level equipped weapons,
     // then a compatible default weapon from the static catalog.
     let mut resolved_weapon_id: Option<String> = None;
+    let mut resolved_weapon_level: Option<u8> = None;
     let mut resolved_weapon_rank: Option<u8> = None;
 
     if let Some(weapon_val) = obj.get("weapon").or_else(|| obj.get("Weapon")) {
@@ -4655,6 +4663,8 @@ fn parse_community_character_entry(
                 resolved_weapon_id =
                     match_weapon_in_dataset(&w_raw, wep_candidates, dataset).map(str::to_string);
             }
+            resolved_weapon_level =
+                extract_optional_u8(wobj, &["level", "lvl", "lv", "weapon_level", "weaponLevel"]);
             resolved_weapon_rank = extract_optional_u8(
                 wobj,
                 &[
@@ -4681,6 +4691,10 @@ fn parse_community_character_entry(
         }
     }
 
+    if resolved_weapon_level.is_none() {
+        resolved_weapon_level = extract_optional_u8(obj, &["weapon_level", "weaponLevel"]);
+    }
+
     if resolved_weapon_rank.is_none() {
         resolved_weapon_rank = extract_optional_u8(
             obj,
@@ -4695,8 +4709,11 @@ fn parse_community_character_entry(
     }
 
     if resolved_weapon_id.is_none() {
-        if let Some((w_id, w_rank)) = equipped_weapons.get(resonator_id) {
+        if let Some((w_id, w_level, w_rank)) = equipped_weapons.get(resonator_id) {
             resolved_weapon_id = Some(w_id.clone());
+            if resolved_weapon_level.is_none() {
+                resolved_weapon_level = Some(*w_level);
+            }
             if resolved_weapon_rank.is_none() {
                 resolved_weapon_rank = Some(*w_rank);
             }
@@ -4705,6 +4722,7 @@ fn parse_community_character_entry(
 
     let weapon_id =
         resolved_weapon_id.or_else(|| default_weapon_id_for_resonator(resonator_id, dataset));
+    let weapon_level = resolved_weapon_level.unwrap_or(90).clamp(1, 90);
     let weapon_rank = resolved_weapon_rank.unwrap_or(1).clamp(1, 5);
 
     Ok(SavedResonatorBuild {
@@ -4713,6 +4731,7 @@ fn parse_community_character_entry(
         level,
         sequence_node,
         weapon_id,
+        weapon_level,
         weapon_rank,
         updated_at: String::new(),
     })
@@ -4822,15 +4841,17 @@ pub fn import_community_roster_json(
         }
     } else if has_weapons {
         // Weapons-only export with equippedBy owners: synthesize builds for each owner.
-        let mut sorted_owners: Vec<(&String, &(String, u8))> = equipped_weapons.iter().collect();
+        let mut sorted_owners: Vec<(&String, &(String, u8, u8))> =
+            equipped_weapons.iter().collect();
         sorted_owners.sort_by(|a, b| a.0.cmp(b.0));
-        for (resonator_id, (weapon_id, weapon_rank)) in sorted_owners {
+        for (resonator_id, (weapon_id, weapon_level, weapon_rank)) in sorted_owners {
             upsert_build_dedup(SavedResonatorBuild {
                 id: format!("build-{resonator_id}"),
                 resonator_id: resonator_id.clone(),
                 level: 90,
                 sequence_node: 0,
                 weapon_id: Some(weapon_id.clone()),
+                weapon_level: *weapon_level,
                 weapon_rank: *weapon_rank,
                 updated_at: String::new(),
             });
@@ -4896,6 +4917,7 @@ mod tests {
             level: 90,
             sequence_node: 0,
             weapon_id: Some("ages_of_harvest".to_string()),
+            weapon_level: 90,
             weapon_rank: 1,
             updated_at: "2026-11-28T12:00:00Z".to_string(),
         }
@@ -6940,5 +6962,50 @@ Crit. DMG 232.4%
             .expect("parse overview with sidebar");
         assert_eq!(parsed_overview.source_screen, "resonator_overview");
         assert!(parsed_overview.overview_stats.is_some());
+    }
+
+    #[test]
+    fn import_community_roster_extracts_weapon_level_or_defaults_to_90() {
+        let dataset = real_v1_dataset();
+        let raw = r#"{
+            "characters": [
+                {
+                    "name": "Jinhsi",
+                    "level": 90,
+                    "sequence": 1,
+                    "weapon": { "name": "Ages of Harvest", "level": 80, "rank": 2 }
+                },
+                {
+                    "name": "Phrolova",
+                    "level": 80,
+                    "sequence": 0
+                },
+                {
+                    "name": "Verina",
+                    "level": 70,
+                    "weapon": "Variation"
+                }
+            ],
+            "weapons": [
+                {
+                    "name": "Lethean Elegy",
+                    "level": 70,
+                    "rank": 1,
+                    "equippedBy": "Phrolova"
+                }
+            ]
+        }"#;
+        let res = import_community_roster_json(raw, &dataset).expect("import community roster");
+        assert_eq!(res.builds.len(), 3);
+
+        let by_id = |id: &str| {
+            res.builds
+                .iter()
+                .find(|b| b.resonator_id == id)
+                .expect("expected build")
+        };
+        assert_eq!(by_id("jinhsi").weapon_level, 80);
+        assert_eq!(by_id("phrolova").weapon_level, 70);
+        assert_eq!(by_id("verina").weapon_level, 90);
     }
 }

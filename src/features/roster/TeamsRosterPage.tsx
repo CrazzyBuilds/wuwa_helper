@@ -340,6 +340,7 @@ export function TeamsRosterPage({
   const [buildSequence, setBuildSequence] = useState<number>(0);
   const [buildWeaponId, setBuildWeaponId] = useState<string>(() => weapons[0]?.id ?? "");
   const [buildWeaponRank, setBuildWeaponRank] = useState<number>(1);
+  const [buildWeaponLevel, setBuildWeaponLevel] = useState<string>("90");
   const [isSavingBuild, setIsSavingBuild] = useState(false);
   const [buildStatus, setBuildStatus] = useState<string | null>(null);
   const [buildError, setBuildError] = useState<IpcError | null>(null);
@@ -747,6 +748,12 @@ export function TeamsRosterPage({
       return;
     }
 
+    const parsedWeaponLevel =
+      buildWeaponLevel.trim() === "" ? 90 : Math.round(Number(buildWeaponLevel));
+    const clampedWeaponLevel = Number.isFinite(parsedWeaponLevel)
+      ? Math.min(90, Math.max(1, parsedWeaponLevel))
+      : 90;
+
     const build: SavedResonatorBuild = {
       id: `build-${buildResonatorId}`,
       resonator_id: buildResonatorId,
@@ -754,6 +761,7 @@ export function TeamsRosterPage({
       sequence_node: buildSequence,
       weapon_id: buildWeaponId || null,
       weapon_rank: buildWeaponRank,
+      weapon_level: clampedWeaponLevel,
       updated_at: new Date().toISOString(),
     };
 
@@ -781,6 +789,7 @@ export function TeamsRosterPage({
     setBuildSequence(build.sequence_node);
     setBuildWeaponId(build.weapon_id ?? "");
     setBuildWeaponRank(build.weapon_rank);
+    setBuildWeaponLevel(String(build.weapon_level ?? 90));
     setBuildStatus(null);
     setBuildError(null);
     setIsBuildFormOpen(true);
@@ -1256,9 +1265,9 @@ export function TeamsRosterPage({
                           <span className="kv-label">Arme</span>
                           <strong>
                             {weaponDef
-                              ? `${weaponDef.name} R${build.weapon_rank}`
+                              ? `${weaponDef.name} · Lv.${build.weapon_level ?? 90} R${build.weapon_rank}`
                               : build.weapon_id
-                                ? `${build.weapon_id} R${build.weapon_rank}`
+                                ? `${build.weapon_id} · Lv.${build.weapon_level ?? 90} R${build.weapon_rank}`
                                 : "Aucune arme"}
                           </strong>
                         </div>
@@ -1385,6 +1394,18 @@ export function TeamsRosterPage({
                           </option>
                         ))}
                       </select>
+                    </div>
+
+                    <div className="field">
+                      <label htmlFor="build-weapon-level">Niv. arme</label>
+                      <input
+                        id="build-weapon-level"
+                        type="number"
+                        min={1}
+                        max={90}
+                        value={buildWeaponLevel}
+                        onChange={(e) => setBuildWeaponLevel(e.target.value)}
+                      />
                     </div>
                   </div>
 

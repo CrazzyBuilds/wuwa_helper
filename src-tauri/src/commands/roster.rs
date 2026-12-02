@@ -688,6 +688,7 @@ pub fn merge_scanned_roster_into_build(
     let dataset = state.dataset();
     let has_actionable_data = scanned.resonator_id.is_some()
         || scanned.weapon_id.is_some()
+        || scanned.weapon_level.is_some()
         || scanned.weapon_rank.is_some()
         || scanned.resonator_level.is_some()
         || scanned.sequence.is_some();
@@ -762,6 +763,9 @@ pub fn merge_scanned_roster_into_build(
                     prev.weapon_rank = 1;
                 }
             }
+            if let Some(wlv) = scanned.weapon_level {
+                prev.weapon_level = wlv.clamp(1, 90);
+            }
             if let Some(rank) = scanned.weapon_rank {
                 prev.weapon_rank = rank.clamp(1, 5);
             }
@@ -776,6 +780,7 @@ pub fn merge_scanned_roster_into_build(
             let weapon_id = valid_weapon_id
                 .map(str::to_string)
                 .or_else(|| default_weapon_id_for_resonator(&target_resonator_id, dataset));
+            let weapon_level = scanned.weapon_level.unwrap_or(90).clamp(1, 90);
             let weapon_rank = scanned.weapon_rank.unwrap_or(1).clamp(1, 5);
             SavedResonatorBuild {
                 id: format!("build-{target_resonator_id}"),
@@ -783,6 +788,7 @@ pub fn merge_scanned_roster_into_build(
                 level: scanned.resonator_level.unwrap_or(90).clamp(1, 90),
                 sequence_node: scanned.sequence.unwrap_or(0).min(6),
                 weapon_id,
+                weapon_level,
                 weapon_rank,
                 updated_at: String::new(),
             }
@@ -855,12 +861,10 @@ fn build_roster_scan_toast(
                     .as_deref()
                     .and_then(|wid| dataset.weapon(wid))
                     .map(|w| {
-                        if scan.scanned.weapon_id.is_some() {
-                            if let Some(wlv) = scan.scanned.weapon_level {
-                                return format!(" · {} Lv.{wlv} R{}", w.name, build.weapon_rank);
-                            }
-                        }
-                        format!(" · {} R{}", w.name, build.weapon_rank)
+                        format!(
+                            " · {} Lv.{} R{}",
+                            w.name, build.weapon_level, build.weapon_rank
+                        )
                     })
                     .unwrap_or_default();
                 let detail = format!(

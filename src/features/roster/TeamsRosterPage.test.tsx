@@ -283,6 +283,10 @@ describe("TeamsRosterPage", () => {
     await user.selectOptions(screen.getByLabelText("Séquence (S0–S6)"), "2");
     await user.selectOptions(screen.getByLabelText("Arme"), "lethean_elegy");
     await user.selectOptions(screen.getByLabelText("Rang d'arme (R1–R5)"), "3");
+    const weaponLevelInput = screen.getByLabelText("Niv. arme");
+    expect(weaponLevelInput).toHaveValue(90);
+    await user.clear(weaponLevelInput);
+    await user.type(weaponLevelInput, "80");
 
     await user.click(screen.getByRole("button", { name: "Enregistrer le build" }));
 
@@ -295,6 +299,7 @@ describe("TeamsRosterPage", () => {
           sequence_node: 2,
           weapon_id: "lethean_elegy",
           weapon_rank: 3,
+          weapon_level: 80,
         }),
       );
     });
@@ -303,9 +308,15 @@ describe("TeamsRosterPage", () => {
     expect(card).toHaveTextContent("Phrolova");
     expect(card).toHaveTextContent("Havoc");
     expect(card).toHaveTextContent("Lv.90 · S2");
-    expect(card).toHaveTextContent("Lethean Elegy R3");
+    expect(card).toHaveTextContent("Lethean Elegy · Lv.80 R3");
     // Both "Phrolova" and "phrolova" locked echoes matched!
     expect(screen.getByTestId("build-echo-count-phrolova")).toHaveTextContent("2 / 5 Écho(s)");
+
+    // Clicking Modifier populates Niv. arme from the saved build
+    await user.clear(weaponLevelInput);
+    await user.type(weaponLevelInput, "70");
+    await user.click(within(card).getByRole("button", { name: "Modifier" }));
+    expect(screen.getByLabelText("Niv. arme")).toHaveValue(80);
 
     await user.click(within(card).getByRole("button", { name: "Supprimer le build Phrolova" }));
 
@@ -1900,7 +1911,10 @@ describe("TeamsRosterPage", () => {
     await waitFor(() => {
       expect(mockScanOnce).toHaveBeenCalledWith("phrolova");
     });
-    expect(await screen.findByTestId("build-card-phrolova")).toHaveTextContent("Lethean Elegy R3");
+    expect(await screen.findByTestId("build-card-phrolova")).toHaveTextContent(
+      "Lethean Elegy · Lv.90 R3",
+    );
+    expect(screen.getByTestId("roster-last-scan-linked")).toHaveTextContent("Arme Lv.90 R3");
 
     // 2. Watch & Scan Passif toggle starts and stops cleanly
     const watchBtn = screen.getByTestId("roster-watch-toggle-btn");

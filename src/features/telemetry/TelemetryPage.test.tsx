@@ -1970,4 +1970,110 @@ describe("TelemetryPage", () => {
       "— Ouvrir un écran en jeu",
     );
   });
+
+  it("displays live CV status pills (PV Boss, Concerto, Slot actif, Chaîne S0–S6) in the All-in-One diagnostic strip", async () => {
+    const user = userEvent.setup();
+    const diagWithCv: CaptureDiagnosticsResult = {
+      capture_target: "auto",
+      hud_profile: "16:9",
+      frame_width: 1920,
+      frame_height: 1080,
+      mean_brightness: 86.2,
+      is_likely_black_frame: false,
+      raw_timer_ocr: "03:45",
+      parsed_timer_secs: 225,
+      pause_modal_visible: false,
+      timer_crop_png_base64: "data:image/png;base64,TIMER_RAW",
+      timer_bw_png_base64: "data:image/png;base64,TIMER_BW",
+      boss_hp_pct: 64.25,
+      active_slot: 2,
+      concerto_pct: 94.6,
+      resonance_chain_sequence: 3,
+    };
+    const diagMidConcerto: CaptureDiagnosticsResult = {
+      ...diagWithCv,
+      boss_hp_pct: null,
+      active_slot: null,
+      concerto_pct: 52.3,
+      resonance_chain_sequence: null,
+    };
+    const diagEmptyCv: CaptureDiagnosticsResult = {
+      ...diagWithCv,
+      boss_hp_pct: null,
+      active_slot: null,
+      concerto_pct: null,
+      resonance_chain_sequence: null,
+    };
+
+    const mockTestCapture = vi
+      .fn<() => Promise<CaptureDiagnosticsResult>>()
+      .mockResolvedValueOnce(diagWithCv)
+      .mockResolvedValueOnce(diagMidConcerto)
+      .mockResolvedValueOnce(diagEmptyCv);
+
+    render(
+      <TelemetryPage
+        catalog={SAMPLE_CATALOG}
+        initialSubTab="settings"
+        onGetCaptureCapabilities={vi.fn().mockResolvedValue(WINDOWS_CAPABILITIES)}
+        onListCombatRuns={vi.fn().mockResolvedValue([])}
+        onListTeams={vi.fn().mockResolvedValue([])}
+        onTestCaptureDiagnostics={mockTestCapture}
+        onTestEchoCaptureDiagnostics={vi.fn().mockRejectedValue({ code: "NA", message: "na" })}
+        onTestRosterCaptureDiagnostics={vi.fn().mockRejectedValue({ code: "NA", message: "na" })}
+      />,
+    );
+
+    const panel = await screen.findByTestId("capture-settings-panel");
+    const runAllBtn = within(panel).getByTestId("run-all-capture-diagnostics-btn");
+    expect(runAllBtn).toHaveTextContent("Diagnostic Tout-en-Un");
+
+    // 1. All 4 CV metrics detected (with Concerto >= 90 -> Outro prêt)
+    await user.click(runAllBtn);
+    const strip = await within(panel).findByTestId("capture-health-strip");
+
+    const bossPill = within(strip).getByTestId("diag-boss-hp");
+    expect(bossPill).toHaveTextContent("PV Boss");
+    expect(bossPill).toHaveTextContent("64.3%");
+    expect(bossPill).toHaveClass("capture-health-pill--ok");
+
+    const concertoPill = within(strip).getByTestId("diag-concerto");
+    expect(concertoPill).toHaveTextContent("Concerto");
+    expect(concertoPill).toHaveTextContent("95% · Outro prêt");
+    expect(concertoPill).toHaveClass("capture-health-pill--ok");
+
+    const slotPill = within(strip).getByTestId("diag-active-slot");
+    expect(slotPill).toHaveTextContent("Slot actif");
+    expect(slotPill).toHaveTextContent("P2");
+    expect(slotPill).toHaveClass("capture-health-pill--ok");
+
+    const chainPill = within(strip).getByTestId("diag-resonance-chain");
+    expect(chainPill).toHaveTextContent("Chaîne S0–S6");
+    expect(chainPill).toHaveTextContent("S3");
+    expect(chainPill).toHaveClass("capture-health-pill--ok");
+
+    // 2. Concerto < 90 omits "· Outro prêt" while missing fields show neutral fallbacks
+    await user.click(runAllBtn);
+    await waitFor(() => {
+      expect(within(strip).getByTestId("diag-concerto")).toHaveTextContent("52%");
+    });
+    expect(within(strip).getByTestId("diag-concerto")).not.toHaveTextContent("Outro prêt");
+    expect(within(strip).getByTestId("diag-boss-hp")).toHaveTextContent("Aucun boss");
+    expect(within(strip).getByTestId("diag-boss-hp")).toHaveClass("capture-health-pill--neutral");
+    expect(within(strip).getByTestId("diag-active-slot")).toHaveTextContent("--");
+    expect(within(strip).getByTestId("diag-active-slot")).toHaveClass(
+      "capture-health-pill--neutral",
+    );
+    expect(within(strip).getByTestId("diag-resonance-chain")).toHaveTextContent("Hors écran");
+    expect(within(strip).getByTestId("diag-resonance-chain")).toHaveClass(
+      "capture-health-pill--neutral",
+    );
+
+    // 3. All CV fields null -> neutral fallback for Concerto ("Hors combat")
+    await user.click(runAllBtn);
+    await waitFor(() => {
+      expect(within(strip).getByTestId("diag-concerto")).toHaveTextContent("Hors combat");
+    });
+    expect(within(strip).getByTestId("diag-concerto")).toHaveClass("capture-health-pill--neutral");
+  });
 });

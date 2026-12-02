@@ -319,6 +319,7 @@ fn resonator_builds_and_teams_crud_roundtrip_and_validate() {
         level: 90,
         sequence_node: 0,
         weapon_id: Some("ages_of_harvest".to_string()),
+        weapon_level: 90,
         weapon_rank: 1,
         updated_at: "2026-11-28T12:00:00.000Z".to_string(),
     };
@@ -752,6 +753,7 @@ fn import_and_export_inventory_json_roundtrip_and_skip_invalid_items() {
         level: 90,
         sequence_node: 0,
         weapon_id: Some("ages_of_harvest".to_string()),
+        weapon_level: 90,
         weapon_rank: 1,
         updated_at: "2026-11-28T12:00:00.000Z".to_string(),
     };
@@ -1699,6 +1701,7 @@ fn full_profile_backup_roundtrip_and_atomic_rejection_on_invalid_payloads() {
         level: 90,
         sequence_node: 2,
         weapon_id: Some("ages_of_harvest".to_string()),
+        weapon_level: 90,
         weapon_rank: 1,
         updated_at: "2026-11-29T10:00:00Z".to_string(),
     };
@@ -3995,6 +3998,7 @@ fn weapon_scan_rejects_incompatible_fallback_resonator() {
         level: 90,
         sequence_node: 1,
         weapon_id: Some("ages_of_harvest".to_string()),
+        weapon_level: 90,
         weapon_rank: 1,
         updated_at: "2026-12-01T10:00:00Z".to_string(),
     };
@@ -4102,4 +4106,121 @@ fn overlay_settings_hud_mode_persists_and_rejects_invalid() {
     // Previous valid hud_mode ("scan") remains persisted.
     let after_err = get_overlay_settings_impl(&state).expect("settings intact after error");
     assert_eq!(after_err.hud_mode, "scan");
+}
+
+#[test]
+fn weapon_scan_persists_weapon_level_on_resonator_build() {
+    let state = test_state();
+
+    let phrolova_overview = wuwa_data::import::parse_roster_screen_ocr(
+        "Phrolova\nLv. 90/90\nSequence 1",
+        state.dataset(),
+    )
+    .expect("parse phrolova overview");
+    let saved_overview = merge_scanned_roster_into_build(&state, &phrolova_overview, None)
+        .expect("merge overview")
+        .expect("saved overview build");
+    assert_eq!(saved_overview.weapon_level, 90);
+
+    let weapon_scan = wuwa_data::import::parse_roster_screen_ocr(
+        "Lethean Elegy\nLv. 80/80\nSyntonize Rank 2",
+        state.dataset(),
+    )
+    .expect("parse weapon scan with Lv.80");
+    assert_eq!(weapon_scan.weapon_level, Some(80));
+    assert_eq!(weapon_scan.weapon_rank, Some(2));
+
+    let saved_weapon = merge_scanned_roster_into_build(&state, &weapon_scan, None)
+        .expect("merge weapon scan")
+        .expect("updated build");
+    assert_eq!(saved_weapon.resonator_id, "phrolova");
+    assert_eq!(saved_weapon.weapon_id.as_deref(), Some("lethean_elegy"));
+    assert_eq!(saved_weapon.weapon_level, 80);
+    assert_eq!(saved_weapon.weapon_rank, 2);
+
+    let persisted = list_resonator_builds_impl(&state).expect("list builds");
+    assert_eq!(persisted.len(), 1);
+    assert_eq!(persisted[0].weapon_level, 80);
+    assert_eq!(persisted[0].weapon_rank, 2);
+}
+
+#[test]
+fn test_capture_diagnostics_reports_boss_hp_active_slot_and_resonance_chain_sequence() {
+    use wuwa_capture::replay::MemoryFrameSource;
+
+    let profile = HudCalibrationProfile::default_16_9();
+    let combat_frame = SyntheticHudBuilder::new(1280, 720, profile.clone())
+        .timestamp_ms(9_000)
+        .background([30, 35, 45, 255])
+        .boss_hp_pct(65.0)
+        .active_slot(2)
+        .build()
+        .expect("synthetic combat frame");
+
+    // Build a synthetic 1280x720 Resonance Chain screen with S1..=S3 unlocked (warm gold)
+    // and the 5th left-sidebar star tab highlighted gold over a dark slate sidebar.
+    let width = 1280u32;
+    let height = 720u32;
+    let mut chain_rgba = [24u8, 28, 36, 255].repeat((width * height) as usize);
+    let paint_rect = |buf: &mut [u8], rect: NormalizedRect, color: [u8; 4]| {
+        let (x0, y0, rw, rh) = rect
+            .to_pixel_bounds(width, height)
+            .expect("valid rect bounds");
+        for py in y0..(y0 + rh) {
+            for px in x0..(x0 + rw) {
+                let idx = ((py * width + px) * 4) as usize;
+                buf[idx..idx + 4].copy_from_slice(&color);
+            }
+        }
+    };
+    let gold = [235, 205, 115, 255];
+    // Highlight left half of star tab gold, leaving dark slate around it so both tab_gold and tab_dark thresholds pass.
+    paint_rect(
+        &mut chain_rgba,
+        NormalizedRect {
+            x: 0.028,
+            y: 0.650,
+            w: 0.016,
+            h: 0.040,
+        },
+        gold,
+    );
+    // Paint S1, S2, S3 sequence node centers warm gold (matching calibrated 16:9 centers).
+    for (nx, ny) in [(0.4943_f32, 0.8999_f32), (0.5994, 0.8522), (0.6822, 0.7607)] {
+        paint_rect(
+            &mut chain_rgba,
+            NormalizedRect {
+                x: nx - 0.012,
+                y: ny - 0.020,
+                w: 0.024,
+                h: 0.040,
+            },
+            gold,
+        );
+    }
+    let chain_frame =
+        Frame::try_new(9_500, width, height, chain_rgba).expect("synthetic chain frame");
+
+    let mut source = MemoryFrameSource::new([combat_frame, chain_frame]);
+    let settings = CaptureSettings {
+        capture_target: "auto".to_string(),
+        hud_profile: "16:9".to_string(),
+        ..CaptureSettings::default()
+    };
+
+    let combat_diag = test_capture_diagnostics_with_sources(&mut source, None, &settings)
+        .expect("combat capture diagnostics");
+    assert!(
+        combat_diag
+            .boss_hp_pct
+            .is_some_and(|hp| (hp - 65.0).abs() < 6.0),
+        "expected boss_hp_pct near 65%, got {:?}",
+        combat_diag.boss_hp_pct
+    );
+    assert_eq!(combat_diag.active_slot, Some(2));
+    assert_eq!(combat_diag.resonance_chain_sequence, None);
+
+    let chain_diag = test_capture_diagnostics_with_sources(&mut source, None, &settings)
+        .expect("chain capture diagnostics");
+    assert_eq!(chain_diag.resonance_chain_sequence, Some(3));
 }

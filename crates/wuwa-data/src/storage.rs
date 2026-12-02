@@ -24,6 +24,10 @@ const MIGRATIONS: &[Migration] = &[
         version: 2,
         sql: include_str!("../migrations/0002_app_settings.sql"),
     },
+    Migration {
+        version: 3,
+        sql: include_str!("../migrations/0003_weapon_level.sql"),
+    },
 ];
 
 const ECHO_MAIN_STAT_PATH: &str = "<sqlite:echoes.main_stat_kind_json>";
@@ -46,6 +50,10 @@ const UPSERT_ECHO_SQL: &str = "INSERT INTO echoes (
                 locked_by_resonator = excluded.locked_by_resonator,
                 updated_at = excluded.updated_at";
 
+const fn default_weapon_level() -> u8 {
+    90
+}
+
 /// Saved Resonator build configuration persisted in SQLite.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SavedResonatorBuild {
@@ -59,6 +67,9 @@ pub struct SavedResonatorBuild {
     pub sequence_node: u8,
     /// Optional equipped Weapon identifier.
     pub weapon_id: Option<String>,
+    /// Equipped Weapon level (`1..=90`, defaults to `90`).
+    #[serde(default = "default_weapon_level")]
+    pub weapon_level: u8,
     /// Weapon Syntonization rank (`1..=5` when equipped, or `0..=5` if unequipped).
     pub weapon_rank: u8,
     /// ISO-8601 UTC timestamp of the last update (if empty on upsert, filled by SQLite UTC clock).
@@ -480,16 +491,17 @@ impl SqliteRepository {
 
         self.conn.execute(
             "INSERT INTO resonator_builds (
-                id, resonator_id, level, sequence_node, weapon_id, weapon_rank, updated_at
+                id, resonator_id, level, sequence_node, weapon_id, weapon_level, weapon_rank, updated_at
             ) VALUES (
-                ?1, ?2, ?3, ?4, ?5, ?6,
-                COALESCE(NULLIF(?7, ''), strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+                ?1, ?2, ?3, ?4, ?5, ?6, ?7,
+                COALESCE(NULLIF(?8, ''), strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
             )
             ON CONFLICT(id) DO UPDATE SET
                 resonator_id = excluded.resonator_id,
                 level = excluded.level,
                 sequence_node = excluded.sequence_node,
                 weapon_id = excluded.weapon_id,
+                weapon_level = excluded.weapon_level,
                 weapon_rank = excluded.weapon_rank,
                 updated_at = excluded.updated_at",
             params![
@@ -498,6 +510,7 @@ impl SqliteRepository {
                 i64::from(build.level),
                 i64::from(build.sequence_node),
                 build.weapon_id,
+                i64::from(build.weapon_level),
                 i64::from(build.weapon_rank),
                 build.updated_at,
             ],
@@ -508,7 +521,7 @@ impl SqliteRepository {
     /// Lists all saved Resonator builds ordered deterministically by ID.
     pub fn list_resonator_builds(&self) -> Result<Vec<SavedResonatorBuild>, DataError> {
         let mut stmt = self.conn.prepare(
-            "SELECT id, resonator_id, level, sequence_node, weapon_id, weapon_rank, updated_at
+            "SELECT id, resonator_id, level, sequence_node, weapon_id, weapon_level, weapon_rank, updated_at
              FROM resonator_builds
              ORDER BY id ASC",
         )?;
@@ -520,19 +533,30 @@ impl SqliteRepository {
                 row.get::<_, i64>(3)?,
                 row.get::<_, Option<String>>(4)?,
                 row.get::<_, i64>(5)?,
-                row.get::<_, String>(6)?,
+                row.get::<_, i64>(6)?,
+                row.get::<_, String>(7)?,
             ))
         })?;
 
         let mut builds = Vec::new();
         for raw_row in raw_rows {
-            let (id, resonator_id, level_raw, seq_raw, weapon_id, rank_raw, updated_at) = raw_row?;
+            let (
+                id,
+                resonator_id,
+                level_raw,
+                seq_raw,
+                weapon_id,
+                weapon_level_raw,
+                rank_raw,
+                updated_at,
+            ) = raw_row?;
             builds.push(SavedResonatorBuild {
                 id,
                 resonator_id,
                 level: i64_to_u8("resonator_builds.level", level_raw)?,
                 sequence_node: i64_to_u8("resonator_builds.sequence_node", seq_raw)?,
                 weapon_id,
+                weapon_level: i64_to_u8("resonator_builds.weapon_level", weapon_level_raw)?,
                 weapon_rank: i64_to_u8("resonator_builds.weapon_rank", rank_raw)?,
                 updated_at,
             });
@@ -1017,6 +1041,12 @@ pub fn validate_resonator_build(build: &SavedResonatorBuild) -> Result<(), DataE
             build.sequence_node
         )));
     }
+    if !(1..=90).contains(&build.weapon_level) {
+        return Err(DataError::Validation(format!(
+            "resonator_build.weapon_level must be in 1..=90 (got {})",
+            build.weapon_level
+        )));
+    }
     if let Some(ref weapon_id) = build.weapon_id {
         validate_non_empty("resonator_build", "weapon_id", weapon_id)?;
         if !(1..=5).contains(&build.weapon_rank) {
@@ -1151,14 +1181,20 @@ mod tests {
     #[test]
     fn applies_migrations_idempotently() {
         let mut repo = SqliteRepository::open_in_memory().expect("open in-memory db");
-        assert_eq!(repo.schema_version().expect("schema version"), 2);
-        assert_eq!(repo.applied_migrations().expect("migrations"), vec![1, 2]);
+        assert_eq!(repo.schema_version().expect("schema version"), 3);
+        assert_eq!(
+            repo.applied_migrations().expect("migrations"),
+            vec![1, 2, 3]
+        );
 
         // Re-running migrations must succeed cleanly without duplicating migration rows.
         repo.apply_migrations()
             .expect("second migration pass must be idempotent");
-        assert_eq!(repo.schema_version().expect("schema version"), 2);
-        assert_eq!(repo.applied_migrations().expect("migrations"), vec![1, 2]);
+        assert_eq!(repo.schema_version().expect("schema version"), 3);
+        assert_eq!(
+            repo.applied_migrations().expect("migrations"),
+            vec![1, 2, 3]
+        );
 
         // Verify file-backed open + reopen is also idempotent.
         let unique = TEMP_DB_COUNTER.fetch_add(1, Ordering::Relaxed);
@@ -1169,11 +1205,14 @@ mod tests {
         ));
         {
             let file_repo = SqliteRepository::open(&db_path).expect("open file db");
-            assert_eq!(file_repo.schema_version().expect("file schema version"), 2);
+            assert_eq!(file_repo.schema_version().expect("file schema version"), 3);
         }
         {
             let reopened = SqliteRepository::open(&db_path).expect("reopen file db");
-            assert_eq!(reopened.applied_migrations().expect("reopened"), vec![1, 2]);
+            assert_eq!(
+                reopened.applied_migrations().expect("reopened"),
+                vec![1, 2, 3]
+            );
         }
         let _ = fs::remove_file(&db_path);
     }
@@ -1322,6 +1361,7 @@ mod tests {
             level: 90,
             sequence_node: 0,
             weapon_id: Some("ages_of_harvest".to_string()),
+            weapon_level: 90,
             weapon_rank: 1,
             updated_at: "2026-11-28T20:00:00Z".to_string(),
         };
@@ -1331,6 +1371,7 @@ mod tests {
             level: 90,
             sequence_node: 1,
             weapon_id: None,
+            weapon_level: 90,
             weapon_rank: 0,
             updated_at: "2026-11-28T20:05:00Z".to_string(),
         };
@@ -1838,5 +1879,62 @@ mod tests {
             .expect("get cleared")
             .expect("direct exists");
         assert_eq!(cleared.note, None);
+    }
+
+    #[test]
+    fn weapon_level_migration_roundtrip_validation_and_legacy_json_default() {
+        let repo = SqliteRepository::open_in_memory().expect("open in-memory db");
+        assert_eq!(repo.schema_version().expect("schema version"), 3);
+
+        let mut build = SavedResonatorBuild {
+            id: "build-phrolova".to_string(),
+            resonator_id: "phrolova".to_string(),
+            level: 90,
+            sequence_node: 1,
+            weapon_id: Some("lethean_elegy".to_string()),
+            weapon_level: 80,
+            weapon_rank: 2,
+            updated_at: "2026-12-02T12:00:00Z".to_string(),
+        };
+        repo.upsert_resonator_build(&build)
+            .expect("insert build with weapon_level 80");
+
+        let loaded = repo.list_resonator_builds().expect("list builds");
+        assert_eq!(loaded, vec![build.clone()]);
+        assert_eq!(loaded[0].weapon_level, 80);
+
+        build.weapon_level = 70;
+        repo.upsert_resonator_build(&build)
+            .expect("update weapon_level to 70");
+        let reloaded = repo.list_resonator_builds().expect("relist builds");
+        assert_eq!(reloaded[0].weapon_level, 70);
+
+        // Reject out-of-range weapon_level (0 and 91).
+        for invalid_wlv in [0u8, 91u8] {
+            let bad = SavedResonatorBuild {
+                weapon_level: invalid_wlv,
+                ..build.clone()
+            };
+            assert!(matches!(
+                repo.upsert_resonator_build(&bad),
+                Err(DataError::Validation(_))
+            ));
+        }
+
+        // Legacy JSON without `weapon_level` must deserialize cleanly with default 90.
+        let legacy_json = r#"{
+            "id": "build-jinhsi",
+            "resonator_id": "jinhsi",
+            "level": 90,
+            "sequence_node": 0,
+            "weapon_id": "ages_of_harvest",
+            "weapon_rank": 1,
+            "updated_at": "2026-11-28T20:00:00Z"
+        }"#;
+        let parsed_legacy: SavedResonatorBuild =
+            serde_json::from_str(legacy_json).expect("deserialize legacy build JSON");
+        assert_eq!(parsed_legacy.weapon_level, 90);
+        repo.upsert_resonator_build(&parsed_legacy)
+            .expect("persist legacy deserialized build");
     }
 }

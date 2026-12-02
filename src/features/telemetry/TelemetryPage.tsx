@@ -1444,11 +1444,42 @@ export function TelemetryPage({
             ? { tone: "ok", text: "✓ Perso détecté" }
             : { tone: "neutral", text: "— Ouvrir un écran en jeu" };
 
+    const bossHpPct = captureDiag?.boss_hp_pct;
+    const bossHpPill: { tone: "ok" | "neutral"; text: string } =
+      bossHpPct != null && Number.isFinite(bossHpPct)
+        ? { tone: "ok", text: `${bossHpPct.toFixed(1)}%` }
+        : { tone: "neutral", text: "Aucun boss" };
+
+    const concertoPct = captureDiag?.concerto_pct;
+    const concertoPill: { tone: "ok" | "neutral"; text: string } =
+      concertoPct != null && Number.isFinite(concertoPct)
+        ? {
+            tone: "ok",
+            text: `${Math.round(concertoPct)}%${concertoPct >= 90 ? " · Outro prêt" : ""}`,
+          }
+        : { tone: "neutral", text: "Hors combat" };
+
+    const activeSlot = captureDiag?.active_slot;
+    const activeSlotPill: { tone: "ok" | "neutral"; text: string } =
+      activeSlot != null && Number.isFinite(activeSlot)
+        ? { tone: "ok", text: `P${activeSlot}` }
+        : { tone: "neutral", text: "--" };
+
+    const resonanceChainSequence = captureDiag?.resonance_chain_sequence;
+    const resonanceChainPill: { tone: "ok" | "neutral"; text: string } =
+      resonanceChainSequence != null && Number.isFinite(resonanceChainSequence)
+        ? { tone: "ok", text: `S${resonanceChainSequence}` }
+        : { tone: "neutral", text: "Hors écran" };
+
     return {
       screen: screenPill,
       timer: timerPill,
       whiwa: whiwaPill,
       ocr: ocrPill,
+      bossHp: bossHpPill,
+      concerto: concertoPill,
+      activeSlot: activeSlotPill,
+      resonanceChain: resonanceChainPill,
     };
   })();
 
@@ -2564,9 +2595,7 @@ export function TelemetryPage({
                       onClick={() => void handleRunAllCaptureDiagnostics()}
                       disabled={isRunningAllDiag || isTestingCapture}
                     >
-                      {isRunningAllDiag
-                        ? "Diagnostic en cours..."
-                        : "Diagnostic Tout-en-Un (4 zones)"}
+                      {isRunningAllDiag ? "Diagnostic en cours..." : "Diagnostic Tout-en-Un"}
                     </button>
                   </div>
                 </div>
@@ -2611,6 +2640,46 @@ export function TelemetryPage({
                         <span className="capture-health-pill-label">Écho / Perso OCR</span>
                         <strong className="capture-health-pill-value">
                           {captureHealthPills.ocr.text}
+                        </strong>
+                      </div>
+
+                      <div
+                        className={`capture-health-pill capture-health-pill--${captureHealthPills.bossHp.tone}`}
+                        data-testid="diag-boss-hp"
+                      >
+                        <span className="capture-health-pill-label">PV Boss</span>
+                        <strong className="capture-health-pill-value">
+                          {captureHealthPills.bossHp.text}
+                        </strong>
+                      </div>
+
+                      <div
+                        className={`capture-health-pill capture-health-pill--${captureHealthPills.concerto.tone}`}
+                        data-testid="diag-concerto"
+                      >
+                        <span className="capture-health-pill-label">Concerto</span>
+                        <strong className="capture-health-pill-value">
+                          {captureHealthPills.concerto.text}
+                        </strong>
+                      </div>
+
+                      <div
+                        className={`capture-health-pill capture-health-pill--${captureHealthPills.activeSlot.tone}`}
+                        data-testid="diag-active-slot"
+                      >
+                        <span className="capture-health-pill-label">Slot actif</span>
+                        <strong className="capture-health-pill-value">
+                          {captureHealthPills.activeSlot.text}
+                        </strong>
+                      </div>
+
+                      <div
+                        className={`capture-health-pill capture-health-pill--${captureHealthPills.resonanceChain.tone}`}
+                        data-testid="diag-resonance-chain"
+                      >
+                        <span className="capture-health-pill-label">Chaîne S0–S6</span>
+                        <strong className="capture-health-pill-value">
+                          {captureHealthPills.resonanceChain.text}
                         </strong>
                       </div>
                     </div>

@@ -553,11 +553,11 @@ export function RosterScannerSection({
                     </span>
                     {(lastScanResult.saved_build.weapon_id ||
                       lastScanResult.scanned.weapon_name) && (
-                      <span className="badge-cost">
-                        Arme
-                        {lastScanResult.scanned.weapon_level !== null
-                          ? ` Lv.${lastScanResult.scanned.weapon_level}`
-                          : ""}{" "}
+                      <span className="badge-cost" data-testid="roster-last-scan-weapon-badge">
+                        Arme Lv.
+                        {lastScanResult.saved_build.weapon_id
+                          ? (lastScanResult.saved_build.weapon_level ?? 90)
+                          : (lastScanResult.scanned.weapon_level ?? 90)}{" "}
                         R{lastScanResult.saved_build.weapon_rank}
                       </span>
                     )}
