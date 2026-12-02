@@ -3,6 +3,7 @@ import { Suspense, lazy, useCallback, useEffect, useRef, useState } from "react"
 import type { OptimizerSubTabId } from "../features/optimizer/OptimizerHubPage";
 import { OverlayHud } from "../features/overlay/OverlayHud";
 import type { InventorySubTabId } from "../features/roster/EchoInventoryPage";
+import type { RosterSubTabId } from "../features/roster/TeamsRosterPage";
 import {
   DashboardToastStack,
   type NotifyToastFn,
@@ -283,10 +284,18 @@ export function App({
     subTab?: InventorySubTabId;
     key: number;
   }>({ key: 0 });
+  const [rosterSubTabRequest, setRosterSubTabRequest] = useState<{
+    subTab?: RosterSubTabId;
+    key: number;
+    expandScanner?: boolean;
+  }>({ key: 0 });
   const [telemetryTeamPreset, setTelemetryTeamPreset] = useState<TelemetryTeamPreset | null>(null);
 
   const selectTab = useCallback((tabId: DashboardTabId) => {
     setInventorySubTabRequest((prev) =>
+      prev.subTab !== undefined ? { subTab: undefined, key: prev.key } : prev,
+    );
+    setRosterSubTabRequest((prev) =>
       prev.subTab !== undefined ? { subTab: undefined, key: prev.key } : prev,
     );
     setActiveTab(tabId);
@@ -295,6 +304,15 @@ export function App({
   const handleOpenEchoScan = useCallback(() => {
     setInventorySubTabRequest((prev) => ({ subTab: "scan", key: prev.key + 1 }));
     setActiveTab("inventory");
+  }, []);
+
+  const handleOpenRosterScanner = useCallback(() => {
+    setRosterSubTabRequest((prev) => ({
+      subTab: "roster",
+      key: prev.key + 1,
+      expandScanner: true,
+    }));
+    setActiveTab("teams");
   }, []);
 
   const handleOpenTeams = useCallback(() => {
@@ -815,6 +833,7 @@ export function App({
               onScanScreenEchoOnce={onScanScreenEchoOnce}
               onStartWatchAndScanEchoes={onStartWatchAndScanEchoes}
               onStopWatchAndScanEchoes={onStopWatchAndScanEchoes}
+              onOpenRosterScanner={handleOpenRosterScanner}
               onEchoesChanged={setSharedEchoes}
               onNotify={handleNotify}
             />
@@ -824,6 +843,10 @@ export function App({
             <TeamsRosterPage
               catalog={catalog}
               echoes={sharedEchoes}
+              requestedSubTab={rosterSubTabRequest.subTab}
+              requestedSubTabKey={rosterSubTabRequest.key}
+              expandRosterScanner={rosterSubTabRequest.expandScanner}
+              expandRosterScannerKey={rosterSubTabRequest.key}
               onListResonatorBuilds={onListResonatorBuilds}
               onUpsertResonatorBuild={onUpsertResonatorBuild}
               onDeleteResonatorBuild={onDeleteResonatorBuild}

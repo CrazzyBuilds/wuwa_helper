@@ -1807,4 +1807,39 @@ describe("EchoInventoryPage", () => {
     expect(preview).toHaveValue(exportedPayload);
     expect(screen.getByText("Export JSON copié dans le presse-papiers.")).toBeInTheDocument();
   });
+
+  it("renders unified Centre de Scan 0-Touch bar in Scan & Import and triggers roster scanner handoff", async () => {
+    const user = userEvent.setup();
+    const mockOpenRoster = vi.fn<() => void>();
+    const mockStartWatch = vi.fn<() => Promise<boolean>>().mockResolvedValue(true);
+
+    render(
+      <EchoInventoryPage
+        initialSubTab="scan"
+        onListEchoes={vi.fn<() => Promise<Echo[]>>().mockResolvedValue([])}
+        onStartWatchAndScanEchoes={mockStartWatch}
+        onOpenRosterScanner={mockOpenRoster}
+      />,
+    );
+
+    const hub = await screen.findByTestId("scan-hub-bar");
+    expect(within(hub).getByText("Centre de Scan 0-Touch")).toBeInTheDocument();
+    expect(within(hub).getByTestId("scan-hub-echo-stats")).toHaveTextContent(
+      "0 ajoutés · 0 doublons",
+    );
+    expect(within(hub).getByTestId("scan-hub-echo-f10-btn")).toHaveTextContent(
+      "Scanner Écho (F10)",
+    );
+
+    await user.click(within(hub).getByTestId("scan-hub-echo-watch-btn"));
+    await waitFor(() => {
+      expect(mockStartWatch).toHaveBeenCalledTimes(1);
+    });
+    expect(within(hub).getByTestId("scan-hub-echo-watch-btn")).toHaveTextContent(
+      "Arrêter Watch Échos",
+    );
+
+    await user.click(within(hub).getByTestId("scan-hub-open-roster-btn"));
+    expect(mockOpenRoster).toHaveBeenCalledTimes(1);
+  });
 });

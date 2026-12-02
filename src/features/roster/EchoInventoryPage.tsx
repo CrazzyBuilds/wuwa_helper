@@ -80,6 +80,7 @@ export interface EchoInventoryPageProps {
   onStartWatchAndScanEchoes?: () => Promise<boolean>;
   onStopWatchAndScanEchoes?: () => Promise<boolean>;
   onTestEchoCaptureDiagnostics?: () => Promise<EchoCaptureDiagnosticsResult>;
+  onOpenRosterScanner?: () => void;
   onEchoesChanged?: (echoes: Echo[]) => void;
   onNotify?: NotifyToastFn;
 }
@@ -326,6 +327,7 @@ export function EchoInventoryPage({
   onStartWatchAndScanEchoes = startWatchAndScanEchoes,
   onStopWatchAndScanEchoes = stopWatchAndScanEchoes,
   onTestEchoCaptureDiagnostics = testEchoCaptureDiagnostics,
+  onOpenRosterScanner,
   onEchoesChanged,
   onNotify,
 }: EchoInventoryPageProps) {
@@ -1836,9 +1838,78 @@ export function EchoInventoryPage({
           aria-labelledby="inventory-subtab-scan"
           className="page-stack"
         >
+          <section
+            className="card card-wide scan-hub-bar"
+            aria-labelledby="scan-hub-heading"
+            data-testid="scan-hub-bar"
+          >
+            <div className="scan-hub-header">
+              <div className="scan-hub-title-group">
+                <h2 id="scan-hub-heading" className="card-title">
+                  Centre de Scan 0-Touch
+                </h2>
+                <span className="badge-zero-touch">0-Touch Strict</span>
+              </div>
+              <span className="text-muted scan-hub-counter" data-testid="scan-hub-echo-stats">
+                {watchScanStats.saved} ajoutés · {watchScanStats.duplicates} doublons
+              </span>
+            </div>
+
+            <div className="scan-hub-grid">
+              <div className="scan-hub-lane">
+                <div className="scan-hub-lane-head">
+                  <strong>Échos</strong>
+                  {isWatchScanning && <span className="badge-zero-touch">Watch actif</span>}
+                </div>
+                <div className="action-group">
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    data-testid="scan-hub-echo-f10-btn"
+                    onClick={() => void handleScanScreenOnce()}
+                    disabled={isScanningScreen}
+                  >
+                    {isScanningScreen ? "Scan..." : "Scanner Écho (F10)"}
+                  </button>
+                  <button
+                    type="button"
+                    className={`btn btn-sm ${isWatchScanning ? "btn-danger" : "btn-primary"}`}
+                    data-testid="scan-hub-echo-watch-btn"
+                    onClick={() => void handleToggleWatchAndScan()}
+                    disabled={isTogglingWatchScan}
+                  >
+                    {isTogglingWatchScan
+                      ? "Basculement..."
+                      : isWatchScanning
+                        ? "Arrêter Watch Échos"
+                        : "Watch & Scan Échos"}
+                  </button>
+                </div>
+              </div>
+
+              <div className="scan-hub-lane scan-hub-lane--roster">
+                <div className="scan-hub-lane-head">
+                  <strong>Persos &amp; Armes</strong>
+                  <span className="text-muted">Menu Perso (Aperçu / Arme) &amp; Sac</span>
+                </div>
+                <div className="action-group">
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-primary"
+                    data-testid="scan-hub-open-roster-btn"
+                    onClick={() => onOpenRosterScanner?.()}
+                    disabled={!onOpenRosterScanner}
+                  >
+                    Scanner Persos &amp; Armes →
+                  </button>
+                </div>
+              </div>
+            </div>
+          </section>
+
           <section className="card card-wide" aria-labelledby="passive-scanner-heading">
             <h2 id="passive-scanner-heading" className="card-title">
-              Scanner Passif In-Game (0-Touch), F10 &amp; Aperçu OCR Écho
+              Scanner Échos (F10, Watch &amp; Aperçu OCR)
             </h2>
             <p className="card-description">
               Watch &amp; Scan Passif ou <code>F10</code> sur un Écho en jeu (ROI configurable dans{" "}
@@ -2029,11 +2100,10 @@ export function EchoInventoryPage({
           <div className="two-col-grid">
             <section className="card" aria-labelledby="discord-ocr-heading">
               <h2 id="discord-ocr-heading" className="card-title">
-                Import Carte Discord (/create) &amp; Lot d'Images PNG
+                Import Discord (/create) &amp; Lot PNG
               </h2>
               <p className="card-description">
-                Glissez-déposez des captures PNG/JPEG/WebP ou collez le texte d'une carte Discord{" "}
-                <code>/create</code>.
+                Captures PNG/JPEG/WebP ou texte d'une carte Discord <code>/create</code>.
               </p>
 
               <div
@@ -2271,10 +2341,10 @@ export function EchoInventoryPage({
             <div className="section-header-row">
               <div>
                 <h2 id="full-profile-backup-heading" className="card-title">
-                  Sauvegarde &amp; Restauration Profil Complet &amp; Export JSON
+                  Backup Profil Complet &amp; Export JSON
                 </h2>
                 <p className="card-description">
-                  Exportez vos Échos ou sauvegardez/restaurez tout votre profil{" "}
+                  Exportez vos Échos ou sauvegardez/restaurez votre profil{" "}
                   <code>wuwa_helper_profile_v1</code>.
                 </p>
               </div>

@@ -391,6 +391,13 @@ export function OverlayHud({
     Number.isFinite(snapshot.whiwa_score)
       ? snapshot.whiwa_score
       : null;
+  const concertoPct =
+    snapshot?.concerto_pct !== null &&
+    snapshot?.concerto_pct !== undefined &&
+    Number.isFinite(snapshot.concerto_pct)
+      ? Math.round(clampPct(snapshot.concerto_pct))
+      : null;
+  const concertoReady = concertoPct !== null && concertoPct >= 90;
   const inputCount = snapshot?.input_count ?? 0;
   const lastAction = snapshot?.last_action?.trim() ? snapshot.last_action.trim() : null;
 
@@ -453,6 +460,18 @@ export function OverlayHud({
               <span className="overlay-run-chip-label">WhiWa</span>
               <strong className="overlay-run-chip-value" data-testid="overlay-whiwa-score">
                 {formatNumber(whiwaScore, 0)} pts
+              </strong>
+            </div>
+          )}
+          {concertoPct !== null && (
+            <div
+              className={`overlay-run-chip overlay-run-chip--concerto ${concertoReady ? "overlay-run-chip--concerto-ready" : ""}`.trim()}
+              title={concertoReady ? "Outro prêt !" : "Énergie Concerto"}
+              data-testid="overlay-concerto-chip"
+            >
+              <span className="overlay-run-chip-label">Concerto</span>
+              <strong className="overlay-run-chip-value" data-testid="overlay-concerto">
+                {concertoPct}%{concertoReady ? " · Outro prêt !" : ""}
               </strong>
             </div>
           )}

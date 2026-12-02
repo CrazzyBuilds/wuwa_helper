@@ -5253,3 +5253,208 @@ textarea:focus-visible,
 .expert-drawer-body > :first-child {
   margin-top: 12px;
 }
+
+/* Lot 18.3 — 1-Click All-in-One Capture Health Check, Scan Hub & Overlay Concerto Pill */
+.capture-health-card {
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: rgba(15, 23, 42, 0.78);
+  border: 1px solid rgba(56, 189, 248, 0.34);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.capture-health-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.capture-health-title {
+  display: block;
+  font-size: 0.94rem;
+  color: var(--text-primary);
+}
+
+.capture-health-subtitle {
+  display: block;
+  font-size: 0.8rem;
+  margin-top: 2px;
+}
+
+.capture-health-strip {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.capture-health-pill {
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border-subtle);
+  background: rgba(15, 23, 42, 0.7);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.capture-health-pill--ok {
+  border-color: rgba(52, 211, 153, 0.5);
+  background: rgba(16, 185, 129, 0.12);
+}
+
+.capture-health-pill--error {
+  border-color: rgba(248, 113, 113, 0.6);
+  background: rgba(239, 68, 68, 0.14);
+}
+
+.capture-health-pill--neutral {
+  border-color: rgba(148, 163, 184, 0.32);
+  background: rgba(30, 41, 59, 0.55);
+}
+
+.capture-health-pill-label {
+  font-size: 0.7rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-muted);
+}
+
+.capture-health-pill-value {
+  font-size: 0.82rem;
+  font-weight: 700;
+  color: var(--text-primary);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.capture-health-pill--ok .capture-health-pill-value {
+  color: #6ee7b7;
+}
+
+.capture-health-pill--error .capture-health-pill-value {
+  color: #fca5a5;
+}
+
+.capture-health-pill--neutral .capture-health-pill-value {
+  color: #cbd5e1;
+}
+
+.capture-health-thumbs {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.capture-diagnostics-img--thumb {
+  max-height: 112px;
+}
+
+.capture-thumb-empty {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 64px;
+  font-size: 0.76rem;
+  border-radius: 4px;
+  border: 1px dashed var(--border-subtle);
+}
+
+.roi-calibration-drawer-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.scan-hub-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  border-color: rgba(56, 189, 248, 0.32);
+}
+
+.scan-hub-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.scan-hub-title-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.scan-hub-counter {
+  font-size: 0.82rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.scan-hub-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.scan-hub-lane {
+  padding: 10px 12px;
+  border-radius: 9px;
+  border: 1px solid var(--border-subtle);
+  background: rgba(15, 23, 42, 0.6);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.scan-hub-lane--roster {
+  border-color: rgba(56, 189, 248, 0.28);
+}
+
+.scan-hub-lane-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 0.84rem;
+}
+
+.overlay-run-chip--concerto .overlay-run-chip-value {
+  color: #7dd3fc;
+}
+
+.overlay-run-chip--concerto-ready {
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: linear-gradient(90deg, rgba(250, 204, 21, 0.18), rgba(16, 185, 129, 0.22));
+  border: 1px solid rgba(250, 204, 21, 0.55);
+}
+
+.overlay-run-chip--concerto-ready .overlay-run-chip-label {
+  color: #fde68a;
+}
+
+.overlay-run-chip--concerto-ready .overlay-run-chip-value {
+  color: #fde047;
+  text-shadow: 0 0 8px rgba(52, 211, 153, 0.45);
+}
+
+@media (max-width: 960px) {
+  .capture-health-strip,
+  .capture-health-thumbs {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .scan-hub-grid {
+    grid-template-columns: 1fr;
+  }
+}

@@ -830,6 +830,9 @@ pub struct LiveOverlaySnapshot {
     /// Raw trimmed OCR text read from the stage timer ROI, for live debugging.
     #[serde(default)]
     pub raw_timer_ocr: Option<String>,
+    /// Latest Concerto Energy gauge fill percentage (`0.0..=100.0`), when detected.
+    #[serde(default)]
+    pub concerto_pct: Option<f64>,
 }
 
 /// Validates numeric parameters of a [`RunAnalysisInput`].
@@ -2018,6 +2021,7 @@ impl LiveOverlayTracker {
                 whiwa_score: self.last_whiwa_score,
                 timer_remaining_secs,
                 raw_timer_ocr: None,
+                concerto_pct: self.last_concerto_pct,
             };
         }
 
@@ -2163,6 +2167,7 @@ impl LiveOverlayTracker {
             whiwa_score: self.last_whiwa_score,
             timer_remaining_secs,
             raw_timer_ocr: None,
+            concerto_pct: self.last_concerto_pct,
         }
     }
 
@@ -3804,5 +3809,45 @@ mod tests {
         );
         assert_eq!(ctrl.phase(), AutoRunPhase::Waiting);
         assert!(!ctrl.saw_active_boss_hp);
+    }
+
+    #[test]
+    fn live_overlay_tracker_exposes_concerto_pct_in_snapshot() {
+        let mut tracker = LiveOverlayTracker::new(LiveOverlayConfig::default());
+
+        let snap_initial = tracker.ingest_sample(FrameTelemetrySample {
+            timestamp_ms: 0,
+            boss_hp_pct: Some(100.0),
+            timer_remaining_secs: Some(300.0),
+            active_slot: Some(1),
+            concerto_pct: Some(64.5),
+            whiwa_score: None,
+            confidence: 0.95,
+        });
+        assert_eq!(snap_initial.concerto_pct, Some(64.5));
+
+        let snap_ready = tracker.ingest_sample(FrameTelemetrySample {
+            timestamp_ms: 2_000,
+            boss_hp_pct: Some(92.0),
+            timer_remaining_secs: Some(298.0),
+            active_slot: Some(1),
+            concerto_pct: Some(95.0),
+            whiwa_score: None,
+            confidence: 0.95,
+        });
+        assert_eq!(snap_ready.concerto_pct, Some(95.0));
+
+        // Degraded frame preserves last known concerto percentage.
+        let snap_degraded = tracker.ingest_sample(FrameTelemetrySample {
+            timestamp_ms: 2_500,
+            boss_hp_pct: None,
+            timer_remaining_secs: None,
+            active_slot: None,
+            concerto_pct: None,
+            whiwa_score: None,
+            confidence: 0.1,
+        });
+        assert_eq!(snap_degraded.status, "DEGRADED");
+        assert_eq!(snap_degraded.concerto_pct, Some(95.0));
     }
 }

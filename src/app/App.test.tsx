@@ -754,4 +754,33 @@ describe("App tabbed dashboard shell", () => {
     fireEvent.keyDown(window, { key: "2", code: "Digit2", altKey: true, ctrlKey: true });
     expect(tabInventory).toHaveAttribute("aria-selected", "true");
   });
+
+  it("jumps from Échos Scan Hub 'Scanner Persos & Armes →' straight to Persos & Équipes with RosterScannerSection expanded", async () => {
+    const user = userEvent.setup();
+    render(
+      <App
+        catalog={EMPTY_CATALOG}
+        onListEchoes={vi.fn<() => Promise<Echo[]>>().mockResolvedValue([])}
+        onListResonatorBuilds={vi.fn<() => Promise<SavedResonatorBuild[]>>().mockResolvedValue([])}
+        onListTeams={vi.fn<() => Promise<SavedTeam[]>>().mockResolvedValue([])}
+        onListCombatRuns={vi
+          .fn<(limit: number) => Promise<CombatRunRecord[]>>()
+          .mockResolvedValue([])}
+      />,
+    );
+
+    const scanSubTab = await screen.findByTestId("inventory-subtab-scan");
+    await user.click(scanSubTab);
+
+    const openRosterBtn = await screen.findByTestId("scan-hub-open-roster-btn");
+    expect(openRosterBtn).toHaveTextContent("Scanner Persos & Armes →");
+    await user.click(openRosterBtn);
+
+    expect(screen.getByRole("tab", { name: "Persos & Équipes" })).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+    const scannerDetails = await screen.findByTestId("roster-scanner-details");
+    expect(scannerDetails).toHaveAttribute("open");
+  });
 });

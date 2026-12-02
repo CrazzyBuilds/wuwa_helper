@@ -76,6 +76,10 @@ export interface TeamsRosterPageProps {
   catalog?: StaticCatalogResponse | null;
   echoes?: Echo[];
   initialSubTab?: RosterSubTabId;
+  requestedSubTab?: RosterSubTabId;
+  requestedSubTabKey?: number;
+  expandRosterScanner?: boolean;
+  expandRosterScannerKey?: number;
   onListResonatorBuilds?: () => Promise<SavedResonatorBuild[]>;
   onUpsertResonatorBuild?: (build: SavedResonatorBuild) => Promise<void>;
   onDeleteResonatorBuild?: (id: string) => Promise<boolean>;
@@ -276,6 +280,10 @@ export function TeamsRosterPage({
   catalog = null,
   echoes: externalEchoes,
   initialSubTab = "roster",
+  requestedSubTab,
+  requestedSubTabKey = 0,
+  expandRosterScanner,
+  expandRosterScannerKey = 0,
   onListResonatorBuilds = listResonatorBuilds,
   onUpsertResonatorBuild = upsertResonatorBuild,
   onDeleteResonatorBuild = deleteResonatorBuild,
@@ -309,8 +317,16 @@ export function TeamsRosterPage({
   const toaFloors = catalog?.toa_floors ?? [];
 
   // Sub-tab navigation
-  const [activeSubTab, setActiveSubTab] = useState<RosterSubTabId>(initialSubTab);
+  const [activeSubTab, setActiveSubTab] = useState<RosterSubTabId>(
+    requestedSubTab ?? initialSubTab,
+  );
   const [isBuildFormOpen, setIsBuildFormOpen] = useState<boolean>(true);
+
+  useEffect(() => {
+    if (requestedSubTab && requestedSubTabKey > 0) {
+      setActiveSubTab(requestedSubTab);
+    }
+  }, [requestedSubTab, requestedSubTabKey]);
 
   // Data from SQLite
   const [builds, setBuilds] = useState<SavedResonatorBuild[]>([]);
@@ -1392,6 +1408,8 @@ export function TeamsRosterPage({
           <RosterScannerSection
             activeResonatorId={buildResonatorId}
             liveDetectedCount={liveRosterDetectedCount}
+            defaultExpanded={expandRosterScanner ?? true}
+            expandRequestKey={expandRosterScannerKey}
             onScanScreenRosterOnce={onScanScreenRosterOnce}
             onTestRosterCaptureDiagnostics={onTestRosterCaptureDiagnostics}
             onStartWatchAndScanRoster={onStartWatchAndScanRoster}

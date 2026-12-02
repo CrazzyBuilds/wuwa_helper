@@ -511,6 +511,7 @@ fn run_demo_telemetry_simulation_with_snapshot(
         whiwa_score: None,
         timer_remaining_secs: None,
         raw_timer_ocr: None,
+        concerto_pct: None,
     };
 
     for sample in &samples {
@@ -606,6 +607,7 @@ fn waiting_overlay_snapshot(
         whiwa_score: None,
         timer_remaining_secs,
         raw_timer_ocr,
+        concerto_pct: None,
     }
 }
 
@@ -647,6 +649,7 @@ fn paused_overlay_snapshot(
             whiwa_score: None,
             timer_remaining_secs,
             raw_timer_ocr,
+            concerto_pct: None,
         }
     }
 }

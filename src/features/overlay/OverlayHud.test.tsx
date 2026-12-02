@@ -351,4 +351,43 @@ describe("OverlayHud", () => {
     fireEvent.mouseDown(main, { button: 0 });
     expect(mockStartDragging).toHaveBeenCalledTimes(2);
   });
+
+  it("renders Concerto pill in the Live Run Strip when concerto_pct is present and highlights ready state at >= 90%", () => {
+    const { rerender } = render(
+      <OverlayHud
+        initialSnapshot={{
+          ...ACTIVE_SNAPSHOT,
+          concerto_pct: null,
+        }}
+      />,
+    );
+
+    expect(screen.queryByTestId("overlay-concerto-chip")).not.toBeInTheDocument();
+
+    rerender(
+      <OverlayHud
+        initialSnapshot={{
+          ...ACTIVE_SNAPSHOT,
+          concerto_pct: 68.4,
+        }}
+      />,
+    );
+
+    const normalChip = screen.getByTestId("overlay-concerto-chip");
+    expect(normalChip).not.toHaveClass("overlay-run-chip--concerto-ready");
+    expect(screen.getByTestId("overlay-concerto")).toHaveTextContent("68%");
+
+    rerender(
+      <OverlayHud
+        initialSnapshot={{
+          ...ACTIVE_SNAPSHOT,
+          concerto_pct: 94.2,
+        }}
+      />,
+    );
+
+    const readyChip = screen.getByTestId("overlay-concerto-chip");
+    expect(readyChip).toHaveClass("overlay-run-chip--concerto-ready");
+    expect(screen.getByTestId("overlay-concerto")).toHaveTextContent("94% · Outro prêt !");
+  });
 });

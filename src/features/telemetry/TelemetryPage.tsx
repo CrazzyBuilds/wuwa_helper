@@ -9,6 +9,7 @@ import {
   DEFAULT_HOTKEY_CONFIG,
   DEFAULT_HUD_ROIS,
   DEFAULT_OVERLAY_SETTINGS,
+  type EchoCaptureDiagnosticsResult,
   type EndgameMode,
   type ExecutionFinding,
   type ExecutionFindingKind,
@@ -21,6 +22,7 @@ import {
   type OverlaySettings,
   type PlatformCapabilities,
   type RoiOverrides,
+  type RosterCaptureDiagnosticsResult,
   type RunDiagnosticReport,
   SETTINGS_HOTKEYS_CHANGED_EVENT,
   SETTINGS_OVERLAY_CHANGED_EVENT,
@@ -48,6 +50,8 @@ import {
   startLiveTelemetry,
   stopLiveTelemetry,
   testCaptureDiagnostics,
+  testEchoCaptureDiagnostics,
+  testRosterCaptureDiagnostics,
   updateCaptureSettings,
   updateCombatRunNote,
   updateOverlaySettings,
@@ -81,6 +85,8 @@ export interface TelemetryPageProps {
   onGetCaptureSettings?: () => Promise<CaptureSettings>;
   onUpdateCaptureSettings?: (settings: CaptureSettings) => Promise<CaptureSettings>;
   onTestCaptureDiagnostics?: () => Promise<CaptureDiagnosticsResult>;
+  onTestEchoCaptureDiagnostics?: () => Promise<EchoCaptureDiagnosticsResult>;
+  onTestRosterCaptureDiagnostics?: () => Promise<RosterCaptureDiagnosticsResult>;
   onGetOverlaySettings?: () => Promise<OverlaySettings>;
   onUpdateOverlaySettings?: (settings: OverlaySettings) => Promise<OverlaySettings>;
   onHotkeysChanged?: (hotkeys: HotkeyConfig) => void;
@@ -182,6 +188,13 @@ function formatStageTimer(secs: number | null | undefined): string {
   const wholeSecs = Math.floor(remainingTenths / 10);
   const tenths = remainingTenths % 10;
   return `${String(minutes).padStart(2, "0")}:${String(wholeSecs).padStart(2, "0")}.${tenths}`;
+}
+
+function formatHealthTimerMmSs(secs: number): string {
+  const totalSecs = Math.max(0, Math.floor(secs + 1e-6));
+  const minutes = Math.floor(totalSecs / 60);
+  const seconds = totalSecs % 60;
+  return `${String(minutes).padStart(2, "0")}:${String(seconds).padStart(2, "0")}`;
 }
 
 function formatInputTimestamp(secs: number): string {
@@ -321,6 +334,8 @@ export function TelemetryPage({
   onGetCaptureSettings = getCaptureSettings,
   onUpdateCaptureSettings = updateCaptureSettings,
   onTestCaptureDiagnostics = testCaptureDiagnostics,
+  onTestEchoCaptureDiagnostics = testEchoCaptureDiagnostics,
+  onTestRosterCaptureDiagnostics = testRosterCaptureDiagnostics,
   onGetOverlaySettings = getOverlaySettings,
   onUpdateOverlaySettings = updateOverlaySettings,
   onHotkeysChanged,
@@ -380,16 +395,26 @@ export function TelemetryPage({
   const [whiwaRoiDraft, setWhiwaRoiDraft] = useState<RoiDraft>(() =>
     rectToRoiDraft(DEFAULT_HUD_ROIS["16:9"].whiwa_score),
   );
+  const [resonatorRoiDraft, setResonatorRoiDraft] = useState<RoiDraft>(() =>
+    rectToRoiDraft(DEFAULT_HUD_ROIS["16:9"].resonator_panel),
+  );
   const [timerRoiCustomized, setTimerRoiCustomized] = useState<boolean>(false);
   const [echoRoiCustomized, setEchoRoiCustomized] = useState<boolean>(false);
   const [whiwaRoiCustomized, setWhiwaRoiCustomized] = useState<boolean>(false);
+  const [resonatorRoiCustomized, setResonatorRoiCustomized] = useState<boolean>(false);
   const [isSavingSettings, setIsSavingSettings] = useState<boolean>(false);
   const [settingsSuccess, setSettingsSuccess] = useState<string | null>(null);
   const [settingsError, setSettingsError] = useState<IpcError | null>(null);
   const [isTestingCapture, setIsTestingCapture] = useState<boolean>(false);
+  const [isRunningAllDiag, setIsRunningAllDiag] = useState<boolean>(false);
   const [captureDiag, setCaptureDiag] = useState<CaptureDiagnosticsResult | null>(null);
+  const [echoCaptureDiag, setEchoCaptureDiag] = useState<EchoCaptureDiagnosticsResult | null>(null);
+  const [rosterCaptureDiag, setRosterCaptureDiag] = useState<RosterCaptureDiagnosticsResult | null>(
+    null,
+  );
+  const [hasRunAllDiag, setHasRunAllDiag] = useState<boolean>(false);
+  const [allDiagDrawerOpen, setAllDiagDrawerOpen] = useState<boolean>(false);
   const [captureDiagError, setCaptureDiagError] = useState<IpcError | null>(null);
-  const resonatorRoiOverrideRef = useRef<NormalizedRect | null>(null);
 
   // Overlay HUD appearance settings
   const [overlaySettingsForm, setOverlaySettingsForm] =
@@ -699,10 +724,11 @@ export function TelemetryPage({
           const loadedTimer = loaded.roi_overrides?.stage_timer ?? null;
           const loadedEcho = loaded.roi_overrides?.echo_details_panel ?? null;
           const loadedWhiwa = loaded.roi_overrides?.whiwa_score ?? null;
-          resonatorRoiOverrideRef.current = loaded.roi_overrides?.resonator_panel ?? null;
+          const loadedResonator = loaded.roi_overrides?.resonator_panel ?? null;
           setTimerRoiCustomized(loadedTimer !== null);
           setEchoRoiCustomized(loadedEcho !== null);
           setWhiwaRoiCustomized(loadedWhiwa !== null);
+          setResonatorRoiCustomized(loadedResonator !== null);
           setTimerRoiDraft(
             rectToRoiDraft(loadedTimer ?? DEFAULT_HUD_ROIS[nextProfile].stage_timer),
           );
@@ -711,6 +737,9 @@ export function TelemetryPage({
           );
           setWhiwaRoiDraft(
             rectToRoiDraft(loadedWhiwa ?? DEFAULT_HUD_ROIS[nextProfile].whiwa_score),
+          );
+          setResonatorRoiDraft(
+            rectToRoiDraft(loadedResonator ?? DEFAULT_HUD_ROIS[nextProfile].resonator_panel),
           );
         }
       })
@@ -920,6 +949,9 @@ export function TelemetryPage({
     if (!whiwaRoiCustomized) {
       setWhiwaRoiDraft(rectToRoiDraft(DEFAULT_HUD_ROIS[nextProfile].whiwa_score));
     }
+    if (!resonatorRoiCustomized) {
+      setResonatorRoiDraft(rectToRoiDraft(DEFAULT_HUD_ROIS[nextProfile].resonator_panel));
+    }
   };
 
   const handleTimerRoiFieldChange = (field: keyof RoiDraft, value: string) => {
@@ -937,15 +969,22 @@ export function TelemetryPage({
     setWhiwaRoiDraft((prev) => ({ ...prev, [field]: value }));
   };
 
+  const handleResonatorRoiFieldChange = (field: keyof RoiDraft, value: string) => {
+    setResonatorRoiCustomized(true);
+    setResonatorRoiDraft((prev) => ({ ...prev, [field]: value }));
+  };
+
   const handleResetRoiDefaults = () => {
     setSettingsError(null);
     setSettingsSuccess(null);
     setTimerRoiCustomized(false);
     setEchoRoiCustomized(false);
     setWhiwaRoiCustomized(false);
+    setResonatorRoiCustomized(false);
     setTimerRoiDraft(rectToRoiDraft(DEFAULT_HUD_ROIS[hudProfile].stage_timer));
     setEchoRoiDraft(rectToRoiDraft(DEFAULT_HUD_ROIS[hudProfile].echo_details_panel));
     setWhiwaRoiDraft(rectToRoiDraft(DEFAULT_HUD_ROIS[hudProfile].whiwa_score));
+    setResonatorRoiDraft(rectToRoiDraft(DEFAULT_HUD_ROIS[hudProfile].resonator_panel));
   };
 
   const handleSaveCaptureSettings = async () => {
@@ -982,12 +1021,20 @@ export function TelemetryPage({
       whiwaScoreOverride = parsed;
     }
 
+    let resonatorPanelOverride: NormalizedRect | null = null;
+    if (resonatorRoiCustomized) {
+      const parsed = parseRoiDraftToRect(resonatorRoiDraft, "Panneau Perso / Arme");
+      if ("code" in parsed) {
+        setSettingsError(parsed);
+        return;
+      }
+      resonatorPanelOverride = parsed;
+    }
+
     const roiOverrides: RoiOverrides = {
       stage_timer: stageTimerOverride,
       echo_details_panel: echoPanelOverride,
-      ...(resonatorRoiOverrideRef.current
-        ? { resonator_panel: resonatorRoiOverrideRef.current }
-        : {}),
+      ...(resonatorPanelOverride ? { resonator_panel: resonatorPanelOverride } : {}),
       ...(whiwaScoreOverride ? { whiwa_score: whiwaScoreOverride } : {}),
     };
 
@@ -1012,15 +1059,19 @@ export function TelemetryPage({
       const savedTimer = saved.roi_overrides?.stage_timer ?? null;
       const savedEcho = saved.roi_overrides?.echo_details_panel ?? null;
       const savedWhiwa = saved.roi_overrides?.whiwa_score ?? null;
-      resonatorRoiOverrideRef.current = saved.roi_overrides?.resonator_panel ?? null;
+      const savedResonator = saved.roi_overrides?.resonator_panel ?? null;
       setTimerRoiCustomized(savedTimer !== null);
       setEchoRoiCustomized(savedEcho !== null);
       setWhiwaRoiCustomized(savedWhiwa !== null);
+      setResonatorRoiCustomized(savedResonator !== null);
       setTimerRoiDraft(rectToRoiDraft(savedTimer ?? DEFAULT_HUD_ROIS[savedProfile].stage_timer));
       setEchoRoiDraft(
         rectToRoiDraft(savedEcho ?? DEFAULT_HUD_ROIS[savedProfile].echo_details_panel),
       );
       setWhiwaRoiDraft(rectToRoiDraft(savedWhiwa ?? DEFAULT_HUD_ROIS[savedProfile].whiwa_score));
+      setResonatorRoiDraft(
+        rectToRoiDraft(savedResonator ?? DEFAULT_HUD_ROIS[savedProfile].resonator_panel),
+      );
       onHotkeysChanged?.(saved.hotkeys);
       setSettingsSuccess(
         `Paramètres enregistrés : profil HUD ${saved.hud_profile}, raccourcis globaux appliqués.`,
@@ -1049,6 +1100,55 @@ export function TelemetryPage({
     } finally {
       setIsTestingCapture(false);
     }
+  };
+
+  const handleRunAllCaptureDiagnostics = async () => {
+    setCaptureDiagError(null);
+    setIsRunningAllDiag(true);
+    setActiveSubTab("settings");
+
+    let firstError: IpcError | null = null;
+    let anySuccess = false;
+    let nextCaptureDiag: CaptureDiagnosticsResult | null = null;
+    let nextEchoDiag: EchoCaptureDiagnosticsResult | null = null;
+    let nextRosterDiag: RosterCaptureDiagnosticsResult | null = null;
+
+    try {
+      nextCaptureDiag = await onTestCaptureDiagnostics();
+      anySuccess = true;
+    } catch (err) {
+      firstError = parseIpcError(err);
+    }
+
+    try {
+      nextEchoDiag = await onTestEchoCaptureDiagnostics();
+      anySuccess = true;
+    } catch (err) {
+      if (!firstError) {
+        firstError = parseIpcError(err);
+      }
+    }
+
+    try {
+      nextRosterDiag = await onTestRosterCaptureDiagnostics();
+      anySuccess = true;
+    } catch (err) {
+      if (!firstError) {
+        firstError = parseIpcError(err);
+      }
+    }
+
+    if (anySuccess) {
+      setCaptureDiag(nextCaptureDiag);
+      setEchoCaptureDiag(nextEchoDiag);
+      setRosterCaptureDiag(nextRosterDiag);
+      setHasRunAllDiag(true);
+      setAllDiagDrawerOpen(true);
+    } else if (firstError) {
+      setCaptureDiagError(firstError);
+    }
+
+    setIsRunningAllDiag(false);
   };
 
   const handleSaveOverlaySettings = async () => {
@@ -1255,6 +1355,66 @@ export function TelemetryPage({
     );
   });
   const isHistoryFiltered = historyModeFilter !== "all" || normalizedSearchQuery.length > 0;
+
+  const hasAnyCaptureDiag = Boolean(captureDiag || echoCaptureDiag || rosterCaptureDiag);
+  const anyRoiCustomized =
+    timerRoiCustomized || echoRoiCustomized || whiwaRoiCustomized || resonatorRoiCustomized;
+
+  const captureHealthPills = (() => {
+    const isBlack =
+      captureDiag?.is_likely_black_frame ??
+      echoCaptureDiag?.is_likely_black_frame ??
+      rosterCaptureDiag?.looks_black ??
+      false;
+    const frameW =
+      captureDiag?.frame_width ??
+      echoCaptureDiag?.frame_width ??
+      rosterCaptureDiag?.frame_width ??
+      0;
+    const frameH =
+      captureDiag?.frame_height ??
+      echoCaptureDiag?.frame_height ??
+      rosterCaptureDiag?.frame_height ??
+      0;
+
+    const screenPill: { tone: "ok" | "error" | "neutral"; text: string } = isBlack
+      ? { tone: "error", text: "⚠ Écran noir" }
+      : frameW > 0 && frameH > 0
+        ? { tone: "ok", text: `✓ OK (${frameW}×${frameH})` }
+        : { tone: "neutral", text: "— Non vérifié" };
+
+    const parsedTimer = captureDiag?.parsed_timer_secs;
+    const timerPill: { tone: "ok" | "neutral"; text: string } =
+      parsedTimer !== null && parsedTimer !== undefined && Number.isFinite(parsedTimer)
+        ? { tone: "ok", text: `✓ Lu (${formatHealthTimerMmSs(parsedTimer)})` }
+        : { tone: "neutral", text: "— Aucun timer à l'écran" };
+
+    const parsedWhiwa = captureDiag?.parsed_whiwa_score;
+    const whiwaPill: { tone: "ok" | "neutral"; text: string } =
+      parsedWhiwa !== null && parsedWhiwa !== undefined && Number.isFinite(parsedWhiwa)
+        ? { tone: "ok", text: `✓ Lu (${Math.round(parsedWhiwa)} pts)` }
+        : { tone: "neutral", text: "— Hors WhiWa" };
+
+    const echoDetected = (echoCaptureDiag?.parsed_card?.echoes.length ?? 0) > 0;
+    const rosterDetected = Boolean(
+      rosterCaptureDiag?.parsed?.resonator_name || rosterCaptureDiag?.parsed?.weapon_name,
+    );
+    const ocrPill: { tone: "ok" | "neutral"; text: string } =
+      echoDetected && rosterDetected
+        ? { tone: "ok", text: "✓ Écho & Perso détectés" }
+        : echoDetected
+          ? { tone: "ok", text: "✓ Écho détecté" }
+          : rosterDetected
+            ? { tone: "ok", text: "✓ Perso détecté" }
+            : { tone: "neutral", text: "— Ouvrir un écran en jeu" };
+
+    return {
+      screen: screenPill,
+      timer: timerPill,
+      whiwa: whiwaPill,
+      ocr: ocrPill,
+    };
+  })();
 
   return (
     <div className="page-stack">
@@ -2349,6 +2509,158 @@ export function TelemetryPage({
             </div>
 
             <div className="capture-settings-body">
+              <div className="capture-health-card" data-testid="capture-health-card">
+                <div className="capture-health-header">
+                  <div>
+                    <strong className="capture-health-title">
+                      Diagnostic Capture &amp; OCR (4 zones)
+                    </strong>
+                    <span className="text-muted capture-health-subtitle">
+                      Vérifie en 1 clic l'écran, le Timer ToA / WhiWa, le Score WhiWa et l'OCR Écho
+                      / Perso.
+                    </span>
+                  </div>
+                  <div className="action-group">
+                    <button
+                      type="button"
+                      className="btn btn-primary btn-sm"
+                      data-testid="run-all-capture-diagnostics-btn"
+                      onClick={() => void handleRunAllCaptureDiagnostics()}
+                      disabled={isRunningAllDiag || isTestingCapture}
+                    >
+                      {isRunningAllDiag
+                        ? "Diagnostic en cours..."
+                        : "Diagnostic Tout-en-Un (4 zones)"}
+                    </button>
+                  </div>
+                </div>
+
+                {hasAnyCaptureDiag && (
+                  <>
+                    <div className="capture-health-strip" data-testid="capture-health-strip">
+                      <div
+                        className={`capture-health-pill capture-health-pill--${captureHealthPills.screen.tone}`}
+                        data-testid="health-pill-screen"
+                      >
+                        <span className="capture-health-pill-label">Capture Écran</span>
+                        <strong className="capture-health-pill-value">
+                          {captureHealthPills.screen.text}
+                        </strong>
+                      </div>
+
+                      <div
+                        className={`capture-health-pill capture-health-pill--${captureHealthPills.timer.tone}`}
+                        data-testid="health-pill-timer"
+                      >
+                        <span className="capture-health-pill-label">Timer ToA / WhiWa</span>
+                        <strong className="capture-health-pill-value">
+                          {captureHealthPills.timer.text}
+                        </strong>
+                      </div>
+
+                      <div
+                        className={`capture-health-pill capture-health-pill--${captureHealthPills.whiwa.tone}`}
+                        data-testid="health-pill-whiwa"
+                      >
+                        <span className="capture-health-pill-label">Score WhiWa</span>
+                        <strong className="capture-health-pill-value">
+                          {captureHealthPills.whiwa.text}
+                        </strong>
+                      </div>
+
+                      <div
+                        className={`capture-health-pill capture-health-pill--${captureHealthPills.ocr.tone}`}
+                        data-testid="health-pill-ocr"
+                      >
+                        <span className="capture-health-pill-label">Écho / Perso OCR</span>
+                        <strong className="capture-health-pill-value">
+                          {captureHealthPills.ocr.text}
+                        </strong>
+                      </div>
+                    </div>
+
+                    {hasRunAllDiag && (
+                      <details
+                        className="expert-drawer"
+                        open={allDiagDrawerOpen}
+                        onToggle={(e) => setAllDiagDrawerOpen(e.currentTarget.open)}
+                        data-testid="all-capture-previews-drawer"
+                      >
+                        <summary className="expert-drawer-summary">
+                          <span className="expert-drawer-title">
+                            Aperçus B&amp;W des 4 zones OCR (Timer · WhiWa · Écho · Perso)
+                          </span>
+                        </summary>
+                        <div className="expert-drawer-body">
+                          <div className="capture-health-thumbs">
+                            <figure className="capture-diagnostics-figure">
+                              <figcaption>Timer B&amp;W</figcaption>
+                              {captureDiag?.timer_bw_png_base64 ? (
+                                <img
+                                  src={captureDiag.timer_bw_png_base64}
+                                  alt="Aperçu B&W zone Timer"
+                                  className="capture-diagnostics-img capture-diagnostics-img--thumb"
+                                  data-testid="all-diag-timer-bw-img"
+                                />
+                              ) : (
+                                <span className="text-muted capture-thumb-empty">
+                                  Non disponible
+                                </span>
+                              )}
+                            </figure>
+                            <figure className="capture-diagnostics-figure">
+                              <figcaption>Score WhiWa B&amp;W</figcaption>
+                              {captureDiag?.whiwa_score_bw_png_base64 ? (
+                                <img
+                                  src={captureDiag.whiwa_score_bw_png_base64}
+                                  alt="Aperçu B&W zone Score WhiWa"
+                                  className="capture-diagnostics-img capture-diagnostics-img--thumb"
+                                  data-testid="all-diag-whiwa-bw-img"
+                                />
+                              ) : (
+                                <span className="text-muted capture-thumb-empty">
+                                  Non disponible
+                                </span>
+                              )}
+                            </figure>
+                            <figure className="capture-diagnostics-figure">
+                              <figcaption>Écho B&amp;W</figcaption>
+                              {echoCaptureDiag?.echo_preprocessed_png_base64 ? (
+                                <img
+                                  src={echoCaptureDiag.echo_preprocessed_png_base64}
+                                  alt="Aperçu B&W panneau Écho"
+                                  className="capture-diagnostics-img capture-diagnostics-img--thumb"
+                                  data-testid="all-diag-echo-bw-img"
+                                />
+                              ) : (
+                                <span className="text-muted capture-thumb-empty">
+                                  Non disponible
+                                </span>
+                              )}
+                            </figure>
+                            <figure className="capture-diagnostics-figure">
+                              <figcaption>Perso / Arme B&amp;W</figcaption>
+                              {rosterCaptureDiag?.preprocessed_png_base64 ? (
+                                <img
+                                  src={rosterCaptureDiag.preprocessed_png_base64}
+                                  alt="Aperçu B&W panneau Perso / Arme"
+                                  className="capture-diagnostics-img capture-diagnostics-img--thumb"
+                                  data-testid="all-diag-roster-bw-img"
+                                />
+                              ) : (
+                                <span className="text-muted capture-thumb-empty">
+                                  Non disponible
+                                </span>
+                              )}
+                            </figure>
+                          </div>
+                        </div>
+                      </details>
+                    )}
+                  </>
+                )}
+              </div>
+
               <div className="capture-settings-row">
                 <div className="field capture-target-field">
                   <label htmlFor="capture-target-select">Source de capture</label>
@@ -2476,194 +2788,287 @@ export function TelemetryPage({
               <div className="roi-calibration-section" data-testid="capture-roi-calibration">
                 <div className="capture-hotkeys-header">
                   <span className="capture-hotkeys-title">
-                    Calibration fine des zones ROI (Timer, Score WhiWa &amp; Écho)
+                    Presets ROI (1 clic) &amp; Calibration
                   </span>
-                  <button
-                    type="button"
-                    className="btn btn-sm"
-                    onClick={handleResetRoiDefaults}
-                    data-testid="reset-roi-defaults-btn"
-                  >
-                    Réinitialiser les ROI par défaut
-                  </button>
-                </div>
-
-                <div className="roi-calibration-group">
-                  <div className="roi-calibration-group-header">
-                    <span className="roi-calibration-group-label">Timer ROI (%)</span>
-                    <span className="text-muted">
-                      {timerRoiCustomized ? "Surcharge personnalisée" : `Défaut ${hudProfile}`}
-                    </span>
-                  </div>
-                  <div className="roi-calibration-grid">
-                    <div className="field">
-                      <label htmlFor="roi-timer-x">Timer X (%)</label>
-                      <input
-                        id="roi-timer-x"
-                        type="number"
-                        min={0}
-                        max={99}
-                        step="0.5"
-                        value={timerRoiDraft.x}
-                        onChange={(e) => handleTimerRoiFieldChange("x", e.target.value)}
-                      />
-                    </div>
-                    <div className="field">
-                      <label htmlFor="roi-timer-y">Timer Y (%)</label>
-                      <input
-                        id="roi-timer-y"
-                        type="number"
-                        min={0}
-                        max={99}
-                        step="0.5"
-                        value={timerRoiDraft.y}
-                        onChange={(e) => handleTimerRoiFieldChange("y", e.target.value)}
-                      />
-                    </div>
-                    <div className="field">
-                      <label htmlFor="roi-timer-w">Timer Largeur (%)</label>
-                      <input
-                        id="roi-timer-w"
-                        type="number"
-                        min={1}
-                        max={100}
-                        step="0.5"
-                        value={timerRoiDraft.w}
-                        onChange={(e) => handleTimerRoiFieldChange("w", e.target.value)}
-                      />
-                    </div>
-                    <div className="field">
-                      <label htmlFor="roi-timer-h">Timer Hauteur (%)</label>
-                      <input
-                        id="roi-timer-h"
-                        type="number"
-                        min={1}
-                        max={100}
-                        step="0.5"
-                        value={timerRoiDraft.h}
-                        onChange={(e) => handleTimerRoiFieldChange("h", e.target.value)}
-                      />
-                    </div>
+                  <div className="action-group">
+                    <button
+                      type="button"
+                      className={`btn btn-sm ${hudProfile === "16:9" ? "btn-primary" : ""}`}
+                      onClick={() => handleHudProfileChange("16:9")}
+                      data-testid="roi-preset-16-9-btn"
+                    >
+                      16:9
+                    </button>
+                    <button
+                      type="button"
+                      className={`btn btn-sm ${hudProfile === "21:9" ? "btn-primary" : ""}`}
+                      onClick={() => handleHudProfileChange("21:9")}
+                      data-testid="roi-preset-21-9-btn"
+                    >
+                      21:9
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      onClick={handleResetRoiDefaults}
+                      data-testid="reset-roi-defaults-btn"
+                    >
+                      Réinitialiser les ROI par défaut
+                    </button>
                   </div>
                 </div>
 
-                <div className="roi-calibration-group">
-                  <div className="roi-calibration-group-header">
-                    <span className="roi-calibration-group-label">Panneau Écho ROI (%)</span>
-                    <span className="text-muted">
-                      {echoRoiCustomized ? "Surcharge personnalisée" : `Défaut ${hudProfile}`}
+                <details className="expert-drawer" data-testid="manual-roi-calibration-drawer">
+                  <summary className="expert-drawer-summary">
+                    <span className="expert-drawer-title">
+                      Calibration manuelle des zones ROI (Avancé)
                     </span>
-                  </div>
-                  <div className="roi-calibration-grid">
-                    <div className="field">
-                      <label htmlFor="roi-echo-x">Écho X (%)</label>
-                      <input
-                        id="roi-echo-x"
-                        type="number"
-                        min={0}
-                        max={99}
-                        step="0.5"
-                        value={echoRoiDraft.x}
-                        onChange={(e) => handleEchoRoiFieldChange("x", e.target.value)}
-                      />
+                    <span className="badge-sonata">
+                      {anyRoiCustomized ? "Personnalisé" : `Défaut ${hudProfile}`}
+                    </span>
+                  </summary>
+                  <div className="expert-drawer-body roi-calibration-drawer-body">
+                    <div className="roi-calibration-group">
+                      <div className="roi-calibration-group-header">
+                        <span className="roi-calibration-group-label">Timer ROI (%)</span>
+                        <span className="text-muted">
+                          {timerRoiCustomized ? "Surcharge personnalisée" : `Défaut ${hudProfile}`}
+                        </span>
+                      </div>
+                      <div className="roi-calibration-grid">
+                        <div className="field">
+                          <label htmlFor="roi-timer-x">Timer X (%)</label>
+                          <input
+                            id="roi-timer-x"
+                            type="number"
+                            min={0}
+                            max={99}
+                            step="0.5"
+                            value={timerRoiDraft.x}
+                            onChange={(e) => handleTimerRoiFieldChange("x", e.target.value)}
+                          />
+                        </div>
+                        <div className="field">
+                          <label htmlFor="roi-timer-y">Timer Y (%)</label>
+                          <input
+                            id="roi-timer-y"
+                            type="number"
+                            min={0}
+                            max={99}
+                            step="0.5"
+                            value={timerRoiDraft.y}
+                            onChange={(e) => handleTimerRoiFieldChange("y", e.target.value)}
+                          />
+                        </div>
+                        <div className="field">
+                          <label htmlFor="roi-timer-w">Timer Largeur (%)</label>
+                          <input
+                            id="roi-timer-w"
+                            type="number"
+                            min={1}
+                            max={100}
+                            step="0.5"
+                            value={timerRoiDraft.w}
+                            onChange={(e) => handleTimerRoiFieldChange("w", e.target.value)}
+                          />
+                        </div>
+                        <div className="field">
+                          <label htmlFor="roi-timer-h">Timer Hauteur (%)</label>
+                          <input
+                            id="roi-timer-h"
+                            type="number"
+                            min={1}
+                            max={100}
+                            step="0.5"
+                            value={timerRoiDraft.h}
+                            onChange={(e) => handleTimerRoiFieldChange("h", e.target.value)}
+                          />
+                        </div>
+                      </div>
                     </div>
-                    <div className="field">
-                      <label htmlFor="roi-echo-y">Écho Y (%)</label>
-                      <input
-                        id="roi-echo-y"
-                        type="number"
-                        min={0}
-                        max={99}
-                        step="0.5"
-                        value={echoRoiDraft.y}
-                        onChange={(e) => handleEchoRoiFieldChange("y", e.target.value)}
-                      />
-                    </div>
-                    <div className="field">
-                      <label htmlFor="roi-echo-w">Écho Largeur (%)</label>
-                      <input
-                        id="roi-echo-w"
-                        type="number"
-                        min={1}
-                        max={100}
-                        step="0.5"
-                        value={echoRoiDraft.w}
-                        onChange={(e) => handleEchoRoiFieldChange("w", e.target.value)}
-                      />
-                    </div>
-                    <div className="field">
-                      <label htmlFor="roi-echo-h">Écho Hauteur (%)</label>
-                      <input
-                        id="roi-echo-h"
-                        type="number"
-                        min={1}
-                        max={100}
-                        step="0.5"
-                        value={echoRoiDraft.h}
-                        onChange={(e) => handleEchoRoiFieldChange("h", e.target.value)}
-                      />
-                    </div>
-                  </div>
-                </div>
 
-                <div className="roi-calibration-group">
-                  <div className="roi-calibration-group-header">
-                    <span className="roi-calibration-group-label">Score WhiWa ROI (%)</span>
-                    <span className="text-muted">
-                      {whiwaRoiCustomized ? "Surcharge personnalisée" : `Défaut ${hudProfile}`}
-                    </span>
+                    <div className="roi-calibration-group">
+                      <div className="roi-calibration-group-header">
+                        <span className="roi-calibration-group-label">Panneau Écho ROI (%)</span>
+                        <span className="text-muted">
+                          {echoRoiCustomized ? "Surcharge personnalisée" : `Défaut ${hudProfile}`}
+                        </span>
+                      </div>
+                      <div className="roi-calibration-grid">
+                        <div className="field">
+                          <label htmlFor="roi-echo-x">Écho X (%)</label>
+                          <input
+                            id="roi-echo-x"
+                            type="number"
+                            min={0}
+                            max={99}
+                            step="0.5"
+                            value={echoRoiDraft.x}
+                            onChange={(e) => handleEchoRoiFieldChange("x", e.target.value)}
+                          />
+                        </div>
+                        <div className="field">
+                          <label htmlFor="roi-echo-y">Écho Y (%)</label>
+                          <input
+                            id="roi-echo-y"
+                            type="number"
+                            min={0}
+                            max={99}
+                            step="0.5"
+                            value={echoRoiDraft.y}
+                            onChange={(e) => handleEchoRoiFieldChange("y", e.target.value)}
+                          />
+                        </div>
+                        <div className="field">
+                          <label htmlFor="roi-echo-w">Écho Largeur (%)</label>
+                          <input
+                            id="roi-echo-w"
+                            type="number"
+                            min={1}
+                            max={100}
+                            step="0.5"
+                            value={echoRoiDraft.w}
+                            onChange={(e) => handleEchoRoiFieldChange("w", e.target.value)}
+                          />
+                        </div>
+                        <div className="field">
+                          <label htmlFor="roi-echo-h">Écho Hauteur (%)</label>
+                          <input
+                            id="roi-echo-h"
+                            type="number"
+                            min={1}
+                            max={100}
+                            step="0.5"
+                            value={echoRoiDraft.h}
+                            onChange={(e) => handleEchoRoiFieldChange("h", e.target.value)}
+                          />
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="roi-calibration-group">
+                      <div className="roi-calibration-group-header">
+                        <span className="roi-calibration-group-label">Score WhiWa ROI (%)</span>
+                        <span className="text-muted">
+                          {whiwaRoiCustomized ? "Surcharge personnalisée" : `Défaut ${hudProfile}`}
+                        </span>
+                      </div>
+                      <div className="roi-calibration-grid">
+                        <div className="field">
+                          <label htmlFor="roi-whiwa-x">WhiWa X (%)</label>
+                          <input
+                            id="roi-whiwa-x"
+                            type="number"
+                            min={0}
+                            max={99}
+                            step="0.5"
+                            value={whiwaRoiDraft.x}
+                            onChange={(e) => handleWhiwaRoiFieldChange("x", e.target.value)}
+                          />
+                        </div>
+                        <div className="field">
+                          <label htmlFor="roi-whiwa-y">WhiWa Y (%)</label>
+                          <input
+                            id="roi-whiwa-y"
+                            type="number"
+                            min={0}
+                            max={99}
+                            step="0.5"
+                            value={whiwaRoiDraft.y}
+                            onChange={(e) => handleWhiwaRoiFieldChange("y", e.target.value)}
+                          />
+                        </div>
+                        <div className="field">
+                          <label htmlFor="roi-whiwa-w">WhiWa Largeur (%)</label>
+                          <input
+                            id="roi-whiwa-w"
+                            type="number"
+                            min={1}
+                            max={100}
+                            step="0.5"
+                            value={whiwaRoiDraft.w}
+                            onChange={(e) => handleWhiwaRoiFieldChange("w", e.target.value)}
+                          />
+                        </div>
+                        <div className="field">
+                          <label htmlFor="roi-whiwa-h">WhiWa Hauteur (%)</label>
+                          <input
+                            id="roi-whiwa-h"
+                            type="number"
+                            min={1}
+                            max={100}
+                            step="0.5"
+                            value={whiwaRoiDraft.h}
+                            onChange={(e) => handleWhiwaRoiFieldChange("h", e.target.value)}
+                          />
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="roi-calibration-group">
+                      <div className="roi-calibration-group-header">
+                        <span className="roi-calibration-group-label">
+                          Panneau Perso / Arme ROI (%)
+                        </span>
+                        <span className="text-muted">
+                          {resonatorRoiCustomized
+                            ? "Surcharge personnalisée"
+                            : `Défaut ${hudProfile}`}
+                        </span>
+                      </div>
+                      <div className="roi-calibration-grid">
+                        <div className="field">
+                          <label htmlFor="roi-resonator-x">Perso X (%)</label>
+                          <input
+                            id="roi-resonator-x"
+                            type="number"
+                            min={0}
+                            max={99}
+                            step="0.5"
+                            value={resonatorRoiDraft.x}
+                            onChange={(e) => handleResonatorRoiFieldChange("x", e.target.value)}
+                          />
+                        </div>
+                        <div className="field">
+                          <label htmlFor="roi-resonator-y">Perso Y (%)</label>
+                          <input
+                            id="roi-resonator-y"
+                            type="number"
+                            min={0}
+                            max={99}
+                            step="0.5"
+                            value={resonatorRoiDraft.y}
+                            onChange={(e) => handleResonatorRoiFieldChange("y", e.target.value)}
+                          />
+                        </div>
+                        <div className="field">
+                          <label htmlFor="roi-resonator-w">Perso Largeur (%)</label>
+                          <input
+                            id="roi-resonator-w"
+                            type="number"
+                            min={1}
+                            max={100}
+                            step="0.5"
+                            value={resonatorRoiDraft.w}
+                            onChange={(e) => handleResonatorRoiFieldChange("w", e.target.value)}
+                          />
+                        </div>
+                        <div className="field">
+                          <label htmlFor="roi-resonator-h">Perso Hauteur (%)</label>
+                          <input
+                            id="roi-resonator-h"
+                            type="number"
+                            min={1}
+                            max={100}
+                            step="0.5"
+                            value={resonatorRoiDraft.h}
+                            onChange={(e) => handleResonatorRoiFieldChange("h", e.target.value)}
+                          />
+                        </div>
+                      </div>
+                    </div>
                   </div>
-                  <div className="roi-calibration-grid">
-                    <div className="field">
-                      <label htmlFor="roi-whiwa-x">WhiWa X (%)</label>
-                      <input
-                        id="roi-whiwa-x"
-                        type="number"
-                        min={0}
-                        max={99}
-                        step="0.5"
-                        value={whiwaRoiDraft.x}
-                        onChange={(e) => handleWhiwaRoiFieldChange("x", e.target.value)}
-                      />
-                    </div>
-                    <div className="field">
-                      <label htmlFor="roi-whiwa-y">WhiWa Y (%)</label>
-                      <input
-                        id="roi-whiwa-y"
-                        type="number"
-                        min={0}
-                        max={99}
-                        step="0.5"
-                        value={whiwaRoiDraft.y}
-                        onChange={(e) => handleWhiwaRoiFieldChange("y", e.target.value)}
-                      />
-                    </div>
-                    <div className="field">
-                      <label htmlFor="roi-whiwa-w">WhiWa Largeur (%)</label>
-                      <input
-                        id="roi-whiwa-w"
-                        type="number"
-                        min={1}
-                        max={100}
-                        step="0.5"
-                        value={whiwaRoiDraft.w}
-                        onChange={(e) => handleWhiwaRoiFieldChange("w", e.target.value)}
-                      />
-                    </div>
-                    <div className="field">
-                      <label htmlFor="roi-whiwa-h">WhiWa Hauteur (%)</label>
-                      <input
-                        id="roi-whiwa-h"
-                        type="number"
-                        min={1}
-                        max={100}
-                        step="0.5"
-                        value={whiwaRoiDraft.h}
-                        onChange={(e) => handleWhiwaRoiFieldChange("h", e.target.value)}
-                      />
-                    </div>
-                  </div>
-                </div>
+                </details>
               </div>
 
               <div className="capture-settings-actions">

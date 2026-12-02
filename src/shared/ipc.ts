@@ -809,6 +809,7 @@ export interface LiveOverlaySnapshot {
   whiwa_score?: number | null;
   timer_remaining_secs?: number | null;
   raw_timer_ocr?: string | null;
+  concerto_pct?: number | null;
 }
 
 export interface PlatformCapabilities {

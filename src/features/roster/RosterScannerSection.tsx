@@ -142,6 +142,8 @@ function buildOverviewStatChips(
 export interface RosterScannerSectionProps {
   activeResonatorId: string;
   liveDetectedCount?: number;
+  defaultExpanded?: boolean;
+  expandRequestKey?: number;
   onScanScreenRosterOnce?: (activeResonatorId?: string | null) => Promise<RosterScanResult>;
   onTestRosterCaptureDiagnostics?: () => Promise<RosterCaptureDiagnosticsResult>;
   onStartWatchAndScanRoster?: () => Promise<boolean>;
@@ -156,6 +158,8 @@ export interface RosterScannerSectionProps {
 export function RosterScannerSection({
   activeResonatorId,
   liveDetectedCount = 0,
+  defaultExpanded = true,
+  expandRequestKey = 0,
   onScanScreenRosterOnce = scanScreenRosterOnce,
   onTestRosterCaptureDiagnostics = testRosterCaptureDiagnostics,
   onStartWatchAndScanRoster = startWatchAndScanRoster,
@@ -166,6 +170,7 @@ export function RosterScannerSection({
   onBuildsUpdated,
   onEchoesUpdated,
 }: RosterScannerSectionProps) {
+  const [isExpanded, setIsExpanded] = useState<boolean>(defaultExpanded);
   const [isScanningOnce, setIsScanningOnce] = useState(false);
   const [lastScanResult, setLastScanResult] = useState<RosterScanResult | null>(null);
   const [scanStatus, setScanStatus] = useState<string | null>(null);
@@ -208,6 +213,12 @@ export function RosterScannerSection({
       // Keep default 16:9 resonator_panel coordinates outside Tauri runtime.
     }
   }, [onGetCaptureSettings]);
+
+  useEffect(() => {
+    if (defaultExpanded && expandRequestKey >= 0) {
+      setIsExpanded(true);
+    }
+  }, [defaultExpanded, expandRequestKey]);
 
   useEffect(() => {
     void loadCaptureSettings();
@@ -412,7 +423,12 @@ export function RosterScannerSection({
       aria-labelledby="roster-scanner-heading"
       data-testid="roster-scanner-section"
     >
-      <details className="toa-vigor-details" open>
+      <details
+        className="toa-vigor-details"
+        open={isExpanded}
+        onToggle={(e) => setIsExpanded(e.currentTarget.open)}
+        data-testid="roster-scanner-details"
+      >
         <summary className="toa-vigor-summary">
           <div className="toa-vigor-summary-title">
             <h2 id="roster-scanner-heading" className="card-title">

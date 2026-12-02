@@ -6,10 +6,12 @@ import type {
   CaptureSettings,
   CaptureTargetInfo,
   CombatRunRecord,
+  EchoCaptureDiagnosticsResult,
   KeyboardLayout,
   LiveOverlaySnapshot,
   OverlaySettings,
   PlatformCapabilities,
+  RosterCaptureDiagnosticsResult,
   RunDiagnosticReport,
   SavedTeam,
   StartLiveTelemetryRequest,
@@ -1802,5 +1804,170 @@ describe("TelemetryPage", () => {
     const captured = screen.getByTestId("telemetry-captured-inputs");
     expect(within(captured).getByTestId("captured-input-heavy")).toHaveTextContent(/Lourde.*3/);
     expect(within(captured).getByTestId("captured-input-jump")).toHaveTextContent(/Saut.*2/);
+  });
+
+  it("runs 1-click All-in-One Capture Health Check across all 4 zones, displays health strip + auto-expanded B&W previews, and collapses manual ROI inputs in expert drawer", async () => {
+    const user = userEvent.setup();
+    const captureOk: CaptureDiagnosticsResult = {
+      capture_target: "auto",
+      hud_profile: "16:9",
+      frame_width: 1920,
+      frame_height: 1080,
+      mean_brightness: 92.4,
+      is_likely_black_frame: false,
+      raw_timer_ocr: "04:58",
+      parsed_timer_secs: 298,
+      pause_modal_visible: false,
+      timer_crop_png_base64: "data:image/png;base64,TIMER_RAW",
+      timer_bw_png_base64: "data:image/png;base64,TIMER_BW",
+      raw_whiwa_score_ocr: "1420",
+      parsed_whiwa_score: 1420,
+      whiwa_score_crop_png_base64: "data:image/png;base64,WHIWA_RAW",
+      whiwa_score_bw_png_base64: "data:image/png;base64,WHIWA_BW",
+    };
+    const captureBlack: CaptureDiagnosticsResult = {
+      ...captureOk,
+      mean_brightness: 0.4,
+      is_likely_black_frame: true,
+      raw_timer_ocr: null,
+      parsed_timer_secs: null,
+      raw_whiwa_score_ocr: null,
+      parsed_whiwa_score: null,
+    };
+    const echoOk: EchoCaptureDiagnosticsResult = {
+      capture_target: "auto",
+      hud_profile: "16:9",
+      frame_width: 1920,
+      frame_height: 1080,
+      mean_brightness: 90.0,
+      is_likely_black_frame: false,
+      echo_roi: { x: 0.68, y: 0.1, w: 0.31, h: 0.8 },
+      echo_crop_png_base64: "data:image/png;base64,ECHO_RAW",
+      echo_preprocessed_png_base64: "data:image/png;base64,ECHO_BW",
+      raw_ocr_text: "Jue",
+      parsed_card: {
+        resonator_name: null,
+        resonator_level: null,
+        weapon_name: null,
+        weapon_rank: null,
+        echoes: [
+          {
+            id: "diag-echo-1",
+            name: "Jue",
+            cost: "Cost4",
+            sonata_set: "Celestial Light",
+            main_stat_kind: "CritRate",
+            main_stat_value: 0.22,
+            substats: [],
+            locked_by_resonator: null,
+          },
+        ],
+        warnings: [],
+      },
+    };
+    const rosterOk: RosterCaptureDiagnosticsResult = {
+      capture_target: "auto",
+      hud_profile: "16:9",
+      frame_width: 1920,
+      frame_height: 1080,
+      mean_luma: 88.2,
+      looks_black: false,
+      resonator_roi: { x: 0.095, y: 0.115, w: 0.215, h: 0.49 },
+      raw_crop_png_base64: "data:image/png;base64,ROSTER_RAW",
+      preprocessed_png_base64: "data:image/png;base64,ROSTER_BW",
+      raw_ocr_text: "Jinhsi Lv.90",
+      parsed: {
+        source_screen: "resonator_overview",
+        resonator_id: "jinhsi",
+        resonator_name: "Jinhsi",
+        resonator_level: 90,
+        sequence: 0,
+        weapon_id: null,
+        weapon_name: null,
+        weapon_level: null,
+        weapon_rank: null,
+        warnings: [],
+      },
+    };
+
+    const mockTestCapture = vi
+      .fn<() => Promise<CaptureDiagnosticsResult>>()
+      .mockResolvedValueOnce(captureOk)
+      .mockResolvedValueOnce(captureBlack);
+    const mockTestEcho = vi
+      .fn<() => Promise<EchoCaptureDiagnosticsResult>>()
+      .mockResolvedValueOnce(echoOk)
+      .mockRejectedValueOnce({ code: "TAURI_UNAVAILABLE", message: "unavailable" });
+    const mockTestRoster = vi
+      .fn<() => Promise<RosterCaptureDiagnosticsResult>>()
+      .mockResolvedValueOnce(rosterOk)
+      .mockRejectedValueOnce({ code: "TAURI_UNAVAILABLE", message: "unavailable" });
+
+    render(
+      <TelemetryPage
+        catalog={SAMPLE_CATALOG}
+        initialSubTab="settings"
+        onGetCaptureCapabilities={vi.fn().mockResolvedValue(WINDOWS_CAPABILITIES)}
+        onListCombatRuns={vi.fn().mockResolvedValue([])}
+        onListTeams={vi.fn().mockResolvedValue([])}
+        onTestCaptureDiagnostics={mockTestCapture}
+        onTestEchoCaptureDiagnostics={mockTestEcho}
+        onTestRosterCaptureDiagnostics={mockTestRoster}
+      />,
+    );
+
+    const panel = await screen.findByTestId("capture-settings-panel");
+
+    // Manual ROI calibration drawer is collapsed by default while 1-click presets stay visible
+    const manualRoiDrawer = within(panel).getByTestId("manual-roi-calibration-drawer");
+    expect(manualRoiDrawer).not.toHaveAttribute("open");
+    expect(within(panel).getByTestId("roi-preset-16-9-btn")).toBeInTheDocument();
+    expect(within(panel).getByTestId("roi-preset-21-9-btn")).toBeInTheDocument();
+
+    // First click: all 4 zones healthy
+    const runAllBtn = within(panel).getByTestId("run-all-capture-diagnostics-btn");
+    await user.click(runAllBtn);
+
+    const strip = await within(panel).findByTestId("capture-health-strip");
+    expect(within(strip).getByTestId("health-pill-screen")).toHaveTextContent("✓ OK (1920×1080)");
+    expect(within(strip).getByTestId("health-pill-timer")).toHaveTextContent("✓ Lu (04:58)");
+    expect(within(strip).getByTestId("health-pill-whiwa")).toHaveTextContent("✓ Lu (1420 pts)");
+    expect(within(strip).getByTestId("health-pill-ocr")).toHaveTextContent(
+      "✓ Écho & Perso détectés",
+    );
+
+    // 4-zone B&W previews drawer auto-expands with all 4 thumbnails
+    const previewsDrawer = within(panel).getByTestId("all-capture-previews-drawer");
+    expect(previewsDrawer).toHaveAttribute("open");
+    expect(within(previewsDrawer).getByTestId("all-diag-timer-bw-img")).toHaveAttribute(
+      "src",
+      "data:image/png;base64,TIMER_BW",
+    );
+    expect(within(previewsDrawer).getByTestId("all-diag-whiwa-bw-img")).toHaveAttribute(
+      "src",
+      "data:image/png;base64,WHIWA_BW",
+    );
+    expect(within(previewsDrawer).getByTestId("all-diag-echo-bw-img")).toHaveAttribute(
+      "src",
+      "data:image/png;base64,ECHO_BW",
+    );
+    expect(within(previewsDrawer).getByTestId("all-diag-roster-bw-img")).toHaveAttribute(
+      "src",
+      "data:image/png;base64,ROSTER_BW",
+    );
+
+    // Second click: black frame + missing echo/roster mocks degrade gracefully
+    await user.click(runAllBtn);
+
+    await waitFor(() => {
+      expect(within(strip).getByTestId("health-pill-screen")).toHaveTextContent("⚠ Écran noir");
+    });
+    expect(within(strip).getByTestId("health-pill-timer")).toHaveTextContent(
+      "— Aucun timer à l'écran",
+    );
+    expect(within(strip).getByTestId("health-pill-whiwa")).toHaveTextContent("— Hors WhiWa");
+    expect(within(strip).getByTestId("health-pill-ocr")).toHaveTextContent(
+      "— Ouvrir un écran en jeu",
+    );
   });
 });
