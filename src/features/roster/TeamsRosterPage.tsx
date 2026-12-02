@@ -70,9 +70,12 @@ import { RosterScannerSection } from "./RosterScannerSection";
 import { TeamEchoAllocatorSection, renderMemberActivePassives } from "./TeamEchoAllocatorSection";
 import { ToaVigorPlannerSection } from "./ToaVigorPlannerSection";
 
+export type RosterSubTabId = "roster" | "teams" | "toa";
+
 export interface TeamsRosterPageProps {
   catalog?: StaticCatalogResponse | null;
   echoes?: Echo[];
+  initialSubTab?: RosterSubTabId;
   onListResonatorBuilds?: () => Promise<SavedResonatorBuild[]>;
   onUpsertResonatorBuild?: (build: SavedResonatorBuild) => Promise<void>;
   onDeleteResonatorBuild?: (id: string) => Promise<boolean>;
@@ -272,6 +275,7 @@ function extractFloorBuffDefaults(floor: ToaFloorDefinition | null | undefined) 
 export function TeamsRosterPage({
   catalog = null,
   echoes: externalEchoes,
+  initialSubTab = "roster",
   onListResonatorBuilds = listResonatorBuilds,
   onUpsertResonatorBuild = upsertResonatorBuild,
   onDeleteResonatorBuild = deleteResonatorBuild,
@@ -303,6 +307,10 @@ export function TeamsRosterPage({
   const weapons = catalog?.weapons ?? [];
   const sonataSets = catalog?.sonata_sets ?? [];
   const toaFloors = catalog?.toa_floors ?? [];
+
+  // Sub-tab navigation
+  const [activeSubTab, setActiveSubTab] = useState<RosterSubTabId>(initialSubTab);
+  const [isBuildFormOpen, setIsBuildFormOpen] = useState<boolean>(true);
 
   // Data from SQLite
   const [builds, setBuilds] = useState<SavedResonatorBuild[]>([]);
@@ -752,6 +760,7 @@ export function TeamsRosterPage({
     setBuildWeaponRank(build.weapon_rank);
     setBuildStatus(null);
     setBuildError(null);
+    setIsBuildFormOpen(true);
   };
 
   const handleDeleteBuild = async (build: SavedResonatorBuild) => {
@@ -1102,6 +1111,52 @@ export function TeamsRosterPage({
 
   return (
     <div className="page-stack">
+      <div
+        className="subtab-bar"
+        role="tablist"
+        aria-label="Sections Persos et Équipes"
+        data-testid="roster-subtab-bar"
+      >
+        <button
+          id="roster-subtab-roster"
+          type="button"
+          role="tab"
+          aria-selected={activeSubTab === "roster"}
+          aria-controls="roster-subpanel-roster"
+          className={`subtab-button ${activeSubTab === "roster" ? "subtab-button--active" : ""}`}
+          data-testid="roster-subtab-roster"
+          onClick={() => setActiveSubTab("roster")}
+        >
+          <span>Mes Persos &amp; Scan ({builds.length})</span>
+        </button>
+
+        <button
+          id="roster-subtab-teams"
+          type="button"
+          role="tab"
+          aria-selected={activeSubTab === "teams"}
+          aria-controls="roster-subpanel-teams"
+          className={`subtab-button ${activeSubTab === "teams" ? "subtab-button--active" : ""}`}
+          data-testid="roster-subtab-teams"
+          onClick={() => setActiveSubTab("teams")}
+        >
+          <span>Équipes &amp; Simulateur ({teams.length})</span>
+        </button>
+
+        <button
+          id="roster-subtab-toa"
+          type="button"
+          role="tab"
+          aria-selected={activeSubTab === "toa"}
+          aria-controls="roster-subpanel-toa"
+          className={`subtab-button ${activeSubTab === "toa" ? "subtab-button--active" : ""}`}
+          data-testid="roster-subtab-toa"
+          onClick={() => setActiveSubTab("toa")}
+        >
+          <span>Planificateur ToA</span>
+        </button>
+      </div>
+
       {loadError && (
         <div className="error-banner" role="alert">
           <span className="error-code">{loadError.code}</span>
@@ -1109,942 +1164,1010 @@ export function TeamsRosterPage({
         </div>
       )}
 
-      {/* Section 0 — 0-Touch Passive Resonator & Weapon Scanner + Community JSON Importer */}
-      <RosterScannerSection
-        activeResonatorId={buildResonatorId}
-        liveDetectedCount={liveRosterDetectedCount}
-        onScanScreenRosterOnce={onScanScreenRosterOnce}
-        onTestRosterCaptureDiagnostics={onTestRosterCaptureDiagnostics}
-        onStartWatchAndScanRoster={onStartWatchAndScanRoster}
-        onStopWatchAndScanRoster={onStopWatchAndScanRoster}
-        onImportCommunityRosterJson={onImportCommunityRosterJson}
-        onGetCaptureSettings={onGetCaptureSettings}
-        onUpdateCaptureSettings={onUpdateCaptureSettings}
-        onBuildsUpdated={refreshBuilds}
-        onEchoesUpdated={handleRefreshEchoesAfterTeamEquip}
-      />
-
-      {/* Section A — Mes Résonateurs (Builds sauvegardés) */}
-      <section className="card card-wide" aria-labelledby="roster-builds-heading">
-        <div className="section-header-row">
-          <div>
-            <h2 id="roster-builds-heading" className="card-title">
-              Mes Résonateurs (Builds sauvegardés)
-            </h2>
-            <p className="card-description">
-              Configurez le niveau, la Séquence (S0–S6) et l'arme (R1–R5) de vos Résonateurs. Les
-              Échos verrouillés sur un Résonateur sont automatiquement liés à son build.
-            </p>
-          </div>
-          <span className="badge-sonata">{builds.length} build(s) enregistré(s)</span>
-        </div>
-
-        <form onSubmit={(e) => void handleSaveBuild(e)}>
-          <div className="form-grid">
-            <div className="field">
-              <label htmlFor="build-resonator">Résonateur</label>
-              <select
-                id="build-resonator"
-                value={buildResonatorId}
-                onChange={(e) => setBuildResonatorId(e.target.value)}
-              >
-                {resonators.length === 0 ? (
-                  <option value="">Catalogue non chargé</option>
-                ) : (
-                  resonators.map((res) => (
-                    <option key={res.id} value={res.id}>
-                      {res.name} ({res.element})
-                    </option>
-                  ))
-                )}
-              </select>
-            </div>
-
-            <div className="field">
-              <label htmlFor="build-level">Niveau (1–90)</label>
-              <input
-                id="build-level"
-                type="number"
-                min={1}
-                max={90}
-                value={buildLevel}
-                onChange={(e) => setBuildLevel(e.target.value)}
-              />
-            </div>
-
-            <div className="field">
-              <label htmlFor="build-sequence">Séquence (S0–S6)</label>
-              <select
-                id="build-sequence"
-                value={buildSequence}
-                onChange={(e) => setBuildSequence(Number(e.target.value))}
-              >
-                {SEQUENCE_NODES.map((node) => (
-                  <option key={node} value={node}>
-                    S{node}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            <div className="field field-span-2">
-              <label htmlFor="build-weapon">Arme</label>
-              <select
-                id="build-weapon"
-                value={buildWeaponId}
-                onChange={(e) => setBuildWeaponId(e.target.value)}
-              >
-                <option value="">Aucune arme assignée</option>
-                {weapons.map((weapon) => (
-                  <option key={weapon.id} value={weapon.id}>
-                    {weapon.name} ({weapon.weapon_type})
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            <div className="field">
-              <label htmlFor="build-weapon-rank">Rang d'arme (R1–R5)</label>
-              <select
-                id="build-weapon-rank"
-                value={buildWeaponRank}
-                onChange={(e) => setBuildWeaponRank(Number(e.target.value))}
-              >
-                {WEAPON_RANKS.map((rank) => (
-                  <option key={rank} value={rank}>
-                    R{rank}
-                  </option>
-                ))}
-              </select>
-            </div>
-          </div>
-
-          {buildStatus && (
-            <div className="success-banner" aria-live="polite">
-              {buildStatus}
-            </div>
-          )}
-
-          {buildError && (
-            <div className="error-banner" role="alert">
-              <span className="error-code">{buildError.code}</span>
-              <span>{buildError.message}</span>
-            </div>
-          )}
-
-          <div className="form-footer">
-            <button type="submit" className="btn btn-primary" disabled={isSavingBuild}>
-              {isSavingBuild ? "Enregistrement..." : "Enregistrer le build"}
-            </button>
-          </div>
-        </form>
-
-        {builds.length === 0 ? (
-          <p className="empty-state">
-            Aucun build Résonateur sauvegardé pour le moment. Sélectionnez un personnage ci-dessus
-            pour enregistrer son équipement.
-          </p>
-        ) : (
-          <div className="roster-cards-grid" data-testid="saved-builds-list">
-            {builds.map((build) => {
-              const resDef = resonatorById.get(build.resonator_id);
-              const weaponDef = build.weapon_id ? weaponById.get(build.weapon_id) : undefined;
-              const lockedEchoes = resDef
-                ? getLockedEchoesForResonator(loadedEchoes, resDef)
-                : loadedEchoes.filter(
-                    (echo) =>
-                      echo.locked_by_resonator?.trim().toLowerCase() ===
-                      build.resonator_id.trim().toLowerCase(),
-                  );
-              const resonatorName = resDef?.name ?? build.resonator_id;
-
-              return (
-                <article
-                  key={build.id}
-                  className="roster-build-card"
-                  data-testid={`build-card-${build.resonator_id}`}
-                >
-                  <div className="roster-card-header">
-                    <div>
-                      <h3 className="echo-card-title">{resonatorName}</h3>
-                      <div className="badge-row">
-                        {resDef && (
-                          <span
-                            className={`elem-badge ${getElementToneClass(resDef.element)}`}
-                            data-testid={`build-element-badge-${build.resonator_id}`}
-                          >
-                            {resDef.element}
-                          </span>
-                        )}
-                        <span className="badge-cost">
-                          Lv.{build.level} · S{build.sequence_node}
-                        </span>
-                      </div>
-                    </div>
-                  </div>
-
-                  <div className="roster-card-meta">
-                    <div>
-                      <span className="kv-label">Arme</span>
-                      <strong>
-                        {weaponDef
-                          ? `${weaponDef.name} R${build.weapon_rank}`
-                          : build.weapon_id
-                            ? `${build.weapon_id} R${build.weapon_rank}`
-                            : "Aucune arme"}
-                      </strong>
-                    </div>
-                    <div>
-                      <span className="kv-label">Échos verrouillés</span>
-                      <span
-                        className={lockedEchoes.length >= 5 ? "badge-zero-touch" : "badge-locked"}
-                        data-testid={`build-echo-count-${build.resonator_id}`}
-                      >
-                        {lockedEchoes.length} / 5 Écho(s)
-                      </span>
-                    </div>
-                  </div>
-
-                  <div className="roster-card-actions">
-                    <button
-                      type="button"
-                      className="btn btn-sm"
-                      onClick={() => handleEditBuild(build)}
-                    >
-                      Modifier
-                    </button>
-                    <button
-                      type="button"
-                      className="btn btn-sm btn-danger"
-                      aria-label={`Supprimer le build ${resonatorName}`}
-                      onClick={() => void handleDeleteBuild(build)}
-                    >
-                      Supprimer
-                    </button>
-                  </div>
-                </article>
-              );
-            })}
-          </div>
-        )}
-      </section>
-
-      {/* Section B — Mes Équipes (3 persos) & Simulateur de Rotation */}
-      <section className="card card-wide" aria-labelledby="roster-teams-heading">
-        <div className="section-header-row">
-          <div>
-            <h2 id="roster-teams-heading" className="card-title">
-              Mes Équipes (3 persos) &amp; Simulateur de Rotation ToA
-            </h2>
-            <p className="card-description">
-              Composez vos équipes de 3 Résonateurs, ajustez les buffs d'étage ToA du cycle, simulez
-              le DPS théorique d'équipe et envoyez le preset en 1 clic vers Télémétrie.
-            </p>
-          </div>
-          <span className="badge-sonata">{teams.length} équipe(s) enregistrée(s)</span>
-        </div>
-
-        <form onSubmit={(e) => void handleSaveTeam(e)}>
-          <div className="meta-template-bar" data-testid="meta-team-templates-bar">
-            <div className="stage-preset-bar-title">Templates d'Équipes Méta 2.x–3.1</div>
-            <div className="stage-preset-row">
-              <div className="field stage-preset-select-field">
-                <label htmlFor="meta-team-template-select">Template d'équipe (1 clic)</label>
-                <select
-                  id="meta-team-template-select"
-                  value={selectedTemplateId}
-                  onChange={(e) => setSelectedTemplateId(e.target.value)}
-                >
-                  {META_TEAM_TEMPLATES.map((template) => {
-                    const memberLabels = template.memberIds
-                      .map((id) => resonatorById.get(id)?.name ?? id)
-                      .join(" + ");
-                    return (
-                      <option key={template.id} value={template.id}>
-                        {template.name} ({memberLabels}) — {template.tag}
-                      </option>
-                    );
-                  })}
-                </select>
+      {activeSubTab === "roster" && (
+        <div
+          id="roster-subpanel-roster"
+          role="tabpanel"
+          aria-labelledby="roster-subtab-roster"
+          className="page-stack"
+        >
+          {/* Section A — Mes Persos (Builds sauvegardés) */}
+          <section className="card card-wide" aria-labelledby="roster-builds-heading">
+            <div className="section-header-row">
+              <div>
+                <h2 id="roster-builds-heading" className="card-title">
+                  Mes Résonateurs (Builds sauvegardés)
+                </h2>
+                <p className="card-description">
+                  Niveau, Séquence (S0–S6), arme (R1–R5) et Échos verrouillés par personnage.
+                </p>
               </div>
-              <button
-                type="button"
-                className="btn btn-sm btn-primary"
-                onClick={handleApplyMetaTemplate}
-              >
-                Appliquer template
-              </button>
+              <span className="badge-sonata">{builds.length} build(s)</span>
             </div>
-            {selectedMetaTemplate && (
-              <div className="meta-template-pills" data-testid="meta-template-element-pills">
-                <span className={`elem-badge ${getElementToneClass(selectedMetaTemplate.element)}`}>
-                  {selectedMetaTemplate.tag}
-                </span>
-                {selectedMetaTemplate.memberIds.map((memberId) => {
-                  const res = resonatorById.get(memberId);
+
+            {builds.length === 0 ? (
+              <p className="empty-state">
+                Aucun build sauvegardé — ajoutez un personnage ci-dessous ou lancez un Scan 0-Touch.
+              </p>
+            ) : (
+              <div className="roster-cards-grid" data-testid="saved-builds-list">
+                {builds.map((build) => {
+                  const resDef = resonatorById.get(build.resonator_id);
+                  const weaponDef = build.weapon_id ? weaponById.get(build.weapon_id) : undefined;
+                  const lockedEchoes = resDef
+                    ? getLockedEchoesForResonator(loadedEchoes, resDef)
+                    : loadedEchoes.filter(
+                        (echo) =>
+                          echo.locked_by_resonator?.trim().toLowerCase() ===
+                          build.resonator_id.trim().toLowerCase(),
+                      );
+                  const resonatorName = resDef?.name ?? build.resonator_id;
+
                   return (
-                    <span
-                      key={memberId}
-                      className={`elem-badge ${getElementToneClass(res?.element ?? null)}`.trim()}
+                    <article
+                      key={build.id}
+                      className="roster-build-card"
+                      data-testid={`build-card-${build.resonator_id}`}
                     >
-                      {res ? `${res.name} · ${res.element}` : memberId}
-                    </span>
+                      <div className="roster-card-header">
+                        <div>
+                          <h3 className="echo-card-title">{resonatorName}</h3>
+                          <div className="badge-row">
+                            {resDef && (
+                              <span
+                                className={`elem-badge ${getElementToneClass(resDef.element)}`}
+                                data-testid={`build-element-badge-${build.resonator_id}`}
+                              >
+                                {resDef.element}
+                              </span>
+                            )}
+                            <span className="badge-cost">
+                              Lv.{build.level} · S{build.sequence_node}
+                            </span>
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="roster-card-meta">
+                        <div>
+                          <span className="kv-label">Arme</span>
+                          <strong>
+                            {weaponDef
+                              ? `${weaponDef.name} R${build.weapon_rank}`
+                              : build.weapon_id
+                                ? `${build.weapon_id} R${build.weapon_rank}`
+                                : "Aucune arme"}
+                          </strong>
+                        </div>
+                        <div>
+                          <span className="kv-label">Échos verrouillés</span>
+                          <span
+                            className={
+                              lockedEchoes.length >= 5 ? "badge-zero-touch" : "badge-locked"
+                            }
+                            data-testid={`build-echo-count-${build.resonator_id}`}
+                          >
+                            {lockedEchoes.length} / 5 Écho(s)
+                          </span>
+                        </div>
+                      </div>
+
+                      <div className="roster-card-actions">
+                        <button
+                          type="button"
+                          className="btn btn-sm"
+                          onClick={() => handleEditBuild(build)}
+                        >
+                          Modifier
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-sm btn-danger"
+                          aria-label={`Supprimer le build ${resonatorName}`}
+                          onClick={() => void handleDeleteBuild(build)}
+                        >
+                          Supprimer
+                        </button>
+                      </div>
+                    </article>
                   );
                 })}
               </div>
             )}
-          </div>
 
-          <div className="form-grid field-spaced">
-            <div className="field field-span-2">
-              <label htmlFor="team-name">Nom de l'équipe</label>
-              <input
-                id="team-name"
-                type="text"
-                placeholder="ex. Phrolova Hypercarry"
-                value={teamName}
-                onChange={(e) => {
-                  setTeamName(e.target.value);
-                  setEditingTeamId(null);
-                }}
-              />
-            </div>
-
-            <div className="field">
-              <label htmlFor="team-rotation-secs">Durée de rotation cible (s)</label>
-              <input
-                id="team-rotation-secs"
-                type="number"
-                step="0.5"
-                min="1"
-                value={targetRotationSecs}
-                onChange={(e) => setTargetRotationSecs(e.target.value)}
-              />
-            </div>
-
-            <div className="field">
-              <label htmlFor="team-slot-1">Slot 1 (Main DPS)</label>
-              <select
-                id="team-slot-1"
-                value={slot1Id}
-                onChange={(e) => {
-                  userTouchedSlotsRef.current = true;
-                  setSlot1Id(e.target.value);
-                }}
-              >
-                <option value="">-- Vide --</option>
-                {resonators.map((res) => (
-                  <option key={res.id} value={res.id}>
-                    {res.name} ({res.element})
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            <div className="field">
-              <label htmlFor="team-slot-2">Slot 2 (Sub-DPS)</label>
-              <select
-                id="team-slot-2"
-                value={slot2Id}
-                onChange={(e) => {
-                  userTouchedSlotsRef.current = true;
-                  setSlot2Id(e.target.value);
-                }}
-              >
-                <option value="">-- Vide --</option>
-                {resonators.map((res) => (
-                  <option key={res.id} value={res.id}>
-                    {res.name} ({res.element})
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            <div className="field">
-              <label htmlFor="team-slot-3">Slot 3 (Support)</label>
-              <select
-                id="team-slot-3"
-                value={slot3Id}
-                onChange={(e) => {
-                  userTouchedSlotsRef.current = true;
-                  setSlot3Id(e.target.value);
-                }}
-              >
-                <option value="">-- Vide --</option>
-                {resonators.map((res) => (
-                  <option key={res.id} value={res.id}>
-                    {res.name} ({res.element})
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            <div className="field">
-              <label htmlFor="team-er-slot-1">ER Min Slot 1 (%)</label>
-              <input
-                id="team-er-slot-1"
-                type="number"
-                step="5"
-                min="100"
-                value={minErSlot1}
-                onChange={(e) => setMinErSlot1(e.target.value)}
-              />
-            </div>
-
-            <div className="field">
-              <label htmlFor="team-er-slot-2">ER Min Slot 2 (%)</label>
-              <input
-                id="team-er-slot-2"
-                type="number"
-                step="5"
-                min="100"
-                value={minErSlot2}
-                onChange={(e) => setMinErSlot2(e.target.value)}
-              />
-            </div>
-
-            <div className="field">
-              <label htmlFor="team-er-slot-3">ER Min Slot 3 (%)</label>
-              <input
-                id="team-er-slot-3"
-                type="number"
-                step="5"
-                min="100"
-                value={minErSlot3}
-                onChange={(e) => setMinErSlot3(e.target.value)}
-              />
-            </div>
-          </div>
-
-          <div className="roster-outro-panel" data-testid="teammate-outro-panel">
-            <label className="telemetry-checkbox-label" htmlFor="roster-apply-teammate-outros">
-              <input
-                id="roster-apply-teammate-outros"
-                type="checkbox"
-                checked={applyTeammateOutros}
-                onChange={(e) => setApplyTeammateOutros(e.target.checked)}
-              />
-              <span>
-                Appliquer les Outros des supports (Slots 2 &amp; 3) sur le Main DPS (Slot 1)
-              </span>
-            </label>
-
-            <label className="telemetry-checkbox-label" htmlFor="roster-apply-loadout-passives">
-              <input
-                id="roster-apply-loadout-passives"
-                type="checkbox"
-                checked={applyLoadoutPassives}
-                onChange={(e) => setApplyLoadoutPassives(e.target.checked)}
-              />
-              <span>Appliquer auto. bonus Sonata &amp; Écho principal (Slot 1)</span>
-            </label>
-
-            {teammateOutros.length > 0 ? (
-              <div className="roster-outro-pills" data-testid="teammate-outro-pills">
-                {teammateOutros.map((item) => (
-                  <span
-                    key={item.id}
-                    className={`outro-pill ${applyTeammateOutros ? "outro-pill--active" : "outro-pill--inactive"}`}
-                    data-testid={`outro-pill-${item.id}`}
-                  >
-                    <strong>{item.name}:</strong> {item.note}
-                    <span
-                      className={`outro-scope-badge ${
-                        item.isTeamwide ? "outro-scope-teamwide" : "outro-scope-swap"
-                      }`}
-                      data-testid={`outro-scope-${item.id}`}
-                    >
-                      {item.isTeamwide ? "Équipe entière" : "Swap-Cancel"}
-                    </span>
-                  </span>
-                ))}
-              </div>
-            ) : (
-              <p className="text-muted roster-outro-empty">
-                Aucun preset Outro détecté sur les Slots 2 &amp; 3 sélectionnés.
-              </p>
-            )}
-          </div>
-
-          {teamStatus && (
-            <div className="success-banner" aria-live="polite">
-              {teamStatus}
-            </div>
-          )}
-
-          {teamError && (
-            <div className="error-banner" role="alert">
-              <span className="error-code">{teamError.code}</span>
-              <span>{teamError.message}</span>
-            </div>
-          )}
-
-          <div className="form-footer">
-            <button type="submit" className="btn" disabled={isSavingTeam}>
-              {isSavingTeam ? "Enregistrement..." : "Enregistrer l'équipe"}
-            </button>
-          </div>
-        </form>
-
-        {/* Saved Teams List */}
-        {teams.length > 0 && (
-          <div className="roster-teams-section">
-            <h3 className="subsection-title">Équipes sauvegardées</h3>
-            <div className="roster-cards-grid" data-testid="saved-teams-list">
-              {teams.map((team) => {
-                const resolvedMembers = team.member_ids.map(
-                  (id) => resonatorById.get(id)?.name ?? id,
-                );
-                return (
-                  <article
-                    key={team.id}
-                    className="roster-build-card"
-                    data-testid={`team-card-${team.id}`}
-                  >
-                    <div className="roster-card-header">
-                      <div>
-                        <h4 className="echo-card-title">{team.name}</h4>
-                        <span className="text-muted">
-                          {resolvedMembers.join(" · ")} — Rotation {team.target_rotation_secs}s
-                        </span>
-                      </div>
-                    </div>
-                    <div className="roster-card-actions">
-                      <button
-                        type="button"
-                        className="btn btn-sm"
-                        onClick={() => loadTeamIntoForm(team)}
+            <details
+              className="expert-drawer field-spaced"
+              open={isBuildFormOpen}
+              onToggle={(e) => setIsBuildFormOpen(e.currentTarget.open)}
+              data-testid="roster-build-form-drawer"
+            >
+              <summary className="expert-drawer-summary">
+                <span className="expert-drawer-title">+ Ajouter / Modifier un Perso</span>
+              </summary>
+              <div className="expert-drawer-body">
+                <form onSubmit={(e) => void handleSaveBuild(e)}>
+                  <div className="form-grid">
+                    <div className="field">
+                      <label htmlFor="build-resonator">Résonateur</label>
+                      <select
+                        id="build-resonator"
+                        value={buildResonatorId}
+                        onChange={(e) => setBuildResonatorId(e.target.value)}
                       >
-                        Charger
-                      </button>
+                        {resonators.length === 0 ? (
+                          <option value="">Catalogue non chargé</option>
+                        ) : (
+                          resonators.map((res) => (
+                            <option key={res.id} value={res.id}>
+                              {res.name} ({res.element})
+                            </option>
+                          ))
+                        )}
+                      </select>
+                    </div>
+
+                    <div className="field">
+                      <label htmlFor="build-level">Niveau (1–90)</label>
+                      <input
+                        id="build-level"
+                        type="number"
+                        min={1}
+                        max={90}
+                        value={buildLevel}
+                        onChange={(e) => setBuildLevel(e.target.value)}
+                      />
+                    </div>
+
+                    <div className="field">
+                      <label htmlFor="build-sequence">Séquence (S0–S6)</label>
+                      <select
+                        id="build-sequence"
+                        value={buildSequence}
+                        onChange={(e) => setBuildSequence(Number(e.target.value))}
+                      >
+                        {SEQUENCE_NODES.map((node) => (
+                          <option key={node} value={node}>
+                            S{node}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <div className="field field-span-2">
+                      <label htmlFor="build-weapon">Arme</label>
+                      <select
+                        id="build-weapon"
+                        value={buildWeaponId}
+                        onChange={(e) => setBuildWeaponId(e.target.value)}
+                      >
+                        <option value="">Aucune arme assignée</option>
+                        {weapons.map((weapon) => (
+                          <option key={weapon.id} value={weapon.id}>
+                            {weapon.name} ({weapon.weapon_type})
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <div className="field">
+                      <label htmlFor="build-weapon-rank">Rang d'arme (R1–R5)</label>
+                      <select
+                        id="build-weapon-rank"
+                        value={buildWeaponRank}
+                        onChange={(e) => setBuildWeaponRank(Number(e.target.value))}
+                      >
+                        {WEAPON_RANKS.map((rank) => (
+                          <option key={rank} value={rank}>
+                            R{rank}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+
+                  {buildStatus && (
+                    <div className="success-banner" aria-live="polite">
+                      {buildStatus}
+                    </div>
+                  )}
+
+                  {buildError && (
+                    <div className="error-banner" role="alert">
+                      <span className="error-code">{buildError.code}</span>
+                      <span>{buildError.message}</span>
+                    </div>
+                  )}
+
+                  <div className="form-footer">
+                    <button type="submit" className="btn btn-primary" disabled={isSavingBuild}>
+                      {isSavingBuild ? "Enregistrement..." : "Enregistrer le build"}
+                    </button>
+                  </div>
+                </form>
+              </div>
+            </details>
+          </section>
+
+          {/* Section 0 — 0-Touch Passive Resonator & Weapon Scanner + Community JSON Importer */}
+          <RosterScannerSection
+            activeResonatorId={buildResonatorId}
+            liveDetectedCount={liveRosterDetectedCount}
+            onScanScreenRosterOnce={onScanScreenRosterOnce}
+            onTestRosterCaptureDiagnostics={onTestRosterCaptureDiagnostics}
+            onStartWatchAndScanRoster={onStartWatchAndScanRoster}
+            onStopWatchAndScanRoster={onStopWatchAndScanRoster}
+            onImportCommunityRosterJson={onImportCommunityRosterJson}
+            onGetCaptureSettings={onGetCaptureSettings}
+            onUpdateCaptureSettings={onUpdateCaptureSettings}
+            onBuildsUpdated={refreshBuilds}
+            onEchoesUpdated={handleRefreshEchoesAfterTeamEquip}
+          />
+        </div>
+      )}
+
+      {activeSubTab === "teams" && (
+        <div
+          id="roster-subpanel-teams"
+          role="tabpanel"
+          aria-labelledby="roster-subtab-teams"
+          className="page-stack"
+        >
+          {/* Section B — Mes Équipes (3 persos) & Simulateur de Rotation */}
+          <section className="card card-wide" aria-labelledby="roster-teams-heading">
+            <div className="section-header-row">
+              <div>
+                <h2 id="roster-teams-heading" className="card-title">
+                  Mes Équipes &amp; Simulateur de Rotation ToA
+                </h2>
+                <p className="card-description">
+                  Composez une équipe de 3 persos, simulez son DPS ToA et envoyez-la en 1 clic vers
+                  Runs ToA / WhiWa.
+                </p>
+              </div>
+              <span className="badge-sonata">{teams.length} équipe(s)</span>
+            </div>
+
+            <form onSubmit={(e) => void handleSaveTeam(e)}>
+              <details className="expert-drawer" data-testid="meta-team-templates-drawer">
+                <summary className="expert-drawer-summary">
+                  <span className="expert-drawer-title">
+                    Templates d'Équipes Méta 2.x–3.1 (1 clic)
+                  </span>
+                  <span className="badge-sonata">{META_TEAM_TEMPLATES.length} templates</span>
+                </summary>
+                <div className="expert-drawer-body">
+                  <div className="meta-template-bar" data-testid="meta-team-templates-bar">
+                    <div className="stage-preset-row">
+                      <div className="field stage-preset-select-field">
+                        <label htmlFor="meta-team-template-select">
+                          Template d'équipe (1 clic)
+                        </label>
+                        <select
+                          id="meta-team-template-select"
+                          value={selectedTemplateId}
+                          onChange={(e) => setSelectedTemplateId(e.target.value)}
+                        >
+                          {META_TEAM_TEMPLATES.map((template) => {
+                            const memberLabels = template.memberIds
+                              .map((id) => resonatorById.get(id)?.name ?? id)
+                              .join(" + ");
+                            return (
+                              <option key={template.id} value={template.id}>
+                                {template.name} ({memberLabels}) — {template.tag}
+                              </option>
+                            );
+                          })}
+                        </select>
+                      </div>
                       <button
                         type="button"
                         className="btn btn-sm btn-primary"
-                        onClick={() => void handleSimulateSavedTeam(team)}
-                        disabled={isSimulating}
+                        onClick={handleApplyMetaTemplate}
                       >
-                        Simuler DPS d'équipe
-                      </button>
-                      <button
-                        type="button"
-                        className="btn btn-sm btn-danger"
-                        aria-label={`Supprimer l'équipe ${team.name}`}
-                        onClick={() => void handleDeleteTeam(team)}
-                      >
-                        Supprimer
+                        Appliquer template
                       </button>
                     </div>
-                  </article>
-                );
-              })}
-            </div>
-          </div>
-        )}
-
-        {/* ToA Floor & Editable Stage Buffs Panel */}
-        <div className="stage-buffs-panel" data-testid="roster-stage-buffs-panel">
-          <div className="section-header-row">
-            <div>
-              <h3 className="subsection-title">Étage ToA &amp; Buffs d'Étage / Équipe Éditables</h3>
-              <p className="text-muted">
-                Pré-remplis depuis le cycle ToA courant et ajustables librement à chaque patch.
-              </p>
-            </div>
-            {selectedFloor && (
-              <button
-                type="button"
-                className="btn btn-sm"
-                onClick={() => applyFloorBuffs(selectedFloor)}
-              >
-                Réinitialiser depuis l'étage
-              </button>
-            )}
-          </div>
-
-          <div className="stage-preset-bar" data-testid="roster-stage-buff-presets">
-            <div className="stage-preset-bar-title">Presets Buffs Patch / Tokens WhiWa</div>
-            <div className="stage-preset-row">
-              <div className="field stage-preset-select-field">
-                <label htmlFor="roster-stage-preset-select">Charger un preset</label>
-                <select
-                  id="roster-stage-preset-select"
-                  value={selectedPresetId}
-                  onChange={(e) => applyStagePreset(e.target.value)}
-                >
-                  <option value="">
-                    -- Choisir un preset enregistré ({stagePresets.length}) --
-                  </option>
-                  {stagePresets.map((preset) => (
-                    <option key={preset.id} value={preset.id}>
-                      [{preset.mode}] {preset.name}
-                      {preset.patch_label ? ` (${preset.patch_label})` : ""}
-                    </option>
-                  ))}
-                </select>
-              </div>
-              <button
-                type="button"
-                className="btn btn-sm btn-danger"
-                onClick={() => void handleDeleteStagePreset()}
-                disabled={!selectedPresetId || isSavingPreset}
-              >
-                Supprimer
-              </button>
-            </div>
-
-            <div className="stage-preset-save-row">
-              <div className="field stage-preset-name-field">
-                <label htmlFor="roster-preset-name">Nom du preset</label>
-                <input
-                  id="roster-preset-name"
-                  type="text"
-                  placeholder="ex. Patch 2.8 — Hazard F1 Havoc +30%"
-                  value={presetNameInput}
-                  onChange={(e) => setPresetNameInput(e.target.value)}
-                />
-              </div>
-
-              <div className="field">
-                <label htmlFor="roster-preset-mode">Mode</label>
-                <select
-                  id="roster-preset-mode"
-                  value={presetModeInput}
-                  onChange={(e) => setPresetModeInput(e.target.value === "WhiWa" ? "WhiWa" : "ToA")}
-                >
-                  <option value="ToA">ToA</option>
-                  <option value="WhiWa">WhiWa</option>
-                </select>
-              </div>
-
-              <div className="field">
-                <label htmlFor="roster-preset-patch">Patch / Cycle</label>
-                <input
-                  id="roster-preset-patch"
-                  type="text"
-                  placeholder="ex. 2.8"
-                  value={presetPatchInput}
-                  onChange={(e) => setPresetPatchInput(e.target.value)}
-                />
-              </div>
-
-              <button
-                type="button"
-                className="btn btn-sm"
-                onClick={() => void handleSaveStagePreset()}
-                disabled={isSavingPreset}
-              >
-                {isSavingPreset ? "..." : "Enregistrer preset"}
-              </button>
-            </div>
-
-            {presetStatus && (
-              <div className="success-banner" aria-live="polite" data-testid="roster-preset-status">
-                {presetStatus}
-              </div>
-            )}
-
-            {presetError && (
-              <div className="error-banner" role="alert" data-testid="roster-preset-error">
-                <span className="error-code">{presetError.code}</span>
-                <span>{presetError.message}</span>
-              </div>
-            )}
-          </div>
-
-          <div className="form-grid field-spaced">
-            <div className="field field-span-2">
-              <label htmlFor="roster-toa-floor">Étage Tower of Adversity (3★)</label>
-              <select
-                id="roster-toa-floor"
-                value={selectedFloorId}
-                onChange={(e) => setSelectedFloorId(e.target.value)}
-              >
-                {toaFloors.length === 0 ? (
-                  <option value="">Aucun étage ToA chargé</option>
-                ) : (
-                  toaFloors.map((floor) => (
-                    <option key={floor.id} value={floor.id}>
-                      {floor.tower} F{floor.floor} — {floor.boss_name} (Lv.{floor.enemy_level})
-                    </option>
-                  ))
-                )}
-              </select>
-            </div>
-
-            <div className="field">
-              <label htmlFor="roster-buff-atk">ATK %</label>
-              <input
-                id="roster-buff-atk"
-                type="number"
-                step="1"
-                min="0"
-                value={buffAtkPct}
-                onChange={(e) => setBuffAtkPct(e.target.value)}
-              />
-            </div>
-
-            <div className="field">
-              <label htmlFor="roster-buff-elem">Elemental DMG %</label>
-              <input
-                id="roster-buff-elem"
-                type="number"
-                step="1"
-                min="0"
-                value={buffElemPct}
-                onChange={(e) => setBuffElemPct(e.target.value)}
-              />
-            </div>
-
-            <div className="field">
-              <label htmlFor="roster-buff-skill-lib">Skill/Lib DMG %</label>
-              <input
-                id="roster-buff-skill-lib"
-                type="number"
-                step="1"
-                min="0"
-                value={buffSkillLibPct}
-                onChange={(e) => setBuffSkillLibPct(e.target.value)}
-              />
-            </div>
-
-            <div className="field">
-              <label htmlFor="roster-buff-amp">Amplification %</label>
-              <input
-                id="roster-buff-amp"
-                type="number"
-                step="1"
-                min="0"
-                value={buffAmpPct}
-                onChange={(e) => setBuffAmpPct(e.target.value)}
-              />
-            </div>
-
-            <div className="field">
-              <label htmlFor="roster-buff-def-ignore">DEF Ignore %</label>
-              <input
-                id="roster-buff-def-ignore"
-                type="number"
-                step="1"
-                min="0"
-                max="100"
-                value={buffDefIgnorePct}
-                onChange={(e) => setBuffDefIgnorePct(e.target.value)}
-              />
-            </div>
-
-            <div className="field">
-              <label htmlFor="roster-buff-res-shred">RES Shred %</label>
-              <input
-                id="roster-buff-res-shred"
-                type="number"
-                step="1"
-                min="0"
-                max="100"
-                value={buffResShredPct}
-                onChange={(e) => setBuffResShredPct(e.target.value)}
-              />
-            </div>
-          </div>
-
-          {selectedFloor && (
-            <div className="toa-summary-bar" data-testid="roster-toa-summary">
-              <span>
-                Boss : <strong>{selectedFloor.boss_name}</strong> (Lv.{selectedFloor.enemy_level})
-              </span>
-              <span>
-                PV Totaux : <strong>{formatNumber(selectedFloor.total_hp, 0)}</strong>
-              </span>
-              <span>
-                Limite 3★ : <strong>{selectedFloor.three_star_time_limit_secs}s</strong>
-              </span>
-              <span>
-                DPS Requis :{" "}
-                <strong>
-                  {formatNumber(
-                    selectedFloor.total_hp / selectedFloor.three_star_time_limit_secs,
-                    0,
-                  )}{" "}
-                  DPS
-                </strong>
-              </span>
-            </div>
-          )}
-
-          {selectedFloor?.stage_buff_note && (
-            <div className="stage-buff-note" data-testid="roster-stage-buff-note">
-              <strong>Buff d'étage :</strong> {selectedFloor.stage_buff_note}
-            </div>
-          )}
-
-          {simulationError && (
-            <div className="error-banner" role="alert">
-              <span className="error-code">{simulationError.code}</span>
-              <span>{simulationError.message}</span>
-            </div>
-          )}
-
-          <div className="form-footer">
-            <button
-              type="button"
-              className="btn btn-primary"
-              onClick={() => void runTeamSimulation()}
-              disabled={isSimulating}
-            >
-              {isSimulating ? "Simulation en cours..." : "Simuler DPS de l'Équipe"}
-            </button>
-          </div>
-        </div>
-
-        {/* Conflict-free Multi-Character Team Echo Allocator (Lot 10.3) */}
-        <TeamEchoAllocatorSection
-          slotIds={[slot1Id, slot2Id, slot3Id]}
-          applyLoadoutPassives={applyLoadoutPassives}
-          weapons={weapons}
-          sonataSets={sonataSets}
-          echoes={loadedEchoes}
-          resonatorById={resonatorById}
-          weaponById={weaponById}
-          buildByResonatorId={buildByResonatorId}
-          onOptimizeTeamEchoes={onOptimizeTeamEchoes}
-          onEquipTeamEchoLoadouts={handleEquipTeamEchoLoadoutsWithNotify}
-          onRefreshEchoes={handleRefreshEchoesAfterTeamEquip}
-        />
-      </section>
-
-      {/* Simulation Results */}
-      {simulationSummary && (
-        <section
-          className="card card-wide verdict-banner"
-          aria-labelledby="team-sim-results-heading"
-          data-testid="team-simulation-results"
-        >
-          <div className="verdict-row">
-            <div>
-              <span className="kv-label">
-                Simulation 3-Membres — {simulationSummary.rotation_name}
-              </span>
-              <h2 id="team-sim-results-heading" className="card-title">
-                DPS Théorique d'Équipe :{" "}
-                <span data-testid="team-sim-dps">
-                  {formatNumber(simulationSummary.team_dps, 1)} DPS
-                </span>
-              </h2>
-              <p className="text-muted">
-                Dégâts Totaux : {formatNumber(simulationSummary.total_damage, 0)} sur{" "}
-                {simulationSummary.duration_secs}s
-              </p>
-            </div>
-
-            {simulationSummary.clearability && (
-              <div
-                className={`clearability-pill ${
-                  simulationSummary.clearability.is_clearable
-                    ? "clearability-pass"
-                    : "clearability-fail"
-                }`}
-                data-testid="team-sim-clearability"
-              >
-                {simulationSummary.clearability.is_clearable
-                  ? `Clearable ✅ ${formatSignedPercent(simulationSummary.clearability.margin_pct)}`
-                  : `Build Gap ❌ ${formatSignedPercent(simulationSummary.clearability.margin_pct)}`}
-                {" · "}Requis : {formatNumber(simulationSummary.clearability.required_dps, 0)} DPS
-              </div>
-            )}
-          </div>
-
-          <div className="telemetry-section-block">
-            <h3 className="subsection-title">Contribution par Membre &amp; Energy Regen</h3>
-            <div className="member-contrib-list" data-testid="member-contributions-list">
-              {simulationSummary.member_contributions.map((contrib) => {
-                const resDef = resonatorById.get(contrib.resonator_id);
-                const resName = resDef?.name ?? contrib.resonator_id;
-                const memberSeq =
-                  simulationContext?.memberSequences[contrib.resonator_id] ??
-                  buildByResonatorId.get(contrib.resonator_id)?.sequence_node ??
-                  0;
-                const seqTooltip =
-                  memberSeq > 0 ? formatSequenceSummary(resDef, memberSeq) : "Séquence S0 (base)";
-                const erAlert = simulationSummary.er_alerts.find(
-                  (alert) => alert.resonator_id === contrib.resonator_id,
-                );
-                const hasErDeficit =
-                  Boolean(erAlert) || contrib.energy_regen + 1e-6 < contrib.min_energy_regen;
-                const deficitPct = erAlert
-                  ? erAlert.deficit
-                  : Math.max(0, contrib.min_energy_regen - contrib.energy_regen);
-                const clampedShare = Math.max(0, Math.min(100, contrib.share_pct));
-
-                return (
-                  <div
-                    key={contrib.resonator_id}
-                    className={`member-contrib-row ${hasErDeficit ? "member-contrib-row--alert" : ""}`}
-                    data-testid={`member-contrib-${contrib.resonator_id}`}
-                  >
-                    <div className="member-contrib-top">
-                      <div className="member-contrib-identity">
-                        <strong>{resName}</strong>
+                    {selectedMetaTemplate && (
+                      <div
+                        className="meta-template-pills"
+                        data-testid="meta-template-element-pills"
+                      >
                         <span
-                          className={`badge-sequence ${memberSeq > 0 ? "badge-sequence--active" : ""}`}
-                          title={seqTooltip}
-                          data-testid={`member-seq-badge-${contrib.resonator_id}`}
+                          className={`elem-badge ${getElementToneClass(selectedMetaTemplate.element)}`}
                         >
-                          S{memberSeq}
+                          {selectedMetaTemplate.tag}
                         </span>
-                        <span className="text-muted">
-                          — {formatNumber(contrib.dps, 1)} DPS ({contrib.share_pct.toFixed(1)}%)
-                        </span>
+                        {selectedMetaTemplate.memberIds.map((memberId) => {
+                          const res = resonatorById.get(memberId);
+                          return (
+                            <span
+                              key={memberId}
+                              className={`elem-badge ${getElementToneClass(res?.element ?? null)}`.trim()}
+                            >
+                              {res ? `${res.name} · ${res.element}` : memberId}
+                            </span>
+                          );
+                        })}
                       </div>
-                      <div className="member-contrib-er">
-                        <span className="text-muted">
-                          ER : <strong>{formatPercentFromDecimal(contrib.energy_regen, 1)}</strong>{" "}
-                          / Min {formatPercentFromDecimal(contrib.min_energy_regen, 1)}
-                        </span>
-                        {hasErDeficit && (
-                          <span
-                            className="badge-warn"
-                            role="alert"
-                            data-testid={`er-deficit-alert-${contrib.resonator_id}`}
-                          >
-                            Déficit ER -{formatPercentFromDecimal(deficitPct, 1)}
-                          </span>
-                        )}
-                      </div>
-                    </div>
-                    <progress
-                      className="progress-track"
-                      value={clampedShare}
-                      max={100}
-                      aria-label={`Part de dégâts ${resName}`}
-                    />
-                    {renderMemberActivePassives(contrib.active_passives, contrib.resonator_id)}
+                    )}
                   </div>
-                );
-              })}
-            </div>
-          </div>
+                </div>
+              </details>
 
-          {onSendTeamToTelemetry && (
-            <div className="form-footer">
-              <button
-                type="button"
-                className="btn btn-primary"
-                onClick={handleSendPresetToTelemetry}
-              >
-                Utiliser cette équipe en Télémétrie →
-              </button>
+              <div className="form-grid field-spaced">
+                <div className="field field-span-2">
+                  <label htmlFor="team-name">Nom de l'équipe</label>
+                  <input
+                    id="team-name"
+                    type="text"
+                    placeholder="ex. Phrolova Hypercarry"
+                    value={teamName}
+                    onChange={(e) => {
+                      setTeamName(e.target.value);
+                      setEditingTeamId(null);
+                    }}
+                  />
+                </div>
+
+                <div className="field">
+                  <label htmlFor="team-rotation-secs">Durée de rotation cible (s)</label>
+                  <input
+                    id="team-rotation-secs"
+                    type="number"
+                    step="0.5"
+                    min="1"
+                    value={targetRotationSecs}
+                    onChange={(e) => setTargetRotationSecs(e.target.value)}
+                  />
+                </div>
+
+                <div className="field">
+                  <label htmlFor="team-slot-1">Slot 1 (Main DPS)</label>
+                  <select
+                    id="team-slot-1"
+                    value={slot1Id}
+                    onChange={(e) => {
+                      userTouchedSlotsRef.current = true;
+                      setSlot1Id(e.target.value);
+                    }}
+                  >
+                    <option value="">-- Vide --</option>
+                    {resonators.map((res) => (
+                      <option key={res.id} value={res.id}>
+                        {res.name} ({res.element})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="field">
+                  <label htmlFor="team-slot-2">Slot 2 (Sub-DPS)</label>
+                  <select
+                    id="team-slot-2"
+                    value={slot2Id}
+                    onChange={(e) => {
+                      userTouchedSlotsRef.current = true;
+                      setSlot2Id(e.target.value);
+                    }}
+                  >
+                    <option value="">-- Vide --</option>
+                    {resonators.map((res) => (
+                      <option key={res.id} value={res.id}>
+                        {res.name} ({res.element})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="field">
+                  <label htmlFor="team-slot-3">Slot 3 (Support)</label>
+                  <select
+                    id="team-slot-3"
+                    value={slot3Id}
+                    onChange={(e) => {
+                      userTouchedSlotsRef.current = true;
+                      setSlot3Id(e.target.value);
+                    }}
+                  >
+                    <option value="">-- Vide --</option>
+                    {resonators.map((res) => (
+                      <option key={res.id} value={res.id}>
+                        {res.name} ({res.element})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="field">
+                  <label htmlFor="team-er-slot-1">ER Min Slot 1 (%)</label>
+                  <input
+                    id="team-er-slot-1"
+                    type="number"
+                    step="5"
+                    min="100"
+                    value={minErSlot1}
+                    onChange={(e) => setMinErSlot1(e.target.value)}
+                  />
+                </div>
+
+                <div className="field">
+                  <label htmlFor="team-er-slot-2">ER Min Slot 2 (%)</label>
+                  <input
+                    id="team-er-slot-2"
+                    type="number"
+                    step="5"
+                    min="100"
+                    value={minErSlot2}
+                    onChange={(e) => setMinErSlot2(e.target.value)}
+                  />
+                </div>
+
+                <div className="field">
+                  <label htmlFor="team-er-slot-3">ER Min Slot 3 (%)</label>
+                  <input
+                    id="team-er-slot-3"
+                    type="number"
+                    step="5"
+                    min="100"
+                    value={minErSlot3}
+                    onChange={(e) => setMinErSlot3(e.target.value)}
+                  />
+                </div>
+              </div>
+
+              <div className="roster-outro-panel" data-testid="teammate-outro-panel">
+                <label className="telemetry-checkbox-label" htmlFor="roster-apply-teammate-outros">
+                  <input
+                    id="roster-apply-teammate-outros"
+                    type="checkbox"
+                    checked={applyTeammateOutros}
+                    onChange={(e) => setApplyTeammateOutros(e.target.checked)}
+                  />
+                  <span>
+                    Appliquer les Outros des supports (Slots 2 &amp; 3) sur le Main DPS (Slot 1)
+                  </span>
+                </label>
+
+                <label className="telemetry-checkbox-label" htmlFor="roster-apply-loadout-passives">
+                  <input
+                    id="roster-apply-loadout-passives"
+                    type="checkbox"
+                    checked={applyLoadoutPassives}
+                    onChange={(e) => setApplyLoadoutPassives(e.target.checked)}
+                  />
+                  <span>Appliquer auto. bonus Sonata &amp; Écho principal (Slot 1)</span>
+                </label>
+
+                {teammateOutros.length > 0 ? (
+                  <div className="roster-outro-pills" data-testid="teammate-outro-pills">
+                    {teammateOutros.map((item) => (
+                      <span
+                        key={item.id}
+                        className={`outro-pill ${applyTeammateOutros ? "outro-pill--active" : "outro-pill--inactive"}`}
+                        data-testid={`outro-pill-${item.id}`}
+                      >
+                        <strong>{item.name}:</strong> {item.note}
+                        <span
+                          className={`outro-scope-badge ${
+                            item.isTeamwide ? "outro-scope-teamwide" : "outro-scope-swap"
+                          }`}
+                          data-testid={`outro-scope-${item.id}`}
+                        >
+                          {item.isTeamwide ? "Équipe entière" : "Swap-Cancel"}
+                        </span>
+                      </span>
+                    ))}
+                  </div>
+                ) : (
+                  <p className="text-muted roster-outro-empty">
+                    Aucun preset Outro détecté sur les Slots 2 &amp; 3 sélectionnés.
+                  </p>
+                )}
+              </div>
+
+              {teamStatus && (
+                <div className="success-banner" aria-live="polite">
+                  {teamStatus}
+                </div>
+              )}
+
+              {teamError && (
+                <div className="error-banner" role="alert">
+                  <span className="error-code">{teamError.code}</span>
+                  <span>{teamError.message}</span>
+                </div>
+              )}
+
+              <div className="form-footer">
+                <button type="submit" className="btn" disabled={isSavingTeam}>
+                  {isSavingTeam ? "Enregistrement..." : "Enregistrer l'équipe"}
+                </button>
+              </div>
+            </form>
+
+            {/* Saved Teams List */}
+            {teams.length > 0 && (
+              <div className="roster-teams-section">
+                <h3 className="subsection-title">Équipes sauvegardées</h3>
+                <div className="roster-cards-grid" data-testid="saved-teams-list">
+                  {teams.map((team) => {
+                    const resolvedMembers = team.member_ids.map(
+                      (id) => resonatorById.get(id)?.name ?? id,
+                    );
+                    return (
+                      <article
+                        key={team.id}
+                        className="roster-build-card"
+                        data-testid={`team-card-${team.id}`}
+                      >
+                        <div className="roster-card-header">
+                          <div>
+                            <h4 className="echo-card-title">{team.name}</h4>
+                            <span className="text-muted">
+                              {resolvedMembers.join(" · ")} — Rotation {team.target_rotation_secs}s
+                            </span>
+                          </div>
+                        </div>
+                        <div className="roster-card-actions">
+                          <button
+                            type="button"
+                            className="btn btn-sm"
+                            onClick={() => loadTeamIntoForm(team)}
+                          >
+                            Charger
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn-sm btn-primary"
+                            onClick={() => void handleSimulateSavedTeam(team)}
+                            disabled={isSimulating}
+                          >
+                            Simuler DPS d'équipe
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn-sm btn-danger"
+                            aria-label={`Supprimer l'équipe ${team.name}`}
+                            onClick={() => void handleDeleteTeam(team)}
+                          >
+                            Supprimer
+                          </button>
+                        </div>
+                      </article>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            {/* ToA Floor & Editable Stage Buffs Panel */}
+            <div className="stage-buffs-panel" data-testid="roster-stage-buffs-panel">
+              <div className="section-header-row">
+                <div>
+                  <h3 className="subsection-title">
+                    Étage ToA &amp; Buffs d'Étage / Équipe Éditables
+                  </h3>
+                  <p className="text-muted">
+                    Pré-remplis depuis le cycle ToA courant et ajustables librement à chaque patch.
+                  </p>
+                </div>
+                {selectedFloor && (
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    onClick={() => applyFloorBuffs(selectedFloor)}
+                  >
+                    Réinitialiser depuis l'étage
+                  </button>
+                )}
+              </div>
+
+              <div className="stage-preset-bar" data-testid="roster-stage-buff-presets">
+                <div className="stage-preset-bar-title">Presets Buffs Patch / Tokens WhiWa</div>
+                <div className="stage-preset-row">
+                  <div className="field stage-preset-select-field">
+                    <label htmlFor="roster-stage-preset-select">Charger un preset</label>
+                    <select
+                      id="roster-stage-preset-select"
+                      value={selectedPresetId}
+                      onChange={(e) => applyStagePreset(e.target.value)}
+                    >
+                      <option value="">
+                        -- Choisir un preset enregistré ({stagePresets.length}) --
+                      </option>
+                      {stagePresets.map((preset) => (
+                        <option key={preset.id} value={preset.id}>
+                          [{preset.mode}] {preset.name}
+                          {preset.patch_label ? ` (${preset.patch_label})` : ""}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-danger"
+                    onClick={() => void handleDeleteStagePreset()}
+                    disabled={!selectedPresetId || isSavingPreset}
+                  >
+                    Supprimer
+                  </button>
+                </div>
+
+                <div className="stage-preset-save-row">
+                  <div className="field stage-preset-name-field">
+                    <label htmlFor="roster-preset-name">Nom du preset</label>
+                    <input
+                      id="roster-preset-name"
+                      type="text"
+                      placeholder="ex. Patch 2.8 — Hazard F1 Havoc +30%"
+                      value={presetNameInput}
+                      onChange={(e) => setPresetNameInput(e.target.value)}
+                    />
+                  </div>
+
+                  <div className="field">
+                    <label htmlFor="roster-preset-mode">Mode</label>
+                    <select
+                      id="roster-preset-mode"
+                      value={presetModeInput}
+                      onChange={(e) =>
+                        setPresetModeInput(e.target.value === "WhiWa" ? "WhiWa" : "ToA")
+                      }
+                    >
+                      <option value="ToA">ToA</option>
+                      <option value="WhiWa">WhiWa</option>
+                    </select>
+                  </div>
+
+                  <div className="field">
+                    <label htmlFor="roster-preset-patch">Patch / Cycle</label>
+                    <input
+                      id="roster-preset-patch"
+                      type="text"
+                      placeholder="ex. 2.8"
+                      value={presetPatchInput}
+                      onChange={(e) => setPresetPatchInput(e.target.value)}
+                    />
+                  </div>
+
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    onClick={() => void handleSaveStagePreset()}
+                    disabled={isSavingPreset}
+                  >
+                    {isSavingPreset ? "..." : "Enregistrer preset"}
+                  </button>
+                </div>
+
+                {presetStatus && (
+                  <div
+                    className="success-banner"
+                    aria-live="polite"
+                    data-testid="roster-preset-status"
+                  >
+                    {presetStatus}
+                  </div>
+                )}
+
+                {presetError && (
+                  <div className="error-banner" role="alert" data-testid="roster-preset-error">
+                    <span className="error-code">{presetError.code}</span>
+                    <span>{presetError.message}</span>
+                  </div>
+                )}
+              </div>
+
+              <div className="form-grid field-spaced">
+                <div className="field field-span-2">
+                  <label htmlFor="roster-toa-floor">Étage Tower of Adversity (3★)</label>
+                  <select
+                    id="roster-toa-floor"
+                    value={selectedFloorId}
+                    onChange={(e) => setSelectedFloorId(e.target.value)}
+                  >
+                    {toaFloors.length === 0 ? (
+                      <option value="">Aucun étage ToA chargé</option>
+                    ) : (
+                      toaFloors.map((floor) => (
+                        <option key={floor.id} value={floor.id}>
+                          {floor.tower} F{floor.floor} — {floor.boss_name} (Lv.{floor.enemy_level})
+                        </option>
+                      ))
+                    )}
+                  </select>
+                </div>
+
+                <div className="field">
+                  <label htmlFor="roster-buff-atk">ATK %</label>
+                  <input
+                    id="roster-buff-atk"
+                    type="number"
+                    step="1"
+                    min="0"
+                    value={buffAtkPct}
+                    onChange={(e) => setBuffAtkPct(e.target.value)}
+                  />
+                </div>
+
+                <div className="field">
+                  <label htmlFor="roster-buff-elem">Elemental DMG %</label>
+                  <input
+                    id="roster-buff-elem"
+                    type="number"
+                    step="1"
+                    min="0"
+                    value={buffElemPct}
+                    onChange={(e) => setBuffElemPct(e.target.value)}
+                  />
+                </div>
+
+                <div className="field">
+                  <label htmlFor="roster-buff-skill-lib">Skill/Lib DMG %</label>
+                  <input
+                    id="roster-buff-skill-lib"
+                    type="number"
+                    step="1"
+                    min="0"
+                    value={buffSkillLibPct}
+                    onChange={(e) => setBuffSkillLibPct(e.target.value)}
+                  />
+                </div>
+
+                <div className="field">
+                  <label htmlFor="roster-buff-amp">Amplification %</label>
+                  <input
+                    id="roster-buff-amp"
+                    type="number"
+                    step="1"
+                    min="0"
+                    value={buffAmpPct}
+                    onChange={(e) => setBuffAmpPct(e.target.value)}
+                  />
+                </div>
+
+                <div className="field">
+                  <label htmlFor="roster-buff-def-ignore">DEF Ignore %</label>
+                  <input
+                    id="roster-buff-def-ignore"
+                    type="number"
+                    step="1"
+                    min="0"
+                    max="100"
+                    value={buffDefIgnorePct}
+                    onChange={(e) => setBuffDefIgnorePct(e.target.value)}
+                  />
+                </div>
+
+                <div className="field">
+                  <label htmlFor="roster-buff-res-shred">RES Shred %</label>
+                  <input
+                    id="roster-buff-res-shred"
+                    type="number"
+                    step="1"
+                    min="0"
+                    max="100"
+                    value={buffResShredPct}
+                    onChange={(e) => setBuffResShredPct(e.target.value)}
+                  />
+                </div>
+              </div>
+
+              {selectedFloor && (
+                <div className="toa-summary-bar" data-testid="roster-toa-summary">
+                  <span>
+                    Boss : <strong>{selectedFloor.boss_name}</strong> (Lv.
+                    {selectedFloor.enemy_level})
+                  </span>
+                  <span>
+                    PV Totaux : <strong>{formatNumber(selectedFloor.total_hp, 0)}</strong>
+                  </span>
+                  <span>
+                    Limite 3★ : <strong>{selectedFloor.three_star_time_limit_secs}s</strong>
+                  </span>
+                  <span>
+                    DPS Requis :{" "}
+                    <strong>
+                      {formatNumber(
+                        selectedFloor.total_hp / selectedFloor.three_star_time_limit_secs,
+                        0,
+                      )}{" "}
+                      DPS
+                    </strong>
+                  </span>
+                </div>
+              )}
+
+              {selectedFloor?.stage_buff_note && (
+                <div className="stage-buff-note" data-testid="roster-stage-buff-note">
+                  <strong>Buff d'étage :</strong> {selectedFloor.stage_buff_note}
+                </div>
+              )}
+
+              {simulationError && (
+                <div className="error-banner" role="alert">
+                  <span className="error-code">{simulationError.code}</span>
+                  <span>{simulationError.message}</span>
+                </div>
+              )}
+
+              <div className="form-footer">
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  onClick={() => void runTeamSimulation()}
+                  disabled={isSimulating}
+                >
+                  {isSimulating ? "Simulation en cours..." : "Simuler DPS de l'Équipe"}
+                </button>
+              </div>
             </div>
+
+            {/* Conflict-free Multi-Character Team Echo Allocator (Lot 10.3) */}
+            <TeamEchoAllocatorSection
+              slotIds={[slot1Id, slot2Id, slot3Id]}
+              applyLoadoutPassives={applyLoadoutPassives}
+              weapons={weapons}
+              sonataSets={sonataSets}
+              echoes={loadedEchoes}
+              resonatorById={resonatorById}
+              weaponById={weaponById}
+              buildByResonatorId={buildByResonatorId}
+              onOptimizeTeamEchoes={onOptimizeTeamEchoes}
+              onEquipTeamEchoLoadouts={handleEquipTeamEchoLoadoutsWithNotify}
+              onRefreshEchoes={handleRefreshEchoesAfterTeamEquip}
+            />
+          </section>
+
+          {/* Simulation Results */}
+          {simulationSummary && (
+            <section
+              className="card card-wide verdict-banner"
+              aria-labelledby="team-sim-results-heading"
+              data-testid="team-simulation-results"
+            >
+              <div className="verdict-row">
+                <div>
+                  <span className="kv-label">
+                    Simulation 3-Membres — {simulationSummary.rotation_name}
+                  </span>
+                  <h2 id="team-sim-results-heading" className="card-title">
+                    DPS Théorique d'Équipe :{" "}
+                    <span data-testid="team-sim-dps">
+                      {formatNumber(simulationSummary.team_dps, 1)} DPS
+                    </span>
+                  </h2>
+                  <p className="text-muted">
+                    Dégâts Totaux : {formatNumber(simulationSummary.total_damage, 0)} sur{" "}
+                    {simulationSummary.duration_secs}s
+                  </p>
+                </div>
+
+                {simulationSummary.clearability && (
+                  <div
+                    className={`clearability-pill ${
+                      simulationSummary.clearability.is_clearable
+                        ? "clearability-pass"
+                        : "clearability-fail"
+                    }`}
+                    data-testid="team-sim-clearability"
+                  >
+                    {simulationSummary.clearability.is_clearable
+                      ? `Clearable ✅ ${formatSignedPercent(simulationSummary.clearability.margin_pct)}`
+                      : `Build Gap ❌ ${formatSignedPercent(simulationSummary.clearability.margin_pct)}`}
+                    {" · "}Requis : {formatNumber(simulationSummary.clearability.required_dps, 0)}{" "}
+                    DPS
+                  </div>
+                )}
+              </div>
+
+              <div className="telemetry-section-block">
+                <h3 className="subsection-title">Contribution par Membre &amp; Energy Regen</h3>
+                <div className="member-contrib-list" data-testid="member-contributions-list">
+                  {simulationSummary.member_contributions.map((contrib) => {
+                    const resDef = resonatorById.get(contrib.resonator_id);
+                    const resName = resDef?.name ?? contrib.resonator_id;
+                    const memberSeq =
+                      simulationContext?.memberSequences[contrib.resonator_id] ??
+                      buildByResonatorId.get(contrib.resonator_id)?.sequence_node ??
+                      0;
+                    const seqTooltip =
+                      memberSeq > 0
+                        ? formatSequenceSummary(resDef, memberSeq)
+                        : "Séquence S0 (base)";
+                    const erAlert = simulationSummary.er_alerts.find(
+                      (alert) => alert.resonator_id === contrib.resonator_id,
+                    );
+                    const hasErDeficit =
+                      Boolean(erAlert) || contrib.energy_regen + 1e-6 < contrib.min_energy_regen;
+                    const deficitPct = erAlert
+                      ? erAlert.deficit
+                      : Math.max(0, contrib.min_energy_regen - contrib.energy_regen);
+                    const clampedShare = Math.max(0, Math.min(100, contrib.share_pct));
+
+                    return (
+                      <div
+                        key={contrib.resonator_id}
+                        className={`member-contrib-row ${hasErDeficit ? "member-contrib-row--alert" : ""}`}
+                        data-testid={`member-contrib-${contrib.resonator_id}`}
+                      >
+                        <div className="member-contrib-top">
+                          <div className="member-contrib-identity">
+                            <strong>{resName}</strong>
+                            <span
+                              className={`badge-sequence ${memberSeq > 0 ? "badge-sequence--active" : ""}`}
+                              title={seqTooltip}
+                              data-testid={`member-seq-badge-${contrib.resonator_id}`}
+                            >
+                              S{memberSeq}
+                            </span>
+                            <span className="text-muted">
+                              — {formatNumber(contrib.dps, 1)} DPS ({contrib.share_pct.toFixed(1)}%)
+                            </span>
+                          </div>
+                          <div className="member-contrib-er">
+                            <span className="text-muted">
+                              ER :{" "}
+                              <strong>{formatPercentFromDecimal(contrib.energy_regen, 1)}</strong> /
+                              Min {formatPercentFromDecimal(contrib.min_energy_regen, 1)}
+                            </span>
+                            {hasErDeficit && (
+                              <span
+                                className="badge-warn"
+                                role="alert"
+                                data-testid={`er-deficit-alert-${contrib.resonator_id}`}
+                              >
+                                Déficit ER -{formatPercentFromDecimal(deficitPct, 1)}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                        <progress
+                          className="progress-track"
+                          value={clampedShare}
+                          max={100}
+                          aria-label={`Part de dégâts ${resName}`}
+                        />
+                        {renderMemberActivePassives(contrib.active_passives, contrib.resonator_id)}
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {onSendTeamToTelemetry && (
+                <div className="form-footer">
+                  <button
+                    type="button"
+                    className="btn btn-primary"
+                    onClick={handleSendPresetToTelemetry}
+                  >
+                    Envoyer vers Runs ToA / WhiWa →
+                  </button>
+                </div>
+              )}
+            </section>
           )}
-        </section>
+        </div>
       )}
 
-      {/* Section C — Collapsible ToA Vigor Planner (30★ / 36★) */}
-      <ToaVigorPlannerSection
-        teams={teams}
-        toaFloors={toaFloors}
-        resonatorById={resonatorById}
-        onGetToaVigorPlan={onGetToaVigorPlan}
-        onSaveToaVigorPlan={onSaveToaVigorPlan}
-      />
+      {activeSubTab === "toa" && (
+        <div
+          id="roster-subpanel-toa"
+          role="tabpanel"
+          aria-labelledby="roster-subtab-toa"
+          className="page-stack"
+        >
+          {/* Section C — ToA Vigor Planner (30★ / 36★) */}
+          <ToaVigorPlannerSection
+            teams={teams}
+            toaFloors={toaFloors}
+            resonatorById={resonatorById}
+            onGetToaVigorPlan={onGetToaVigorPlan}
+            onSaveToaVigorPlan={onSaveToaVigorPlan}
+          />
+        </div>
+      )}
     </div>
   );
 }

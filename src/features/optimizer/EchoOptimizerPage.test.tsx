@@ -356,6 +356,12 @@ describe("EchoOptimizerPage", () => {
     expect(sensitivityPanel).toHaveTextContent("+2.10% DPS");
     expect(sensitivityPanel).toHaveTextContent("Flat ATK (+55)");
 
+    // Weak-links drawer starts collapsed and opens cleanly on click
+    const weakLinksDrawer = screen.getByTestId("weak-links-drawer");
+    expect(weakLinksDrawer).not.toHaveAttribute("open");
+    await user.click(screen.getByText("Analyse des Maillons Faibles & Re-farm"));
+    expect(weakLinksDrawer).toHaveAttribute("open");
+
     // Weak-links and equip + refarm actions still work seamlessly on the #1 DPS loadout
     expect(screen.getByTestId("optimizer-weak-links")).toHaveTextContent(
       "Slot #2 — Rocksteady Guardian",
@@ -785,6 +791,12 @@ describe("EchoOptimizerPage", () => {
         onAdviseEchoTuning={mockAdvise}
       />,
     );
+
+    // Echo Roll Advisor drawer starts collapsed and opens cleanly on click
+    const advisorDrawer = screen.getByTestId("echo-roll-advisor-drawer");
+    expect(advisorDrawer).not.toHaveAttribute("open");
+    await user.click(screen.getByText("Echo Roll Advisor (+0 → +25)"));
+    expect(advisorDrawer).toHaveAttribute("open");
 
     // Quick-toggle Crit Rate and Flat HP (+10 simulated)
     await user.click(screen.getByRole("button", { name: "Crit Rate" }));

@@ -414,6 +414,7 @@ describe("TeamsRosterPage", () => {
 
     render(
       <TeamsRosterPage
+        initialSubTab="teams"
         catalog={SAMPLE_CATALOG}
         onListResonatorBuilds={mockListBuilds}
         onListTeams={mockListTeams}
@@ -505,8 +506,8 @@ describe("TeamsRosterPage", () => {
       "Déficit ER -10.0%",
     );
 
-    // 1-click send to Telemetry
-    await user.click(screen.getByRole("button", { name: "Utiliser cette équipe en Télémétrie →" }));
+    // 1-click send to Runs ToA / WhiWa
+    await user.click(screen.getByRole("button", { name: "Envoyer vers Runs ToA / WhiWa →" }));
     expect(mockSendToTelemetry).toHaveBeenCalledWith({
       teamId: "team-phrolova-hypercarry",
       teamName: "Phrolova Hypercarry",
@@ -588,6 +589,7 @@ describe("TeamsRosterPage", () => {
 
     render(
       <TeamsRosterPage
+        initialSubTab="teams"
         catalog={catalogWithOutros}
         echoes={SAMPLE_ECHOES}
         onListResonatorBuilds={vi.fn().mockResolvedValue([])}
@@ -740,6 +742,7 @@ describe("TeamsRosterPage", () => {
 
     render(
       <TeamsRosterPage
+        initialSubTab="teams"
         catalog={catalogWithMeta}
         echoes={SAMPLE_ECHOES}
         onListResonatorBuilds={vi.fn().mockResolvedValue([])}
@@ -811,6 +814,7 @@ describe("TeamsRosterPage", () => {
 
     render(
       <TeamsRosterPage
+        initialSubTab="teams"
         catalog={SAMPLE_CATALOG}
         echoes={SAMPLE_ECHOES}
         onListResonatorBuilds={vi.fn().mockResolvedValue([])}
@@ -972,6 +976,7 @@ describe("TeamsRosterPage", () => {
 
     render(
       <TeamsRosterPage
+        initialSubTab="teams"
         catalog={SAMPLE_CATALOG}
         echoes={SAMPLE_ECHOES}
         onListResonatorBuilds={vi.fn().mockResolvedValue([])}
@@ -1122,12 +1127,18 @@ describe("TeamsRosterPage", () => {
 
     render(
       <TeamsRosterPage
+        initialSubTab="teams"
         catalog={expandedCatalog}
         echoes={SAMPLE_ECHOES}
         onListResonatorBuilds={vi.fn().mockResolvedValue([])}
         onListTeams={vi.fn().mockResolvedValue([])}
       />,
     );
+
+    const templatesDrawer = screen.getByTestId("meta-team-templates-drawer");
+    expect(templatesDrawer).not.toHaveAttribute("open");
+    await user.click(screen.getByText("Templates d'Équipes Méta 2.x–3.1 (1 clic)"));
+    expect(templatesDrawer).toHaveAttribute("open");
 
     const templateBar = screen.getByTestId("meta-team-templates-bar");
     const templateSelect = within(templateBar).getByLabelText("Template d'équipe (1 clic)");
@@ -1268,6 +1279,7 @@ describe("TeamsRosterPage", () => {
 
     render(
       <TeamsRosterPage
+        initialSubTab="toa"
         catalog={SAMPLE_CATALOG}
         echoes={SAMPLE_ECHOES}
         onListResonatorBuilds={vi.fn().mockResolvedValue([])}
@@ -1549,6 +1561,7 @@ describe("TeamsRosterPage", () => {
 
     render(
       <TeamsRosterPage
+        initialSubTab="teams"
         catalog={metaCatalog}
         onListResonatorBuilds={vi.fn().mockResolvedValue(savedBuilds)}
         onListTeams={vi.fn().mockResolvedValue([])}
@@ -1734,6 +1747,7 @@ describe("TeamsRosterPage", () => {
     );
 
     await screen.findByTestId("build-card-phrolova");
+    await user.click(screen.getByTestId("roster-subtab-teams"));
     await user.selectOptions(screen.getByLabelText("Slot 1 (Main DPS)"), "phrolova");
     await user.selectOptions(screen.getByLabelText("Slot 2 (Sub-DPS)"), "cantarella");
     await user.selectOptions(screen.getByLabelText("Slot 3 (Support)"), "shorekeeper");
@@ -1940,5 +1954,39 @@ describe("TeamsRosterPage", () => {
     );
     expect(await screen.findByTestId("build-card-shorekeeper")).toBeInTheDocument();
     expect(mockOnEchoesChanged).toHaveBeenCalledWith(SAMPLE_ECHOES);
+  });
+
+  it("switches cleanly between Mes Persos & Scan, Équipes & Simulateur, and Planificateur ToA sub-tabs", async () => {
+    const user = userEvent.setup();
+    render(
+      <TeamsRosterPage
+        catalog={SAMPLE_CATALOG}
+        echoes={SAMPLE_ECHOES}
+        onListResonatorBuilds={vi.fn().mockResolvedValue([])}
+        onListTeams={vi.fn().mockResolvedValue([])}
+      />,
+    );
+
+    const subtabRoster = screen.getByTestId("roster-subtab-roster");
+    const subtabTeams = screen.getByTestId("roster-subtab-teams");
+    const subtabToa = screen.getByTestId("roster-subtab-toa");
+
+    // Defaults to Mes Persos & Scan (ToA planner and Team Simulator stay out of sight)
+    expect(subtabRoster).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByText(/Mes Résonateurs \(Builds sauvegardés\)/)).toBeInTheDocument();
+    expect(screen.queryByTestId("team-echo-allocator-panel")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("toa-vigor-planner-section")).not.toBeInTheDocument();
+
+    // Switch to Équipes & Simulateur
+    await user.click(subtabTeams);
+    expect(subtabTeams).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByTestId("team-echo-allocator-panel")).toBeInTheDocument();
+    expect(screen.queryByTestId("toa-vigor-planner-section")).not.toBeInTheDocument();
+
+    // Switch to Planificateur ToA
+    await user.click(subtabToa);
+    expect(subtabToa).toHaveAttribute("aria-selected", "true");
+    expect(await screen.findByTestId("toa-vigor-planner-section")).toBeInTheDocument();
+    expect(screen.queryByTestId("team-echo-allocator-panel")).not.toBeInTheDocument();
   });
 });

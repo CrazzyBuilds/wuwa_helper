@@ -85,30 +85,35 @@ code {
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 16px;
-  padding-bottom: 18px;
-  margin-bottom: 18px;
+  gap: 14px 20px;
+  padding-bottom: 14px;
+  margin-bottom: 16px;
   border-bottom: 1px solid var(--border-subtle);
+  max-width: 1240px;
+}
+
+.dashboard-brand {
+  min-width: 0;
 }
 
 .dashboard-title-group {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
 }
 
 .dashboard-title {
   margin: 0;
-  font-size: 1.5rem;
+  font-size: 1.4rem;
   font-weight: 700;
   letter-spacing: -0.02em;
 }
 
 .dashboard-subtitle {
-  margin: 4px 0 0;
+  margin: 3px 0 0;
   color: var(--text-muted);
-  font-size: 0.875rem;
+  font-size: 0.84rem;
 }
 
 .dashboard-actions,
@@ -116,7 +121,7 @@ code {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
 }
 
 .dashboard-main {
@@ -124,13 +129,13 @@ code {
 }
 
 .tab-bar {
-  display: flex;
+  display: inline-flex;
   flex-wrap: wrap;
-  gap: 8px;
-  margin-bottom: 20px;
-  padding: 6px;
+  gap: 6px;
+  margin-bottom: 18px;
+  padding: 5px;
   border-radius: 12px;
-  background: rgba(18, 24, 38, 0.85);
+  background: rgba(18, 24, 38, 0.88);
   border: 1px solid var(--border-subtle);
   max-width: 1240px;
 }
@@ -142,10 +147,10 @@ code {
   gap: 7px;
   border: 1px solid transparent;
   border-radius: 8px;
-  padding: 9px 16px;
+  padding: 9px 18px;
   background: transparent;
   color: var(--text-muted);
-  font-size: 0.875rem;
+  font-size: 0.9rem;
   font-weight: 600;
   cursor: pointer;
   transition: background 120ms ease, color 120ms ease, border-color 120ms ease;
@@ -5170,4 +5175,81 @@ textarea:focus-visible,
   flex-wrap: wrap;
   gap: 6px;
   margin-top: 8px;
+}
+
+/* Lot 18.2 — Collapsible Expert Drawers & Decluttered Secondary Panels */
+.expert-drawer {
+  width: 100%;
+  border-radius: 10px;
+  border: 1px solid var(--border-subtle);
+  background: rgba(14, 20, 32, 0.65);
+  transition: border-color 140ms ease, background-color 140ms ease;
+}
+
+.expert-drawer:hover {
+  border-color: rgba(56, 189, 248, 0.38);
+}
+
+.expert-drawer[open] {
+  background: rgba(14, 20, 32, 0.82);
+  border-color: rgba(56, 189, 248, 0.32);
+}
+
+.expert-drawer-summary {
+  list-style: none;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 14px;
+  padding: 12px 14px;
+  cursor: pointer;
+  user-select: none;
+  border-radius: 10px;
+}
+
+.expert-drawer-summary::-webkit-details-marker {
+  display: none;
+}
+
+.expert-drawer-summary:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.expert-drawer-title {
+  margin: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 0.94rem;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.expert-drawer-title::before {
+  content: "▸";
+  color: var(--accent);
+  font-size: 0.85rem;
+  transition: transform 140ms ease;
+}
+
+.expert-drawer[open] > .expert-drawer-summary .expert-drawer-title::before {
+  content: "▾";
+}
+
+.expert-drawer-subtitle {
+  display: block;
+  margin-top: 2px;
+  font-size: 0.8rem;
+  color: var(--text-muted);
+}
+
+.expert-drawer-body {
+  padding: 4px 14px 14px;
+  border-top: 1px solid rgba(36, 48, 71, 0.7);
+}
+
+.expert-drawer-body > :first-child {
+  margin-top: 12px;
 }

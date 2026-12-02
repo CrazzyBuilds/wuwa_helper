@@ -671,9 +671,8 @@ export function WeaponComparatorPage({
               Comparateur d'Armes A/B Équitable · Séquences (Pull Value) &amp; Clearability ToA
             </h2>
             <p className="card-description">
-              Comparez directement la valeur d'invocation (ex. « Arme signature R1 + S0 » vs « Arme
-              F2P R1 + S1/S2 ») en ré-optimisant indépendamment vos Échos pour chaque option, puis
-              vérifiez l'objectif 3★ Tower of Adversity.
+              Comparez Arme A + S0–S6 vs Arme B + S0–S6 avec ré-optimisation d'Échos et objectif 3★
+              ToA.
             </p>
           </div>
           {selectedResonator && (

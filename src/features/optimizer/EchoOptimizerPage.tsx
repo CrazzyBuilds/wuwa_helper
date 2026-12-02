@@ -790,9 +790,7 @@ export function EchoOptimizerPage({
               Optimiseur combinatoire d'Échos (DPS Réel &amp; 12-Cost)
             </h2>
             <p className="card-description">
-              Explore votre inventaire SQLite sous contraintes (budget 12-Cost, set Sonata, plancher
-              ER) pour maximiser vos dégâts attendus réels (Crit, Scaling ATK/HP/DEF, Sonata &amp;
-              Slot 1) ou votre Roll Value.
+              Meilleure combinaison 12-Cost de votre inventaire en DPS Réel ou Roll Value.
             </p>
           </div>
           {selectedResonator && (
@@ -1334,11 +1332,10 @@ export function EchoOptimizerPage({
                 data-testid="substat-sensitivity-panel"
               >
                 <h3 id="substat-sensitivity-heading" className="card-title">
-                  Sensibilité des Substats (+1 roll médian sur le Loadout #1)
+                  Sensibilité des Substats (+1 roll médian)
                 </h3>
                 <p className="card-description">
-                  Impact exact en pourcentage de DPS d'un roll médian Lv25 supplémentaire sur votre
-                  meilleur loadout.
+                  Gain DPS d'un roll médian supplémentaire sur le Loadout #1.
                 </p>
 
                 <div className="sensitivity-list">
@@ -1376,156 +1373,172 @@ export function EchoOptimizerPage({
             )}
 
             <section className="card" aria-labelledby="weak-links-heading">
-              <h3 id="weak-links-heading" className="card-title">
-                Maillon faible / Priorité de farm
-              </h3>
-              <p className="card-description">
-                Analyse du potentiel d'amélioration (Upgrade Headroom) sur le loadout #1. La pièce
-                en tête offre le meilleur retour sur vos Waveplates.
-              </p>
-
-              {activeWeakLinks.length === 0 ? (
-                <p className="empty-state">Aucun diagnostic disponible pour ce loadout.</p>
-              ) : (
-                <div className="weak-link-list" data-testid="optimizer-weak-links">
-                  {activeWeakLinks.map((item, idx) => {
-                    const found = echoById.get(item.echo_id);
-                    const fillPct =
-                      item.max_possible_rv > 0
-                        ? Math.min(100, Math.max(0, (item.current_rv / item.max_possible_rv) * 100))
-                        : 0;
-                    return (
-                      <article
-                        key={`${item.echo_id}-${item.slot_index}`}
-                        className={`weak-link-item ${idx === 0 ? "weak-link-priority" : ""}`}
-                      >
-                        <div className="weak-link-header">
-                          <div>
-                            <strong>
-                              Slot #{item.slot_index + 1} — {found ? found.name : item.echo_id}
-                            </strong>
-                            {found && <span className="echo-card-id"> ({item.echo_id})</span>}
-                          </div>
-                          <span className={idx === 0 ? "badge-warn" : "badge-sonata"}>
-                            {idx === 0 ? "Priorité #1 à re-farm" : `Priorité #${idx + 1}`}
-                          </span>
-                        </div>
-
-                        <div className="weak-link-stats">
-                          <span>
-                            RV actuel : <strong>{formatNumber(item.current_rv, 2)}</strong>
-                          </span>
-                          <span>
-                            RV max : <strong>{formatNumber(item.max_possible_rv, 2)}</strong>
-                          </span>
-                          <span>
-                            Marge : <strong>+{formatNumber(item.upgrade_headroom, 2)} RV</strong>
-                          </span>
-                        </div>
-
-                        <progress
-                          className="progress-track"
-                          aria-label={`Qualité RV de ${item.echo_id}`}
-                          value={Math.round(fillPct)}
-                          max={100}
-                        />
-                      </article>
-                    );
-                  })}
-                </div>
-              )}
-
-              <div className="refarm-box">
-                <h4 className="subsection-title">Estimation du gain DPS au re-farm</h4>
-                {mode === "rv" && (
-                  <div className="form-grid">
-                    <div className="field">
-                      <label htmlFor="refarm-weapon">Arme pour simulation DPS</label>
-                      <select
-                        id="refarm-weapon"
-                        value={selectedWeaponId}
-                        onChange={(e) => setSelectedWeaponId(e.target.value)}
-                      >
-                        {weapons.length === 0 ? (
-                          <option value="">Aucune arme chargée</option>
-                        ) : (
-                          weapons.map((weapon) => (
-                            <option key={weapon.id} value={weapon.id}>
-                              {weapon.name} ({weapon.weapon_type})
-                            </option>
-                          ))
-                        )}
-                      </select>
-                    </div>
-
-                    <div className="field">
-                      <label htmlFor="refarm-rank">Rang Syntonisation</label>
-                      <select
-                        id="refarm-rank"
-                        value={selectedWeaponRank}
-                        onChange={(e) => setSelectedWeaponRank(Number(e.target.value))}
-                      >
-                        {RANKS.map((rank) => (
-                          <option key={rank} value={rank}>
-                            R{rank}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
+              <details className="expert-drawer" data-testid="weak-links-drawer">
+                <summary className="expert-drawer-summary">
+                  <div>
+                    <h3 id="weak-links-heading" className="expert-drawer-title">
+                      Analyse des Maillons Faibles &amp; Re-farm
+                    </h3>
+                    <span className="expert-drawer-subtitle">
+                      Pièce prioritaire à re-farm et estimation du gain DPS.
+                    </span>
                   </div>
-                )}
+                  {activeWeakLinks.length > 0 && (
+                    <span className="badge-warn">
+                      Priorité #{activeWeakLinks[0].slot_index + 1}
+                    </span>
+                  )}
+                </summary>
 
-                <div className="form-footer">
-                  <button
-                    type="button"
-                    className="btn"
-                    onClick={() => void handleEstimateRefarm()}
-                    disabled={
-                      isEstimatingRefarm ||
-                      !topLoadoutEchoIds ||
-                      !lastOptSnapshot?.resonator ||
-                      !selectedWeapon
-                    }
-                  >
-                    {isEstimatingRefarm
-                      ? "Simulation en cours..."
-                      : "Estimer le gain DPS au re-farm"}
-                  </button>
-                </div>
+                <div className="expert-drawer-body">
+                  {activeWeakLinks.length === 0 ? (
+                    <p className="empty-state">Aucun diagnostic disponible pour ce loadout.</p>
+                  ) : (
+                    <div className="weak-link-list" data-testid="optimizer-weak-links">
+                      {activeWeakLinks.map((item, idx) => {
+                        const found = echoById.get(item.echo_id);
+                        const fillPct =
+                          item.max_possible_rv > 0
+                            ? Math.min(
+                                100,
+                                Math.max(0, (item.current_rv / item.max_possible_rv) * 100),
+                              )
+                            : 0;
+                        return (
+                          <article
+                            key={`${item.echo_id}-${item.slot_index}`}
+                            className={`weak-link-item ${idx === 0 ? "weak-link-priority" : ""}`}
+                          >
+                            <div className="weak-link-header">
+                              <div>
+                                <strong>
+                                  Slot #{item.slot_index + 1} — {found ? found.name : item.echo_id}
+                                </strong>
+                                {found && <span className="echo-card-id"> ({item.echo_id})</span>}
+                              </div>
+                              <span className={idx === 0 ? "badge-warn" : "badge-sonata"}>
+                                {idx === 0 ? "Priorité #1 à re-farm" : `Priorité #${idx + 1}`}
+                              </span>
+                            </div>
 
-                {refarmError && (
-                  <div className="error-banner" role="alert">
-                    <span className="error-code">{refarmError.code}</span>
-                    <span>{refarmError.message}</span>
-                  </div>
-                )}
+                            <div className="weak-link-stats">
+                              <span>
+                                RV actuel : <strong>{formatNumber(item.current_rv, 2)}</strong>
+                              </span>
+                              <span>
+                                RV max : <strong>{formatNumber(item.max_possible_rv, 2)}</strong>
+                              </span>
+                              <span>
+                                Marge :{" "}
+                                <strong>+{formatNumber(item.upgrade_headroom, 2)} RV</strong>
+                              </span>
+                            </div>
 
-                {refarmEstimates && (
-                  <div className="refarm-results" data-testid="refarm-estimates">
-                    {refarmEstimates.map((estimate) => (
-                      <div
-                        key={`${estimate.echo_id}-${estimate.slot_index}`}
-                        className="refarm-row"
-                      >
-                        <div>
-                          <strong>
-                            Slot #{estimate.slot_index + 1} · {estimate.echo_name}
-                          </strong>
-                          <div className="echo-card-id">{estimate.echo_id}</div>
+                            <progress
+                              className="progress-track"
+                              aria-label={`Qualité RV de ${item.echo_id}`}
+                              value={Math.round(fillPct)}
+                              max={100}
+                            />
+                          </article>
+                        );
+                      })}
+                    </div>
+                  )}
+
+                  <div className="refarm-box">
+                    <h4 className="subsection-title">Estimation du gain DPS au re-farm</h4>
+                    {mode === "rv" && (
+                      <div className="form-grid">
+                        <div className="field">
+                          <label htmlFor="refarm-weapon">Arme pour simulation DPS</label>
+                          <select
+                            id="refarm-weapon"
+                            value={selectedWeaponId}
+                            onChange={(e) => setSelectedWeaponId(e.target.value)}
+                          >
+                            {weapons.length === 0 ? (
+                              <option value="">Aucune arme chargée</option>
+                            ) : (
+                              weapons.map((weapon) => (
+                                <option key={weapon.id} value={weapon.id}>
+                                  {weapon.name} ({weapon.weapon_type})
+                                </option>
+                              ))
+                            )}
+                          </select>
                         </div>
-                        <div className="refarm-gains">
-                          <span className="gain-pill">
-                            Médian : {formatSignedPercent(estimate.expected_median_gain_pct)}
-                          </span>
-                          <span className="gain-pill gain-pill-strong">
-                            75e pct : {formatSignedPercent(estimate.expected_strong_gain_pct)}
-                          </span>
+
+                        <div className="field">
+                          <label htmlFor="refarm-rank">Rang Syntonisation</label>
+                          <select
+                            id="refarm-rank"
+                            value={selectedWeaponRank}
+                            onChange={(e) => setSelectedWeaponRank(Number(e.target.value))}
+                          >
+                            {RANKS.map((rank) => (
+                              <option key={rank} value={rank}>
+                                R{rank}
+                              </option>
+                            ))}
+                          </select>
                         </div>
                       </div>
-                    ))}
+                    )}
+
+                    <div className="form-footer">
+                      <button
+                        type="button"
+                        className="btn"
+                        onClick={() => void handleEstimateRefarm()}
+                        disabled={
+                          isEstimatingRefarm ||
+                          !topLoadoutEchoIds ||
+                          !lastOptSnapshot?.resonator ||
+                          !selectedWeapon
+                        }
+                      >
+                        {isEstimatingRefarm
+                          ? "Simulation en cours..."
+                          : "Estimer le gain DPS au re-farm"}
+                      </button>
+                    </div>
+
+                    {refarmError && (
+                      <div className="error-banner" role="alert">
+                        <span className="error-code">{refarmError.code}</span>
+                        <span>{refarmError.message}</span>
+                      </div>
+                    )}
+
+                    {refarmEstimates && (
+                      <div className="refarm-results" data-testid="refarm-estimates">
+                        {refarmEstimates.map((estimate) => (
+                          <div
+                            key={`${estimate.echo_id}-${estimate.slot_index}`}
+                            className="refarm-row"
+                          >
+                            <div>
+                              <strong>
+                                Slot #{estimate.slot_index + 1} · {estimate.echo_name}
+                              </strong>
+                              <div className="echo-card-id">{estimate.echo_id}</div>
+                            </div>
+                            <div className="refarm-gains">
+                              <span className="gain-pill">
+                                Médian : {formatSignedPercent(estimate.expected_median_gain_pct)}
+                              </span>
+                              <span className="gain-pill gain-pill-strong">
+                                75e pct : {formatSignedPercent(estimate.expected_strong_gain_pct)}
+                              </span>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
                   </div>
-                )}
-              </div>
+                </div>
+              </details>
             </section>
           </div>
         </div>
@@ -1536,16 +1549,15 @@ export function EchoOptimizerPage({
         aria-labelledby="echo-roll-advisor-heading"
         data-testid="echo-roll-advisor-section"
       >
-        <details className="toa-vigor-details" open>
-          <summary className="toa-vigor-summary">
-            <div className="toa-vigor-summary-title">
-              <h3 id="echo-roll-advisor-heading" className="card-title">
-                Echo Roll Advisor — Faut-il continuer à monter cet Écho ?
+        <details className="expert-drawer" data-testid="echo-roll-advisor-drawer">
+          <summary className="expert-drawer-summary">
+            <div>
+              <h3 id="echo-roll-advisor-heading" className="expert-drawer-title">
+                Echo Roll Advisor (+0 → +25)
               </h3>
-              <p className="card-description">
-                Calcul hypergéométrique exact (tirage sans remise sur le pool de 13 substats) des
-                probabilités Double Crit, ≥3 substats utiles et coût Tuners/Tubes jusqu'à +25.
-              </p>
+              <span className="expert-drawer-subtitle">
+                Probabilités Double Crit et coût Tuners/Tubes avant de monter un Écho.
+              </span>
             </div>
             <div className="toa-vigor-summary-pills">
               <span className="badge-cost" data-testid="advisor-level-badge">
@@ -1561,7 +1573,7 @@ export function EchoOptimizerPage({
             </div>
           </summary>
 
-          <div className="toa-vigor-body">
+          <div className="expert-drawer-body">
             <div className="form-grid">
               <div className="field">
                 <label htmlFor="advisor-echo-select">

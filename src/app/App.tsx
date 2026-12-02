@@ -1,5 +1,6 @@
 import { listen } from "@tauri-apps/api/event";
 import { Suspense, lazy, useCallback, useEffect, useRef, useState } from "react";
+import type { OptimizerSubTabId } from "../features/optimizer/OptimizerHubPage";
 import { OverlayHud } from "../features/overlay/OverlayHud";
 import type { InventorySubTabId } from "../features/roster/EchoInventoryPage";
 import {
@@ -9,19 +10,9 @@ import {
 } from "../shared/DashboardToastStack";
 import { QuickStartBanner } from "../shared/QuickStartBanner";
 
-const DamagePreview = lazy(() =>
-  import("../features/optimizer/DamagePreview").then((module) => ({
-    default: module.DamagePreview,
-  })),
-);
-const EchoOptimizerPage = lazy(() =>
-  import("../features/optimizer/EchoOptimizerPage").then((module) => ({
-    default: module.EchoOptimizerPage,
-  })),
-);
-const WeaponComparatorPage = lazy(() =>
-  import("../features/optimizer/WeaponComparatorPage").then((module) => ({
-    default: module.WeaponComparatorPage,
+const OptimizerHubPage = lazy(() =>
+  import("../features/optimizer/OptimizerHubPage").then((module) => ({
+    default: module.OptimizerHubPage,
   })),
 );
 const EchoInventoryPage = lazy(() =>
@@ -128,13 +119,9 @@ import {
 } from "../shared/ipc";
 import type { TelemetryTeamPreset } from "../shared/wuwaHelpers";
 
-export type DashboardTabId =
-  | "inventory"
-  | "teams"
-  | "optimizer"
-  | "comparator"
-  | "telemetry"
-  | "calculator";
+export type DashboardTabId = "inventory" | "teams" | "optimizer" | "telemetry";
+
+export type InitialDashboardTabId = DashboardTabId | "comparator" | "calculator";
 
 interface TabDefinition {
   id: DashboardTabId;
@@ -142,13 +129,24 @@ interface TabDefinition {
 }
 
 const DASHBOARD_TABS: ReadonlyArray<TabDefinition> = [
-  { id: "inventory", label: "Inventaire & Import" },
-  { id: "teams", label: "Roster & Équipes" },
-  { id: "optimizer", label: "Optimiseur d'Échos" },
-  { id: "comparator", label: "Comparateur A/B & ToA" },
-  { id: "telemetry", label: "Télémétrie & Runs" },
-  { id: "calculator", label: "Calculateur Direct" },
+  { id: "inventory", label: "Échos" },
+  { id: "teams", label: "Persos & Équipes" },
+  { id: "optimizer", label: "Optimiseur" },
+  { id: "telemetry", label: "Runs ToA / WhiWa" },
 ];
+
+function resolveInitialTab(tab: InitialDashboardTabId): {
+  tab: DashboardTabId;
+  optimizerSubTab: OptimizerSubTabId;
+} {
+  if (tab === "comparator") {
+    return { tab: "optimizer", optimizerSubTab: "comparator" };
+  }
+  if (tab === "calculator") {
+    return { tab: "optimizer", optimizerSubTab: "calculator" };
+  }
+  return { tab, optimizerSubTab: "echoes" };
+}
 
 function isEditableEventTarget(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) {
@@ -165,7 +163,7 @@ function isEditableEventTarget(target: EventTarget | null): boolean {
 }
 
 export interface AppProps {
-  initialTab?: DashboardTabId;
+  initialTab?: InitialDashboardTabId;
   catalog?: StaticCatalogResponse | null;
   initialScanToast?: EchoScanToastPayload | null;
   onGetStaticCatalog?: () => Promise<StaticCatalogResponse>;
@@ -264,8 +262,10 @@ export function App({
   onStartLiveTelemetry = startLiveTelemetry,
   onStopLiveTelemetry = stopLiveTelemetry,
 }: AppProps) {
+  const resolvedInitial = resolveInitialTab(initialTab);
   const [hash, setHash] = useState<string>(() => window.location.hash);
-  const [activeTab, setActiveTab] = useState<DashboardTabId>(initialTab);
+  const [activeTab, setActiveTab] = useState<DashboardTabId>(resolvedInitial.tab);
+  const [optimizerInitialSubTab] = useState<OptimizerSubTabId>(resolvedInitial.optimizerSubTab);
   const [overlayVisible, setOverlayVisible] = useState(false);
   const [overlayLocked, setOverlayLockedState] = useState(true);
   const [overlayError, setOverlayError] = useState<IpcError | null>(null);
@@ -379,7 +379,7 @@ export function App({
     };
   }, [hash, onListCombatRuns, onListEchoes, onListResonatorBuilds]);
 
-  // Dashboard keyboard shortcuts: Alt+1 .. Alt+6 switch main tabs.
+  // Dashboard keyboard shortcuts: Alt+1 .. Alt+4 switch main tabs.
   useEffect(() => {
     if (hash === "#/overlay") {
       return;
@@ -394,9 +394,9 @@ export function App({
       }
 
       let tabIndex = -1;
-      if (event.key >= "1" && event.key <= "6") {
+      if (event.key >= "1" && event.key <= "4") {
         tabIndex = Number(event.key) - 1;
-      } else if (/^Digit[1-6]$/.test(event.code)) {
+      } else if (/^Digit[1-4]$/.test(event.code)) {
         tabIndex = Number(event.code.slice(5)) - 1;
       }
 
@@ -678,14 +678,14 @@ export function App({
   return (
     <div className="dashboard-shell">
       <header className="dashboard-header">
-        <div>
+        <div className="dashboard-brand">
           <div className="dashboard-title-group">
             <h1 className="dashboard-title">WuWa Helper</h1>
-            <span className="badge-zero-touch">0-Touch Compliant</span>
-            {catalog && <span className="badge-sonata">Catalogue {catalog.schema_version}</span>}
+            <span className="badge-zero-touch">0-Touch</span>
+            {catalog && <span className="badge-sonata">{catalog.schema_version}</span>}
           </div>
           <p className="dashboard-subtitle">
-            Local-first Wuthering Waves damage engine, Echo optimizer &amp; passive HUD shell.
+            Échos, Équipes, Optimiseur &amp; Runs ToA / WhiWa — 100% local.
           </p>
         </div>
 
@@ -842,30 +842,22 @@ export function App({
           )}
 
           {activeTab === "optimizer" && (
-            <EchoOptimizerPage
+            <OptimizerHubPage
               catalog={catalog}
               echoes={sharedEchoes}
+              initialSubTab={optimizerInitialSubTab}
               onListEchoes={onListEchoes}
               onOptimizeEchoLoadout={onOptimizeEchoLoadout}
               onOptimizeEchoesDps={onOptimizeEchoesDps}
               onEstimateRefarmGains={onEstimateRefarmGains}
               onEquipEchoLoadout={onEquipEchoLoadout}
+              onCompareWeaponsAb={onCompareWeaponsAb}
+              onEvaluateTeamRotation={onEvaluateTeamRotation}
+              onComputeDirectDamage={onComputeDirectDamage}
               onEchoesChanged={setSharedEchoes}
               onNotify={handleNotify}
             />
           )}
-
-          {activeTab === "comparator" && (
-            <WeaponComparatorPage
-              catalog={catalog}
-              echoes={sharedEchoes}
-              onListEchoes={onListEchoes}
-              onCompareWeaponsAb={onCompareWeaponsAb}
-              onEvaluateTeamRotation={onEvaluateTeamRotation}
-            />
-          )}
-
-          {activeTab === "calculator" && <DamagePreview onCompute={onComputeDirectDamage} />}
 
           {activeTab === "telemetry" && (
             <TelemetryPage

@@ -1688,7 +1688,7 @@ export function TelemetryPage({
           data-testid="telemetry-subtab-settings"
           onClick={() => setActiveSubTab("settings")}
         >
-          <span>Réglages Capture &amp; Overlay</span>
+          <span>Réglages &amp; Overlay</span>
         </button>
       </div>
 
@@ -2124,8 +2124,7 @@ export function TelemetryPage({
                   )
                 </h2>
                 <p className="card-description">
-                  Sessions live et simulations démo persistées localement. Cliquez sur « Ouvrir »
-                  pour afficher le rapport complet immédiatement.
+                  Runs live et simulations démo locaux — cliquez sur « Ouvrir » pour le rapport.
                 </p>
               </div>
               <button
@@ -2340,8 +2339,7 @@ export function TelemetryPage({
                   Paramètres Capture, Écran, Clavier &amp; Raccourcis
                 </h2>
                 <p className="card-description">
-                  Sélectionnez la cible DXGI, le ratio HUD, la disposition clavier, calibrez vos ROI
-                  et testez l'OCR Timer / Score WhiWa en un clic.
+                  Cible DXGI, ratio HUD, clavier, calibration ROI et test OCR Timer / WhiWa.
                 </p>
               </div>
               {capabilities?.notes && <span className="text-muted">{capabilities.notes}</span>}

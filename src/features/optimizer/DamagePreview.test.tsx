@@ -145,4 +145,32 @@ describe("DamagePreview and App multi-window routing", () => {
     expect(screen.getByTestId("overlay-rotation")).toHaveTextContent("00:00.0");
     expect(screen.queryByText("Direct Hit Damage Calculator")).not.toBeInTheDocument();
   });
+
+  it("routes legacy App initialTab='calculator' to Optimiseur -> Calculateur Direct", async () => {
+    render(
+      <App
+        initialTab="calculator"
+        catalog={{
+          schema_version: "v1",
+          sonata_sets: [],
+          resonators: [],
+          weapons: [],
+          toa_floors: [],
+        }}
+        onListEchoes={vi.fn().mockResolvedValue([])}
+        onListResonatorBuilds={vi.fn().mockResolvedValue([])}
+        onListCombatRuns={vi.fn().mockResolvedValue([])}
+      />,
+    );
+
+    expect(screen.getByRole("tab", { name: "Optimiseur" })).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+    expect(await screen.findByTestId("optimizer-subtab-calculator")).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+    expect(await screen.findByText("Direct Hit Damage Calculator")).toBeInTheDocument();
+  });
 });

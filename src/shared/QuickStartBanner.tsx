@@ -110,7 +110,7 @@ export function QuickStartBanner({
                 →
               </span>
             </div>
-            <span className="quickstart-step-title">1. Scanner mes Échos</span>
+            <span className="quickstart-step-title">1. Échos — Scanner ou Importer</span>
             <span className="quickstart-step-desc">
               {step1Done
                 ? `✓ ${echoCount} échos enregistrés`
@@ -134,7 +134,7 @@ export function QuickStartBanner({
                 →
               </span>
             </div>
-            <span className="quickstart-step-title">2. Scanner mes Persos &amp; Armes</span>
+            <span className="quickstart-step-title">2. Persos &amp; Équipes</span>
             <span className="quickstart-step-desc">
               {step2Done
                 ? `✓ ${buildsCount} ${buildsCount === 1 ? "build enregistré" : "builds enregistrés"}`
@@ -158,7 +158,7 @@ export function QuickStartBanner({
                 →
               </span>
             </div>
-            <span className="quickstart-step-title">3. Lancer mon 1er Run ToA / WhiWa</span>
+            <span className="quickstart-step-title">3. Runs ToA / WhiWa</span>
             <span className="quickstart-step-desc">
               {step3Done
                 ? `✓ ${runsCount} ${runsCount === 1 ? "run analysé" : "runs analysés"}`

@@ -120,7 +120,7 @@ describe("App tabbed dashboard shell", () => {
     }
   });
 
-  it("renders all 6 dashboard tabs and switches views cleanly", async () => {
+  it("renders all 4 dashboard tabs and switches views including Optimizer sub-tabs cleanly", async () => {
     const user = userEvent.setup();
     const mockListEchoes = vi.fn<() => Promise<Echo[]>>().mockResolvedValue([]);
     const mockListBuilds = vi.fn<() => Promise<SavedResonatorBuild[]>>().mockResolvedValue([]);
@@ -141,12 +141,10 @@ describe("App tabbed dashboard shell", () => {
       />,
     );
 
-    const tabInventory = screen.getByRole("tab", { name: "Inventaire & Import" });
-    const tabTeams = screen.getByRole("tab", { name: "Roster & Équipes" });
-    const tabOptimizer = screen.getByRole("tab", { name: "Optimiseur d'Échos" });
-    const tabComparator = screen.getByRole("tab", { name: "Comparateur A/B & ToA" });
-    const tabTelemetry = screen.getByRole("tab", { name: "Télémétrie & Runs" });
-    const tabCalculator = screen.getByRole("tab", { name: "Calculateur Direct" });
+    const tabInventory = screen.getByRole("tab", { name: "Échos" });
+    const tabTeams = screen.getByRole("tab", { name: "Persos & Équipes" });
+    const tabOptimizer = screen.getByRole("tab", { name: "Optimiseur" });
+    const tabTelemetry = screen.getByRole("tab", { name: "Runs ToA / WhiWa" });
 
     expect(tabInventory).toHaveAttribute("aria-selected", "true");
     expect(await screen.findByText(/Inventaire d'Échos/)).toBeInTheDocument();
@@ -157,22 +155,80 @@ describe("App tabbed dashboard shell", () => {
 
     await user.click(tabOptimizer);
     expect(tabOptimizer).toHaveAttribute("aria-selected", "true");
+    expect(await screen.findByTestId("optimizer-subtab-echoes")).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
     expect(await screen.findByText(/Optimiseur combinatoire d'Échos/)).toBeInTheDocument();
 
-    await user.click(tabComparator);
-    expect(tabComparator).toHaveAttribute("aria-selected", "true");
+    await user.click(screen.getByTestId("optimizer-subtab-comparator"));
+    expect(screen.getByTestId("optimizer-subtab-comparator")).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
     expect(await screen.findByText(/Comparateur d'Armes A\/B Équitable/)).toBeInTheDocument();
+
+    await user.click(screen.getByTestId("optimizer-subtab-calculator"));
+    expect(screen.getByTestId("optimizer-subtab-calculator")).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+    expect(await screen.findByText("Direct Hit Damage Calculator")).toBeInTheDocument();
 
     await user.click(tabTelemetry);
     expect(tabTelemetry).toHaveAttribute("aria-selected", "true");
     expect(await screen.findByText(/Télémétrie 0-Touch/)).toBeInTheDocument();
+  });
 
-    await user.click(tabCalculator);
-    expect(tabCalculator).toHaveAttribute("aria-selected", "true");
+  it("maps legacy initialTab='comparator' and 'calculator' into Optimiseur with the matching sub-tab", async () => {
+    const mockListEchoes = vi.fn<() => Promise<Echo[]>>().mockResolvedValue([]);
+    const mockListBuilds = vi.fn<() => Promise<SavedResonatorBuild[]>>().mockResolvedValue([]);
+    const mockRuns = vi.fn<(limit: number) => Promise<CombatRunRecord[]>>().mockResolvedValue([]);
+
+    const { unmount } = render(
+      <App
+        initialTab="comparator"
+        catalog={EMPTY_CATALOG}
+        onListEchoes={mockListEchoes}
+        onListResonatorBuilds={mockListBuilds}
+        onListCombatRuns={mockRuns}
+      />,
+    );
+
+    expect(screen.getByRole("tab", { name: "Optimiseur" })).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+    expect(await screen.findByTestId("optimizer-subtab-comparator")).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+    expect(await screen.findByText(/Comparateur d'Armes A\/B Équitable/)).toBeInTheDocument();
+
+    unmount();
+
+    render(
+      <App
+        initialTab="calculator"
+        catalog={EMPTY_CATALOG}
+        onListEchoes={mockListEchoes}
+        onListResonatorBuilds={mockListBuilds}
+        onListCombatRuns={mockRuns}
+      />,
+    );
+
+    expect(screen.getByRole("tab", { name: "Optimiseur" })).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+    expect(await screen.findByTestId("optimizer-subtab-calculator")).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
     expect(await screen.findByText("Direct Hit Damage Calculator")).toBeInTheDocument();
   });
 
-  it("hands off simulated team preset from Roster & Équipes directly into Télémétrie & Runs in 1 click", async () => {
+  it("hands off simulated team preset from Persos & Équipes directly into Runs ToA / WhiWa in 1 click", async () => {
     const user = userEvent.setup();
     const mockListEchoes = vi.fn<() => Promise<Echo[]>>().mockResolvedValue([]);
     const mockListBuilds = vi.fn<() => Promise<SavedResonatorBuild[]>>().mockResolvedValue([]);
@@ -221,14 +277,17 @@ describe("App tabbed dashboard shell", () => {
       />,
     );
 
+    const teamsSubTab = await screen.findByTestId("roster-subtab-teams");
+    await user.click(teamsSubTab);
+
     const simulateButton = await screen.findByRole("button", { name: "Simuler DPS de l'Équipe" });
     await user.click(simulateButton);
     const sendButton = await screen.findByRole("button", {
-      name: "Utiliser cette équipe en Télémétrie →",
+      name: "Envoyer vers Runs ToA / WhiWa →",
     });
     await user.click(sendButton);
 
-    expect(screen.getByRole("tab", { name: "Télémétrie & Runs" })).toHaveAttribute(
+    expect(screen.getByRole("tab", { name: "Runs ToA / WhiWa" })).toHaveAttribute(
       "aria-selected",
       "true",
     );
@@ -461,9 +520,9 @@ describe("App tabbed dashboard shell", () => {
     expect(await screen.findByTestId("tab-badge-telemetry")).toHaveTextContent("3");
 
     // Accessible names remain seamlessly matchable by both exact and regex queries
-    expect(screen.getByRole("tab", { name: /Inventaire & Import/i })).toBeInTheDocument();
-    expect(screen.getByRole("tab", { name: /Roster & Équipes/i })).toBeInTheDocument();
-    expect(screen.getByRole("tab", { name: /Télémétrie & Runs/i })).toBeInTheDocument();
+    expect(screen.getByRole("tab", { name: /^Échos$/i })).toBeInTheDocument();
+    expect(screen.getByRole("tab", { name: /^Persos & Équipes$/i })).toBeInTheDocument();
+    expect(screen.getByRole("tab", { name: /^Runs ToA \/ WhiWa$/i })).toBeInTheDocument();
   });
 
   it("shows unified bottom-right toast notifications on actions and dismisses them manually", async () => {
@@ -546,26 +605,23 @@ describe("App tabbed dashboard shell", () => {
       "2 / 5 échos — F10 ou Watch & Scan",
     );
 
-    // Step 2 switches to Roster & Équipes
+    // Step 2 switches to Persos & Équipes
     await user.click(screen.getByTestId("quickstart-step-builds"));
-    expect(screen.getByRole("tab", { name: "Roster & Équipes" })).toHaveAttribute(
+    expect(screen.getByRole("tab", { name: "Persos & Équipes" })).toHaveAttribute(
       "aria-selected",
       "true",
     );
 
-    // Step 3 switches to Télémétrie & Runs
+    // Step 3 switches to Runs ToA / WhiWa
     await user.click(screen.getByTestId("quickstart-step-runs"));
-    expect(screen.getByRole("tab", { name: "Télémétrie & Runs" })).toHaveAttribute(
+    expect(screen.getByRole("tab", { name: "Runs ToA / WhiWa" })).toHaveAttribute(
       "aria-selected",
       "true",
     );
 
-    // Step 1 navigates back to Inventaire & Import and opens the scan sub-tab
+    // Step 1 navigates back to Échos and opens the scan sub-tab
     await user.click(screen.getByTestId("quickstart-step-echoes"));
-    expect(screen.getByRole("tab", { name: "Inventaire & Import" })).toHaveAttribute(
-      "aria-selected",
-      "true",
-    );
+    expect(screen.getByRole("tab", { name: "Échos" })).toHaveAttribute("aria-selected", "true");
     expect(await screen.findByTestId("inventory-subtab-scan")).toHaveAttribute(
       "aria-selected",
       "true",
@@ -641,7 +697,7 @@ describe("App tabbed dashboard shell", () => {
     expect(screen.queryByTestId("quickstart-banner")).not.toBeInTheDocument();
   });
 
-  it("switches Dashboard tabs via Alt+1..6 shortcuts and ignores shortcuts while typing in an input", async () => {
+  it("switches Dashboard tabs via Alt+1..4 shortcuts and ignores shortcuts while typing in an input", async () => {
     render(
       <App
         catalog={EMPTY_CATALOG}
@@ -657,21 +713,29 @@ describe("App tabbed dashboard shell", () => {
       />,
     );
 
-    const tabInventory = screen.getByRole("tab", { name: "Inventaire & Import" });
-    const tabTeams = screen.getByRole("tab", { name: "Roster & Équipes" });
-    const tabTelemetry = screen.getByRole("tab", { name: "Télémétrie & Runs" });
-    const tabCalculator = screen.getByRole("tab", { name: "Calculateur Direct" });
+    const tabInventory = screen.getByRole("tab", { name: "Échos" });
+    const tabTeams = screen.getByRole("tab", { name: "Persos & Équipes" });
+    const tabOptimizer = screen.getByRole("tab", { name: "Optimiseur" });
+    const tabTelemetry = screen.getByRole("tab", { name: "Runs ToA / WhiWa" });
 
     expect(tabInventory).toHaveAttribute("title", "Alt+1");
     expect(tabTeams).toHaveAttribute("title", "Alt+2");
-    expect(tabTelemetry).toHaveAttribute("title", "Alt+5");
-    expect(tabCalculator).toHaveAttribute("title", "Alt+6");
+    expect(tabOptimizer).toHaveAttribute("title", "Alt+3");
+    expect(tabTelemetry).toHaveAttribute("title", "Alt+4");
 
-    // Alt+2 switches to Roster & Équipes
+    // Alt+2 switches to Persos & Équipes
     fireEvent.keyDown(window, { key: "2", code: "Digit2", altKey: true });
     expect(tabTeams).toHaveAttribute("aria-selected", "true");
 
-    // Alt+5 switches to Télémétrie & Runs
+    // Alt+3 switches to Optimiseur
+    fireEvent.keyDown(window, { key: "3", code: "Digit3", altKey: true });
+    expect(tabOptimizer).toHaveAttribute("aria-selected", "true");
+
+    // Alt+4 switches to Runs ToA / WhiWa
+    fireEvent.keyDown(window, { key: "4", code: "Digit4", altKey: true });
+    expect(tabTelemetry).toHaveAttribute("aria-selected", "true");
+
+    // Alt+5 is ignored (only 4 primary tabs)
     fireEvent.keyDown(window, { key: "5", code: "Digit5", altKey: true });
     expect(tabTelemetry).toHaveAttribute("aria-selected", "true");
 
@@ -682,7 +746,7 @@ describe("App tabbed dashboard shell", () => {
     expect(tabTelemetry).toHaveAttribute("aria-selected", "true");
     expect(tabTeams).toHaveAttribute("aria-selected", "false");
 
-    // Alt+1 returns to Inventaire & Import
+    // Alt+1 returns to Échos
     fireEvent.keyDown(window, { key: "1", code: "Digit1", altKey: true });
     expect(tabInventory).toHaveAttribute("aria-selected", "true");
 

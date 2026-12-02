@@ -1429,8 +1429,7 @@ export function EchoInventoryPage({
                   Inventaire d'Échos ({echoes.length})
                 </h2>
                 <p className="card-description">
-                  Échos stockés localement en SQLite. Filtrez, corrigez ou ajoutez vos pièces sans
-                  défilement superflu.
+                  Échos locaux SQLite : filtrez, triez ou complétez vos pièces en un clic.
                 </p>
               </div>
 
@@ -1842,9 +1841,8 @@ export function EchoInventoryPage({
               Scanner Passif In-Game (0-Touch), F10 &amp; Aperçu OCR Écho
             </h2>
             <p className="card-description">
-              Activez Watch &amp; Scan Passif ou appuyez sur <code>F10</code> sur un Écho en jeu
-              pour lire et dédupliquer automatiquement vos pièces. Calibrez la ROI Écho dans{" "}
-              <strong>Télémétrie &amp; Runs → Réglages Capture &amp; Overlay</strong> si besoin.
+              Watch &amp; Scan Passif ou <code>F10</code> sur un Écho en jeu (ROI configurable dans{" "}
+              <strong>Runs ToA / WhiWa → Réglages &amp; Overlay</strong>).
             </p>
 
             <div className="passive-scanner-bar" data-testid="passive-scanner-bar">
@@ -2034,8 +2032,8 @@ export function EchoInventoryPage({
                 Import Carte Discord (/create) &amp; Lot d'Images PNG
               </h2>
               <p className="card-description">
-                Glissez-déposez un lot d'images PNG/JPEG/WebP ou collez le texte OCR d'une carte
-                Discord <code>/create</code> pour prévisualiser et importer en un clic.
+                Glissez-déposez des captures PNG/JPEG/WebP ou collez le texte d'une carte Discord{" "}
+                <code>/create</code>.
               </p>
 
               <div
@@ -2276,9 +2274,8 @@ export function EchoInventoryPage({
                   Sauvegarde &amp; Restauration Profil Complet &amp; Export JSON
                 </h2>
                 <p className="card-description">
-                  Exportez l'inventaire seul ou sauvegardez/restaurez en un fichier{" "}
-                  <code>wuwa_helper_profile_v1</code> : Échos, Builds Résonateurs, Équipes, Clavier,
-                  Capture/Raccourcis et Overlay HUD.
+                  Exportez vos Échos ou sauvegardez/restaurez tout votre profil{" "}
+                  <code>wuwa_helper_profile_v1</code>.
                 </p>
               </div>
 
