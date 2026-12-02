@@ -397,6 +397,10 @@ export function TeamsRosterPage({
     () => new Map(resonators.map((res) => [res.id, res])),
     [resonators],
   );
+  const resonatorNamesById = useMemo(
+    () => Object.fromEntries(resonators.map((res) => [res.id, res.name])),
+    [resonators],
+  );
   const weaponById = useMemo(() => new Map(weapons.map((w) => [w.id, w])), [weapons]);
   const buildByResonatorId = useMemo(
     () => new Map(builds.map((b) => [b.resonator_id, b])),
@@ -648,6 +652,9 @@ export function TeamsRosterPage({
     void listen<RosterScanResult>(SCANNER_ROSTER_DETECTED_EVENT, (event) => {
       if (cancelled) {
         return;
+      }
+      if (event.payload.saved_build) {
+        setBuildResonatorId(event.payload.saved_build.resonator_id);
       }
       if (event.payload.updated) {
         setLiveRosterDetectedCount((prev) => prev + 1);
@@ -1407,6 +1414,7 @@ export function TeamsRosterPage({
           {/* Section 0 — 0-Touch Passive Resonator & Weapon Scanner + Community JSON Importer */}
           <RosterScannerSection
             activeResonatorId={buildResonatorId}
+            resonatorNamesById={resonatorNamesById}
             liveDetectedCount={liveRosterDetectedCount}
             defaultExpanded={expandRosterScanner ?? true}
             expandRequestKey={expandRosterScannerKey}
@@ -1417,6 +1425,7 @@ export function TeamsRosterPage({
             onImportCommunityRosterJson={onImportCommunityRosterJson}
             onGetCaptureSettings={onGetCaptureSettings}
             onUpdateCaptureSettings={onUpdateCaptureSettings}
+            onBuildSaved={(build) => setBuildResonatorId(build.resonator_id)}
             onBuildsUpdated={refreshBuilds}
             onEchoesUpdated={handleRefreshEchoesAfterTeamEquip}
           />

@@ -1,6 +1,11 @@
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { EchoScanToastPayload, LiveOverlaySnapshot, OverlaySettings } from "../../shared/ipc";
+import {
+  DEFAULT_OVERLAY_SETTINGS,
+  type EchoScanToastPayload,
+  type LiveOverlaySnapshot,
+  type OverlaySettings,
+} from "../../shared/ipc";
 import { OverlayHud } from "./OverlayHud";
 
 const mockStartDragging = vi.fn<() => Promise<void>>().mockResolvedValue();
@@ -389,5 +394,148 @@ describe("OverlayHud", () => {
     const readyChip = screen.getByTestId("overlay-concerto-chip");
     expect(readyChip).toHaveClass("overlay-run-chip--concerto-ready");
     expect(screen.getByTestId("overlay-concerto")).toHaveTextContent("94% · Outro prêt !");
+  });
+
+  it("auto-switches to WhiWa layout when snapshot.mode is WhiWa, showing grade & cadence while hiding Boss HP, Rolling DPS, and 3★ Pace", () => {
+    render(
+      <OverlayHud
+        initialSnapshot={{
+          ...ACTIVE_SNAPSHOT,
+          mode: "WhiWa",
+          boss_hp_pct: null,
+          elapsed_secs: 60,
+          timer_remaining_secs: 60,
+          whiwa_score: 2900,
+          input_count: 42,
+          last_action: "Skill",
+        }}
+      />,
+    );
+
+    expect(screen.getByTestId("overlay-hud-mode-badge")).toHaveTextContent("WhiWa");
+    expect(screen.getByTestId("overlay-whiwa-grid")).toBeInTheDocument();
+    expect(screen.getByTestId("overlay-whiwa-score")).toHaveTextContent("2,900 pts");
+    expect(screen.getByTestId("overlay-whiwa-grade")).toHaveTextContent("SS");
+    expect(screen.getByTestId("overlay-whiwa-cadence")).toHaveTextContent("2,900 pts/min");
+    expect(screen.getByTestId("overlay-rotation")).toHaveTextContent("18.4s");
+    expect(screen.getByTestId("overlay-outro")).toHaveTextContent("11.2s");
+    expect(screen.getByTestId("overlay-timer")).toHaveTextContent("01:00");
+    expect(screen.getByTestId("overlay-inputs")).toHaveTextContent("42 · Skill");
+
+    expect(screen.queryByTestId("overlay-boss-hp")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("overlay-dps")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("overlay-pace")).not.toBeInTheDocument();
+  });
+
+  it("auto-switches to Scan layout when a scanToast arrives while idle/waiting and hides combat metrics", () => {
+    const savedToast: EchoScanToastPayload = {
+      source: "f10",
+      status: "saved",
+      title: "Dreamless",
+      detail: "5/5 substats · ajouté à l'inventaire",
+      echo_name: "Dreamless",
+      substat_count: 5,
+      saved_count: 1,
+      duplicate_count: 0,
+    };
+
+    render(
+      <OverlayHud
+        initialSnapshot={{ ...ACTIVE_SNAPSHOT, status: "WAITING" }}
+        initialScanToast={savedToast}
+      />,
+    );
+
+    expect(screen.getByTestId("overlay-hud-mode-badge")).toHaveTextContent("Scan");
+    const scanPanel = screen.getByTestId("overlay-scan-panel");
+    expect(scanPanel).toHaveTextContent("Mode Scan 0-Touch");
+    expect(scanPanel).toHaveTextContent("F10 : Écho · Watch & Scan actif");
+    expect(screen.getByTestId("overlay-scan-counter")).toHaveTextContent("1 scanné(s)");
+    expect(screen.getByTestId("overlay-scan-toast")).toHaveTextContent("Dreamless");
+
+    expect(screen.queryByTestId("overlay-run-strip")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("overlay-timer")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("overlay-boss-hp")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("overlay-dps")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("overlay-pace")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("overlay-rotation")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("overlay-outro")).not.toBeInTheDocument();
+  });
+
+  it("respects explicit hud_mode overrides for scan, whiwa, and toa", () => {
+    const { rerender } = render(
+      <OverlayHud
+        initialSnapshot={ACTIVE_SNAPSHOT}
+        initialOverlaySettings={{ ...DEFAULT_OVERLAY_SETTINGS, hud_mode: "scan" }}
+      />,
+    );
+
+    expect(screen.getByTestId("overlay-hud-mode-badge")).toHaveTextContent("Scan");
+    expect(screen.getByTestId("overlay-scan-panel")).toBeInTheDocument();
+    expect(screen.getByTestId("overlay-scan-waiting")).toHaveTextContent(
+      "Prêt — ouvrez un Écho, Perso, Arme ou Chaîne de résonance en jeu.",
+    );
+    expect(screen.queryByTestId("overlay-dps")).not.toBeInTheDocument();
+
+    rerender(
+      <OverlayHud
+        initialSnapshot={{ ...ACTIVE_SNAPSHOT, whiwa_score: 3400, elapsed_secs: 60 }}
+        initialOverlaySettings={{ ...DEFAULT_OVERLAY_SETTINGS, hud_mode: "whiwa" }}
+      />,
+    );
+
+    expect(screen.getByTestId("overlay-hud-mode-badge")).toHaveTextContent("WhiWa");
+    expect(screen.getByTestId("overlay-whiwa-grid")).toBeInTheDocument();
+    expect(screen.getByTestId("overlay-whiwa-grade")).toHaveTextContent("SSS");
+    expect(screen.queryByTestId("overlay-boss-hp")).not.toBeInTheDocument();
+
+    rerender(
+      <OverlayHud
+        initialSnapshot={{
+          ...ACTIVE_SNAPSHOT,
+          mode: "WhiWa",
+          whiwa_score: 2400,
+          boss_hp_pct: null,
+        }}
+        initialOverlaySettings={{ ...DEFAULT_OVERLAY_SETTINGS, hud_mode: "toa" }}
+      />,
+    );
+
+    expect(screen.getByTestId("overlay-hud-mode-badge")).toHaveTextContent("ToA");
+    expect(screen.getByTestId("overlay-dps")).toBeInTheDocument();
+    expect(screen.getByTestId("overlay-boss-hp")).toBeInTheDocument();
+    expect(screen.queryByTestId("overlay-whiwa-grid")).not.toBeInTheDocument();
+  });
+
+  it("renders inline mode switcher when unlocked and calls onUpdateOverlaySettings on click without starting drag", async () => {
+    (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {};
+    const mockUpdateOverlaySettings = vi
+      .fn<(settings: OverlaySettings) => Promise<OverlaySettings>>()
+      .mockImplementation(async (settings) => settings);
+
+    render(
+      <OverlayHud
+        initialSnapshot={ACTIVE_SNAPSHOT}
+        initialLocked={false}
+        initialOverlaySettings={{ ...DEFAULT_OVERLAY_SETTINGS, hud_mode: "auto" }}
+        onUpdateOverlaySettings={mockUpdateOverlaySettings}
+      />,
+    );
+
+    const switcher = screen.getByTestId("overlay-mode-switcher");
+    const whiwaBtn = within(switcher).getByRole("button", { name: "WhiWa" });
+
+    fireEvent.mouseDown(whiwaBtn, { button: 0 });
+    expect(mockStartDragging).not.toHaveBeenCalled();
+
+    fireEvent.click(whiwaBtn);
+
+    await waitFor(() => {
+      expect(mockUpdateOverlaySettings).toHaveBeenCalledWith(
+        expect.objectContaining({ hud_mode: "whiwa" }),
+      );
+    });
+    expect(screen.getByTestId("overlay-hud-mode-badge")).toHaveTextContent("WhiWa");
+    expect(screen.getByTestId("overlay-whiwa-grid")).toBeInTheDocument();
   });
 });

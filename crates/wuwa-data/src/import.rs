@@ -2734,7 +2734,10 @@ fn process_discord_echo_line(line: &str, draft: &mut DiscordEchoDraft, warnings:
     }
 
     // Section header: `Echo Skill` — stop parsing substats so flavor text never corrupts stats or emits warnings
-    if stripped_no_colon.eq_ignore_ascii_case("echo skill")
+    let section_key = normalize_stat_key(stripped_no_colon);
+    if section_key == "echoskill"
+        || (section_key.len().abs_diff(9) <= 2
+            && levenshtein_distance(&section_key, "echoskill") <= 2)
         || stripped_no_colon.eq_ignore_ascii_case("compétence d'écho")
         || stripped_no_colon.eq_ignore_ascii_case("competence d'echo")
     {
@@ -2764,6 +2767,62 @@ fn process_discord_echo_line(line: &str, draft: &mut DiscordEchoDraft, warnings:
     };
 
     let Some((label, number, had_percent)) = split_stat_label_and_value(stat_text) else {
+        // Recover Cost-1 bare percentage main stats when Windows OCR drops the main stat label
+        // (e.g. `1800/0` -> `18.0%` ATK%, `18.0%` -> ATK%, `22.8%` -> HP%).
+        if draft.main_stat.is_none() && !explicit_sub && draft.cost == Some(EchoCost::Cost1) {
+            if let Ok((raw_val, true)) = parse_numeric_str(stat_text) {
+                let val = if raw_val > 100.0 && raw_val <= 1000.0 {
+                    raw_val / 10.0
+                } else {
+                    raw_val
+                };
+                if (14.0..=20.0).contains(&val) {
+                    draft.main_stat = Some((MainStatKind::AtkPct, val / 100.0));
+                    return;
+                }
+                if (20.5..=25.0).contains(&val) {
+                    draft.main_stat = Some((MainStatKind::HpPct, val / 100.0));
+                    return;
+                }
+            }
+        }
+
+        // Skip bare fixed secondary main stat values when Windows OCR drops the `ATK`/`HP` label
+        // (Cost 3 bare `100`, Cost 4 bare `150`, Cost 1 bare `2280`).
+        if draft.main_stat.is_some()
+            && !draft.skipped_secondary_main
+            && draft.substats.is_empty()
+            && !explicit_main
+            && !explicit_sub
+            && !stat_text.trim_start().starts_with('+')
+        {
+            if let Ok((val, false)) = parse_numeric_str(stat_text) {
+                let matched_secondary = match draft.cost {
+                    Some(EchoCost::Cost3) => (75.0..=120.0).contains(&val),
+                    Some(EchoCost::Cost4) => (120.0..=200.0).contains(&val),
+                    Some(EchoCost::Cost1) => (800.0..=2500.0).contains(&val),
+                    None => {
+                        if (75.0..=120.0).contains(&val) {
+                            draft.cost = Some(EchoCost::Cost3);
+                            true
+                        } else if (120.0..=200.0).contains(&val) {
+                            draft.cost = Some(EchoCost::Cost4);
+                            true
+                        } else if (800.0..=2500.0).contains(&val) {
+                            draft.cost = Some(EchoCost::Cost1);
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                };
+                if matched_secondary {
+                    draft.skipped_secondary_main = true;
+                    return;
+                }
+            }
+        }
+
         // Recover bare Flat HP integer substats (exact legal tier 320..=580, or 300..=600 after
         // secondary main stat) when Windows OCR misses the tiny "HP" icon/label next to the value.
         if !explicit_main
@@ -2795,6 +2854,19 @@ fn process_discord_echo_line(line: &str, draft: &mut DiscordEchoDraft, warnings:
     if explicit_main || (draft.main_stat.is_none() && !explicit_sub) {
         match parse_main_stat_label(&label) {
             Ok(kind) => {
+                if !explicit_main && !had_percent {
+                    if kind == MainStatKind::HpPct && number >= 200.0 {
+                        draft.skipped_secondary_main = true;
+                        if draft.cost.is_none() && draft.invalid_reason.is_none() {
+                            draft.cost = Some(EchoCost::Cost1);
+                        }
+                        return;
+                    }
+                    if kind == MainStatKind::AtkPct && number >= 75.0 {
+                        draft.skipped_secondary_main = true;
+                        return;
+                    }
+                }
                 draft.main_stat = Some((kind, normalize_percentage(number, had_percent)));
                 if draft.cost.is_none() && draft.invalid_reason.is_none() {
                     draft.cost = infer_cost_from_main_stat(kind);
@@ -3360,6 +3432,23 @@ pub fn default_weapon_id_for_resonator(
         }
     }
     dataset.weapons.first().map(|w| w.id.clone())
+}
+
+/// Returns `true` if `weapon_id` matches the Resonator's canonical weapon type in `dataset`,
+/// falling back permissively to `true` when the Resonator or weapon is unknown.
+#[must_use]
+pub fn resonator_weapon_type_compatible(
+    resonator_id: &str,
+    weapon_id: &str,
+    dataset: &StaticDataset,
+) -> bool {
+    let Some(expected_type) = resonator_canonical_weapon_type(resonator_id) else {
+        return true;
+    };
+    let Some(weapon) = dataset.weapon(weapon_id) else {
+        return true;
+    };
+    weapon.weapon_type.eq_ignore_ascii_case(expected_type)
 }
 
 #[derive(Debug, Clone)]
@@ -4029,10 +4118,23 @@ pub fn parse_roster_screen_ocr(
         }
     }
 
+    let overview_stats_candidate = if weapon_id.is_none() {
+        extract_overview_stats(raw_text)
+    } else {
+        None
+    };
+
+    let has_resonance_chain_header = {
+        let normalized = normalize_stat_key(raw_text);
+        normalized.contains("resonancechain") || normalized.contains("chainederesonance")
+    };
+
     let source_screen = if equipped_by_found && weapon_id.is_some() {
         "backpack_weapon"
     } else if weapon_id.is_some() {
         "resonator_weapon"
+    } else if has_resonance_chain_header && overview_stats_candidate.is_none() {
+        "resonator_chain"
     } else if resonator_id.is_some() {
         "resonator_overview"
     } else {
@@ -4044,7 +4146,7 @@ pub fn parse_roster_screen_ocr(
     }
 
     let overview_stats = if source_screen == "resonator_overview" {
-        extract_overview_stats(raw_text)
+        overview_stats_candidate
     } else {
         None
     };
@@ -6521,5 +6623,322 @@ Crit. DMG
         assert_eq!(stats_b.energy_regen_pct, Some(124.8));
         assert_eq!(stats_b.crit_rate_pct, Some(74.2));
         assert_eq!(stats_b.crit_dmg_pct, Some(232.4));
+    }
+
+    #[test]
+    fn golden_lot19_live_nightmare_tambourinist_skips_bare_100_and_echo_skilt_flavor() {
+        let ocr = r#"
+Nightmare: Tambourinist +25
+COST 3
+Cx Havoc DMG Bonus 30.00/0
+100
+Crit. Rate 8.7%
+DEF 60
+Crit. DMG 18.6%
+Energy Regen 10.0%
+430
+Echo Skilt
+Summon a Nightmare: Tambourinist to deal 245.76% Havoc DMG to nearby enemies.
+CD: 20s
+Sonata Effect
+Dream of the Lost (3/3)
+Equipped by Phrolova
+"#;
+        let parsed = parse_discord_card_ocr(ocr).expect("parse Nightmare: Tambourinist live dump");
+        assert!(
+            parsed.warnings.is_empty(),
+            "expected zero warnings, got {:?}",
+            parsed.warnings
+        );
+        assert_eq!(parsed.echoes.len(), 1);
+        let echo = &parsed.echoes[0];
+        assert_eq!(echo.name, "Nightmare: Tambourinist");
+        assert_eq!(echo.cost, EchoCost::Cost3);
+        assert_eq!(echo.sonata_set, "Dream of the Lost");
+        assert_eq!(echo.locked_by_resonator.as_deref(), Some("Phrolova"));
+        assert_eq!(
+            echo.main_stat_kind,
+            MainStatKind::ElementalDmg(Element::Havoc)
+        );
+        assert!((echo.main_stat_value - 0.30).abs() < 1e-9);
+        assert_eq!(echo.substats.len(), 5);
+
+        let expected = [
+            (SubstatKind::CritRate, 0.087),
+            (SubstatKind::FlatDef, 60.0),
+            (SubstatKind::CritDmg, 0.186),
+            (SubstatKind::EnergyRegen, 0.10),
+            (SubstatKind::FlatHp, 430.0),
+        ];
+        for (actual, (exp_kind, exp_val)) in echo.substats.iter().zip(expected) {
+            assert_eq!(actual.kind, exp_kind);
+            assert!(
+                (actual.value - exp_val).abs() < 1e-9,
+                "expected {exp_kind:?} = {exp_val}, got {}",
+                actual.value
+            );
+        }
+    }
+
+    #[test]
+    fn golden_lot19_live_havoc_dreadmane_skips_bare_100_and_echo_skiil_with_five_substats() {
+        let ocr = r#"
+Havoc Dreadmane +25 @
+COST 3
+C) Havoc DMG Bonus 30.00/0
+100
+ATK 8.6%
+Crit. DMG 19.8%
+Heavy Attack DMG Bonus 10.1%
+Resonance Liberation DMG Bonus 8.6%
+Crit. Rate 7.5%
+Echo Skiil
+Transform into Havoc Dreadmane and strike enemies for 210.00% Havoc DMG.
+Sonata Effect
+Havoc Eclipse (2/5)
+Equipped by Phrolova
+"#;
+        let parsed = parse_discord_card_ocr(ocr).expect("parse Havoc Dreadmane live dump");
+        assert!(
+            parsed.warnings.is_empty(),
+            "expected zero warnings, got {:?}",
+            parsed.warnings
+        );
+        assert_eq!(parsed.echoes.len(), 1);
+        let echo = &parsed.echoes[0];
+        assert_eq!(echo.name, "Havoc Dreadmane");
+        assert_eq!(echo.cost, EchoCost::Cost3);
+        assert_eq!(echo.sonata_set, "Havoc Eclipse");
+        assert_eq!(echo.locked_by_resonator.as_deref(), Some("Phrolova"));
+        assert_eq!(
+            echo.main_stat_kind,
+            MainStatKind::ElementalDmg(Element::Havoc)
+        );
+        assert!((echo.main_stat_value - 0.30).abs() < 1e-9);
+        assert_eq!(echo.substats.len(), 5);
+
+        let expected = [
+            (SubstatKind::AtkPct, 0.086),
+            (SubstatKind::CritDmg, 0.198),
+            (SubstatKind::HeavyDmgPct, 0.101),
+            (SubstatKind::LiberationDmgPct, 0.086),
+            (SubstatKind::CritRate, 0.075),
+        ];
+        for (actual, (exp_kind, exp_val)) in echo.substats.iter().zip(expected) {
+            assert_eq!(actual.kind, exp_kind);
+            assert!(
+                (actual.value - exp_val).abs() < 1e-9,
+                "expected {exp_kind:?} = {exp_val}, got {}",
+                actual.value
+            );
+        }
+    }
+
+    #[test]
+    fn golden_lot19_live_excarat_cost1_bare_1800_and_hp_2280_parses_atk_pct_18_not_hp_2280() {
+        let ocr = r#"
+Excarat +25 @
+COST 1
+1800/0
+HP 2280
+ATK 7.1%
+Basic Attack DMG Bonus 9.4%
+Crit. Rate 6.9%
+Resonance Skill DMG Bonus 11.6%
+Resonance Liberation DMG Bonus IO. 10/0
+Sonata Effect
+Havoc Eclipse (2/5)
+Equipped by Phrolova
+"#;
+        let parsed = parse_discord_card_ocr(ocr).expect("parse Excarat live dump");
+        assert!(
+            parsed.warnings.is_empty(),
+            "expected zero warnings, got {:?}",
+            parsed.warnings
+        );
+        assert_eq!(parsed.echoes.len(), 1);
+        let echo = &parsed.echoes[0];
+        assert_eq!(echo.name, "Excarat");
+        assert_eq!(echo.cost, EchoCost::Cost1);
+        assert_eq!(echo.sonata_set, "Havoc Eclipse");
+        assert_eq!(echo.locked_by_resonator.as_deref(), Some("Phrolova"));
+        assert_eq!(echo.main_stat_kind, MainStatKind::AtkPct);
+        assert!((echo.main_stat_value - 0.18).abs() < 1e-9);
+        assert_eq!(echo.substats.len(), 5);
+
+        let expected = [
+            (SubstatKind::AtkPct, 0.071),
+            (SubstatKind::BasicDmgPct, 0.094),
+            (SubstatKind::CritRate, 0.069),
+            (SubstatKind::SkillDmgPct, 0.116),
+            (SubstatKind::LiberationDmgPct, 0.101),
+        ];
+        for (actual, (exp_kind, exp_val)) in echo.substats.iter().zip(expected) {
+            assert_eq!(actual.kind, exp_kind);
+            assert!(
+                (actual.value - exp_val).abs() < 1e-9,
+                "expected {exp_kind:?} = {exp_val}, got {}",
+                actual.value
+            );
+        }
+    }
+
+    #[test]
+    fn golden_lot19_live_nightmare_havoc_warrior_cost1_bare_1800_and_flat_hp_390() {
+        let ocr = r#"
+Nightmare: Havoc Warrior +25 @
+COST 1
+1800/0
+HP 2280
+Crit. Rate 7.5%
+Crit. DMG 15.0%
+ATK 8.6%
+Resonance Skill DMG Bonus 9.4%
+390
+Sonata Effect
+Dream of the Lost (3/3)
+Equipped by Phrolova
+"#;
+        let parsed = parse_discord_card_ocr(ocr).expect("parse Nightmare: Havoc Warrior live dump");
+        assert!(
+            parsed.warnings.is_empty(),
+            "expected zero warnings, got {:?}",
+            parsed.warnings
+        );
+        assert_eq!(parsed.echoes.len(), 1);
+        let echo = &parsed.echoes[0];
+        assert_eq!(echo.name, "Nightmare: Havoc Warrior");
+        assert_eq!(echo.cost, EchoCost::Cost1);
+        assert_eq!(echo.sonata_set, "Dream of the Lost");
+        assert_eq!(echo.locked_by_resonator.as_deref(), Some("Phrolova"));
+        assert_eq!(echo.main_stat_kind, MainStatKind::AtkPct);
+        assert!((echo.main_stat_value - 0.18).abs() < 1e-9);
+        assert_eq!(echo.substats.len(), 5);
+
+        let expected = [
+            (SubstatKind::CritRate, 0.075),
+            (SubstatKind::CritDmg, 0.15),
+            (SubstatKind::AtkPct, 0.086),
+            (SubstatKind::SkillDmgPct, 0.094),
+            (SubstatKind::FlatHp, 390.0),
+        ];
+        for (actual, (exp_kind, exp_val)) in echo.substats.iter().zip(expected) {
+            assert_eq!(actual.kind, exp_kind);
+            assert!(
+                (actual.value - exp_val).abs() < 1e-9,
+                "expected {exp_kind:?} = {exp_val}, got {}",
+                actual.value
+            );
+        }
+    }
+
+    #[test]
+    fn cost1_hp_2280_never_becomes_hp_pct_main_stat_and_bare_22_8_parses_hp_pct() {
+        // Bare 22.8% on Cost 1 recovers MainStatKind::HpPct
+        let hp_pct_ocr = r#"
+Excarat +25 @
+COST 1
+22.8%
+HP 2280
+Crit. Rate 6.9%
+Sonata Effect
+Havoc Eclipse (2/5)
+"#;
+        let parsed_hp = parse_discord_card_ocr(hp_pct_ocr).expect("parse Cost 1 bare 22.8%");
+        assert!(parsed_hp.warnings.is_empty(), "{:?}", parsed_hp.warnings);
+        assert_eq!(parsed_hp.echoes.len(), 1);
+        assert_eq!(parsed_hp.echoes[0].main_stat_kind, MainStatKind::HpPct);
+        assert!((parsed_hp.echoes[0].main_stat_value - 0.228).abs() < 1e-9);
+
+        // If the Cost-1 main stat line is completely dropped, HP 2280 must NEVER become HpPct 22.80
+        let dropped_main_ocr = r#"
+Excarat +25 @
+COST 1
+HP 2280
+ATK 18.0%
+Crit. Rate 6.9%
+Sonata Effect
+Havoc Eclipse (2/5)
+"#;
+        let parsed_dropped =
+            parse_discord_card_ocr(dropped_main_ocr).expect("parse Cost 1 with HP 2280 first");
+        assert!(
+            parsed_dropped.warnings.is_empty(),
+            "{:?}",
+            parsed_dropped.warnings
+        );
+        assert_eq!(parsed_dropped.echoes.len(), 1);
+        assert_eq!(
+            parsed_dropped.echoes[0].main_stat_kind,
+            MainStatKind::AtkPct
+        );
+        assert!((parsed_dropped.echoes[0].main_stat_value - 0.18).abs() < 1e-9);
+    }
+
+    #[test]
+    fn resonator_weapon_type_compatible_enforces_canonical_types_with_permissive_fallback() {
+        let dataset = real_v1_dataset();
+        assert!(resonator_weapon_type_compatible(
+            "phrolova",
+            "lethean_elegy",
+            &dataset
+        ));
+        assert!(!resonator_weapon_type_compatible(
+            "jinhsi",
+            "lethean_elegy",
+            &dataset
+        ));
+        assert!(resonator_weapon_type_compatible(
+            "future_unknown_resonator",
+            "lethean_elegy",
+            &dataset
+        ));
+        assert!(resonator_weapon_type_compatible(
+            "jinhsi",
+            "future_unknown_weapon",
+            &dataset
+        ));
+    }
+
+    #[test]
+    fn parse_roster_screen_ocr_detects_resonance_chain_screen_en_and_fr() {
+        let dataset = real_v1_dataset();
+
+        let en_chain = r#"
+Resonance Chain
+Phrolova
+Sequence Node 2
+S2
+"#;
+        let parsed_en = parse_roster_screen_ocr(en_chain, &dataset).expect("parse EN chain");
+        assert_eq!(parsed_en.source_screen, "resonator_chain");
+        assert_eq!(parsed_en.resonator_id.as_deref(), Some("phrolova"));
+        assert_eq!(parsed_en.sequence, Some(2));
+        assert!(parsed_en.overview_stats.is_none());
+
+        let fr_chain = r#"
+Chaîne de résonance
+S3
+"#;
+        let parsed_fr = parse_roster_screen_ocr(fr_chain, &dataset).expect("parse FR chain");
+        assert_eq!(parsed_fr.source_screen, "resonator_chain");
+        assert_eq!(parsed_fr.sequence, Some(3));
+        assert!(parsed_fr.warnings.is_empty(), "{:?}", parsed_fr.warnings);
+
+        // Overview screen with stats + sidebar "Resonance Chain" must remain "resonator_overview"
+        let overview_with_sidebar = r#"
+Phrolova
+Lv. 90/90
+Resonance Chain
+HP 15,360
+ATK 2,415
+DEF 1,180
+Crit. Rate 74.2%
+Crit. DMG 232.4%
+"#;
+        let parsed_overview = parse_roster_screen_ocr(overview_with_sidebar, &dataset)
+            .expect("parse overview with sidebar");
+        assert_eq!(parsed_overview.source_screen, "resonator_overview");
+        assert!(parsed_overview.overview_stats.is_some());
     }
 }

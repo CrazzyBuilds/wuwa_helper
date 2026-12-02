@@ -9,6 +9,7 @@ import {
   type NormalizedRect,
   type RosterCaptureDiagnosticsResult,
   type RosterScanResult,
+  type SavedResonatorBuild,
   type ScannedResonatorStats,
   type ScannedRosterItem,
   getCaptureSettings,
@@ -73,6 +74,8 @@ function formatSourceScreenBadge(sourceScreen: string): string {
       return "Aperçu Résonateur";
     case "resonator_weapon":
       return "Onglet Arme";
+    case "resonator_chain":
+      return "Chaîne de résonance (S0–S6)";
     case "backpack_weapon":
       return "Sac → Armes";
     default:
@@ -141,6 +144,7 @@ function buildOverviewStatChips(
 
 export interface RosterScannerSectionProps {
   activeResonatorId: string;
+  resonatorNamesById?: Record<string, string>;
   liveDetectedCount?: number;
   defaultExpanded?: boolean;
   expandRequestKey?: number;
@@ -151,12 +155,14 @@ export interface RosterScannerSectionProps {
   onImportCommunityRosterJson?: (rawJson: string) => Promise<ImportCommunityRosterSummary>;
   onGetCaptureSettings?: () => Promise<CaptureSettings>;
   onUpdateCaptureSettings?: (settings: CaptureSettings) => Promise<CaptureSettings>;
+  onBuildSaved?: (build: SavedResonatorBuild) => void;
   onBuildsUpdated: () => Promise<void>;
   onEchoesUpdated?: () => Promise<void>;
 }
 
 export function RosterScannerSection({
   activeResonatorId,
+  resonatorNamesById,
   liveDetectedCount = 0,
   defaultExpanded = true,
   expandRequestKey = 0,
@@ -167,6 +173,7 @@ export function RosterScannerSection({
   onImportCommunityRosterJson = importCommunityRosterJson,
   onGetCaptureSettings = getCaptureSettings,
   onUpdateCaptureSettings = updateCaptureSettings,
+  onBuildSaved,
   onBuildsUpdated,
   onEchoesUpdated,
 }: RosterScannerSectionProps) {
@@ -231,15 +238,26 @@ export function RosterScannerSection({
     try {
       const result = await onScanScreenRosterOnce(activeResonatorId || null);
       setLastScanResult(result);
+      if (result.saved_build) {
+        onBuildSaved?.(result.saved_build);
+      }
       if (result.updated && result.saved_build) {
         setLocalDetectedCount((prev) => prev + 1);
+        const linkedName =
+          resonatorNamesById?.[result.saved_build.resonator_id] ??
+          result.scanned.resonator_name ??
+          result.saved_build.resonator_id;
         setScanStatus(
-          `Build mis à jour : ${formatScannedSummary(result.scanned)} (${formatSourceScreenBadge(result.scanned.source_screen)}).`,
+          `Build mis à jour (Lié à : ${linkedName}) : ${formatScannedSummary(result.scanned)} (${formatSourceScreenBadge(result.scanned.source_screen)}).`,
         );
         await onBuildsUpdated();
-      } else if (result.scanned.weapon_name || result.scanned.resonator_name) {
+      } else if (result.updated === false && result.scanned.weapon_name) {
         setScanStatus(
-          `Détecté : ${formatScannedSummary(result.scanned)} — sélectionnez un Résonateur dans le formulaire pour associer cette arme.`,
+          `Arme détectée (${result.scanned.weapon_name}${result.scanned.weapon_level ? ` Lv.${result.scanned.weapon_level}` : ""}) — scannez d'abord l'Aperçu du Résonateur compatible (ou sélectionnez-le) pour l'associer.`,
+        );
+      } else if (result.scanned.resonator_name) {
+        setScanStatus(
+          `Détecté : ${formatScannedSummary(result.scanned)} — sélectionnez un Résonateur dans le formulaire pour associer ce build.`,
         );
       } else {
         setScanStatus(
@@ -521,6 +539,30 @@ export function RosterScannerSection({
                     <span className="badge-zero-touch">Enregistré SQLite</span>
                   )}
                 </div>
+                {lastScanResult.saved_build && (
+                  <div className="roster-scan-linked-row" data-testid="roster-last-scan-linked">
+                    <span className="badge-sonata">
+                      Lié à :{" "}
+                      {resonatorNamesById?.[lastScanResult.saved_build.resonator_id] ??
+                        lastScanResult.scanned.resonator_name ??
+                        lastScanResult.saved_build.resonator_id}
+                    </span>
+                    <span className="badge-cost">
+                      Lv.{lastScanResult.saved_build.level} · S
+                      {lastScanResult.saved_build.sequence_node}
+                    </span>
+                    {(lastScanResult.saved_build.weapon_id ||
+                      lastScanResult.scanned.weapon_name) && (
+                      <span className="badge-cost">
+                        Arme
+                        {lastScanResult.scanned.weapon_level !== null
+                          ? ` Lv.${lastScanResult.scanned.weapon_level}`
+                          : ""}{" "}
+                        R{lastScanResult.saved_build.weapon_rank}
+                      </span>
+                    )}
+                  </div>
+                )}
                 {buildOverviewStatChips(lastScanResult.scanned.overview_stats).length > 0 && (
                   <div className="roster-overview-stats" data-testid="roster-last-scan-stats">
                     {buildOverviewStatChips(lastScanResult.scanned.overview_stats).map((chip) => (

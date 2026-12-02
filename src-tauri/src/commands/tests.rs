@@ -1589,6 +1589,7 @@ fn overlay_settings_default_roundtrip_corrupt_fallback_and_opacity_validation() 
 
     // Update & roundtrip persistence
     let custom = OverlaySettings {
+        hud_mode: "auto".to_string(),
         opacity: 0.72,
         compact: true,
         show_pace: true,
@@ -1740,6 +1741,7 @@ fn full_profile_backup_roundtrip_and_atomic_rejection_on_invalid_payloads() {
     };
     update_capture_settings_impl(&source_state, capture.clone()).expect("seed capture");
     let overlay = OverlaySettings {
+        hud_mode: "auto".to_string(),
         opacity: 0.78,
         compact: true,
         show_pace: true,
@@ -3936,4 +3938,168 @@ fn dashboard_capture_exclusion_guard_tracks_nested_refcount_cleanly() {
 
     // Restored to 0 once all nested guards drop.
     assert_eq!(state.active_dashboard_capture_exclusions(), 0);
+}
+
+#[test]
+fn weapon_scan_prefers_last_scanned_resonator_over_incompatible_ui_fallback() {
+    let state = test_state();
+
+    let phrolova_overview = wuwa_data::import::parse_roster_screen_ocr(
+        "Phrolova\nLv. 90/90\nSequence 0",
+        state.dataset(),
+    )
+    .expect("parse phrolova overview");
+    let saved_overview = merge_scanned_roster_into_build(&state, &phrolova_overview, None)
+        .expect("merge phrolova overview")
+        .expect("saved phrolova build");
+    assert_eq!(saved_overview.resonator_id, "phrolova");
+    assert_eq!(
+        state
+            .last_scanned_resonator_id()
+            .expect("last scanned resonator")
+            .as_deref(),
+        Some("phrolova")
+    );
+
+    let weapon_scan = wuwa_data::import::parse_roster_screen_ocr(
+        "Lethean Elegy\nLv. 90/90\nSyntonize Rank 1",
+        state.dataset(),
+    )
+    .expect("parse lethean elegy weapon tab");
+    assert_eq!(weapon_scan.resonator_id, None);
+    assert_eq!(weapon_scan.weapon_id.as_deref(), Some("lethean_elegy"));
+
+    // Even when UI fallback points to Jinhsi (Broadblade), the Rectifier weapon must attach
+    // to last-scanned Phrolova instead of overwriting Jinhsi.
+    let saved_weapon = merge_scanned_roster_into_build(&state, &weapon_scan, Some("jinhsi"))
+        .expect("merge weapon scan")
+        .expect("updated phrolova build");
+    assert_eq!(saved_weapon.resonator_id, "phrolova");
+    assert_eq!(saved_weapon.weapon_id.as_deref(), Some("lethean_elegy"));
+    assert_eq!(saved_weapon.weapon_rank, 1);
+
+    let stored = list_resonator_builds_impl(&state).expect("list stored builds");
+    assert_eq!(stored.len(), 1);
+    assert_eq!(stored[0].resonator_id, "phrolova");
+    assert_eq!(stored[0].weapon_id.as_deref(), Some("lethean_elegy"));
+}
+
+#[test]
+fn weapon_scan_rejects_incompatible_fallback_resonator() {
+    let state = test_state();
+
+    // Seed Jinhsi (Broadblade) directly in SQLite without setting last_scanned_resonator_id.
+    let jinhsi_build = SavedResonatorBuild {
+        id: "build-jinhsi".to_string(),
+        resonator_id: "jinhsi".to_string(),
+        level: 90,
+        sequence_node: 1,
+        weapon_id: Some("ages_of_harvest".to_string()),
+        weapon_rank: 1,
+        updated_at: "2026-12-01T10:00:00Z".to_string(),
+    };
+    upsert_resonator_build_impl(&state, &jinhsi_build).expect("seed jinhsi build");
+    assert_eq!(
+        state
+            .last_scanned_resonator_id()
+            .expect("fresh state has no last scanned resonator"),
+        None
+    );
+
+    // Scan Lethean Elegy (Rectifier) with incompatible Broadblade fallback ("jinhsi").
+    let weapon_scan = wuwa_data::import::parse_roster_screen_ocr(
+        "Lethean Elegy\nLv. 90/90\nSyntonize Rank 2",
+        state.dataset(),
+    )
+    .expect("parse lethean elegy weapon tab");
+    assert_eq!(weapon_scan.resonator_id, None);
+    assert_eq!(weapon_scan.weapon_id.as_deref(), Some("lethean_elegy"));
+
+    let merged = merge_scanned_roster_into_build(&state, &weapon_scan, Some("jinhsi"))
+        .expect("merge should succeed with None");
+    assert_eq!(merged, None);
+
+    // Jinhsi build must remain completely untouched.
+    let stored = list_resonator_builds_impl(&state).expect("list builds");
+    assert_eq!(stored.len(), 1);
+    assert_eq!(stored[0].resonator_id, "jinhsi");
+    assert_eq!(stored[0].weapon_id.as_deref(), Some("ages_of_harvest"));
+    assert_eq!(stored[0].weapon_rank, 1);
+}
+
+#[test]
+fn resonance_chain_scan_updates_last_scanned_resonator_sequence() {
+    let state = test_state();
+
+    let verina_overview = wuwa_data::import::parse_roster_screen_ocr(
+        "Verina\nLv. 80/90\nSequence 2",
+        state.dataset(),
+    )
+    .expect("parse verina overview");
+    let saved_overview = merge_scanned_roster_into_build(&state, &verina_overview, None)
+        .expect("merge verina overview")
+        .expect("saved verina build");
+    assert_eq!(saved_overview.resonator_id, "verina");
+    assert_eq!(saved_overview.level, 80);
+    assert_eq!(saved_overview.sequence_node, 2);
+
+    let chain_scan = wuwa_data::import::ScannedRosterItem {
+        source_screen: "resonator_chain".to_string(),
+        resonator_id: None,
+        resonator_name: None,
+        resonator_level: None,
+        sequence: Some(6),
+        weapon_id: None,
+        weapon_name: None,
+        weapon_level: None,
+        weapon_rank: None,
+        overview_stats: None,
+        warnings: Vec::new(),
+        raw_ocr_text: None,
+    };
+    let updated = merge_scanned_roster_into_build(&state, &chain_scan, None)
+        .expect("merge resonance chain scan")
+        .expect("updated verina build");
+    assert_eq!(updated.resonator_id, "verina");
+    assert_eq!(updated.level, 80);
+    assert_eq!(updated.sequence_node, 6);
+
+    let stored = list_resonator_builds_impl(&state).expect("list builds");
+    assert_eq!(stored.len(), 1);
+    assert_eq!(stored[0].resonator_id, "verina");
+    assert_eq!(stored[0].sequence_node, 6);
+}
+
+#[test]
+fn overlay_settings_hud_mode_persists_and_rejects_invalid() {
+    let state = test_state();
+
+    for mode in ["auto", "toa", "whiwa", "scan"] {
+        let saved = update_overlay_settings_impl(
+            &state,
+            OverlaySettings {
+                hud_mode: mode.to_string(),
+                ..OverlaySettings::default()
+            },
+        )
+        .expect("valid hud_mode must save");
+        assert_eq!(saved.hud_mode, mode);
+
+        let reloaded = get_overlay_settings_impl(&state).expect("reload overlay settings");
+        assert_eq!(reloaded.hud_mode, mode);
+    }
+
+    let err = update_overlay_settings_impl(
+        &state,
+        OverlaySettings {
+            hud_mode: "invalid_mode".to_string(),
+            ..OverlaySettings::default()
+        },
+    )
+    .expect_err("invalid hud_mode must be rejected");
+    assert_eq!(err.code, "INVALID_INPUT");
+
+    // Previous valid hud_mode ("scan") remains persisted.
+    let after_err = get_overlay_settings_impl(&state).expect("settings intact after error");
+    assert_eq!(after_err.hud_mode, "scan");
 }

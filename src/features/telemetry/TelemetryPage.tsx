@@ -19,6 +19,7 @@ import {
   type KeyboardLayout,
   type LiveOverlaySnapshot,
   type NormalizedRect,
+  type OverlayHudMode,
   type OverlaySettings,
   type PlatformCapabilities,
   type RoiOverrides,
@@ -154,6 +155,13 @@ function parseRoiDraftToRect(draft: RoiDraft, label: string): NormalizedRect | I
     h: Math.round(hPct * 100) / 10_000,
   };
 }
+
+const OVERLAY_HUD_MODE_OPTIONS: ReadonlyArray<{ id: OverlayHudMode; label: string }> = [
+  { id: "auto", label: "Auto (recommandé)" },
+  { id: "toa", label: "ToA" },
+  { id: "whiwa", label: "WhiWa" },
+  { id: "scan", label: "Scan" },
+];
 
 const FINDING_META: Record<ExecutionFindingKind, { title: string; unit: "s" | "%" }> = {
   RotationTooLong: { title: "Rotation trop longue", unit: "s" },
@@ -1164,6 +1172,34 @@ export function TelemetryPage({
       onNotify?.({
         tone: "success",
         title: "Apparence Overlay appliquée",
+      });
+    } catch (err) {
+      setOverlaySettingsError(parseIpcError(err));
+    } finally {
+      setIsSavingOverlaySettings(false);
+    }
+  };
+
+  const handleSelectOverlayHudMode = async (nextMode: OverlayHudMode) => {
+    const nextSettings: OverlaySettings = {
+      ...overlaySettingsForm,
+      hud_mode: nextMode,
+    };
+    setOverlaySettingsForm(nextSettings);
+    setOverlaySettingsError(null);
+    setOverlaySettingsSuccess(null);
+    setIsSavingOverlaySettings(true);
+    try {
+      const saved = await onUpdateOverlaySettings(nextSettings);
+      setOverlaySettingsForm(saved);
+      const modeLabel =
+        OVERLAY_HUD_MODE_OPTIONS.find((opt) => opt.id === (saved.hud_mode ?? nextMode))?.label ??
+        nextMode;
+      setOverlaySettingsSuccess(`Mode du HUD Overlay appliqué : ${modeLabel}.`);
+      onNotify?.({
+        tone: "success",
+        title: "Mode Overlay appliqué",
+        detail: modeLabel,
       });
     } catch (err) {
       setOverlaySettingsError(parseIpcError(err));
@@ -3261,6 +3297,32 @@ export function TelemetryPage({
             </p>
 
             <div className="capture-settings-body">
+              <div className="overlay-hud-mode-field">
+                <span className="capture-hotkeys-title">Mode du HUD Overlay</span>
+                <div
+                  className="optimizer-mode-bar overlay-hud-mode-bar"
+                  role="toolbar"
+                  aria-label="Mode du HUD Overlay"
+                  data-testid="telemetry-overlay-mode-selector"
+                >
+                  {OVERLAY_HUD_MODE_OPTIONS.map((opt) => {
+                    const active = (overlaySettingsForm.hud_mode ?? "auto") === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        className={`optimizer-mode-btn ${active ? "optimizer-mode-btn--active" : ""}`.trim()}
+                        aria-pressed={active}
+                        disabled={isSavingOverlaySettings}
+                        onClick={() => void handleSelectOverlayHudMode(opt.id)}
+                      >
+                        {opt.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
               <div className="overlay-settings-top-row">
                 <div className="field">
                   <label htmlFor="overlay-opacity-slider">

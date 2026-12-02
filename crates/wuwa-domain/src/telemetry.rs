@@ -59,6 +59,27 @@ const DEFAULT_TARGET_ROTATION_SECS: f64 = 25.0;
 /// showing the outgoing character is ignored before visual samples regain authority.
 const SWAP_VISUAL_SETTLE_MS: u64 = 300;
 
+/// Maximum duration (ms) of an isolated 1-sample visual slot blip (`A -> B -> A`) suppressed
+/// during offline visual-only field-time reconstruction.
+const VISUAL_SLOT_BLIP_MAX_MS: u64 = 400;
+
+/// Rolling window size for live boss HP median smoothing and anti-glitch filtering.
+const BOSS_HP_MEDIAN_WINDOW: usize = 3;
+
+/// Maximum single-frame boss HP drop (%) accepted immediately before 3-sample median confirmation.
+const BOSS_HP_MAX_SINGLE_STEP_DROP_PCT: f64 = 25.0;
+
+/// Maximum upward boss HP jump (%) tolerated on a 2-sample window before anti-glitch rejection.
+const BOSS_HP_MAX_TWO_SAMPLE_UP_JUMP_PCT: f64 = 8.0;
+
+/// Inter-frame interval (ms) at or below which live visual-only slot changes require 2
+/// consecutive agreeing frames to prevent 1-frame VFX/cutscene slot blips.
+const VISUAL_SLOT_DEBOUNCE_MAX_DT_MS: u64 = 500;
+
+/// Visual confidence threshold below which live visual-only slot changes always require 2
+/// consecutive agreeing frames.
+const VISUAL_SLOT_DEBOUNCE_CONFIDENCE: f64 = 0.85;
+
 /// Small floating-point tolerance for boundary comparisons.
 const FLOAT_EPSILON: f64 = 1e-9;
 
@@ -778,6 +799,9 @@ pub struct LiveOverlayConfig {
     pub target_rotation_secs: f64,
     /// Outro buff countdown duration in seconds triggered on high-Concerto swaps (default `14.0`).
     pub outro_buff_duration_secs: f64,
+    /// Optional endgame mode (`Toa` or `WhiWa`) for mode-aware overlay rendering.
+    #[serde(default)]
+    pub mode: Option<EndgameMode>,
 }
 
 impl Default for LiveOverlayConfig {
@@ -787,6 +811,7 @@ impl Default for LiveOverlayConfig {
             three_star_time_limit_secs: None,
             target_rotation_secs: DEFAULT_TARGET_ROTATION_SECS,
             outro_buff_duration_secs: DEFAULT_OUTRO_BUFF_SECS,
+            mode: None,
         }
     }
 }
@@ -833,6 +858,9 @@ pub struct LiveOverlaySnapshot {
     /// Latest Concerto Energy gauge fill percentage (`0.0..=100.0`), when detected.
     #[serde(default)]
     pub concerto_pct: Option<f64>,
+    /// Endgame mode (`Toa` or `WhiWa`) propagated from [`LiveOverlayConfig`], when configured.
+    #[serde(default)]
+    pub mode: Option<EndgameMode>,
 }
 
 /// Validates numeric parameters of a [`RunAnalysisInput`].
@@ -1050,11 +1078,27 @@ fn reconstruct_field_time(
     let mut observations: Vec<(u64, SlotObservationSource, u8)> = Vec::new();
 
     if !use_swap_authoritative {
-        for sample in confident_samples {
-            if sample.timestamp_ms >= start_ts_ms && sample.timestamp_ms <= end_ts_ms {
-                if let Some(slot) = sample.active_slot.filter(|&s| is_valid_slot(s)) {
-                    observations.push((sample.timestamp_ms, SlotObservationSource::Visual, slot));
-                }
+        let visual_obs: Vec<(u64, u8)> = confident_samples
+            .iter()
+            .filter(|s| s.timestamp_ms >= start_ts_ms && s.timestamp_ms <= end_ts_ms)
+            .filter_map(|s| {
+                s.active_slot
+                    .filter(|&slot| is_valid_slot(slot))
+                    .map(|slot| (s.timestamp_ms, slot))
+            })
+            .collect();
+
+        // Suppress isolated 1-sample visual slot blips (`A -> B -> A` lasting `< 400ms`
+        // where `B` appears for only 1 sample) so animation/cutscene frames never fragment
+        // field-time or corrupt `measured_avg_rotation_secs`.
+        for (idx, &(ts, slot)) in visual_obs.iter().enumerate() {
+            let is_isolated_blip = idx > 0
+                && idx + 1 < visual_obs.len()
+                && visual_obs[idx - 1].1 == visual_obs[idx + 1].1
+                && visual_obs[idx - 1].1 != slot
+                && visual_obs[idx + 1].0.saturating_sub(ts) < VISUAL_SLOT_BLIP_MAX_MS;
+            if !is_isolated_blip {
+                observations.push((ts, SlotObservationSource::Visual, slot));
             }
         }
     }
@@ -1897,9 +1941,11 @@ pub struct LiveOverlayTracker {
     last_valid_ts_ms: Option<u64>,
     rotation_start_ts_ms: Option<u64>,
     active_slot: u8,
+    pending_visual_slot: Option<u8>,
     last_swap_input_ms: Option<u64>,
     last_concerto_pct: Option<f64>,
     outro_expires_at_ms: Option<u64>,
+    boss_hp_window: VecDeque<f64>,
     last_boss_hp_pct: Option<f64>,
     last_whiwa_score: Option<u32>,
     pending_whiwa_spike: Option<u32>,
@@ -1942,9 +1988,11 @@ impl LiveOverlayTracker {
             last_valid_ts_ms: None,
             rotation_start_ts_ms: None,
             active_slot: 1,
+            pending_visual_slot: None,
             last_swap_input_ms: None,
             last_concerto_pct: None,
             outro_expires_at_ms: None,
+            boss_hp_window: VecDeque::with_capacity(BOSS_HP_MEDIAN_WINDOW),
             last_boss_hp_pct: None,
             last_whiwa_score: None,
             pending_whiwa_spike: None,
@@ -1982,6 +2030,7 @@ impl LiveOverlayTracker {
                 return;
             }
             self.last_swap_input_ms = Some(event.timestamp_ms);
+            self.pending_visual_slot = None;
             if new_slot != self.active_slot {
                 self.apply_slot_transition(new_slot, event.timestamp_ms);
             }
@@ -2022,10 +2071,14 @@ impl LiveOverlayTracker {
                 timer_remaining_secs,
                 raw_timer_ocr: None,
                 concerto_pct: self.last_concerto_pct,
+                mode: self.config.mode,
             };
         }
 
         let now_ms = sample.timestamp_ms;
+        let prev_valid_dt_ms = self
+            .last_valid_ts_ms
+            .map(|prev| now_ms.saturating_sub(prev));
         let is_first_sample = self.start_ts_ms.is_none();
         if is_first_sample {
             self.start_ts_ms = Some(now_ms);
@@ -2042,9 +2095,19 @@ impl LiveOverlayTracker {
             .is_some_and(|swap_ts| now_ms.saturating_sub(swap_ts) <= SWAP_VISUAL_SETTLE_MS);
 
         if !is_first_sample {
-            if let Some(slot) = sample.active_slot.filter(|&s| is_valid_slot(s)) {
-                if slot != self.active_slot && !visual_suppressed {
-                    self.apply_slot_transition(slot, now_ms);
+            match sample.active_slot.filter(|&s| is_valid_slot(s)) {
+                Some(slot) if slot != self.active_slot && !visual_suppressed => {
+                    let needs_debounce = sample.confidence < VISUAL_SLOT_DEBOUNCE_CONFIDENCE
+                        || prev_valid_dt_ms.is_some_and(|dt| dt <= VISUAL_SLOT_DEBOUNCE_MAX_DT_MS);
+                    if !needs_debounce || self.pending_visual_slot == Some(slot) {
+                        self.pending_visual_slot = None;
+                        self.apply_slot_transition(slot, now_ms);
+                    } else {
+                        self.pending_visual_slot = Some(slot);
+                    }
+                }
+                _ => {
+                    self.pending_visual_slot = None;
                 }
             }
         }
@@ -2093,7 +2156,7 @@ impl LiveOverlayTracker {
         let elapsed_secs = self.elapsed_secs_at(effective_ts);
 
         if let Some(raw_hp) = sample.boss_hp_pct.filter(|hp| hp.is_finite()) {
-            let boss_hp_pct = raw_hp.clamp(0.0, 100.0);
+            let boss_hp_pct = self.smooth_boss_hp(raw_hp.clamp(0.0, 100.0));
             self.last_boss_hp_pct = Some(boss_hp_pct);
 
             let damage_dealt = self
@@ -2168,6 +2231,57 @@ impl LiveOverlayTracker {
             timer_remaining_secs,
             raw_timer_ocr: None,
             concerto_pct: self.last_concerto_pct,
+            mode: self.config.mode,
+        }
+    }
+
+    /// Applies 3-sample rolling median smoothing and anti-glitch guarding to incoming
+    /// `boss_hp_pct` readings so 1-frame VFX flashes (spiking up or plunging sharply)
+    /// do not corrupt live HP%, rolling DPS, or pace delta while steady combat drops remain
+    /// zero-lag.
+    fn smooth_boss_hp(&mut self, raw_clamped: f64) -> f64 {
+        if self.boss_hp_window.len() >= BOSS_HP_MEDIAN_WINDOW {
+            let _ = self.boss_hp_window.pop_front();
+        }
+        self.boss_hp_window.push_back(raw_clamped);
+
+        let prev = self.last_boss_hp_pct;
+        match self.boss_hp_window.len() {
+            0 | 1 => raw_clamped,
+            2 => {
+                let Some(prev_hp) = prev else {
+                    return raw_clamped;
+                };
+                if raw_clamped > prev_hp + BOSS_HP_MAX_TWO_SAMPLE_UP_JUMP_PCT
+                    || prev_hp - raw_clamped > BOSS_HP_MAX_SINGLE_STEP_DROP_PCT
+                {
+                    prev_hp
+                } else {
+                    raw_clamped
+                }
+            }
+            _ => {
+                let mut sorted = [
+                    self.boss_hp_window[0],
+                    self.boss_hp_window[1],
+                    self.boss_hp_window[2],
+                ];
+                sorted.sort_by(f64::total_cmp);
+                let median = sorted[1];
+                match prev {
+                    Some(prev_hp) if raw_clamped > prev_hp + FLOAT_EPSILON => {
+                        if self.boss_hp_window[0] > prev_hp + 5.0 {
+                            median
+                        } else {
+                            median.min(prev_hp)
+                        }
+                    }
+                    Some(prev_hp) if prev_hp - raw_clamped > BOSS_HP_MAX_SINGLE_STEP_DROP_PCT => {
+                        median
+                    }
+                    _ => raw_clamped,
+                }
+            }
         }
     }
 
@@ -2577,6 +2691,7 @@ mod tests {
             three_star_time_limit_secs: Some(100),
             target_rotation_secs: 25.0,
             outro_buff_duration_secs: 14.0,
+            mode: Some(EndgameMode::Toa),
         });
 
         // Tick 0: fight start at 100% HP, slot 1, 20% Concerto.
@@ -2989,6 +3104,7 @@ mod tests {
             three_star_time_limit_secs: Some(100),
             target_rotation_secs: 25.0,
             outro_buff_duration_secs: 14.0,
+            mode: None,
         });
 
         let _ = tracker.ingest_sample(sample(1_000, Some(100.0), Some(1), None, 0.95));
@@ -3849,5 +3965,128 @@ mod tests {
         });
         assert_eq!(snap_degraded.status, "DEGRADED");
         assert_eq!(snap_degraded.concerto_pct, Some(95.0));
+    }
+
+    #[test]
+    fn live_overlay_tracker_rejects_one_frame_boss_hp_vfx_glitches_via_median_smoothing() {
+        let mut tracker = LiveOverlayTracker::new(LiveOverlayConfig {
+            total_boss_hp: Some(2_000_000.0),
+            three_star_time_limit_secs: Some(120),
+            target_rotation_secs: 25.0,
+            outro_buff_duration_secs: 14.0,
+            mode: Some(EndgameMode::Toa),
+        });
+
+        // Establish steady boss HP descent: 88% -> 86%.
+        let s0 = tracker.ingest_sample(sample(1_000, Some(88.0), Some(1), None, 0.95));
+        assert_eq!(s0.boss_hp_pct, Some(88.0));
+        let s1 = tracker.ingest_sample(sample(1_100, Some(86.0), Some(1), None, 0.95));
+        assert_eq!(s1.boss_hp_pct, Some(86.0));
+
+        // 1-frame downward VFX occlusion glitch (86% -> 12%) is rejected by 3-sample median!
+        let s_down_glitch = tracker.ingest_sample(sample(1_200, Some(12.0), Some(1), None, 0.95));
+        assert_eq!(
+            s_down_glitch.boss_hp_pct,
+            Some(86.0),
+            "1-frame downward VFX glitch must not corrupt smoothed boss_hp_pct"
+        );
+
+        // Next clean frame at 84% resumes smoothly.
+        let s_recover = tracker.ingest_sample(sample(1_300, Some(84.0), Some(1), None, 0.95));
+        assert_eq!(s_recover.boss_hp_pct, Some(84.0));
+
+        // 1-frame upward VFX spike (84% -> 99%) is also rejected!
+        let s_up_glitch = tracker.ingest_sample(sample(1_400, Some(99.0), Some(1), None, 0.95));
+        assert_eq!(
+            s_up_glitch.boss_hp_pct,
+            Some(84.0),
+            "1-frame upward VFX glitch must not raise boss_hp_pct"
+        );
+
+        // Next clean frame at 82% continues descending normally.
+        let s_next = tracker.ingest_sample(sample(1_500, Some(82.0), Some(1), None, 0.95));
+        assert_eq!(s_next.boss_hp_pct, Some(82.0));
+    }
+
+    #[test]
+    fn live_overlay_tracker_debounces_one_frame_visual_slot_blip_and_propagates_mode() {
+        let mut tracker = LiveOverlayTracker::new(LiveOverlayConfig {
+            total_boss_hp: None,
+            three_star_time_limit_secs: Some(120),
+            target_rotation_secs: 25.0,
+            outro_buff_duration_secs: 14.0,
+            mode: Some(EndgameMode::WhiWa),
+        });
+
+        let s0 = tracker.ingest_sample(sample(1_000, None, Some(1), Some(30.0), 0.95));
+        assert_eq!(s0.active_slot, 1);
+        assert_eq!(s0.mode, Some(EndgameMode::WhiWa));
+
+        // Single 100ms Liberation cutscene blip reporting slot 2 must NOT switch active_slot.
+        let s_blip = tracker.ingest_sample(sample(1_100, None, Some(2), Some(35.0), 0.95));
+        assert_eq!(s_blip.active_slot, 1);
+        assert_eq!(s_blip.mode, Some(EndgameMode::WhiWa));
+
+        // Returning to slot 1 clears the pending visual slot cleanly.
+        let s_back = tracker.ingest_sample(sample(1_200, None, Some(1), Some(40.0), 0.95));
+        assert_eq!(s_back.active_slot, 1);
+
+        // Two consecutive agreeing frames on slot 2 DO confirm the visual swap.
+        let s_swap_1 = tracker.ingest_sample(sample(1_300, None, Some(2), Some(45.0), 0.95));
+        assert_eq!(s_swap_1.active_slot, 1);
+        let s_swap_2 = tracker.ingest_sample(sample(1_400, None, Some(2), Some(50.0), 0.95));
+        assert_eq!(s_swap_2.active_slot, 2);
+
+        // Degraded frame still propagates configured mode.
+        let s_deg = tracker.ingest_sample(sample(1_500, None, Some(3), None, 0.2));
+        assert_eq!(s_deg.status, "DEGRADED");
+        assert_eq!(s_deg.mode, Some(EndgameMode::WhiWa));
+        assert_eq!(s_deg.active_slot, 2);
+    }
+
+    #[test]
+    fn offline_reconstruct_field_time_suppresses_isolated_one_sample_visual_slot_blips() {
+        // Visual-only 10 Hz run (no Swap inputs): slot 1 stays on-field for 20s, except for
+        // an isolated 1-sample (100ms < 400ms) cutscene blip to slot 2 at t=10_000ms.
+        // Without blip suppression, returning to slot 1 at t=10_100ms would fragment segments
+        // and create a bogus 10.1s rotation cycle!
+        let mut samples = Vec::new();
+        for tick in 0..=200u64 {
+            let ts_ms = tick * 100;
+            let active_slot = if tick == 100 { 2 } else { 1 };
+            samples.push(sample(
+                ts_ms,
+                Some(100.0 - (tick as f64) * 0.1),
+                Some(active_slot),
+                None,
+                0.95,
+            ));
+        }
+
+        let report = analyze_combat_run(&RunAnalysisInput {
+            mode: EndgameMode::Toa,
+            floor_name: "Cutscene Blip Test".to_string(),
+            total_boss_hp: Some(2_000_000.0),
+            three_star_time_limit_secs: Some(120),
+            theoretical_team_dps: Some(40_000.0),
+            target_rotation_secs: 25.0,
+            member_names: default_members(),
+            samples,
+            inputs: vec![],
+            whiwa_target_s_score: None,
+        })
+        .expect("cutscene blip analysis");
+
+        assert_eq!(
+            report.field_segments.len(),
+            1,
+            "1-sample visual blip must not fragment slot 1 field-time segment"
+        );
+        assert_eq!(report.field_segments[0].slot, 1);
+        assert!((report.field_shares[0].share_pct - 100.0).abs() < 1e-6);
+        assert_eq!(
+            report.measured_avg_rotation_secs, None,
+            "suppressed 1-sample blip must not fabricate a rotation cycle"
+        );
     }
 }

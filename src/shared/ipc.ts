@@ -795,6 +795,7 @@ export interface RunDiagnosticReport {
 
 export interface LiveOverlaySnapshot {
   status: string;
+  mode?: EndgameMode | null;
   elapsed_secs: number;
   boss_hp_pct: number | null;
   active_slot: number;
@@ -955,6 +956,7 @@ export interface EchoCaptureDiagnosticsResult {
 export type RosterScanSourceScreen =
   | "resonator_overview"
   | "resonator_weapon"
+  | "resonator_chain"
   | "backpack_weapon"
   | "unknown";
 
@@ -1025,7 +1027,10 @@ export const DEFAULT_CAPTURE_SETTINGS: CaptureSettings = {
   roi_overrides: DEFAULT_ROI_OVERRIDES,
 };
 
+export type OverlayHudMode = "auto" | "toa" | "whiwa" | "scan";
+
 export interface OverlaySettings {
+  hud_mode?: OverlayHudMode;
   opacity: number;
   compact: boolean;
   show_pace: boolean;
@@ -1037,6 +1042,7 @@ export interface OverlaySettings {
 }
 
 export const DEFAULT_OVERLAY_SETTINGS: OverlaySettings = {
+  hud_mode: "auto",
   opacity: 0.9,
   compact: false,
   show_pace: true,

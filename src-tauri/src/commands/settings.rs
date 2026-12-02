@@ -552,12 +552,20 @@ pub fn update_capture_settings(
     Ok(normalized)
 }
 
-/// Validates [`OverlaySettings`] fields (opacity must be finite and within `0.45..=1.0`).
+/// Validates [`OverlaySettings`] fields (opacity must be finite and within `0.45..=1.0`,
+/// and `hud_mode` must be one of `"auto"`, `"toa"`, `"whiwa"`, or `"scan"`).
 pub fn validate_overlay_settings(settings: &OverlaySettings) -> Result<(), IpcError> {
     if !settings.opacity.is_finite() || !(0.45..=1.0).contains(&settings.opacity) {
         return Err(IpcError::invalid_input(format!(
             "overlay opacity must be finite and in 0.45..=1.0 (got {})",
             settings.opacity
+        )));
+    }
+    let normalized_mode = settings.hud_mode.trim().to_ascii_lowercase();
+    if !matches!(normalized_mode.as_str(), "auto" | "toa" | "whiwa" | "scan") {
+        return Err(IpcError::invalid_input(format!(
+            "unsupported overlay hud_mode '{}' (expected 'auto', 'toa', 'whiwa', or 'scan')",
+            settings.hud_mode
         )));
     }
     Ok(())
@@ -577,9 +585,10 @@ pub fn get_overlay_settings(state: State<'_, AppState>) -> Result<OverlaySetting
 /// Pure testable implementation validating and persisting [`OverlaySettings`] in SQLite.
 pub fn update_overlay_settings_impl(
     state: &AppState,
-    settings: OverlaySettings,
+    mut settings: OverlaySettings,
 ) -> Result<OverlaySettings, IpcError> {
     validate_overlay_settings(&settings)?;
+    settings.hud_mode = crate::state::normalize_overlay_hud_mode(&settings.hud_mode);
     state.save_overlay_settings(&settings)?;
     Ok(settings)
 }

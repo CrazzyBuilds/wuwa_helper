@@ -14,9 +14,10 @@ use wuwa_capture::ports::{CaptureError, Frame, FrameSource, OcrEngine};
 use wuwa_capture::replay::{StubOcrEngine, SyntheticHudBuilder};
 use wuwa_capture::roi::{
     crop_roi_rgba, detect_pause_modal, extract_telemetry_sample,
-    extract_telemetry_sample_with_debug, extract_whiwa_score_with_debug,
-    threshold_hud_timer_to_bw_padded, threshold_whiwa_score_to_bw_padded, HudCalibrationProfile,
-    NormalizedRect,
+    extract_telemetry_sample_with_debug, extract_whiwa_score_with_debug, parse_timer_text,
+    threshold_bright_text_to_bw_padded, threshold_hud_timer_to_bw_padded,
+    threshold_whiwa_cyan_timer_to_bw_padded, threshold_whiwa_score_to_bw_padded,
+    HudCalibrationProfile, NormalizedRect,
 };
 use wuwa_data::storage::CombatRunRecord;
 use wuwa_domain::telemetry::{
@@ -492,6 +493,7 @@ fn run_demo_telemetry_simulation_with_snapshot(
         three_star_time_limit_secs: Some(floor.three_star_time_limit_secs),
         target_rotation_secs: DEFAULT_TARGET_ROTATION_SECS,
         outro_buff_duration_secs: 14.0,
+        mode: Some(EndgameMode::Toa),
     });
 
     let mut input_cursor = 0usize;
@@ -512,6 +514,7 @@ fn run_demo_telemetry_simulation_with_snapshot(
         timer_remaining_secs: None,
         raw_timer_ocr: None,
         concerto_pct: None,
+        mode: Some(EndgameMode::Toa),
     };
 
     for sample in &samples {
@@ -586,6 +589,7 @@ pub fn run_demo_telemetry_simulation(
 }
 
 fn waiting_overlay_snapshot(
+    mode: EndgameMode,
     confidence: f64,
     input_count: u32,
     timer_remaining_secs: Option<f64>,
@@ -608,10 +612,12 @@ fn waiting_overlay_snapshot(
         timer_remaining_secs,
         raw_timer_ocr,
         concerto_pct: None,
+        mode: Some(mode),
     }
 }
 
 fn paused_overlay_snapshot(
+    mode: EndgameMode,
     last_snapshot: Option<&LiveOverlaySnapshot>,
     confidence: f64,
     input_count: u32,
@@ -631,6 +637,9 @@ fn paused_overlay_snapshot(
             paused.timer_remaining_secs = timer_remaining_secs;
         }
         paused.raw_timer_ocr = raw_timer_ocr;
+        if paused.mode.is_none() {
+            paused.mode = Some(mode);
+        }
         paused
     } else {
         LiveOverlaySnapshot {
@@ -650,6 +659,7 @@ fn paused_overlay_snapshot(
             timer_remaining_secs,
             raw_timer_ocr,
             concerto_pct: None,
+            mode: Some(mode),
         }
     }
 }
@@ -736,6 +746,7 @@ impl LiveTelemetryProcessor {
             three_star_time_limit_secs: meta.three_star_time_limit_secs,
             target_rotation_secs: meta.target_rotation_secs,
             outro_buff_duration_secs: 14.0,
+            mode: Some(meta.mode),
         };
         let tracker = LiveOverlayTracker::new(overlay_config.clone());
         Self {
@@ -808,6 +819,7 @@ impl LiveTelemetryProcessor {
                     self.last_snapshot = None;
                     LiveFrameStepOutput {
                         snapshot: waiting_overlay_snapshot(
+                            self.meta.mode,
                             safe_conf,
                             0,
                             sanitized_timer,
@@ -818,6 +830,7 @@ impl LiveTelemetryProcessor {
                 }
                 AutoRunTransition::Paused => LiveFrameStepOutput {
                     snapshot: paused_overlay_snapshot(
+                        self.meta.mode,
                         self.last_snapshot.as_ref(),
                         safe_conf,
                         self.tracker.input_count(),
@@ -832,6 +845,7 @@ impl LiveTelemetryProcessor {
                 | AutoRunTransition::None => match self.auto_controller.phase() {
                     AutoRunPhase::Waiting => LiveFrameStepOutput {
                         snapshot: waiting_overlay_snapshot(
+                            self.meta.mode,
                             safe_conf,
                             0,
                             sanitized_timer,
@@ -841,6 +855,7 @@ impl LiveTelemetryProcessor {
                     },
                     AutoRunPhase::Paused => LiveFrameStepOutput {
                         snapshot: paused_overlay_snapshot(
+                            self.meta.mode,
                             self.last_snapshot.as_ref(),
                             safe_conf,
                             self.tracker.input_count(),
@@ -1184,12 +1199,11 @@ pub fn test_capture_diagnostics_with_sources(
     let mean_brightness = compute_frame_mean_brightness(&frame);
     let is_likely_black_frame = mean_brightness < 3.0;
     let pause_modal_visible = detect_pause_modal(&frame, profile.pause_modal);
-    let (sample, raw_timer_ocr) = extract_telemetry_sample_with_debug(&frame, &profile, ocr);
 
     let (crop_w, crop_h, crop_rgba) = crop_roi_rgba(&frame, profile.stage_timer)?;
     let timer_crop_png_base64 = encode_rgba_to_png_data_url(crop_w, crop_h, &crop_rgba)?;
 
-    let bw_frame = threshold_hud_timer_to_bw_padded(
+    let mut bw_frame = threshold_hud_timer_to_bw_padded(
         crop_w,
         crop_h,
         &crop_rgba,
@@ -1198,6 +1212,79 @@ pub fn test_capture_diagnostics_with_sources(
         24,
         frame.timestamp_ms,
     )?;
+
+    let (parsed_timer_secs, raw_timer_ocr) = if let Some(engine) = ocr {
+        let trim_non_empty = |opt: &Option<String>| {
+            opt.as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+        };
+
+        // Pass 1: Color-filtered HUD timer binarization (strips colored combat damage numbers).
+        let pass1_text = engine.read_text(&bw_frame).ok();
+        let pass1_trimmed = trim_non_empty(&pass1_text);
+
+        if let Some(parsed) = pass1_text.as_deref().and_then(parse_timer_text) {
+            (Some(parsed), pass1_trimmed)
+        } else {
+            // Pass 2: WhiWa cyan-only binarizer (strips white "Countdown" label and bright
+            // water/foam backgrounds, leaving only crisp cyan countdown digits).
+            let pass2_bw = threshold_whiwa_cyan_timer_to_bw_padded(
+                crop_w,
+                crop_h,
+                &crop_rgba,
+                24,
+                frame.timestamp_ms,
+            )?;
+            let pass2_text = engine.read_text(&pass2_bw).ok();
+            let pass2_trimmed = trim_non_empty(&pass2_text);
+
+            if let Some(parsed) = pass2_text.as_deref().and_then(parse_timer_text) {
+                bw_frame = pass2_bw;
+                (Some(parsed), pass2_trimmed)
+            } else {
+                // Pass 3: Broader luminance threshold for dimmer/shaded screens.
+                let pass3_bw = threshold_bright_text_to_bw_padded(
+                    crop_w,
+                    crop_h,
+                    &crop_rgba,
+                    155,
+                    24,
+                    frame.timestamp_ms,
+                )?;
+                let pass3_text = engine.read_text(&pass3_bw).ok();
+                let pass3_trimmed = trim_non_empty(&pass3_text);
+
+                if let Some(parsed) = pass3_text.as_deref().and_then(parse_timer_text) {
+                    bw_frame = pass3_bw;
+                    (Some(parsed), pass3_trimmed)
+                } else {
+                    // Pass 4: Raw RGBA crop fallback.
+                    let pass4_text =
+                        Frame::try_new(frame.timestamp_ms, crop_w, crop_h, crop_rgba.clone())
+                            .ok()
+                            .and_then(|crop| engine.read_text(&crop).ok());
+                    let pass4_trimmed = trim_non_empty(&pass4_text);
+
+                    if let Some(parsed) = pass4_text.as_deref().and_then(parse_timer_text) {
+                        (Some(parsed), pass4_trimmed)
+                    } else {
+                        (
+                            None,
+                            pass1_trimmed
+                                .or(pass2_trimmed)
+                                .or(pass3_trimmed)
+                                .or(pass4_trimmed),
+                        )
+                    }
+                }
+            }
+        }
+    } else {
+        (None, None)
+    };
+
     let timer_bw_png_base64 =
         encode_rgba_to_png_data_url(bw_frame.width(), bw_frame.height(), bw_frame.rgba())?;
 
@@ -1229,7 +1316,7 @@ pub fn test_capture_diagnostics_with_sources(
         is_likely_black_frame,
         timer_roi: profile.stage_timer,
         raw_timer_ocr,
-        parsed_timer_secs: sample.timer_remaining_secs,
+        parsed_timer_secs,
         pause_modal_visible,
         timer_crop_png_base64,
         timer_bw_png_base64,

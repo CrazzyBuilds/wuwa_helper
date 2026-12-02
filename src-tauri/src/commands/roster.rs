@@ -11,12 +11,12 @@ use tauri::{AppHandle, Emitter, Manager, State};
 use wuwa_capture::platform::{default_frame_source_for_target, default_ocr_engine};
 use wuwa_capture::ports::{CaptureError, Frame, FrameSource, OcrEngine};
 use wuwa_capture::roi::{
-    crop_roi_rgba, detect_frame_change, preprocess_dark_panel_for_ocr, HudCalibrationProfile,
-    NormalizedRect,
+    crop_roi_rgba, detect_frame_change, detect_resonance_chain_sequence,
+    preprocess_dark_panel_for_ocr, HudCalibrationProfile, NormalizedRect,
 };
 use wuwa_data::import::{
     default_weapon_id_for_resonator, import_community_roster_json, parse_roster_screen_ocr,
-    ImportItemIssue, ScannedRosterItem,
+    resonator_weapon_type_compatible, ImportItemIssue, ScannedRosterItem,
 };
 use wuwa_data::static_data::{
     ResonatorDefinition, SonataSetDefinition, StaticDataset, ToaFloorDefinition, WeaponDefinition,
@@ -615,9 +615,13 @@ fn scan_frame_for_roster(
     dataset: &StaticDataset,
 ) -> Result<ScannedRosterItem, IpcError> {
     let (lw, lh, lrgba) = crop_roi_rgba(frame, profile.resonator_panel)?;
-    let left_result = scan_roster_panel_dual_pass(lw, lh, &lrgba, frame.timestamp_ms, ocr, dataset);
+    let mut left_result =
+        scan_roster_panel_dual_pass(lw, lh, &lrgba, frame.timestamp_ms, ocr, dataset);
 
-    if let Ok(ref left_item) = left_result {
+    if let Ok(ref mut left_item) = left_result {
+        if left_item.source_screen == "resonator_chain" && left_item.sequence.is_none() {
+            left_item.sequence = detect_resonance_chain_sequence(frame);
+        }
         if left_item.resonator_id.is_some() || left_item.weapon_id.is_some() {
             return Ok(left_item.clone());
         }
@@ -637,18 +641,45 @@ fn scan_frame_for_roster(
             }
             Ok(right_item)
         }
-        (Ok(left_item), _) => Ok(left_item),
-        (Err(_), Ok(right_item)) => Ok(right_item),
-        (Err(left_err), Err(_)) => Err(left_err),
+        (Ok(left_item), _)
+            if left_item.source_screen == "resonator_chain" && left_item.sequence.is_some() =>
+        {
+            Ok(left_item)
+        }
+        (left_res, right_res) => {
+            if let Some(seq) = detect_resonance_chain_sequence(frame) {
+                return Ok(ScannedRosterItem {
+                    source_screen: "resonator_chain".to_string(),
+                    resonator_id: None,
+                    resonator_name: None,
+                    resonator_level: None,
+                    sequence: Some(seq),
+                    weapon_id: None,
+                    weapon_name: None,
+                    weapon_level: None,
+                    weapon_rank: None,
+                    overview_stats: None,
+                    warnings: Vec::new(),
+                    raw_ocr_text: None,
+                });
+            }
+            match (left_res, right_res) {
+                (Ok(left_item), _) => Ok(left_item),
+                (Err(_), Ok(right_item)) => Ok(right_item),
+                (Err(left_err), Err(_)) => Err(left_err),
+            }
+        }
     }
 }
 
 /// Merges a [`ScannedRosterItem`] into the player's SQLite `resonator_builds` table.
 ///
 /// Resolves the target Resonator from `scanned.resonator_id`, or falls back to
-/// `fallback_resonator_id` when scanning the Character → Weapon tab right after Overview.
-/// Preserves existing saved fields not present on the current tab, or creates a new build
-/// with a compatible default weapon from `state.dataset()` when no weapon was scanned yet.
+/// `state.last_scanned_resonator_id()` and then `fallback_resonator_id` when scanning
+/// the Character → Weapon or Resonance Chain tab right after Overview, enforcing weapon-type
+/// compatibility whenever a weapon is present. Preserves existing saved fields not present
+/// on the current tab, or creates a new build with a compatible default weapon from
+/// `state.dataset()` when no weapon was scanned yet.
 pub fn merge_scanned_roster_into_build(
     state: &AppState,
     scanned: &ScannedRosterItem,
@@ -665,16 +696,47 @@ pub fn merge_scanned_roster_into_build(
         return Ok(None);
     }
 
-    let resolved_resonator_id = scanned
+    let direct_resonator_id = scanned
         .resonator_id
         .as_deref()
         .map(str::trim)
         .filter(|id| !id.is_empty() && dataset.resonator(id).is_some())
-        .or_else(|| {
-            fallback_resonator_id
-                .map(str::trim)
-                .filter(|id| !id.is_empty() && dataset.resonator(id).is_some())
-        });
+        .map(str::to_string);
+
+    if let Some(ref id) = direct_resonator_id {
+        let _ = state.set_last_scanned_resonator_id(Some(id.clone()));
+    }
+
+    let valid_weapon_id = scanned
+        .weapon_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|wid| !wid.is_empty() && dataset.weapon(wid).is_some());
+
+    let resolved_resonator_id = if let Some(direct_id) = direct_resonator_id {
+        Some(direct_id)
+    } else {
+        let cand1 = state
+            .last_scanned_resonator_id()
+            .ok()
+            .flatten()
+            .map(|id| id.trim().to_string())
+            .filter(|id| !id.is_empty() && dataset.resonator(id).is_some());
+        let cand2 = fallback_resonator_id
+            .map(str::trim)
+            .filter(|id| !id.is_empty() && dataset.resonator(id).is_some())
+            .map(str::to_string);
+
+        if let Some(wid) = valid_weapon_id {
+            cand1
+                .filter(|cand| resonator_weapon_type_compatible(cand, wid, dataset))
+                .or_else(|| {
+                    cand2.filter(|cand| resonator_weapon_type_compatible(cand, wid, dataset))
+                })
+        } else {
+            cand1.or(cand2)
+        }
+    };
 
     let Some(target_resonator_id) = resolved_resonator_id else {
         return Ok(None);
@@ -694,35 +756,30 @@ pub fn merge_scanned_roster_into_build(
             if let Some(seq) = scanned.sequence {
                 prev.sequence_node = seq.min(6);
             }
-            if let Some(ref weapon_id) = scanned.weapon_id {
-                if dataset.weapon(weapon_id).is_some() {
-                    prev.weapon_id = Some(weapon_id.clone());
-                    if prev.weapon_rank == 0 {
-                        prev.weapon_rank = 1;
-                    }
+            if let Some(weapon_id) = valid_weapon_id {
+                prev.weapon_id = Some(weapon_id.to_string());
+                if prev.weapon_rank == 0 {
+                    prev.weapon_rank = 1;
                 }
             }
             if let Some(rank) = scanned.weapon_rank {
                 prev.weapon_rank = rank.clamp(1, 5);
             }
             if prev.weapon_id.is_none() {
-                prev.weapon_id = default_weapon_id_for_resonator(target_resonator_id, dataset);
+                prev.weapon_id = default_weapon_id_for_resonator(&target_resonator_id, dataset);
                 prev.weapon_rank = prev.weapon_rank.clamp(1, 5);
             }
             prev.updated_at = String::new();
             prev
         }
         None => {
-            let weapon_id = scanned
-                .weapon_id
-                .as_deref()
-                .filter(|id| dataset.weapon(id).is_some())
+            let weapon_id = valid_weapon_id
                 .map(str::to_string)
-                .or_else(|| default_weapon_id_for_resonator(target_resonator_id, dataset));
+                .or_else(|| default_weapon_id_for_resonator(&target_resonator_id, dataset));
             let weapon_rank = scanned.weapon_rank.unwrap_or(1).clamp(1, 5);
             SavedResonatorBuild {
                 id: format!("build-{target_resonator_id}"),
-                resonator_id: target_resonator_id.to_string(),
+                resonator_id: target_resonator_id,
                 level: scanned.resonator_level.unwrap_or(90).clamp(1, 90),
                 sequence_node: scanned.sequence.unwrap_or(0).min(6),
                 weapon_id,
@@ -769,6 +826,12 @@ fn build_roster_scan_toast(
                     .resonator_name
                     .clone()
                     .or_else(|| scan.scanned.weapon_name.clone())
+                    .or_else(|| {
+                        (scan.scanned.source_screen == "resonator_chain")
+                            .then_some(scan.scanned.sequence)
+                            .flatten()
+                            .map(|seq| format!("Chaîne de résonance S{seq}"))
+                    })
                     .unwrap_or_else(|| "Scan Perso / Arme".to_string());
                 return EchoScanToastPayload {
                     source: source.to_string(),
@@ -791,7 +854,14 @@ fn build_roster_scan_toast(
                     .weapon_id
                     .as_deref()
                     .and_then(|wid| dataset.weapon(wid))
-                    .map(|w| format!(" · {} R{}", w.name, build.weapon_rank))
+                    .map(|w| {
+                        if scan.scanned.weapon_id.is_some() {
+                            if let Some(wlv) = scan.scanned.weapon_level {
+                                return format!(" · {} Lv.{wlv} R{}", w.name, build.weapon_rank);
+                            }
+                        }
+                        format!(" · {} R{}", w.name, build.weapon_rank)
+                    })
                     .unwrap_or_default();
                 let detail = format!(
                     "Lv.{} · S{}{weapon_label} · enregistré",
@@ -810,6 +880,11 @@ fn build_roster_scan_toast(
             }
 
             if let Some(ref weapon_name) = scan.scanned.weapon_name {
+                let level_suffix = scan
+                    .scanned
+                    .weapon_level
+                    .map(|wlv| format!(" Lv.{wlv}"))
+                    .unwrap_or_default();
                 let rank_suffix = scan
                     .scanned
                     .weapon_rank
@@ -818,14 +893,31 @@ fn build_roster_scan_toast(
                 return EchoScanToastPayload {
                     source: source.to_string(),
                     status: "partial".to_string(),
-                    title: format!("{weapon_name}{rank_suffix}"),
-                    detail: "Arme détectée — sélectionnez un Résonateur pour l'associer"
-                        .to_string(),
+                    title: format!("{weapon_name}{level_suffix}{rank_suffix}"),
+                    detail:
+                        "Arme détectée — scannez d'abord l'Aperçu du Résonateur compatible pour l'associer"
+                            .to_string(),
                     echo_name: None,
                     substat_count: 0,
                     saved_count: 0,
                     duplicate_count: 0,
                 };
+            }
+
+            if scan.scanned.source_screen == "resonator_chain" {
+                if let Some(seq) = scan.scanned.sequence {
+                    return EchoScanToastPayload {
+                        source: source.to_string(),
+                        status: "partial".to_string(),
+                        title: format!("Chaîne de résonance S{seq}"),
+                        detail: "Scannez d'abord l'Aperçu du Résonateur pour associer sa séquence"
+                            .to_string(),
+                        echo_name: None,
+                        substat_count: 0,
+                        saved_count: 0,
+                        duplicate_count: 0,
+                    };
+                }
             }
 
             let detail = scan.scanned.warnings.first().cloned().unwrap_or_else(|| {
@@ -1098,8 +1190,22 @@ pub fn start_watch_and_scan_roster(
                                     ocr.as_ref(),
                                     app_state.dataset(),
                                 ) {
-                                    if scanned.resonator_id.is_some() {
-                                        last_resonator_id = scanned.resonator_id.clone();
+                                    if let Some(valid_id) =
+                                        scanned.resonator_id.as_deref().map(str::trim).filter(
+                                            |id| {
+                                                !id.is_empty()
+                                                    && app_state.dataset().resonator(id).is_some()
+                                            },
+                                        )
+                                    {
+                                        last_resonator_id = Some(valid_id.to_string());
+                                        let _ = app_state.set_last_scanned_resonator_id(
+                                            last_resonator_id.clone(),
+                                        );
+                                    } else if let Some(state_last) =
+                                        app_state.last_scanned_resonator_id().ok().flatten()
+                                    {
+                                        last_resonator_id = Some(state_last);
                                     }
 
                                     let effective_res = scanned
@@ -1107,7 +1213,9 @@ pub fn start_watch_and_scan_roster(
                                         .as_deref()
                                         .or(last_resonator_id.as_deref());
 
-                                    if scanned.resonator_id.is_some() || scanned.weapon_id.is_some()
+                                    if scanned.resonator_id.is_some()
+                                        || scanned.weapon_id.is_some()
+                                        || scanned.sequence.is_some()
                                     {
                                         let sig = roster_scan_signature(&scanned, effective_res);
                                         if !seen_signatures.insert(sig.clone()) {

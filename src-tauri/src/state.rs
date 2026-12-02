@@ -118,10 +118,28 @@ impl Default for CaptureSettings {
     }
 }
 
+/// Normalizes a persisted or incoming Overlay HUD mode key (`"auto"`, `"toa"`, `"whiwa"`, `"scan"`).
+#[must_use]
+pub fn normalize_overlay_hud_mode(raw: &str) -> String {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "toa" => "toa".to_string(),
+        "whiwa" => "whiwa".to_string(),
+        "scan" => "scan".to_string(),
+        _ => "auto".to_string(),
+    }
+}
+
+fn default_overlay_hud_mode() -> String {
+    "auto".to_string()
+}
+
 /// Persisted visual appearance and metric visibility settings for the Overlay HUD.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct OverlaySettings {
+    /// Overlay HUD presentation mode (`"auto"`, `"toa"`, `"whiwa"`, or `"scan"`).
+    #[serde(default = "default_overlay_hud_mode")]
+    pub hud_mode: String,
     /// Overlay card opacity in `0.45..=1.0` (default `0.90`).
     pub opacity: f64,
     /// Compact density mode (default `false`).
@@ -143,6 +161,7 @@ pub struct OverlaySettings {
 impl Default for OverlaySettings {
     fn default() -> Self {
         Self {
+            hud_mode: default_overlay_hud_mode(),
             opacity: 0.90,
             compact: false,
             show_pace: true,
@@ -162,6 +181,7 @@ fn parse_persisted_overlay_settings(raw: Option<String>) -> OverlaySettings {
     let Ok(mut parsed) = serde_json::from_str::<OverlaySettings>(&json) else {
         return OverlaySettings::default();
     };
+    parsed.hud_mode = normalize_overlay_hud_mode(&parsed.hud_mode);
     parsed.opacity = if parsed.opacity.is_finite() {
         parsed.opacity.clamp(0.45, 1.0)
     } else {
@@ -330,6 +350,7 @@ pub struct AppState {
     scanner_stop: Mutex<Option<Arc<AtomicBool>>>,
     scanner_worker: Mutex<Option<JoinHandle<()>>>,
     latest_overlay_snapshot: Mutex<Option<LiveOverlaySnapshot>>,
+    last_scanned_resonator_id: Mutex<Option<String>>,
     dashboard_capture_exclusion_count: Arc<AtomicUsize>,
 }
 
@@ -352,6 +373,7 @@ impl AppState {
             scanner_stop: Mutex::new(None),
             scanner_worker: Mutex::new(None),
             latest_overlay_snapshot: Mutex::new(None),
+            last_scanned_resonator_id: Mutex::new(None),
             dashboard_capture_exclusion_count: Arc::new(AtomicUsize::new(0)),
         }
     }
@@ -625,6 +647,35 @@ impl AppState {
                     format!("latest_overlay_snapshot mutex poisoned: {err}"),
                 )
             })
+    }
+
+    /// Returns the canonical ID of the most recently scanned Resonator (from Overview or
+    /// `Equipped by <Resonator>`), used to associate subsequent Weapon / Resonance Chain scans.
+    pub fn last_scanned_resonator_id(&self) -> Result<Option<String>, IpcError> {
+        self.last_scanned_resonator_id
+            .lock()
+            .map(|guard| guard.clone())
+            .map_err(|err| {
+                IpcError::new(
+                    "STATE_LOCK_POISONED",
+                    format!("last_scanned_resonator_id mutex poisoned: {err}"),
+                )
+            })
+    }
+
+    /// Records the canonical ID of the most recently scanned Resonator.
+    pub fn set_last_scanned_resonator_id(
+        &self,
+        resonator_id: Option<String>,
+    ) -> Result<(), IpcError> {
+        let mut guard = self.last_scanned_resonator_id.lock().map_err(|err| {
+            IpcError::new(
+                "STATE_LOCK_POISONED",
+                format!("last_scanned_resonator_id mutex poisoned: {err}"),
+            )
+        })?;
+        *guard = resonator_id;
+        Ok(())
     }
 
     /// Returns `true` if a live telemetry worker is currently registered.

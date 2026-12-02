@@ -273,6 +273,8 @@ export function App({
   const [isTogglingOverlay, setIsTogglingOverlay] = useState(false);
   const [isTogglingLock, setIsTogglingLock] = useState(false);
   const [hotkeys, setHotkeys] = useState<HotkeyConfig>(DEFAULT_HOTKEY_CONFIG);
+  const [capabilities, setCapabilities] = useState<PlatformCapabilities | null>(null);
+  const [adminBannerDismissed, setAdminBannerDismissed] = useState(false);
 
   const [catalog, setCatalog] = useState<StaticCatalogResponse | null>(initialCatalog ?? null);
   const [catalogHint, setCatalogHint] = useState<string | null>(null);
@@ -522,6 +524,27 @@ export function App({
     }
 
     let cancelled = false;
+    onGetCaptureCapabilities()
+      .then((loaded) => {
+        if (!cancelled) {
+          setCapabilities(loaded);
+        }
+      })
+      .catch(() => {
+        // Ignore platform capabilities query errors outside desktop runtime.
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [hash, onGetCaptureCapabilities]);
+
+  useEffect(() => {
+    if (hash === "#/overlay") {
+      return;
+    }
+
+    let cancelled = false;
     let unlistenHotkeys: (() => void) | null = null;
 
     onGetCaptureSettings()
@@ -732,6 +755,31 @@ export function App({
           </button>
         </div>
       </header>
+
+      {capabilities?.os === "windows" &&
+        capabilities.is_elevated_admin === false &&
+        !adminBannerDismissed && (
+          <div className="admin-elevation-banner" role="alert" data-testid="admin-elevation-banner">
+            <div className="admin-elevation-banner-body">
+              <strong className="admin-elevation-banner-title">
+                Lancé sans droits Administrateur — raccourcis F7–F10 et suivi clavier bloqués par
+                Windows
+              </strong>
+              <p className="admin-elevation-banner-detail">
+                Sur Windows, le lancement automatique en fin d'installation ouvre l'app en mode
+                standard. Fermez WuWa Helper puis faites Clic droit → Exécuter en tant
+                qu'administrateur pour activer F7–F10 et le suivi précis des rotations en jeu.
+              </p>
+            </div>
+            <button
+              type="button"
+              className="btn btn-sm admin-elevation-dismiss"
+              onClick={() => setAdminBannerDismissed(true)}
+            >
+              Masquer
+            </button>
+          </div>
+        )}
 
       {catalogHint && <output className="hint-banner">{catalogHint}</output>}
 
