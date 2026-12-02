@@ -1096,19 +1096,19 @@ describe("TelemetryPage", () => {
     const echoH = within(roiSection).getByLabelText("Écho Hauteur (%)");
 
     // Defaults prefilled from 16:9 HUD profile
-    expect(timerX).toHaveValue(44);
-    expect(timerY).toHaveValue(9.5);
-    expect(timerW).toHaveValue(12);
-    expect(timerH).toHaveValue(7.2);
-    expect(echoX).toHaveValue(69.5);
+    expect(timerX).toHaveValue(44.8);
+    expect(timerY).toHaveValue(9.2);
+    expect(timerW).toHaveValue(10.4);
+    expect(timerH).toHaveValue(7.6);
+    expect(echoX).toHaveValue(68);
     expect(echoY).toHaveValue(10);
-    expect(echoW).toHaveValue(29.5);
-    expect(echoH).toHaveValue(81);
+    expect(echoW).toHaveValue(31);
+    expect(echoH).toHaveValue(80);
 
     // Switching HUD profile to 21:9 updates uncustomized defaults
     await user.selectOptions(within(panel).getByLabelText("Profil HUD"), "21:9");
-    expect(timerX).toHaveValue(45.5);
-    expect(echoX).toHaveValue(74.5);
+    expect(timerX).toHaveValue(46.1);
+    expect(echoX).toHaveValue(73.5);
 
     // Switch back to 16:9 and customize Timer X and Echo X
     await user.selectOptions(within(panel).getByLabelText("Profil HUD"), "16:9");
@@ -1125,16 +1125,16 @@ describe("TelemetryPage", () => {
         hud_profile: "16:9",
         hotkeys: initialSettings.hotkeys,
         roi_overrides: {
-          stage_timer: { x: 0.455, y: 0.095, w: 0.12, h: 0.072 },
-          echo_details_panel: { x: 0.65, y: 0.1, w: 0.295, h: 0.81 },
+          stage_timer: { x: 0.455, y: 0.092, w: 0.104, h: 0.076 },
+          echo_details_panel: { x: 0.65, y: 0.1, w: 0.31, h: 0.8 },
         },
       });
     });
 
     // Reset button restores defaults and saves null overrides
     await user.click(within(roiSection).getByTestId("reset-roi-defaults-btn"));
-    expect(timerX).toHaveValue(44);
-    expect(echoX).toHaveValue(69.5);
+    expect(timerX).toHaveValue(44.8);
+    expect(echoX).toHaveValue(68);
 
     await user.click(within(panel).getByRole("button", { name: "Enregistrer les paramètres" }));
     await waitFor(() => {
@@ -1598,7 +1598,7 @@ describe("TelemetryPage", () => {
       expect(mockUpdateSettings).toHaveBeenCalledWith(
         expect.objectContaining({
           roi_overrides: expect.objectContaining({
-            whiwa_score: { x: 0.025, y: 0.275, w: 0.145, h: 0.065 },
+            whiwa_score: { x: 0.025, y: 0.278, w: 0.145, h: 0.036 },
           }),
         }),
       );

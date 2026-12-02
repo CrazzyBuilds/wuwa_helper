@@ -897,16 +897,16 @@ export const DEFAULT_HUD_ROIS: Record<
   }
 > = {
   "16:9": {
-    stage_timer: { x: 0.44, y: 0.095, w: 0.12, h: 0.072 },
-    echo_details_panel: { x: 0.695, y: 0.1, w: 0.295, h: 0.81 },
+    stage_timer: { x: 0.448, y: 0.092, w: 0.104, h: 0.076 },
+    echo_details_panel: { x: 0.68, y: 0.1, w: 0.31, h: 0.8 },
     resonator_panel: { x: 0.095, y: 0.115, w: 0.215, h: 0.49 },
-    whiwa_score: { x: 0.015, y: 0.275, w: 0.145, h: 0.065 },
+    whiwa_score: { x: 0.015, y: 0.278, w: 0.145, h: 0.036 },
   },
   "21:9": {
-    stage_timer: { x: 0.455, y: 0.095, w: 0.09, h: 0.072 },
-    echo_details_panel: { x: 0.745, y: 0.1, w: 0.245, h: 0.81 },
+    stage_timer: { x: 0.461, y: 0.092, w: 0.078, h: 0.076 },
+    echo_details_panel: { x: 0.735, y: 0.1, w: 0.255, h: 0.8 },
     resonator_panel: { x: 0.14, y: 0.115, w: 0.17, h: 0.49 },
-    whiwa_score: { x: 0.012, y: 0.275, w: 0.115, h: 0.065 },
+    whiwa_score: { x: 0.012, y: 0.278, w: 0.115, h: 0.036 },
   },
 };
 

@@ -122,10 +122,10 @@ impl HudCalibrationProfile {
                 h: 0.015,
             },
             stage_timer: NormalizedRect {
-                x: 0.44,
-                y: 0.095,
-                w: 0.12,
-                h: 0.072,
+                x: 0.448,
+                y: 0.092,
+                w: 0.104,
+                h: 0.076,
             },
             slot_1_indicator: NormalizedRect {
                 x: 0.90,
@@ -146,22 +146,22 @@ impl HudCalibrationProfile {
                 h: 0.10,
             },
             concerto_gauge: NormalizedRect {
-                x: 0.365,
-                y: 0.895,
-                w: 0.045,
-                h: 0.075,
+                x: 0.370,
+                y: 0.894,
+                w: 0.039,
+                h: 0.069,
             },
             whiwa_score: NormalizedRect {
                 x: 0.015,
-                y: 0.275,
+                y: 0.278,
                 w: 0.145,
-                h: 0.065,
+                h: 0.036,
             },
             echo_details_panel: NormalizedRect {
-                x: 0.695,
+                x: 0.680,
                 y: 0.10,
-                w: 0.295,
-                h: 0.81,
+                w: 0.310,
+                h: 0.80,
             },
             resonator_panel: default_resonator_panel_16_9(),
             pause_modal: NormalizedRect {
@@ -185,10 +185,10 @@ impl HudCalibrationProfile {
                 h: 0.015,
             },
             stage_timer: NormalizedRect {
-                x: 0.455,
-                y: 0.095,
-                w: 0.090,
-                h: 0.072,
+                x: 0.461,
+                y: 0.092,
+                w: 0.078,
+                h: 0.076,
             },
             slot_1_indicator: NormalizedRect {
                 x: 0.92,
@@ -209,22 +209,22 @@ impl HudCalibrationProfile {
                 h: 0.065,
             },
             concerto_gauge: NormalizedRect {
-                x: 0.39,
-                y: 0.875,
-                w: 0.034,
-                h: 0.075,
+                x: 0.401,
+                y: 0.894,
+                w: 0.030,
+                h: 0.069,
             },
             whiwa_score: NormalizedRect {
                 x: 0.012,
-                y: 0.275,
+                y: 0.278,
                 w: 0.115,
-                h: 0.065,
+                h: 0.036,
             },
             echo_details_panel: NormalizedRect {
-                x: 0.745,
+                x: 0.735,
                 y: 0.10,
-                w: 0.245,
-                h: 0.81,
+                w: 0.255,
+                h: 0.80,
             },
             resonator_panel: NormalizedRect {
                 x: 0.140,
@@ -508,8 +508,9 @@ pub fn threshold_hud_timer_to_bw_padded(
 ///
 /// Marks a pixel as black ink `(0, 0, 0, 255)` on a pure white `(255, 255, 255, 255)` canvas
 /// padded by `24` white pixels on every side when it matches either:
-/// - bright low-saturation white (`r >= 175 && g >= 175 && b >= 175 && (max - min) <= 85`), OR
-/// - WuWa bright gold (`r >= 185 && g >= 150 && r >= b + 35 && g >= b + 20`).
+/// - neutral bright white (`r >= 180 && g >= 185 && b >= 180 && (max - min) <= 35 && b <= r + 15`),
+///   which preserves `"Total Points:"` while stripping pale-blue/lavender water splash VFX, OR
+/// - WuWa bright gold (`r >= 185 && g >= 150 && r >= b + 30 && g >= b + 18`).
 pub fn threshold_whiwa_score_to_bw_padded(
     width: u32,
     height: u32,
@@ -555,9 +556,13 @@ pub fn threshold_whiwa_score_to_bw_padded(
             let b = rgba[src_idx + 2];
             let max_ch = r.max(g).max(b);
             let min_ch = r.min(g).min(b);
-            let is_bright_white = r >= 175 && g >= 175 && b >= 175 && (max_ch - min_ch) <= 85;
+            let is_bright_white = r >= 180
+                && g >= 185
+                && b >= 180
+                && (max_ch - min_ch) <= 35
+                && b <= r.saturating_add(15);
             let is_wuwa_gold =
-                r >= 185 && g >= 150 && r >= b.saturating_add(35) && g >= b.saturating_add(20);
+                r >= 185 && g >= 150 && r >= b.saturating_add(30) && g >= b.saturating_add(18);
             if is_bright_white || is_wuwa_gold {
                 let dst_idx = (dst_row + x) * 4;
                 out[dst_idx] = 0;
@@ -620,6 +625,8 @@ pub fn measure_boss_hp_pct(frame: &Frame, roi: NormalizedRect) -> (Option<f64>, 
     let mut columns = Vec::with_capacity(w_us);
     let mut filled_cols: usize = 0;
     let mut track_cols: usize = 0;
+    let mut inside_luma_sum = 0.0f64;
+    let mut inside_px_count: u64 = 0;
 
     for cx in 0..w_us {
         let px_x = x0 as usize + cx;
@@ -631,6 +638,9 @@ pub fn measure_boss_hp_pct(frame: &Frame, roi: NormalizedRect) -> (Option<f64>, 
             let r = rgba[idx];
             let g = rgba[idx + 1];
             let b = rgba[idx + 2];
+            inside_luma_sum +=
+                0.2126 * f64::from(r) + 0.7152 * f64::from(g) + 0.0722 * f64::from(b);
+            inside_px_count += 1;
 
             if is_hp_fill_pixel(r, g, b) {
                 fill_px += 1;
@@ -660,11 +670,47 @@ pub fn measure_boss_hp_pct(frame: &Frame, roi: NormalizedRect) -> (Option<f64>, 
 
     if filled_cols == 0 {
         let track_ratio = track_cols as f64 / w_f;
-        if track_ratio >= 0.70 {
-            let confidence = (0.65 + 0.25 * track_ratio).clamp(0.65, 0.90);
-            return (Some(0.0), confidence);
+        let inside_mean_luma = if inside_px_count > 0 {
+            inside_luma_sum / inside_px_count as f64
+        } else {
+            255.0
+        };
+        if track_ratio >= 0.70 && inside_mean_luma <= 55.0 {
+            // Distinguish a genuine bordered empty 0% boss HP bar from uniform dark menus,
+            // dimmed Leave modals, or dark top header bars by requiring a brighter horizontal
+            // bezel or arena backdrop immediately above AND below the bar.
+            let strip = (h / 2 + 1).clamp(2, 4);
+            let max_strip_row_luma = |row_start: u32, row_end: u32| -> Option<f64> {
+                let mut best: Option<f64> = None;
+                for py in row_start..row_end {
+                    let row_base = py as usize * frame_w;
+                    let mut sum = 0.0f64;
+                    for px in x0..(x0 + w) {
+                        let idx = (row_base + px as usize) * 4;
+                        sum += 0.2126 * f64::from(rgba[idx])
+                            + 0.7152 * f64::from(rgba[idx + 1])
+                            + 0.0722 * f64::from(rgba[idx + 2]);
+                    }
+                    let row_mean = sum / w_f;
+                    best = Some(best.map_or(row_mean, |cur| cur.max(row_mean)));
+                }
+                best
+            };
+
+            let above_luma = max_strip_row_luma(y0.saturating_sub(strip), y0);
+            let below_luma = max_strip_row_luma(
+                (y0 + h).min(frame.height()),
+                (y0 + h).saturating_add(strip).min(frame.height()),
+            );
+
+            if let (Some(above), Some(below)) = (above_luma, below_luma) {
+                if (above - inside_mean_luma) >= 20.0 && (below - inside_mean_luma) >= 20.0 {
+                    let confidence = (0.65 + 0.25 * track_ratio).clamp(0.65, 0.90);
+                    return (Some(0.0), confidence);
+                }
+            }
         }
-        return (None, (track_ratio * 0.4).clamp(0.0, 0.35));
+        return (None, (track_ratio * 0.30).clamp(0.0, 0.30));
     }
 
     // Require the filled segment to anchor near the left edge of the HP bar.
@@ -743,14 +789,78 @@ fn mean_roi_luminance(frame: &Frame, roi: NormalizedRect) -> Option<f64> {
     Some(sum / count as f64)
 }
 
-/// Detects the currently active on-field character slot (`1..=3`) by comparing highlight
-/// luminance across the three slot indicator ROIs.
+/// Measures the fraction of crisp near-white pixels (`r,g,b > 205`, chroma `< 30`) inside the
+/// top-left swap keycap sub-box (`[1]` / `[2]` / `[3]`) of a team slot indicator ROI.
 ///
-/// Returns `(Some(slot), confidence)` (`confidence` in `0.5..=1.0`) when one slot stands
-/// clearly brighter than the runner-up, or `(None, low_confidence)` when all slots look
-/// uniform or dark.
+/// In Wuthering Waves, the two off-field resonators display bright white keycap badges to the left
+/// of their portraits while the currently active on-field resonator omits the badge.
+fn slot_keycap_white_ratio(frame: &Frame, slot_roi: NormalizedRect) -> Option<f64> {
+    let badge_roi = NormalizedRect {
+        x: slot_roi.x + slot_roi.w * 0.04,
+        y: slot_roi.y + slot_roi.h * 0.15,
+        w: (slot_roi.w * 0.18).max(0.001),
+        h: (slot_roi.h * 0.24).max(0.001),
+    };
+    let (x0, y0, w, h) = badge_roi
+        .to_pixel_bounds(frame.width(), frame.height())
+        .ok()?;
+    let total = u64::from(w) * u64::from(h);
+    if total == 0 {
+        return None;
+    }
+
+    let frame_w = frame.width() as usize;
+    let rgba = frame.rgba();
+    let mut white_px: u64 = 0;
+
+    for py in y0..(y0 + h) {
+        let row_base = py as usize * frame_w;
+        for px in x0..(x0 + w) {
+            let idx = (row_base + px as usize) * 4;
+            let r = rgba[idx];
+            let g = rgba[idx + 1];
+            let b = rgba[idx + 2];
+            if r > 205 && g > 205 && b > 205 {
+                let max_ch = r.max(g).max(b);
+                let min_ch = r.min(g).min(b);
+                if max_ch - min_ch < 30 {
+                    white_px += 1;
+                }
+            }
+        }
+    }
+
+    Some(white_px as f64 / total as f64)
+}
+
+/// Detects the currently active on-field character slot (`1..=3`).
+///
+/// First checks Wuthering Waves' real swap keycap pattern: when exactly two slots display a bright
+/// white `[1]`/`[2]`/`[3]` keycap badge (`>= 40%` near-white pixels) and the remaining slot omits
+/// the badge (`<= 15%`), that badge-free slot is the active on-field resonator.
+///
+/// Falls back to highlight luminance comparison across the three slot indicator ROIs when keycap
+/// badges are absent (e.g. synthetic test frames or custom slot ROIs).
 #[must_use]
 pub fn detect_active_slot(frame: &Frame, profile: &HudCalibrationProfile) -> (Option<u8>, f64) {
+    if let (Some(b1), Some(b2), Some(b3)) = (
+        slot_keycap_white_ratio(frame, profile.slot_1_indicator),
+        slot_keycap_white_ratio(frame, profile.slot_2_indicator),
+        slot_keycap_white_ratio(frame, profile.slot_3_indicator),
+    ) {
+        let mut by_badge = [(1u8, b1), (2u8, b2), (3u8, b3)];
+        by_badge.sort_by(|a, b| a.1.total_cmp(&b.1));
+        let (lowest_slot, lowest_ratio) = by_badge[0];
+        let mid_ratio = by_badge[1].1;
+        let highest_ratio = by_badge[2].1;
+        let gap = mid_ratio - lowest_ratio;
+
+        if lowest_ratio <= 0.15 && mid_ratio >= 0.40 && highest_ratio >= 0.40 && gap >= 0.35 {
+            let confidence = (0.65 + 0.35 * gap).clamp(0.65, 0.98);
+            return (Some(lowest_slot), confidence);
+        }
+    }
+
     let Some(l1) = mean_roi_luminance(frame, profile.slot_1_indicator) else {
         return (None, 0.0);
     };
@@ -780,6 +890,199 @@ pub fn detect_active_slot(frame: &Frame, profile: &HudCalibrationProfile) -> (Op
         let low_confidence = ((margin / MIN_MARGIN) * 0.35).clamp(0.0, 0.35);
         (None, low_confidence)
     }
+}
+
+/// Measures the active resonator's circular Concerto Energy gauge fill (`0.0..=100.0`) inside
+/// `roi`, returning `(Option<concerto_pct>, confidence)`.
+///
+/// Calibrated against Wuthering Waves' bottom-left circular Concerto Energy dial:
+/// - Samples the center elemental emblem (`r <= 0.44 * R`) to establish the active character's
+///   elemental hue vector (works across all 6 elements: Havoc, Fusion, Glacio, Electro, Aero,
+///   Spectro) and verifies radial chroma contrast against the dark inner gap (`0.48..=0.56 * R`),
+///   cleanly rejecting flat menus, modals, and non-combat screens.
+/// - Scans 72 clockwise angular sectors (`5°` each, starting at 12 o'clock) across the outer
+///   Concerto fill ring annulus (`0.58..=0.72 * R`), matching pixels aligned with the elemental
+///   hue while tolerating thin cardinal tick crossings at 12/3/6/9 o'clock.
+#[must_use]
+pub fn measure_concerto_pct(frame: &Frame, roi: NormalizedRect) -> (Option<f64>, f64) {
+    let Ok((x0, y0, w, h)) = roi.to_pixel_bounds(frame.width(), frame.height()) else {
+        return (None, 0.0);
+    };
+    if w < 16 || h < 16 {
+        return (None, 0.0);
+    }
+
+    let frame_w = frame.width() as usize;
+    let rgba = frame.rgba();
+
+    let cx = f64::from(x0) + f64::from(w) * 0.5;
+    let cy = f64::from(y0) + f64::from(h) * 0.5;
+    let rad = f64::from(w.min(h)) * 0.5;
+
+    // Pass 1: Sample center elemental icon (r <= 0.44 * R) and inner dark gap (0.48..=0.56 * R).
+    let mut center_chromas: Vec<u8> = Vec::new();
+    let mut gap_chroma_sum: u64 = 0;
+    let mut gap_count: u64 = 0;
+    let mut icon_r_sum = 0.0f64;
+    let mut icon_g_sum = 0.0f64;
+    let mut icon_b_sum = 0.0f64;
+    let mut icon_count: u64 = 0;
+
+    for py in y0..(y0 + h) {
+        let row_base = py as usize * frame_w;
+        let dy = f64::from(py) + 0.5 - cy;
+        for px in x0..(x0 + w) {
+            let dx = f64::from(px) + 0.5 - cx;
+            let dist = dx.hypot(dy);
+            let idx = (row_base + px as usize) * 4;
+            let r = rgba[idx];
+            let g = rgba[idx + 1];
+            let b = rgba[idx + 2];
+            let max_ch = r.max(g).max(b);
+            let min_ch = r.min(g).min(b);
+            let chroma = max_ch - min_ch;
+
+            if dist <= 0.44 * rad {
+                center_chromas.push(chroma);
+                if chroma >= 45 && max_ch >= 110 {
+                    icon_r_sum += f64::from(r);
+                    icon_g_sum += f64::from(g);
+                    icon_b_sum += f64::from(b);
+                    icon_count += 1;
+                }
+            } else if dist >= 0.48 * rad && dist <= 0.56 * rad {
+                gap_chroma_sum += u64::from(chroma);
+                gap_count += 1;
+            }
+        }
+    }
+
+    if center_chromas.is_empty() || gap_count == 0 || icon_count == 0 {
+        return (None, 0.0);
+    }
+
+    let icon_ratio = icon_count as f64 / center_chromas.len() as f64;
+    center_chromas.sort_unstable_by(|a, b| b.cmp(a));
+    let top_k = (center_chromas.len() / 3).max(1);
+    let center_peak_chroma = center_chromas[..top_k]
+        .iter()
+        .map(|&c| f64::from(c))
+        .sum::<f64>()
+        / top_k as f64;
+    let gap_mean_chroma = gap_chroma_sum as f64 / gap_count as f64;
+    let radial_contrast = center_peak_chroma - gap_mean_chroma;
+
+    if icon_ratio < 0.15 || center_peak_chroma < 65.0 || radial_contrast < 35.0 {
+        let low_conf = (radial_contrast.max(0.0) / 35.0 * 0.30).clamp(0.0, 0.30);
+        return (None, low_conf);
+    }
+
+    let ir = icon_r_sum / icon_count as f64;
+    let ig = icon_g_sum / icon_count as f64;
+    let ib = icon_b_sum / icon_count as f64;
+    let imean = (ir + ig + ib) / 3.0;
+    let iv = (ir - imean, ig - imean, ib - imean);
+    let iv_norm = (iv.0 * iv.0 + iv.1 * iv.1 + iv.2 * iv.2).sqrt();
+    if iv_norm < 1e-3 {
+        return (None, 0.0);
+    }
+
+    // Pass 2: Bin outer Concerto fill ring annulus (0.58..=0.72 * R) into 72 clockwise sectors
+    // starting at 12 o'clock (dx = 0, dy = -1).
+    const SECTORS: usize = 72;
+    let mut bin_filled = [0u32; SECTORS];
+    let mut bin_total = [0u32; SECTORS];
+
+    for py in y0..(y0 + h) {
+        let row_base = py as usize * frame_w;
+        let dy = f64::from(py) + 0.5 - cy;
+        for px in x0..(x0 + w) {
+            let dx = f64::from(px) + 0.5 - cx;
+            let dist = dx.hypot(dy);
+            if dist < 0.58 * rad || dist > 0.72 * rad {
+                continue;
+            }
+
+            let mut angle = dx.atan2(-dy);
+            if angle < 0.0 {
+                angle += std::f64::consts::TAU;
+            }
+            let bin = (((angle / std::f64::consts::TAU) * SECTORS as f64).floor() as usize)
+                .min(SECTORS - 1);
+            bin_total[bin] += 1;
+
+            let idx = (row_base + px as usize) * 4;
+            let r = rgba[idx];
+            let g = rgba[idx + 1];
+            let b = rgba[idx + 2];
+            let max_ch = r.max(g).max(b);
+            let min_ch = r.min(g).min(b);
+            if max_ch - min_ch >= 38 && max_ch >= 115 {
+                let rf = f64::from(r);
+                let gf = f64::from(g);
+                let bf = f64::from(b);
+                let pm = (rf + gf + bf) / 3.0;
+                let pv = (rf - pm, gf - pm, bf - pm);
+                let pv_norm = (pv.0 * pv.0 + pv.1 * pv.1 + pv.2 * pv.2).sqrt();
+                if pv_norm > 1e-3 {
+                    let cos_sim = (iv.0 * pv.0 + iv.1 * pv.1 + iv.2 * pv.2) / (iv_norm * pv_norm);
+                    if cos_sim >= 0.65 {
+                        bin_filled[bin] += 1;
+                    }
+                }
+            }
+        }
+    }
+
+    let mut is_filled = [false; SECTORS];
+    let mut total_filled_bins = 0usize;
+    for k in 0..SECTORS {
+        if bin_total[k] > 0 && (f64::from(bin_filled[k]) / f64::from(bin_total[k])) >= 0.40 {
+            is_filled[k] = true;
+            total_filled_bins += 1;
+        }
+    }
+
+    // Allow start at bin 0, 1, or 2 because the thin white 12-o'clock cardinal tick sits at bin 0.
+    let start_bin = (0..=2).find(|&k| is_filled[k]);
+    let dial_conf = (0.65 + (radial_contrast - 35.0) / 160.0).clamp(0.65, 0.95);
+
+    let Some(start) = start_bin else {
+        // Empty Concerto gauge: tolerate up to 8 scattered background-bleed bins out of 72.
+        if total_filled_bins <= 8 {
+            return (Some(0.0), dial_conf);
+        }
+        return (None, 0.25);
+    };
+
+    let mut last_filled = start;
+    let mut gap = 0usize;
+    for (k, &filled) in is_filled.iter().enumerate().skip(start + 1) {
+        if filled {
+            last_filled = k;
+            gap = 0;
+        } else {
+            gap += 1;
+            if gap > 2 {
+                break;
+            }
+        }
+    }
+
+    let arc_span = last_filled + 1;
+    let arc_filled_count = is_filled[..arc_span].iter().filter(|&&f| f).count();
+    let arc_density = arc_filled_count as f64 / arc_span as f64;
+    if arc_density < 0.65 {
+        return (None, 0.25);
+    }
+
+    let concerto_pct = if last_filled >= SECTORS - 4 {
+        100.0
+    } else {
+        ((arc_span as f64 / SECTORS as f64) * 100.0).clamp(0.0, 100.0)
+    };
+    let confidence = (0.5 * dial_conf + 0.5 * arc_density).clamp(0.60, 0.98);
+    (Some(concerto_pct), confidence)
 }
 
 /// Computes the mean absolute RGB difference normalized to `0.0..=1.0` inside `roi`
@@ -1343,10 +1646,29 @@ pub fn parse_whiwa_score(ocr_text: &str) -> Option<u32> {
             continue;
         }
 
+        let start = i;
         let mut digits = String::new();
         while i < len && chars[i].is_ascii_digit() {
             digits.push(chars[i]);
             i += 1;
+        }
+
+        // Skip wave-fraction tokens like `1/4` or `2 / 4` (e.g. `"Waves: 1/4"`) so wave counters
+        // never override `"Total Points: 0"` or masquerade as scores.
+        let mut prev_non_space = start;
+        while prev_non_space > 0 && is_timer_horizontal_space(chars[prev_non_space - 1]) {
+            prev_non_space -= 1;
+        }
+        let after_slash = prev_non_space > 0 && chars[prev_non_space - 1] == '/';
+
+        let mut next_non_space = i;
+        while next_non_space < len && is_timer_horizontal_space(chars[next_non_space]) {
+            next_non_space += 1;
+        }
+        let before_slash = next_non_space < len && chars[next_non_space] == '/';
+
+        if after_slash || before_slash {
+            continue;
         }
 
         // Merge grouped thousands segments separated by ',', '.', or a single space/NBSP
@@ -1518,13 +1840,21 @@ pub fn extract_telemetry_sample_with_debug(
     }
     .clamp(0.0, 1.0);
 
+    let combat_active =
+        boss_hp_pct.is_some() || timer_remaining_secs.is_some() || whiwa_score.is_some();
+    let concerto_pct = if combat_active {
+        measure_concerto_pct(frame, profile.concerto_gauge).0
+    } else {
+        None
+    };
+
     (
         FrameTelemetrySample {
             timestamp_ms: frame.timestamp_ms,
             boss_hp_pct,
             timer_remaining_secs,
             active_slot,
-            concerto_pct: None,
+            concerto_pct,
             whiwa_score,
             confidence,
         },
@@ -2350,5 +2680,327 @@ mod tests {
         assert_eq!(parse_timer_text("Total Points: 50"), None);
         assert_eq!(parse_timer_text("50"), None);
         assert_eq!(parse_timer_text("1420"), None);
+    }
+
+    /// Synthesizes a realistic Wuthering Waves circular Concerto Energy gauge inside
+    /// `profile.concerto_gauge` with an elemental center emblem, dark inner gap, optional
+    /// 4 white cardinal tick marks, and a clockwise outer ring filled from 12 o'clock to
+    /// `fill_pct` (`0.0..=100.0`).
+    fn synthesize_concerto_frame(
+        width: u32,
+        height: u32,
+        profile: &HudCalibrationProfile,
+        bg_rgba: [u8; 4],
+        left_half_bg: Option<[u8; 4]>,
+        element_rgba: [u8; 4],
+        fill_pct: f64,
+    ) -> Frame {
+        let mut rgba = vec![0u8; (width as usize) * (height as usize) * 4];
+        for py in 0..height {
+            for px in 0..width {
+                let color = match left_half_bg {
+                    Some(left_col) if px < width / 2 => left_col,
+                    _ => bg_rgba,
+                };
+                let idx = (py as usize * width as usize + px as usize) * 4;
+                rgba[idx..idx + 4].copy_from_slice(&color);
+            }
+        }
+
+        let (x0, y0, cw, ch) = profile
+            .concerto_gauge
+            .to_pixel_bounds(width, height)
+            .expect("concerto bounds");
+        let cx = f64::from(x0) + f64::from(cw) * 0.5;
+        let cy = f64::from(y0) + f64::from(ch) * 0.5;
+        let rad = f64::from(cw.min(ch)) * 0.5;
+        let fill_angle = (fill_pct.clamp(0.0, 100.0) / 100.0) * std::f64::consts::TAU;
+
+        for py in y0..(y0 + ch) {
+            let dy = f64::from(py) + 0.5 - cy;
+            for px in x0..(x0 + cw) {
+                let dx = f64::from(px) + 0.5 - cx;
+                let dist = dx.hypot(dy);
+                let idx = (py as usize * width as usize + px as usize) * 4;
+
+                if dist <= 0.40 * rad {
+                    // Elemental emblem inside center disk (ring-shaped swirl stroke + core).
+                    if dist <= 0.14 * rad || (dist >= 0.24 * rad && dist <= 0.39 * rad) {
+                        rgba[idx..idx + 4].copy_from_slice(&element_rgba);
+                    } else {
+                        rgba[idx..idx + 4].copy_from_slice(&[34, 38, 44, 255]);
+                    }
+                } else if dist >= 0.46 * rad && dist <= 0.57 * rad {
+                    // Dark neutral gap between elemental icon and outer Concerto ring.
+                    rgba[idx..idx + 4].copy_from_slice(&[42, 46, 50, 255]);
+                } else if dist >= 0.58 * rad && dist <= 0.72 * rad {
+                    let mut angle = dx.atan2(-dy);
+                    if angle < 0.0 {
+                        angle += std::f64::consts::TAU;
+                    }
+                    // Thin white cardinal ticks at 12/3/6/9 o'clock (~2 degrees half-width).
+                    let near_tick = [
+                        0.0,
+                        std::f64::consts::FRAC_PI_2,
+                        std::f64::consts::PI,
+                        3.0 * std::f64::consts::FRAC_PI_2,
+                    ]
+                    .iter()
+                    .any(|&t| {
+                        (angle - t).abs() < 0.035 || (std::f64::consts::TAU - angle).abs() < 0.035
+                    });
+
+                    if near_tick {
+                        rgba[idx..idx + 4].copy_from_slice(&[235, 238, 242, 255]);
+                    } else if fill_pct > 0.0 && angle <= fill_angle {
+                        rgba[idx..idx + 4].copy_from_slice(&element_rgba);
+                    } else {
+                        // Unfilled translucent neutral track.
+                        rgba[idx..idx + 4].copy_from_slice(&[98, 106, 110, 255]);
+                    }
+                }
+            }
+        }
+
+        Frame::try_new(1_000, width, height, rgba).expect("concerto synthetic frame")
+    }
+
+    #[test]
+    fn golden_crownless_boss_hp_gradient_and_dark_menu_negative_cases() {
+        let profile = HudCalibrationProfile::default_16_9();
+        let (w, h) = (1024u32, 577u32);
+        let (x0, y0, bw, bh) = profile
+            .boss_hp_bar
+            .to_pixel_bounds(w, h)
+            .expect("boss hp bounds");
+
+        // 1. Real Crownless orange-to-crimson gradient at 100% over teal ToA arena backdrop.
+        let mut rgba = vec![0u8; (w as usize) * (h as usize) * 4];
+        for px in rgba.as_chunks_mut::<4>().0 {
+            *px = [92, 140, 132, 255];
+        }
+        for py in y0..(y0 + bh) {
+            for cx in 0..bw {
+                let t = f64::from(cx) / f64::from(bw.max(1));
+                let r = (255.0 - 3.0 * t).round() as u8;
+                let g = (171.0 - 122.0 * t).round() as u8;
+                let b = (64.0 - 47.0 * t).round() as u8;
+                let idx = (py as usize * w as usize + (x0 + cx) as usize) * 4;
+                rgba[idx..idx + 4].copy_from_slice(&[r, g, b, 255]);
+            }
+        }
+        let crownless = Frame::try_new(0, w, h, rgba).expect("crownless frame");
+        let (hp, conf) = measure_boss_hp_pct(&crownless, profile.boss_hp_bar);
+        assert!(
+            hp.is_some_and(|v| (98.0..=100.0).contains(&v)),
+            "expected Crownless gradient HP in 98..=100%, got {hp:?}"
+        );
+        assert!(conf >= 0.90, "expected high confidence >= 0.90, got {conf}");
+
+        // 2. Real uniform dark menus (Weapon / Echo / Token Overview / dimmed Leave backdrop)
+        // must NEVER false-positive as Boss HP = 0.0%!
+        for dark_bg in [
+            [24, 27, 35, 255], // Resonator Weapon dark sky
+            [23, 38, 67, 255], // Dimmed WhiWa Leave modal backdrop
+            [29, 19, 42, 255], // WhiWa Waters Details dark purple header
+            [8, 8, 10, 255],   // Token Overview black header
+        ] {
+            let menu_frame = SyntheticHudBuilder::new(w, h, profile.clone())
+                .background(dark_bg)
+                .build()
+                .expect("dark menu frame");
+            let (menu_hp, menu_conf) = measure_boss_hp_pct(&menu_frame, profile.boss_hp_bar);
+            assert_eq!(
+                menu_hp, None,
+                "dark menu {dark_bg:?} must not false-positive as 0% boss HP"
+            );
+            assert!(
+                menu_conf <= 0.35,
+                "dark menu confidence must stay <= 0.35, got {menu_conf}"
+            );
+        }
+    }
+
+    #[test]
+    fn golden_whiwa_gold_score_lavender_splash_rejection_and_wave_fraction_filtering() {
+        // Real measured WhiWa pixel colors:
+        // (0,0) Gold score '50'                (238, 220, 140) -> black ink
+        // (1,0) White label 'Total Points:'    (205, 215, 212) -> black ink
+        // (2,0) Pale lavender water splash VFX (200, 212, 226) -> white (rejected!)
+        // (3,0) Magenta '5424' damage spam     (242,  62, 165) -> white (rejected!)
+        // (4,0) Dark blue WhiWa water          ( 28,  72, 118) -> white (rejected!)
+        let rgba: Vec<u8> = vec![
+            238, 220, 140, 255, // gold '50'
+            205, 215, 212, 255, // white 'Total Points:'
+            200, 212, 226, 255, // pale lavender water splash
+            242, 62, 165, 255, // magenta 5424 damage spam
+            28, 72, 118, 255, // arena water
+        ];
+        let border = 24u32;
+        let out = threshold_whiwa_score_to_bw_padded(5, 1, &rgba, 500).expect("whiwa bw");
+        let pixel_at = |x: u32| -> [u8; 4] {
+            let idx = (border as usize * out.width() as usize + (border + x) as usize) * 4;
+            [
+                out.rgba()[idx],
+                out.rgba()[idx + 1],
+                out.rgba()[idx + 2],
+                out.rgba()[idx + 3],
+            ]
+        };
+
+        assert_eq!(pixel_at(0), [0, 0, 0, 255]); // gold '50' kept
+        assert_eq!(pixel_at(1), [0, 0, 0, 255]); // white 'Total Points:' kept
+        assert_eq!(pixel_at(2), [255, 255, 255, 255]); // pale lavender splash rejected
+        assert_eq!(pixel_at(3), [255, 255, 255, 255]); // magenta 5424 rejected
+        assert_eq!(pixel_at(4), [255, 255, 255, 255]); // dark water rejected
+
+        // Wave fractions like `Waves: 1/4` must never masquerade as a WhiWa score.
+        assert_eq!(parse_whiwa_score("Total Points: 0\nWaves: 1/4"), Some(0));
+        assert_eq!(parse_whiwa_score("Total Points: 50\nWaves: 1/4"), Some(50));
+        assert_eq!(parse_whiwa_score("Waves: 1/4"), None);
+        assert_eq!(parse_whiwa_score("Waves: 2 / 4"), None);
+    }
+
+    #[test]
+    fn golden_real_keycap_badge_active_slot_detection_handles_all_three_slots() {
+        let profile = HudCalibrationProfile::default_16_9();
+        let (w, h) = (1920u32, 1080u32);
+
+        for expected_active in [1u8, 2, 3] {
+            // Paint realistic mid-tone character portraits with similar luminance across all 3
+            // slots, and render crisp white keycap badges on the TWO off-field slots only.
+            let mut builder = SyntheticHudBuilder::new(w, h, profile.clone())
+                .background([40, 65, 92, 255])
+                .fill_rect(profile.slot_1_indicator, [110, 112, 118, 255])
+                .fill_rect(profile.slot_2_indicator, [115, 118, 122, 255])
+                .fill_rect(profile.slot_3_indicator, [112, 116, 120, 255]);
+
+            for (slot_id, slot_roi) in [
+                (1u8, profile.slot_1_indicator),
+                (2u8, profile.slot_2_indicator),
+                (3u8, profile.slot_3_indicator),
+            ] {
+                if slot_id != expected_active {
+                    let badge = NormalizedRect {
+                        x: slot_roi.x + slot_roi.w * 0.04,
+                        y: slot_roi.y + slot_roi.h * 0.16,
+                        w: slot_roi.w * 0.17,
+                        h: slot_roi.h * 0.22,
+                    };
+                    builder = builder.fill_rect(badge, [242, 244, 248, 255]);
+                }
+            }
+
+            let frame = builder.build().expect("keycap slot frame");
+            let (detected, conf) = detect_active_slot(&frame, &profile);
+            assert_eq!(
+                detected,
+                Some(expected_active),
+                "expected active slot {expected_active} from keycap absence"
+            );
+            assert!(
+                conf >= 0.80,
+                "expected high confidence >= 0.80 for slot {expected_active}, got {conf}"
+            );
+        }
+    }
+
+    #[test]
+    fn golden_concerto_gauge_tracks_0_25_50_100_pct_across_elements_and_rejects_menus() {
+        let profile = HudCalibrationProfile::default_16_9();
+        let havoc_magenta = [227, 75, 165, 255];
+        let fusion_orange = [235, 120, 55, 255];
+
+        // 0% Fusion (like real ToA Crownless opening frame at 1024x577).
+        let f0 = synthesize_concerto_frame(
+            1024,
+            577,
+            &profile,
+            [64, 72, 76, 255],
+            None,
+            fusion_orange,
+            0.0,
+        );
+        let (p0, c0) = measure_concerto_pct(&f0, profile.concerto_gauge);
+        assert_eq!(p0, Some(0.0));
+        assert!(c0 >= 0.70, "expected >= 0.70 conf at 0%, got {c0}");
+
+        // 25% Havoc with bright yellow arena floor stripe behind left half (like real ToA mob frame).
+        let f25 = synthesize_concerto_frame(
+            1920,
+            1080,
+            &profile,
+            [78, 86, 90, 255],
+            Some([205, 180, 95, 255]),
+            havoc_magenta,
+            25.0,
+        );
+        let (p25, c25) = measure_concerto_pct(&f25, profile.concerto_gauge);
+        assert!(
+            p25.is_some_and(|v| (v - 25.0).abs() <= 4.0),
+            "expected ~25% Havoc over yellow floor, got {p25:?}"
+        );
+        assert!(c25 >= 0.75, "expected >= 0.75 conf at 25%, got {c25}");
+
+        // 50% Havoc.
+        let f50 = synthesize_concerto_frame(
+            1920,
+            1080,
+            &profile,
+            [40, 70, 95, 255],
+            None,
+            havoc_magenta,
+            50.0,
+        );
+        let (p50, c50) = measure_concerto_pct(&f50, profile.concerto_gauge);
+        assert!(
+            p50.is_some_and(|v| (v - 50.0).abs() <= 4.0),
+            "expected ~50% Havoc, got {p50:?}"
+        );
+        assert!(c50 >= 0.75);
+
+        // 100% Havoc (like real WhiWa First Half with full Concerto Energy).
+        let f100 = synthesize_concerto_frame(
+            1920,
+            1080,
+            &profile,
+            [36, 68, 92, 255],
+            None,
+            havoc_magenta,
+            100.0,
+        );
+        let (p100, c100) = measure_concerto_pct(&f100, profile.concerto_gauge);
+        assert_eq!(p100, Some(100.0));
+        assert!(c100 >= 0.80);
+
+        // Negative cases: flat colored menu / character dress / dark screen must return None!
+        for flat_bg in [
+            [148, 195, 213, 255], // uniform bright cyan menu background
+            [137, 41, 57, 255],   // uniform red character dress
+            [24, 28, 36, 255],    // dark Echo menu
+        ] {
+            let menu = SyntheticHudBuilder::new(1024, 577, profile.clone())
+                .background(flat_bg)
+                .build()
+                .expect("flat menu");
+            let (mp, mc) = measure_concerto_pct(&menu, profile.concerto_gauge);
+            assert_eq!(mp, None, "flat menu {flat_bg:?} must not trigger concerto");
+            assert!(mc <= 0.30);
+        }
+
+        // End-to-end wiring: `extract_telemetry_sample` populates `concerto_pct` ONLY when
+        // combat is active (e.g. timer or boss HP present), and leaves it `None` otherwise.
+        let sample_idle = extract_telemetry_sample(&f100, &profile, None);
+        assert_eq!(
+            sample_idle.concerto_pct, None,
+            "concerto must stay None when neither boss HP, timer, nor WhiWa score is active"
+        );
+
+        let ocr_timer = StubOcrEngine::fixed("Countdown\n01:20:05");
+        let sample_combat = extract_telemetry_sample(&f100, &profile, Some(&ocr_timer));
+        assert!(sample_combat
+            .timer_remaining_secs
+            .is_some_and(|v| (v - 80.05).abs() < 1e-9));
+        assert_eq!(sample_combat.concerto_pct, Some(100.0));
     }
 }

@@ -273,6 +273,15 @@ impl SyntheticHudBuilder {
                 .profile
                 .boss_hp_bar
                 .to_pixel_bounds(self.width, self.height)?;
+            // Draw thin top & bottom HUD bar bezel lines matching real WuWa boss HP framing
+            // so even an empty 0% track stands out cleanly from uniform dark screens.
+            let frame_bezel = [125, 130, 140, 255];
+            if y0 > 0 {
+                paint_pixel_rect(&mut rgba, self.width, x0, y0 - 1, w, 1, frame_bezel);
+            }
+            if y0 + h < self.height {
+                paint_pixel_rect(&mut rgba, self.width, x0, y0 + h, w, 1, frame_bezel);
+            }
             paint_pixel_rect(&mut rgba, self.width, x0, y0, w, h, bar.track_rgba);
 
             let fill_w = ((w as f64) * (bar.hp_pct / 100.0)).round() as u32;
