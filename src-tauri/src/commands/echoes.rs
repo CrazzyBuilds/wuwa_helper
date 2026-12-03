@@ -26,6 +26,10 @@ use wuwa_domain::echo::{
 };
 use wuwa_domain::model::Element;
 
+use super::roster::{
+    build_roster_scan_toast, merge_scanned_roster_into_build, scan_frame_for_roster,
+    RosterScanResult, SCANNER_ROSTER_DETECTED_EVENT,
+};
 use super::{
     compute_frame_mean_brightness, encode_rgba_preview_png_data_url, DashboardCaptureExclusionGuard,
 };
@@ -36,8 +40,52 @@ pub(crate) const WATCH_SCAN_CHANGE_THRESHOLD: f64 = 0.04;
 pub(crate) const WATCH_SCAN_POLL_INTERVAL: Duration = Duration::from_millis(250);
 pub(crate) const ECHO_DIAG_PREVIEW_MAX_DIM: u32 = 480;
 
+/// Tauri event emitted to `"dashboard"` whenever F10 or Watch & Scan parses Echoes.
+pub const SCANNER_ECHO_DETECTED_EVENT: &str = "scanner://echo-detected";
+
 /// Tauri event emitted to both `"overlay"` and `"dashboard"` windows after global F10 or Watch & Scan OCR.
 pub const SCANNER_ECHO_TOAST_EVENT: &str = "scanner://echo-toast";
+
+/// Tauri event emitted to `"dashboard"` and `"overlay"` when Watch & Scan starts or stops.
+pub const SCANNER_STATUS_CHANGED_EVENT: &str = "scanner://status-changed";
+
+/// Payload emitted on [`SCANNER_STATUS_CHANGED_EVENT`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScannerStatusChangedPayload {
+    /// `true` while a passive Watch & Scan worker is running.
+    pub active: bool,
+    /// Active Watch & Scan mode (`"echoes"`, `"roster"`, or `"idle"`).
+    pub kind: String,
+}
+
+/// Outcome returned by the universal `F10` Smart Scan pipeline on a single captured frame.
+#[derive(Debug, Clone, PartialEq)]
+#[allow(clippy::large_enum_variant)]
+pub enum SmartScanOutcome {
+    /// An Echo details panel was parsed and persisted with deduplication.
+    Echoes {
+        /// Parsed Echo card with persisted IDs applied.
+        card: ParsedDiscordCard,
+        /// Number of newly persisted Echoes.
+        saved_count: usize,
+        /// Number of duplicate Echoes ignored.
+        duplicate_count: usize,
+        /// Toast notification summarizing the Echo scan.
+        toast: EchoScanToastPayload,
+    },
+    /// No Echo panel was present; fell back to Resonator / Weapon / Resonance Chain `S0–S6`.
+    Roster {
+        /// Parsed and merged Roster scan result.
+        result: RosterScanResult,
+        /// Toast notification summarizing the Roster scan.
+        toast: EchoScanToastPayload,
+    },
+    /// Neither an Echo nor a Resonator / Weapon / Resonance Chain was detected on screen.
+    NothingDetected {
+        /// Error toast explaining nothing was detected.
+        toast: EchoScanToastPayload,
+    },
+}
 
 /// Compact toast notification emitted to the Overlay HUD and Dashboard after F10 or Watch & Scan OCR.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -740,9 +788,113 @@ pub fn emit_echo_scan_toast(app: &AppHandle, toast: &EchoScanToastPayload) {
     let _ = app.emit_to("dashboard", SCANNER_ECHO_TOAST_EVENT, toast);
 }
 
-/// Runs the global `F10` Echo scan pipeline: captures & parses the screen, immediately persists
-/// unseen Echoes into SQLite with deduplication, emits `"scanner://echo-detected"` to `"dashboard"`,
-/// and always emits `"scanner://echo-toast"` to both `"overlay"` and `"dashboard"`.
+/// Emits [`ScannerStatusChangedPayload`] to both `"overlay"` and `"dashboard"` windows.
+pub(super) fn emit_scanner_status_changed(app: &AppHandle, active: bool, kind: &str) {
+    let payload = ScannerStatusChangedPayload {
+        active,
+        kind: kind.to_string(),
+    };
+    let _ = app.emit_to("overlay", SCANNER_STATUS_CHANGED_EVENT, &payload);
+    let _ = app.emit_to("dashboard", SCANNER_STATUS_CHANGED_EVENT, &payload);
+}
+
+/// Pure testable universal `F10` Smart Scan pipeline on a single captured frame:
+/// 1. Captures one [`Frame`] from `frame_source`.
+/// 2. Runs dual-pass Echo OCR on `profile.echo_details_panel` (+ dataset refinement) and persists
+///    unseen Echoes with deduplication if at least one Echo was parsed.
+/// 3. Otherwise falls back to [`scan_frame_for_roster`] (Resonator Overview, Weapon tab,
+///    Backpack Weapons, or Resonance Chain `S0–S6` visual detection) on the exact same frame
+///    and merges into SQLite.
+/// 4. Returns [`SmartScanOutcome::NothingDetected`] with a clear French error toast when neither
+///    an Echo nor a Roster entity was detected.
+pub fn smart_scan_frame_with_sources(
+    state: &AppState,
+    frame_source: &mut dyn FrameSource,
+    ocr: &dyn OcrEngine,
+    profile: &HudCalibrationProfile,
+) -> Result<SmartScanOutcome, IpcError> {
+    let frame = frame_source.next_frame()?.ok_or_else(|| {
+        IpcError::from(CaptureError::Unavailable(
+            "no screen frame available from capture source".to_string(),
+        ))
+    })?;
+
+    // Step 1: Try Echo details panel on the right half.
+    if let Ok((echo_w, echo_h, echo_rgba)) = crop_roi_rgba(&frame, profile.echo_details_panel) {
+        if let Ok(mut card) =
+            scan_echo_panel_dual_pass(echo_w, echo_h, &echo_rgba, frame.timestamp_ms, ocr)
+        {
+            refine_parsed_echoes_with_dataset(&mut card, state.dataset());
+            if !card.echoes.is_empty() {
+                let (saved, duplicate_count) = persist_scanned_echoes_dedup(state, &card.echoes)?;
+                let saved_ids_by_sig: HashMap<String, String> = saved
+                    .iter()
+                    .map(|echo| (echo_dedup_signature(echo), echo.id.clone()))
+                    .collect();
+                for echo in &mut card.echoes {
+                    if let Some(persisted_id) = saved_ids_by_sig.get(&echo_dedup_signature(echo)) {
+                        echo.id = persisted_id.clone();
+                    }
+                }
+                let toast = build_scan_toast_payload("f10", Ok((&card, &saved, duplicate_count)));
+                let saved_count = saved.len();
+                return Ok(SmartScanOutcome::Echoes {
+                    card,
+                    saved_count,
+                    duplicate_count,
+                    toast,
+                });
+            }
+        }
+    }
+
+    // Step 2: Fall back to Resonator Overview / Weapon / Resonance Chain S0–S6 on the same frame.
+    if let Ok(scanned) = scan_frame_for_roster(&frame, profile, ocr, state.dataset()) {
+        if scanned.resonator_id.is_some()
+            || scanned.weapon_id.is_some()
+            || scanned.sequence.is_some()
+        {
+            let saved_build = merge_scanned_roster_into_build(state, &scanned, None)?;
+            let updated = saved_build.is_some();
+            let result = RosterScanResult {
+                scanned,
+                saved_build,
+                updated,
+            };
+            let toast = build_roster_scan_toast("f10", state.dataset(), Ok(&result), false);
+            return Ok(SmartScanOutcome::Roster { result, toast });
+        }
+    }
+
+    // Step 3: Neither Echo nor Roster entity detected.
+    let toast = EchoScanToastPayload {
+        source: "f10".to_string(),
+        status: "error".to_string(),
+        title: "Scan F10".to_string(),
+        detail: "Aucun Écho, Perso, Arme ou Chaîne S0–S6 détecté sur l'écran".to_string(),
+        echo_name: None,
+        substat_count: 0,
+        saved_count: 0,
+        duplicate_count: 0,
+    };
+    Ok(SmartScanOutcome::NothingDetected { toast })
+}
+
+/// Captures a single screen frame using persisted capture settings and executes the universal
+/// `F10` Smart Scan pipeline (Echo → Roster / Weapon / Resonance Chain `S0–S6`).
+pub fn smart_scan_screen_once_impl(state: &AppState) -> Result<SmartScanOutcome, IpcError> {
+    let settings = state.load_capture_settings().unwrap_or_default();
+    let mut frame_source = default_frame_source_for_target(Some(settings.capture_target.as_str()))?;
+    let ocr = default_ocr_engine()?;
+    let profile = resolved_hud_profile(&settings);
+    smart_scan_frame_with_sources(state, frame_source.as_mut(), ocr.as_ref(), &profile)
+}
+
+/// Runs the universal global `F10` Smart Scan pipeline: captures a single frame under capture
+/// exclusion, runs Echo → Roster / Weapon / Resonance Chain `S0–S6` fallback, persists unseen
+/// Echoes or merges Roster builds into SQLite, emits `"scanner://echo-detected"` or
+/// `"scanner://roster-detected"` to `"dashboard"`, and always emits `"scanner://echo-toast"` to
+/// both `"overlay"` and `"dashboard"`.
 pub fn handle_hotkey_echo_scan(handle: &AppHandle) {
     let Some(app_state) = handle.try_state::<AppState>() else {
         let err = IpcError::new("STATE_UNAVAILABLE", "application state is not registered");
@@ -756,47 +908,28 @@ pub fn handle_hotkey_echo_scan(handle: &AppHandle) {
             raw_ocr_text: None,
         };
         let toast = build_scan_toast_payload("f10", Err(&err));
-        let _ = handle.emit_to("dashboard", "scanner://echo-detected", &payload);
+        let _ = handle.emit_to("dashboard", SCANNER_ECHO_DETECTED_EVENT, &payload);
         emit_echo_scan_toast(handle, &toast);
         return;
     };
 
     let _capture_guard = DashboardCaptureExclusionGuard::acquire(handle, app_state.inner());
 
-    match scan_screen_echo_once_impl(app_state.inner()) {
-        Ok(mut card) => {
-            if card.echoes.is_empty() {
-                let toast = build_scan_toast_payload("f10", Ok((&card, &[], 0)));
-                let _ = handle.emit_to("dashboard", "scanner://echo-detected", &card);
-                emit_echo_scan_toast(handle, &toast);
-                return;
+    match smart_scan_screen_once_impl(app_state.inner()) {
+        Ok(SmartScanOutcome::Echoes { card, toast, .. }) => {
+            if !card.echoes.is_empty() {
+                let _ = handle.emit_to("dashboard", SCANNER_ECHO_DETECTED_EVENT, &card);
             }
-
-            match persist_scanned_echoes_dedup(app_state.inner(), &card.echoes) {
-                Ok((saved, duplicate_count)) => {
-                    let saved_ids_by_sig: HashMap<String, String> = saved
-                        .iter()
-                        .map(|echo| (echo_dedup_signature(echo), echo.id.clone()))
-                        .collect();
-                    for echo in &mut card.echoes {
-                        if let Some(persisted_id) =
-                            saved_ids_by_sig.get(&echo_dedup_signature(echo))
-                        {
-                            echo.id = persisted_id.clone();
-                        }
-                    }
-                    let toast =
-                        build_scan_toast_payload("f10", Ok((&card, &saved, duplicate_count)));
-                    let _ = handle.emit_to("dashboard", "scanner://echo-detected", &card);
-                    emit_echo_scan_toast(handle, &toast);
-                }
-                Err(err) => {
-                    card.warnings.push(format!("{}: {}", err.code, err.message));
-                    let toast = build_scan_toast_payload("f10", Err(&err));
-                    let _ = handle.emit_to("dashboard", "scanner://echo-detected", &card);
-                    emit_echo_scan_toast(handle, &toast);
-                }
+            emit_echo_scan_toast(handle, &toast);
+        }
+        Ok(SmartScanOutcome::Roster { result, toast }) => {
+            if result.updated {
+                let _ = handle.emit_to("dashboard", SCANNER_ROSTER_DETECTED_EVENT, &result);
             }
+            emit_echo_scan_toast(handle, &toast);
+        }
+        Ok(SmartScanOutcome::NothingDetected { toast }) => {
+            emit_echo_scan_toast(handle, &toast);
         }
         Err(err) => {
             let payload = ParsedDiscordCard {
@@ -809,7 +942,7 @@ pub fn handle_hotkey_echo_scan(handle: &AppHandle) {
                 raw_ocr_text: None,
             };
             let toast = build_scan_toast_payload("f10", Err(&err));
-            let _ = handle.emit_to("dashboard", "scanner://echo-detected", &payload);
+            let _ = handle.emit_to("dashboard", SCANNER_ECHO_DETECTED_EVENT, &payload);
             emit_echo_scan_toast(handle, &toast);
         }
     }
@@ -944,7 +1077,7 @@ pub fn start_watch_and_scan_echoes(
                                                             parsed.echoes = saved;
                                                             let _ = worker_app.emit_to(
                                                                 "dashboard",
-                                                                "scanner://echo-detected",
+                                                                SCANNER_ECHO_DETECTED_EVENT,
                                                                 &parsed,
                                                             );
                                                             emit_echo_scan_toast(
@@ -986,6 +1119,8 @@ pub fn start_watch_and_scan_echoes(
 
                 thread::sleep(WATCH_SCAN_POLL_INTERVAL);
             }
+
+            emit_scanner_status_changed(&worker_app, false, "idle");
         }) {
         Ok(handle) => handle,
         Err(err) => {
@@ -998,11 +1133,21 @@ pub fn start_watch_and_scan_echoes(
     };
 
     state.attach_scanner_worker(&stop_flag, join_handle)?;
+    if !stop_flag.load(Ordering::SeqCst) {
+        emit_scanner_status_changed(&app, true, "echoes");
+    }
     Ok(true)
 }
 
 /// Stops the passive watch-and-scan Echo background thread if running.
 #[tauri::command]
-pub fn stop_watch_and_scan_echoes(state: State<'_, AppState>) -> Result<bool, IpcError> {
-    state.stop_scanner_worker()
+pub fn stop_watch_and_scan_echoes(
+    state: State<'_, AppState>,
+    app: AppHandle,
+) -> Result<bool, IpcError> {
+    let stopped = state.stop_scanner_worker()?;
+    if stopped {
+        emit_scanner_status_changed(&app, false, "idle");
+    }
+    Ok(stopped)
 }

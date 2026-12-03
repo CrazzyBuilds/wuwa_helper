@@ -11,7 +11,9 @@ import {
   type OverlaySettings,
   type OverlayStateResponse,
   SCANNER_ECHO_TOAST_EVENT,
+  SCANNER_STATUS_CHANGED_EVENT,
   SETTINGS_OVERLAY_CHANGED_EVENT,
+  type ScannerStatusChangedPayload,
   TELEMETRY_OVERLAY_TICK_EVENT,
   getOverlaySettings,
   getOverlayState,
@@ -22,6 +24,13 @@ import {
 import { formatNumber } from "../../shared/wuwaHelpers";
 
 const OVERLAY_TOAST_AUTO_DISMISS_MS = 4000;
+const SCAN_AUTO_HOLD_MS = 15000;
+
+interface LastScanSummary {
+  title: string;
+  detail: string;
+  status: string;
+}
 
 type EffectiveOverlayHudMode = "toa" | "whiwa" | "scan";
 
@@ -37,6 +46,8 @@ export interface OverlayHudProps {
   initialLocked?: boolean;
   initialOverlaySettings?: OverlaySettings;
   initialScanToast?: EchoScanToastPayload | null;
+  initialWatchScanActive?: boolean;
+  initialWatchScanKind?: string;
   onGetOverlayState?: () => Promise<OverlayStateResponse>;
   onGetOverlaySettings?: () => Promise<OverlaySettings>;
   onUpdateOverlaySettings?: (settings: OverlaySettings) => Promise<OverlaySettings>;
@@ -159,6 +170,8 @@ export function OverlayHud({
   initialLocked,
   initialOverlaySettings,
   initialScanToast = null,
+  initialWatchScanActive = false,
+  initialWatchScanKind = "idle",
   onGetOverlayState = getOverlayState,
   onGetOverlaySettings = getOverlaySettings,
   onUpdateOverlaySettings = updateOverlaySettings,
@@ -171,14 +184,35 @@ export function OverlayHud({
     initialOverlaySettings ?? DEFAULT_OVERLAY_SETTINGS,
   );
   const [scanToast, setScanToast] = useState<EchoScanToastPayload | null>(initialScanToast);
+  const [watchScanActive, setWatchScanActive] = useState<boolean>(initialWatchScanActive);
+  const [watchScanKind, setWatchScanKind] = useState<string>(initialWatchScanKind);
+  const [scanHoldActive, setScanHoldActive] = useState<boolean>(initialScanToast !== null);
+  const [lastScanSummary, setLastScanSummary] = useState<LastScanSummary | null>(() =>
+    initialScanToast
+      ? {
+          title: initialScanToast.title,
+          detail: initialScanToast.detail,
+          status: initialScanToast.status,
+        }
+      : null,
+  );
   const [scanSessionCount, setScanSessionCount] = useState<number>(() =>
     isSavedScanToast(initialScanToast) ? Math.max(1, initialScanToast?.saved_count ?? 1) : 0,
   );
   const lastCountedToastRef = useRef<EchoScanToastPayload | null>(initialScanToast);
+  const scanHoldTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
     setSnapshot(initialSnapshot);
   }, [initialSnapshot]);
+
+  useEffect(() => {
+    setWatchScanActive(initialWatchScanActive);
+  }, [initialWatchScanActive]);
+
+  useEffect(() => {
+    setWatchScanKind(initialWatchScanKind);
+  }, [initialWatchScanKind]);
 
   useEffect(() => {
     if (initialScanToast !== null) {
@@ -199,6 +233,20 @@ export function OverlayHud({
     if (!scanToast) {
       return;
     }
+    setScanHoldActive(true);
+    setLastScanSummary({
+      title: scanToast.title,
+      detail: scanToast.detail,
+      status: scanToast.status,
+    });
+    if (scanHoldTimerRef.current !== null) {
+      clearTimeout(scanHoldTimerRef.current);
+    }
+    scanHoldTimerRef.current = setTimeout(() => {
+      scanHoldTimerRef.current = null;
+      setScanHoldActive(false);
+    }, SCAN_AUTO_HOLD_MS);
+
     const timer = setTimeout(() => {
       setScanToast(null);
     }, OVERLAY_TOAST_AUTO_DISMISS_MS);
@@ -206,6 +254,15 @@ export function OverlayHud({
       clearTimeout(timer);
     };
   }, [scanToast]);
+
+  useEffect(() => {
+    return () => {
+      if (scanHoldTimerRef.current !== null) {
+        clearTimeout(scanHoldTimerRef.current);
+        scanHoldTimerRef.current = null;
+      }
+    };
+  }, []);
 
   useEffect(() => {
     if (initialLocked !== undefined) {
@@ -253,6 +310,7 @@ export function OverlayHud({
     let unlistenLock: (() => void) | null = null;
     let unlistenSettings: (() => void) | null = null;
     let unlistenScanToast: (() => void) | null = null;
+    let unlistenScannerStatus: (() => void) | null = null;
 
     if (initialLocked === undefined) {
       onGetOverlayState()
@@ -330,12 +388,30 @@ export function OverlayHud({
         // Ignore event subscription errors outside full Tauri runtime.
       });
 
+    void listen<ScannerStatusChangedPayload>(SCANNER_STATUS_CHANGED_EVENT, (event) => {
+      if (!cancelled) {
+        setWatchScanActive(Boolean(event.payload.active));
+        setWatchScanKind(event.payload.kind ?? "idle");
+      }
+    })
+      .then((unlisten) => {
+        if (cancelled) {
+          unlisten();
+        } else {
+          unlistenScannerStatus = unlisten;
+        }
+      })
+      .catch(() => {
+        // Ignore event subscription errors outside full Tauri runtime.
+      });
+
     return () => {
       cancelled = true;
       unlistenTick?.();
       unlistenLock?.();
       unlistenSettings?.();
       unlistenScanToast?.();
+      unlistenScannerStatus?.();
     };
   }, [initialLocked, onGetOverlayState]);
 
@@ -476,14 +552,13 @@ export function OverlayHud({
   const lastAction = snapshot?.last_action?.trim() ? snapshot.last_action.trim() : null;
 
   const configuredHudMode: OverlayHudMode = overlaySettings.hud_mode ?? "auto";
+  const isCombatActive =
+    snapshot !== null && snapshot.status !== "WAITING" && snapshot.status !== "IDLE";
   const effectiveHudMode: EffectiveOverlayHudMode = (() => {
     if (configuredHudMode !== "auto") {
       return configuredHudMode;
     }
-    if (
-      scanToast !== null &&
-      (snapshot === null || snapshot.status === "WAITING" || snapshot.status === "IDLE")
-    ) {
+    if (!isCombatActive && (watchScanActive || scanToast !== null || scanHoldActive)) {
       return "scan";
     }
     if (snapshot?.mode === "WhiWa" || (whiwaScore !== null && bossHpPct === null)) {
@@ -803,12 +878,21 @@ export function OverlayHud({
                 {scanSessionCount} scanné(s)
               </span>
             </div>
-            <div className="overlay-scan-hint">F10 : Écho · Watch &amp; Scan actif</div>
+            <div className="overlay-scan-hint" data-testid="overlay-scan-hint">
+              {watchScanActive
+                ? `Watch & Scan actif (${watchScanKind === "roster" ? "Persos & Armes" : "Échos"}) · F10 disponible`
+                : "F10 : Scan universel (Écho / Perso / Arme / S0–S6)"}
+            </div>
             {scanToast ? (
               renderScanToast()
+            ) : lastScanSummary ? (
+              <div className="overlay-scan-waiting" data-testid="overlay-scan-last-summary">
+                Dernier scan : {lastScanSummary.title} — {lastScanSummary.detail}
+              </div>
             ) : (
               <div className="overlay-scan-waiting" data-testid="overlay-scan-waiting">
-                Prêt — ouvrez un Écho, Perso, Arme ou Chaîne de résonance en jeu.
+                Prêt — ouvrez un Écho, Perso, Arme ou Chaîne de résonance en jeu, puis appuyez sur
+                F10.
               </div>
             )}
           </div>

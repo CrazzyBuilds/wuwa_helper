@@ -205,6 +205,197 @@ function formatHealthTimerMmSs(secs: number): string {
   return `${String(minutes).padStart(2, "0")}:${String(seconds).padStart(2, "0")}`;
 }
 
+const DIAG_RAW_OCR_MAX_CHARS = 600;
+const COPY_DIAG_FEEDBACK_MS = 3000;
+
+function truncateDiagOcrText(raw: string | null | undefined): string | null {
+  if (!raw) {
+    return null;
+  }
+  const normalized = raw.replace(/\r\n/g, "\n").trim();
+  if (!normalized) {
+    return null;
+  }
+  if (normalized.length <= DIAG_RAW_OCR_MAX_CHARS) {
+    return normalized;
+  }
+  return `${normalized.slice(0, DIAG_RAW_OCR_MAX_CHARS).trimEnd()}\n… (tronqué)`;
+}
+
+export function buildAllInOneDiagnosticsMarkdown(
+  capabilities: PlatformCapabilities | null,
+  captureDiag: CaptureDiagnosticsResult | null,
+  echoDiag: EchoCaptureDiagnosticsResult | null,
+  rosterDiag: RosterCaptureDiagnosticsResult | null,
+): string {
+  const captureTarget =
+    captureDiag?.capture_target ?? echoDiag?.capture_target ?? rosterDiag?.capture_target ?? "--";
+  const hudProfile =
+    captureDiag?.hud_profile ?? echoDiag?.hud_profile ?? rosterDiag?.hud_profile ?? "--";
+  const frameWidth =
+    captureDiag?.frame_width ?? echoDiag?.frame_width ?? rosterDiag?.frame_width ?? 0;
+  const frameHeight =
+    captureDiag?.frame_height ?? echoDiag?.frame_height ?? rosterDiag?.frame_height ?? 0;
+  const resolutionLabel = frameWidth > 0 && frameHeight > 0 ? `${frameWidth}×${frameHeight}` : "--";
+  const meanBrightness =
+    captureDiag?.mean_brightness ?? echoDiag?.mean_brightness ?? rosterDiag?.mean_luma ?? null;
+  const brightnessLabel =
+    meanBrightness !== null && Number.isFinite(meanBrightness)
+      ? `${meanBrightness.toFixed(1)} / 255`
+      : "--";
+  const isBlackFrame =
+    captureDiag?.is_likely_black_frame ??
+    echoDiag?.is_likely_black_frame ??
+    rosterDiag?.looks_black ??
+    null;
+  const blackFrameLabel = isBlackFrame === null ? "--" : isBlackFrame ? "Oui ⚠️" : "Non";
+  const adminLabel =
+    capabilities?.is_elevated_admin === true
+      ? "Oui"
+      : capabilities?.is_elevated_admin === false
+        ? "Non (standard)"
+        : "N/A";
+
+  const lines: string[] = [
+    "# Diagnostic Capture & OCR — WuWa Helper",
+    "",
+    "## Environnement",
+    `- **OS :** ${capabilities?.os ?? "inconnu"}`,
+    `- **Mode Admin :** ${adminLabel}`,
+    `- **Cible de capture :** \`${captureTarget}\``,
+    `- **Profil HUD :** \`${hudProfile}\``,
+    `- **Résolution :** ${resolutionLabel}`,
+    `- **Luminosité moyenne :** ${brightnessLabel}`,
+    `- **Écran noir détecté :** ${blackFrameLabel}`,
+    "",
+    "## HUD Combat & CV",
+  ];
+
+  if (captureDiag) {
+    const rawTimer = captureDiag.raw_timer_ocr?.trim()
+      ? `"${captureDiag.raw_timer_ocr.trim()}"`
+      : "vide";
+    const parsedTimer =
+      captureDiag.parsed_timer_secs !== null &&
+      captureDiag.parsed_timer_secs !== undefined &&
+      Number.isFinite(captureDiag.parsed_timer_secs)
+        ? `${formatHealthTimerMmSs(captureDiag.parsed_timer_secs)} (${captureDiag.parsed_timer_secs.toFixed(1)}s)`
+        : "--";
+    const rawWhiwa = captureDiag.raw_whiwa_score_ocr?.trim()
+      ? `"${captureDiag.raw_whiwa_score_ocr.trim()}"`
+      : "vide";
+    const parsedWhiwa =
+      captureDiag.parsed_whiwa_score !== null &&
+      captureDiag.parsed_whiwa_score !== undefined &&
+      Number.isFinite(captureDiag.parsed_whiwa_score)
+        ? `${Math.round(captureDiag.parsed_whiwa_score)} pts`
+        : "--";
+    const bossHp =
+      captureDiag.boss_hp_pct !== null &&
+      captureDiag.boss_hp_pct !== undefined &&
+      Number.isFinite(captureDiag.boss_hp_pct)
+        ? `${captureDiag.boss_hp_pct.toFixed(1)}%`
+        : "--";
+    const concerto =
+      captureDiag.concerto_pct !== null &&
+      captureDiag.concerto_pct !== undefined &&
+      Number.isFinite(captureDiag.concerto_pct)
+        ? `${Math.round(captureDiag.concerto_pct)}%${captureDiag.concerto_pct >= 90 ? " (Outro prêt)" : ""}`
+        : "--";
+    const activeSlot =
+      captureDiag.active_slot !== null &&
+      captureDiag.active_slot !== undefined &&
+      Number.isFinite(captureDiag.active_slot)
+        ? `P${captureDiag.active_slot}`
+        : "--";
+    const resonanceChain =
+      captureDiag.resonance_chain_sequence !== null &&
+      captureDiag.resonance_chain_sequence !== undefined &&
+      Number.isFinite(captureDiag.resonance_chain_sequence)
+        ? `S${captureDiag.resonance_chain_sequence}`
+        : "--";
+
+    lines.push(
+      `- **Timer :** brut ${rawTimer} → parsé ${parsedTimer}`,
+      `- **Score WhiWa :** brut ${rawWhiwa} → parsé ${parsedWhiwa}`,
+      `- **PV Boss :** ${bossHp}`,
+      `- **Concerto :** ${concerto}`,
+      `- **Slot actif :** ${activeSlot}`,
+      `- **Chaîne de résonance (S0–S6) :** ${resonanceChain}`,
+      `- **Menu Pause visible :** ${captureDiag.pause_modal_visible ? "Oui" : "Non"}`,
+    );
+  } else {
+    lines.push("_Diagnostic Combat HUD non disponible._");
+  }
+
+  lines.push("", "## OCR Écho");
+  if (echoDiag) {
+    const echoes = echoDiag.parsed_card?.echoes ?? [];
+    const echoNames = echoes.map((echo) => echo.name).filter((name) => name.trim().length > 0);
+    const echoSummary =
+      echoNames.length > 0 ? `${echoes.length} (${echoNames.join(", ")})` : String(echoes.length);
+    const warnings = echoDiag.parsed_card?.warnings ?? [];
+    const truncatedOcr = truncateDiagOcrText(
+      echoDiag.raw_ocr_text ?? echoDiag.parsed_card?.raw_ocr_text,
+    );
+
+    lines.push(
+      `- **Échos détectés :** ${echoSummary}`,
+      `- **Avertissements :** ${warnings.length > 0 ? warnings.join(" ; ") : "Aucun"}`,
+    );
+    if (truncatedOcr) {
+      lines.push("```text", truncatedOcr, "```");
+    } else {
+      lines.push("- **OCR brut :** vide");
+    }
+  } else {
+    lines.push("_Diagnostic OCR Écho non disponible._");
+  }
+
+  lines.push("", "## OCR Perso / Arme");
+  if (rosterDiag) {
+    const parsed = rosterDiag.parsed;
+    const resonatorParts: string[] = [];
+    if (parsed?.resonator_name) {
+      resonatorParts.push(parsed.resonator_name);
+    }
+    if (parsed?.resonator_level !== null && parsed?.resonator_level !== undefined) {
+      resonatorParts.push(`Lv.${parsed.resonator_level}`);
+    }
+    if (parsed?.sequence !== null && parsed?.sequence !== undefined) {
+      resonatorParts.push(`S${parsed.sequence}`);
+    }
+    const weaponParts: string[] = [];
+    if (parsed?.weapon_name) {
+      weaponParts.push(parsed.weapon_name);
+    }
+    if (parsed?.weapon_level !== null && parsed?.weapon_level !== undefined) {
+      weaponParts.push(`Lv.${parsed.weapon_level}`);
+    }
+    if (parsed?.weapon_rank !== null && parsed?.weapon_rank !== undefined) {
+      weaponParts.push(`R${parsed.weapon_rank}`);
+    }
+    const warnings = parsed?.warnings ?? [];
+    const truncatedOcr = truncateDiagOcrText(rosterDiag.raw_ocr_text ?? parsed?.raw_ocr_text);
+
+    lines.push(
+      `- **Écran source :** \`${parsed?.source_screen ?? "unknown"}\``,
+      `- **Résonateur :** ${resonatorParts.length > 0 ? resonatorParts.join(" · ") : "--"}`,
+      `- **Arme :** ${weaponParts.length > 0 ? weaponParts.join(" · ") : "--"}`,
+      `- **Avertissements :** ${warnings.length > 0 ? warnings.join(" ; ") : "Aucun"}`,
+    );
+    if (truncatedOcr) {
+      lines.push("```text", truncatedOcr, "```");
+    } else {
+      lines.push("- **OCR brut :** vide");
+    }
+  } else {
+    lines.push("_Diagnostic OCR Perso / Arme non disponible._");
+  }
+
+  return `${lines.join("\n")}\n`;
+}
+
 function formatInputTimestamp(secs: number): string {
   if (!Number.isFinite(secs) || secs < 0) {
     return "00:00.0";
@@ -423,6 +614,9 @@ export function TelemetryPage({
   const [hasRunAllDiag, setHasRunAllDiag] = useState<boolean>(false);
   const [allDiagDrawerOpen, setAllDiagDrawerOpen] = useState<boolean>(false);
   const [captureDiagError, setCaptureDiagError] = useState<IpcError | null>(null);
+  const [copyDiagStatus, setCopyDiagStatus] = useState<"idle" | "copied">("idle");
+  const [copyDiagError, setCopyDiagError] = useState<string | null>(null);
+  const copyDiagTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // Overlay HUD appearance settings
   const [overlaySettingsForm, setOverlaySettingsForm] =
@@ -458,6 +652,15 @@ export function TelemetryPage({
 
   const reportCacheRef = useRef<Map<string, RunDiagnosticReport>>(new Map());
   const reportSectionRef = useRef<HTMLElement | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (copyDiagTimerRef.current !== null) {
+        clearTimeout(copyDiagTimerRef.current);
+        copyDiagTimerRef.current = null;
+      }
+    };
+  }, []);
 
   useEffect(() => {
     if (scrollToReportNonce === 0 || !report) {
@@ -1157,6 +1360,40 @@ export function TelemetryPage({
     }
 
     setIsRunningAllDiag(false);
+  };
+
+  const handleCopyAllInOneDiagnostics = async () => {
+    setCopyDiagError(null);
+    const markdown = buildAllInOneDiagnosticsMarkdown(
+      capabilities,
+      captureDiag,
+      echoCaptureDiag,
+      rosterCaptureDiag,
+    );
+
+    try {
+      if (
+        typeof navigator === "undefined" ||
+        !navigator.clipboard ||
+        typeof navigator.clipboard.writeText !== "function"
+      ) {
+        throw new Error("Clipboard API unavailable");
+      }
+      await navigator.clipboard.writeText(markdown);
+      setCopyDiagStatus("copied");
+      if (copyDiagTimerRef.current !== null) {
+        clearTimeout(copyDiagTimerRef.current);
+      }
+      copyDiagTimerRef.current = setTimeout(() => {
+        copyDiagTimerRef.current = null;
+        setCopyDiagStatus("idle");
+      }, COPY_DIAG_FEEDBACK_MS);
+    } catch {
+      setCopyDiagStatus("idle");
+      setCopyDiagError(
+        "Impossible de copier le diagnostic dans le presse-papiers dans cet environnement.",
+      );
+    }
   };
 
   const handleSaveOverlaySettings = async () => {
@@ -2597,8 +2834,30 @@ export function TelemetryPage({
                     >
                       {isRunningAllDiag ? "Diagnostic en cours..." : "Diagnostic Tout-en-Un"}
                     </button>
+                    {hasAnyCaptureDiag && (
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        data-testid="copy-all-in-one-diag-btn"
+                        onClick={() => void handleCopyAllInOneDiagnostics()}
+                      >
+                        {copyDiagStatus === "copied"
+                          ? "Diagnostic copié !"
+                          : "Copier le diagnostic (Markdown)"}
+                      </button>
+                    )}
                   </div>
                 </div>
+
+                {copyDiagError && (
+                  <div
+                    className="warning-banner"
+                    role="alert"
+                    data-testid="copy-all-in-one-diag-error"
+                  >
+                    {copyDiagError}
+                  </div>
+                )}
 
                 {hasAnyCaptureDiag && (
                   <>

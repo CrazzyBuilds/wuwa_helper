@@ -1077,6 +1077,11 @@ export interface EchoScanToastPayload {
   duplicate_count: number;
 }
 
+export interface ScannerStatusChangedPayload {
+  active: boolean;
+  kind: "echoes" | "roster" | "idle" | string;
+}
+
 export interface StartLiveTelemetryRequest {
   mode: EndgameMode;
   floor_id?: string | null;
@@ -1099,6 +1104,7 @@ export const TELEMETRY_STATUS_CHANGED_EVENT = "telemetry://status-changed";
 export const SCANNER_ECHO_DETECTED_EVENT = "scanner://echo-detected";
 export const SCANNER_ECHO_TOAST_EVENT = "scanner://echo-toast";
 export const SCANNER_ROSTER_DETECTED_EVENT = "scanner://roster-detected";
+export const SCANNER_STATUS_CHANGED_EVENT = "scanner://status-changed";
 export const SETTINGS_HOTKEYS_CHANGED_EVENT = "settings://hotkeys-changed";
 export const SETTINGS_OVERLAY_CHANGED_EVENT = "settings://overlay-changed";
 

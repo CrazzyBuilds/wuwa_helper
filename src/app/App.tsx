@@ -458,6 +458,15 @@ export function App({
           .catch(() => {
             // Ignore background refresh failures.
           });
+        void onListResonatorBuilds()
+          .then((items) => {
+            if (!cancelled) {
+              setSavedBuildsCount(items.length);
+            }
+          })
+          .catch(() => {
+            // Ignore background refresh failures.
+          });
       }
     })
       .then((unlisten) => {
@@ -506,7 +515,7 @@ export function App({
       unlistenScanToast?.();
       unlistenRunCompleted?.();
     };
-  }, [hash, onListCombatRuns, onListEchoes, pushScanToast, pushToast]);
+  }, [hash, onListCombatRuns, onListEchoes, onListResonatorBuilds, pushScanToast, pushToast]);
 
   useEffect(() => {
     const handleHashChange = () => {
@@ -731,9 +740,14 @@ export function App({
         </div>
 
         <div className="dashboard-actions">
-          <span className="hotkey-hint-bar" data-testid="header-hotkey-hint">
+          <span
+            className="hotkey-hint-bar"
+            data-testid="header-hotkey-hint"
+            title={`${hotkeys.scan_echo} : Scan Écho / Perso / Arme / S0–S6`}
+          >
             <kbd>{hotkeys.toggle_run}</kbd> Run · <kbd>{hotkeys.toggle_overlay}</kbd> Overlay ·{" "}
             <kbd>{hotkeys.toggle_overlay_lock}</kbd> Déplacer · <kbd>{hotkeys.scan_echo}</kbd> Scan
+            Écho / Perso / Arme / S0–S6
           </span>
           <button
             type="button"

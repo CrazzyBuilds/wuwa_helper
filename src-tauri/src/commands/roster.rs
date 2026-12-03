@@ -28,8 +28,8 @@ use wuwa_domain::toa::{
 };
 
 use super::echoes::{
-    emit_echo_scan_toast, EchoScanToastPayload, ECHO_DIAG_PREVIEW_MAX_DIM,
-    WATCH_SCAN_CHANGE_THRESHOLD, WATCH_SCAN_POLL_INTERVAL,
+    emit_echo_scan_toast, emit_scanner_status_changed, EchoScanToastPayload,
+    ECHO_DIAG_PREVIEW_MAX_DIM, WATCH_SCAN_CHANGE_THRESHOLD, WATCH_SCAN_POLL_INTERVAL,
 };
 use super::{
     compute_frame_mean_brightness, encode_rgba_preview_png_data_url, DashboardCaptureExclusionGuard,
@@ -608,7 +608,7 @@ fn scan_roster_panel_dual_pass(
     )
 }
 
-fn scan_frame_for_roster(
+pub(super) fn scan_frame_for_roster(
     frame: &Frame,
     profile: &HudCalibrationProfile,
     ocr: &dyn OcrEngine,
@@ -808,7 +808,7 @@ pub fn merge_scanned_roster_into_build(
     Ok(Some(build))
 }
 
-fn build_roster_scan_toast(
+pub(super) fn build_roster_scan_toast(
     source: &str,
     dataset: &StaticDataset,
     result: Result<&RosterScanResult, &IpcError>,
@@ -1292,6 +1292,8 @@ pub fn start_watch_and_scan_roster(
 
                 thread::sleep(WATCH_SCAN_POLL_INTERVAL);
             }
+
+            emit_scanner_status_changed(&worker_app, false, "idle");
         }) {
         Ok(handle) => handle,
         Err(err) => {
@@ -1304,13 +1306,23 @@ pub fn start_watch_and_scan_roster(
     };
 
     state.attach_scanner_worker(&stop_flag, join_handle)?;
+    if !stop_flag.load(Ordering::SeqCst) {
+        emit_scanner_status_changed(&app, true, "roster");
+    }
     Ok(true)
 }
 
 /// Stops the passive watch-and-scan Roster background thread if running.
 #[tauri::command]
-pub fn stop_watch_and_scan_roster(state: State<'_, AppState>) -> Result<bool, IpcError> {
-    state.stop_scanner_worker()
+pub fn stop_watch_and_scan_roster(
+    state: State<'_, AppState>,
+    app: AppHandle,
+) -> Result<bool, IpcError> {
+    let stopped = state.stop_scanner_worker()?;
+    if stopped {
+        emit_scanner_status_changed(&app, false, "idle");
+    }
+    Ok(stopped)
 }
 
 /// Pure testable implementation importing a full community roster JSON payload

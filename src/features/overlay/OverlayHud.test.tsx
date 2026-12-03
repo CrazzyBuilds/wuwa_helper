@@ -449,7 +449,7 @@ describe("OverlayHud", () => {
     expect(screen.getByTestId("overlay-hud-mode-badge")).toHaveTextContent("Scan");
     const scanPanel = screen.getByTestId("overlay-scan-panel");
     expect(scanPanel).toHaveTextContent("Mode Scan 0-Touch");
-    expect(scanPanel).toHaveTextContent("F10 : Écho · Watch & Scan actif");
+    expect(scanPanel).toHaveTextContent("F10 : Scan universel (Écho / Perso / Arme / S0–S6)");
     expect(screen.getByTestId("overlay-scan-counter")).toHaveTextContent("1 scanné(s)");
     expect(screen.getByTestId("overlay-scan-toast")).toHaveTextContent("Dreamless");
 
@@ -473,7 +473,7 @@ describe("OverlayHud", () => {
     expect(screen.getByTestId("overlay-hud-mode-badge")).toHaveTextContent("Scan");
     expect(screen.getByTestId("overlay-scan-panel")).toBeInTheDocument();
     expect(screen.getByTestId("overlay-scan-waiting")).toHaveTextContent(
-      "Prêt — ouvrez un Écho, Perso, Arme ou Chaîne de résonance en jeu.",
+      "Prêt — ouvrez un Écho, Perso, Arme ou Chaîne de résonance en jeu, puis appuyez sur F10.",
     );
     expect(screen.queryByTestId("overlay-dps")).not.toBeInTheDocument();
 
@@ -537,5 +537,104 @@ describe("OverlayHud", () => {
     });
     expect(screen.getByTestId("overlay-hud-mode-badge")).toHaveTextContent("WhiWa");
     expect(screen.getByTestId("overlay-whiwa-grid")).toBeInTheDocument();
+  });
+
+  it("keeps auto mode in scan layout when initialWatchScanActive is true even without a scanToast", () => {
+    const { rerender } = render(
+      <OverlayHud
+        initialSnapshot={null}
+        initialScanToast={null}
+        initialWatchScanActive={true}
+        initialWatchScanKind="echoes"
+      />,
+    );
+
+    expect(screen.getByTestId("overlay-hud-mode-badge")).toHaveTextContent("Scan");
+    const scanPanel = screen.getByTestId("overlay-scan-panel");
+    expect(scanPanel).toHaveTextContent("Watch & Scan actif (Échos) · F10 disponible");
+    expect(screen.getByTestId("overlay-scan-waiting")).toHaveTextContent(
+      "Prêt — ouvrez un Écho, Perso, Arme ou Chaîne de résonance en jeu, puis appuyez sur F10.",
+    );
+    expect(screen.queryByTestId("overlay-dps")).not.toBeInTheDocument();
+
+    rerender(
+      <OverlayHud
+        initialSnapshot={{ ...ACTIVE_SNAPSHOT, status: "WAITING" }}
+        initialScanToast={null}
+        initialWatchScanActive={true}
+        initialWatchScanKind="roster"
+      />,
+    );
+
+    expect(screen.getByTestId("overlay-hud-mode-badge")).toHaveTextContent("Scan");
+    expect(screen.getByTestId("overlay-scan-panel")).toHaveTextContent(
+      "Watch & Scan actif (Persos & Armes) · F10 disponible",
+    );
+  });
+
+  it("overrides watchScanActive in auto mode and switches cleanly to ToA when active combat starts", () => {
+    const { rerender } = render(
+      <OverlayHud
+        initialSnapshot={{ ...ACTIVE_SNAPSHOT, status: "WAITING", mode: "Toa" }}
+        initialWatchScanActive={true}
+        initialWatchScanKind="echoes"
+      />,
+    );
+
+    expect(screen.getByTestId("overlay-hud-mode-badge")).toHaveTextContent("Scan");
+    expect(screen.getByTestId("overlay-scan-panel")).toBeInTheDocument();
+
+    rerender(
+      <OverlayHud
+        initialSnapshot={{ ...ACTIVE_SNAPSHOT, status: "ACTIVE", mode: "Toa" }}
+        initialWatchScanActive={true}
+        initialWatchScanKind="echoes"
+      />,
+    );
+
+    expect(screen.getByTestId("overlay-hud-mode-badge")).toHaveTextContent("ToA");
+    expect(screen.queryByTestId("overlay-scan-panel")).not.toBeInTheDocument();
+    expect(screen.getByTestId("overlay-dps")).toHaveTextContent("48,250 DPS");
+    expect(screen.getByTestId("overlay-boss-hp")).toHaveTextContent("61.4%");
+  });
+
+  it("holds scan mode for 15s with persisted last scan summary after the 4s toast auto-dismisses", () => {
+    vi.useFakeTimers();
+    try {
+      const savedToast: EchoScanToastPayload = {
+        source: "f10",
+        status: "saved",
+        title: "Jinhsi",
+        detail: "Lv.90 · S2 sauvegardé",
+        echo_name: null,
+        substat_count: 0,
+        saved_count: 1,
+        duplicate_count: 0,
+      };
+
+      render(<OverlayHud initialSnapshot={null} initialScanToast={savedToast} />);
+
+      expect(screen.getByTestId("overlay-hud-mode-badge")).toHaveTextContent("Scan");
+      expect(screen.getByTestId("overlay-scan-toast")).toHaveTextContent("Jinhsi");
+
+      // After 4s: toast disappears, but scan hold keeps Scan mode active with persisted summary
+      act(() => {
+        vi.advanceTimersByTime(4000);
+      });
+      expect(screen.queryByTestId("overlay-scan-toast")).not.toBeInTheDocument();
+      expect(screen.getByTestId("overlay-hud-mode-badge")).toHaveTextContent("Scan");
+      expect(screen.getByTestId("overlay-scan-last-summary")).toHaveTextContent(
+        "Dernier scan : Jinhsi — Lv.90 · S2 sauvegardé",
+      );
+
+      // After total 15s: scan hold expires and auto mode falls back to ToA
+      act(() => {
+        vi.advanceTimersByTime(11000);
+      });
+      expect(screen.getByTestId("overlay-hud-mode-badge")).toHaveTextContent("ToA");
+      expect(screen.queryByTestId("overlay-scan-panel")).not.toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

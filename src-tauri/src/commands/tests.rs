@@ -4224,3 +4224,261 @@ fn test_capture_diagnostics_reports_boss_hp_active_slot_and_resonance_chain_sequ
         .expect("chain capture diagnostics");
     assert_eq!(chain_diag.resonance_chain_sequence, Some(3));
 }
+
+#[test]
+fn smart_scan_frame_echo_panel_persists_echo_and_deduplicates() {
+    use wuwa_capture::replay::MemoryFrameSource;
+
+    let state = test_state();
+    let profile = HudCalibrationProfile::default_16_9();
+    let (_, _, echo_w, echo_h) = profile
+        .echo_details_panel
+        .to_pixel_bounds(1280, 720)
+        .expect("echo panel bounds");
+
+    let frame = SyntheticHudBuilder::new(1280, 720, profile.clone())
+        .timestamp_ms(1_000)
+        .background([24, 28, 36, 255])
+        .build()
+        .expect("synthetic echo frame");
+
+    let echo_ocr = StubOcrEngine::with_fn(move |crop| {
+        let is_echo_panel = (crop.width() == echo_w && crop.height() == echo_h)
+            || (crop.width() == echo_w + 32 && crop.height() == echo_h + 32);
+        if is_echo_panel {
+            Ok(
+                "Reminiscence: Fenrico +25\nCOST 4\nCrit. DMG 44.0%\nATK 150\n+ Crit. Rate 8.7%\n+ ATK 9.4%\n+ Resonance Skill DMG Bonus 9.4%\n+ Basic Attack DMG Bonus 10.9%\n+ Energy Regen 9.2%\nSonata Effect\nDream of the Lost (3/3)\n"
+                    .to_string(),
+            )
+        } else {
+            Ok(String::new())
+        }
+    });
+
+    // First F10 scan persists the Echo from a single frame.
+    let mut source1 = MemoryFrameSource::new([frame.clone()]);
+    let outcome1 = smart_scan_frame_with_sources(&state, &mut source1, &echo_ocr, &profile)
+        .expect("smart scan echo outcome");
+    match outcome1 {
+        SmartScanOutcome::Echoes {
+            card,
+            saved_count,
+            duplicate_count,
+            toast,
+        } => {
+            assert_eq!(card.echoes.len(), 1);
+            assert_eq!(card.echoes[0].name, "Reminiscence: Fenrico");
+            assert_eq!(card.echoes[0].sonata_set, "Dream of the Lost");
+            assert_eq!(saved_count, 1);
+            assert_eq!(duplicate_count, 0);
+            assert_eq!(toast.source, "f10");
+            assert_eq!(toast.status, "saved");
+            assert_eq!(toast.saved_count, 1);
+        }
+        other => panic!("expected SmartScanOutcome::Echoes, got {other:?}"),
+    }
+
+    let stored = list_echoes_impl(&state).expect("list stored echoes");
+    assert_eq!(stored.len(), 1);
+    assert_eq!(stored[0].name, "Reminiscence: Fenrico");
+
+    // Second F10 scan of the exact same Echo detects duplicate without adding a copy.
+    let mut source2 = MemoryFrameSource::new([frame]);
+    let outcome2 = smart_scan_frame_with_sources(&state, &mut source2, &echo_ocr, &profile)
+        .expect("smart scan duplicate echo");
+    match outcome2 {
+        SmartScanOutcome::Echoes {
+            saved_count,
+            duplicate_count,
+            toast,
+            ..
+        } => {
+            assert_eq!(saved_count, 0);
+            assert_eq!(duplicate_count, 1);
+            assert_eq!(toast.status, "duplicate");
+        }
+        other => panic!("expected SmartScanOutcome::Echoes (duplicate), got {other:?}"),
+    }
+    assert_eq!(list_echoes_impl(&state).expect("still 1 echo").len(), 1);
+}
+
+#[test]
+fn smart_scan_frame_falls_back_to_overview_weapon_and_resonance_chain_s6() {
+    use wuwa_capture::replay::MemoryFrameSource;
+
+    let state = test_state();
+    let profile = HudCalibrationProfile::default_16_9();
+    let width = 1280u32;
+    let height = 720u32;
+    let (_, _, res_w, res_h) = profile
+        .resonator_panel
+        .to_pixel_bounds(width, height)
+        .expect("resonator panel bounds");
+
+    let menu_frame = SyntheticHudBuilder::new(width, height, profile.clone())
+        .timestamp_ms(2_000)
+        .background([24, 28, 36, 255])
+        .build()
+        .expect("synthetic menu frame");
+
+    // 1. Resonator Overview frame (no Echo on right) -> falls back to Roster and saves Phrolova.
+    let overview_ocr = StubOcrEngine::with_fn(move |crop| {
+        let is_left_panel = (crop.width() == res_w && crop.height() == res_h)
+            || (crop.width() == res_w + 32 && crop.height() == res_h + 32);
+        if is_left_panel {
+            Ok("Phrolova\nLv. 90/90\nSequence 0".to_string())
+        } else {
+            Ok(String::new())
+        }
+    });
+    let mut overview_source = MemoryFrameSource::new([menu_frame.clone()]);
+    let overview_outcome =
+        smart_scan_frame_with_sources(&state, &mut overview_source, &overview_ocr, &profile)
+            .expect("smart scan overview");
+    match overview_outcome {
+        SmartScanOutcome::Roster { result, toast } => {
+            assert!(result.updated);
+            let saved = result.saved_build.expect("saved phrolova build");
+            assert_eq!(saved.resonator_id, "phrolova");
+            assert_eq!(saved.level, 90);
+            assert_eq!(saved.sequence_node, 0);
+            assert_eq!(toast.source, "f10");
+            assert_eq!(toast.status, "saved");
+            assert_eq!(toast.saved_count, 1);
+        }
+        other => panic!("expected SmartScanOutcome::Roster for Overview, got {other:?}"),
+    }
+
+    // 2. Weapon frame immediately following Overview -> links Lethean Elegy Lv.90 to Phrolova.
+    let weapon_ocr = StubOcrEngine::with_fn(move |crop| {
+        let is_left_panel = (crop.width() == res_w && crop.height() == res_h)
+            || (crop.width() == res_w + 32 && crop.height() == res_h + 32);
+        if is_left_panel {
+            Ok("Lethean Elegy\nLv. 90/90\nSyntonize Rank 1".to_string())
+        } else {
+            Ok(String::new())
+        }
+    });
+    let mut weapon_source = MemoryFrameSource::new([menu_frame]);
+    let weapon_outcome =
+        smart_scan_frame_with_sources(&state, &mut weapon_source, &weapon_ocr, &profile)
+            .expect("smart scan weapon");
+    match weapon_outcome {
+        SmartScanOutcome::Roster { result, toast } => {
+            assert!(result.updated);
+            let saved = result.saved_build.expect("updated phrolova build");
+            assert_eq!(saved.resonator_id, "phrolova");
+            assert_eq!(saved.weapon_id.as_deref(), Some("lethean_elegy"));
+            assert_eq!(saved.weapon_level, 90);
+            assert_eq!(saved.weapon_rank, 1);
+            assert_eq!(toast.source, "f10");
+            assert_eq!(toast.status, "saved");
+            assert_eq!(toast.saved_count, 1);
+        }
+        other => panic!("expected SmartScanOutcome::Roster for Weapon, got {other:?}"),
+    }
+
+    // 3. Resonance Chain S6 frame (synthetic 6-node gold chain + star sidebar, empty OCR)
+    //    -> updates Phrolova to sequence_node == 6 without losing her weapon.
+    let mut chain_rgba = [24u8, 28, 36, 255].repeat((width * height) as usize);
+    let paint_rect = |buf: &mut [u8], rect: NormalizedRect, color: [u8; 4]| {
+        let (x0, y0, rw, rh) = rect
+            .to_pixel_bounds(width, height)
+            .expect("valid rect bounds");
+        for py in y0..(y0 + rh) {
+            for px in x0..(x0 + rw) {
+                let idx = ((py * width + px) * 4) as usize;
+                buf[idx..idx + 4].copy_from_slice(&color);
+            }
+        }
+    };
+    let gold = [235, 205, 115, 255];
+    paint_rect(
+        &mut chain_rgba,
+        NormalizedRect {
+            x: 0.028,
+            y: 0.650,
+            w: 0.016,
+            h: 0.040,
+        },
+        gold,
+    );
+    for (nx, ny) in [
+        (0.4943_f32, 0.8999_f32),
+        (0.5994, 0.8522),
+        (0.6822, 0.7607),
+        (0.7460, 0.6301),
+        (0.7944, 0.4729),
+        (0.8036, 0.2597),
+    ] {
+        paint_rect(
+            &mut chain_rgba,
+            NormalizedRect {
+                x: nx - 0.012,
+                y: ny - 0.020,
+                w: 0.024,
+                h: 0.040,
+            },
+            gold,
+        );
+    }
+    let chain_frame =
+        Frame::try_new(3_000, width, height, chain_rgba).expect("synthetic s6 chain frame");
+    let mut chain_source = MemoryFrameSource::new([chain_frame]);
+    let empty_ocr = StubOcrEngine::fixed("");
+    let chain_outcome =
+        smart_scan_frame_with_sources(&state, &mut chain_source, &empty_ocr, &profile)
+            .expect("smart scan resonance chain s6");
+    match chain_outcome {
+        SmartScanOutcome::Roster { result, toast } => {
+            assert_eq!(result.scanned.source_screen, "resonator_chain");
+            assert_eq!(result.scanned.sequence, Some(6));
+            assert!(result.updated);
+            let saved = result.saved_build.expect("updated s6 build");
+            assert_eq!(saved.resonator_id, "phrolova");
+            assert_eq!(saved.sequence_node, 6);
+            assert_eq!(saved.weapon_id.as_deref(), Some("lethean_elegy"));
+            assert_eq!(saved.weapon_level, 90);
+            assert_eq!(toast.source, "f10");
+            assert_eq!(toast.status, "saved");
+            assert_eq!(toast.saved_count, 1);
+        }
+        other => panic!("expected SmartScanOutcome::Roster for S6 chain, got {other:?}"),
+    }
+
+    let stored_builds = list_resonator_builds_impl(&state).expect("list stored builds");
+    assert_eq!(stored_builds.len(), 1);
+    assert_eq!(stored_builds[0].resonator_id, "phrolova");
+    assert_eq!(stored_builds[0].sequence_node, 6);
+    assert_eq!(stored_builds[0].weapon_id.as_deref(), Some("lethean_elegy"));
+    assert_eq!(stored_builds[0].weapon_level, 90);
+}
+
+#[test]
+fn smart_scan_frame_blank_screen_returns_nothing_detected_error_toast() {
+    use wuwa_capture::replay::MemoryFrameSource;
+
+    let state = test_state();
+    let profile = HudCalibrationProfile::default_16_9();
+    let blank_frame = Frame::try_new(4_000, 1280, 720, vec![20u8; 1280 * 720 * 4])
+        .expect("synthetic blank frame");
+    let mut source = MemoryFrameSource::new([blank_frame]);
+    let empty_ocr = StubOcrEngine::fixed("");
+
+    let outcome = smart_scan_frame_with_sources(&state, &mut source, &empty_ocr, &profile)
+        .expect("smart scan blank frame");
+    match outcome {
+        SmartScanOutcome::NothingDetected { toast } => {
+            assert_eq!(toast.source, "f10");
+            assert_eq!(toast.status, "error");
+            assert_eq!(toast.title, "Scan F10");
+            assert_eq!(
+                toast.detail,
+                "Aucun Écho, Perso, Arme ou Chaîne S0–S6 détecté sur l'écran"
+            );
+            assert_eq!(toast.saved_count, 0);
+            assert_eq!(toast.duplicate_count, 0);
+        }
+        other => panic!("expected SmartScanOutcome::NothingDetected, got {other:?}"),
+    }
+}

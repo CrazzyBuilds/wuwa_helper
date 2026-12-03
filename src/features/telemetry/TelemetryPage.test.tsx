@@ -18,7 +18,7 @@ import type {
   StaticCatalogResponse,
 } from "../../shared/ipc";
 import type { TelemetryTeamPreset } from "../../shared/wuwaHelpers";
-import { TelemetryPage } from "./TelemetryPage";
+import { TelemetryPage, buildAllInOneDiagnosticsMarkdown } from "./TelemetryPage";
 
 const SAMPLE_CATALOG: StaticCatalogResponse = {
   schema_version: "v1",
@@ -2075,5 +2075,142 @@ describe("TelemetryPage", () => {
       expect(within(strip).getByTestId("diag-concerto")).toHaveTextContent("Hors combat");
     });
     expect(within(strip).getByTestId("diag-concerto")).toHaveClass("capture-health-pill--neutral");
+  });
+
+  it("shows 1-click Copy Markdown diagnostic button after All-in-One check and copies structured Markdown summary", async () => {
+    const user = userEvent.setup();
+    const writeTextMock = vi.fn<(text: string) => Promise<void>>().mockResolvedValue(undefined);
+    const originalClipboard = navigator.clipboard;
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText: writeTextMock },
+      configurable: true,
+    });
+
+    try {
+      const captureOk: CaptureDiagnosticsResult = {
+        capture_target: "window:7001",
+        hud_profile: "21:9",
+        frame_width: 3440,
+        frame_height: 1440,
+        mean_brightness: 88.5,
+        is_likely_black_frame: false,
+        raw_timer_ocr: "04:12",
+        parsed_timer_secs: 252,
+        pause_modal_visible: false,
+        timer_crop_png_base64: "data:image/png;base64,TIMER_RAW",
+        timer_bw_png_base64: "data:image/png;base64,TIMER_BW",
+        raw_whiwa_score_ocr: "2450",
+        parsed_whiwa_score: 2450,
+        boss_hp_pct: 61.5,
+        active_slot: 2,
+        concerto_pct: 94.0,
+        resonance_chain_sequence: 3,
+      };
+      const echoOk: EchoCaptureDiagnosticsResult = {
+        capture_target: "window:7001",
+        hud_profile: "21:9",
+        frame_width: 3440,
+        frame_height: 1440,
+        mean_brightness: 88.5,
+        is_likely_black_frame: false,
+        echo_roi: { x: 0.735, y: 0.1, w: 0.255, h: 0.8 },
+        echo_crop_png_base64: "data:image/png;base64,ECHO_RAW",
+        echo_preprocessed_png_base64: "data:image/png;base64,ECHO_BW",
+        raw_ocr_text: "Dreamless Cost 4 Crit. Rate 22.0%",
+        parsed_card: {
+          resonator_name: null,
+          resonator_level: null,
+          weapon_name: null,
+          weapon_rank: null,
+          echoes: [
+            {
+              id: "diag-echo-dreamless",
+              name: "Dreamless",
+              cost: "Cost4",
+              sonata_set: "Havoc Eclipse",
+              main_stat_kind: "CritRate",
+              main_stat_value: 0.22,
+              substats: [],
+              locked_by_resonator: null,
+            },
+          ],
+          warnings: ["Substat 5 missing"],
+        },
+      };
+      const rosterOk: RosterCaptureDiagnosticsResult = {
+        capture_target: "window:7001",
+        hud_profile: "21:9",
+        frame_width: 3440,
+        frame_height: 1440,
+        mean_luma: 87.1,
+        looks_black: false,
+        resonator_roi: { x: 0.14, y: 0.115, w: 0.17, h: 0.49 },
+        raw_crop_png_base64: "data:image/png;base64,ROSTER_RAW",
+        preprocessed_png_base64: "data:image/png;base64,ROSTER_BW",
+        raw_ocr_text: "Jinhsi Lv.90 Ages of Harvest R1",
+        parsed: {
+          source_screen: "resonator_weapon",
+          resonator_id: "jinhsi",
+          resonator_name: "Jinhsi",
+          resonator_level: 90,
+          sequence: 2,
+          weapon_id: "ages_of_harvest",
+          weapon_name: "Ages of Harvest",
+          weapon_level: 90,
+          weapon_rank: 1,
+          warnings: [],
+        },
+      };
+
+      const caps = { ...WINDOWS_CAPABILITIES, is_elevated_admin: true };
+
+      render(
+        <TelemetryPage
+          catalog={SAMPLE_CATALOG}
+          initialSubTab="settings"
+          onGetCaptureCapabilities={vi.fn().mockResolvedValue(caps)}
+          onListCombatRuns={vi.fn().mockResolvedValue([])}
+          onListTeams={vi.fn().mockResolvedValue([])}
+          onTestCaptureDiagnostics={vi.fn().mockResolvedValue(captureOk)}
+          onTestEchoCaptureDiagnostics={vi.fn().mockResolvedValue(echoOk)}
+          onTestRosterCaptureDiagnostics={vi.fn().mockResolvedValue(rosterOk)}
+        />,
+      );
+
+      const panel = await screen.findByTestId("capture-settings-panel");
+      expect(within(panel).queryByTestId("copy-all-in-one-diag-btn")).not.toBeInTheDocument();
+
+      await user.click(within(panel).getByTestId("run-all-capture-diagnostics-btn"));
+
+      const copyBtn = await within(panel).findByTestId("copy-all-in-one-diag-btn");
+      expect(copyBtn).toHaveTextContent("Copier le diagnostic (Markdown)");
+
+      await user.click(copyBtn);
+
+      await waitFor(() => {
+        expect(writeTextMock).toHaveBeenCalledTimes(1);
+      });
+      const copiedMarkdown = writeTextMock.mock.calls[0][0];
+      expect(copiedMarkdown).toBe(
+        buildAllInOneDiagnosticsMarkdown(caps, captureOk, echoOk, rosterOk),
+      );
+      expect(copiedMarkdown).toContain("3440×1440");
+      expect(copiedMarkdown).toContain("04:12");
+      expect(copiedMarkdown).toContain("61.5%");
+      expect(copiedMarkdown).toContain("94% (Outro prêt)");
+      expect(copiedMarkdown).toContain("P2");
+      expect(copiedMarkdown).toContain("S3");
+      expect(copiedMarkdown).toContain("Dreamless");
+      expect(copiedMarkdown).toContain("Substat 5 missing");
+      expect(copiedMarkdown).toContain("Jinhsi · Lv.90 · S2");
+      expect(copiedMarkdown).toContain("Ages of Harvest · Lv.90 · R1");
+
+      expect(copyBtn).toHaveTextContent("Diagnostic copié !");
+    } finally {
+      Object.defineProperty(navigator, "clipboard", {
+        value: originalClipboard,
+        configurable: true,
+      });
+    }
   });
 });

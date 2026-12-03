@@ -23,7 +23,7 @@
         "title": "WuWa Helper Overlay",
         "url": "index.html#/overlay",
         "width": 390,
-        "height": 220,
+        "height": 270,
         "visible": false,
         "transparent": true,
         "decorations": false,
