@@ -818,6 +818,7 @@ describe("EchoOptimizerPage", () => {
       ],
       desired_substats: ["CritRate", "CritDmg", "AtkPct", "EnergyRegen"],
       target_min_roll_value: 1.8,
+      strategy: "Balanced",
     });
 
     const resultPanel = await screen.findByTestId("echo-roll-advisor-result");
@@ -845,6 +846,7 @@ describe("EchoOptimizerPage", () => {
       current_substats: [{ kind: "AtkPct", value: 0.075 }],
       desired_substats: ["CritRate", "CritDmg", "AtkPct", "EnergyRegen"],
       target_min_roll_value: null,
+      strategy: "Balanced",
     });
     expect(await screen.findByTestId("advisor-verdict-badge")).toHaveTextContent("RISQUÉ");
     expect(screen.queryByTestId("advisor-beat-target-card")).not.toBeInTheDocument();
@@ -922,5 +924,184 @@ describe("EchoOptimizerPage", () => {
       "RECYCLER (Trash)",
     );
     expect(screen.getByTestId("echo-roll-advisor-result")).toHaveTextContent("2.2%");
+  });
+
+  it("passes project_unmaxed_to_25 in constraints for both DPS and RV optimizers when EV checkbox is toggled", async () => {
+    const user = userEvent.setup();
+    const mockDpsOptimize = vi
+      .fn<(req: DpsOptimizeEchoesRequest) => Promise<DpsOptimizeEchoesResult>>()
+      .mockResolvedValue({ loadouts: [], top_substat_sensitivity: [] });
+    const mockRvOptimize = vi
+      .fn<(req: OptimizeEchoesRequest) => Promise<OptimizeEchoesResponse>>()
+      .mockResolvedValue({ loadouts: [], weak_links: [] });
+
+    render(
+      <EchoOptimizerPage
+        catalog={SAMPLE_CATALOG}
+        echoes={SAMPLE_ECHOES}
+        onOptimizeEchoesDps={mockDpsOptimize}
+        onOptimizeEchoLoadout={mockRvOptimize}
+      />,
+    );
+
+    const evCheckbox = screen.getByTestId("project-unmaxed-ev-checkbox");
+    expect(evCheckbox).not.toBeChecked();
+    await user.click(evCheckbox);
+    expect(evCheckbox).toBeChecked();
+
+    await user.click(screen.getByRole("button", { name: "Optimiser les Échos (DPS Réel)" }));
+    await waitFor(() => {
+      expect(mockDpsOptimize).toHaveBeenCalledTimes(1);
+    });
+    expect(mockDpsOptimize.mock.calls[0]?.[0]?.constraints.project_unmaxed_to_25).toBe(true);
+
+    await user.click(screen.getByRole("button", { name: "Roll Value (RV)" }));
+    await user.click(screen.getByRole("button", { name: "Optimiser les Échos" }));
+    await waitFor(() => {
+      expect(mockRvOptimize).toHaveBeenCalledTimes(1);
+    });
+    expect(mockRvOptimize.mock.calls[0]?.[0]?.constraints.project_unmaxed_to_25).toBe(true);
+  });
+
+  it("passes selected TuningStrategyProfile and renders next-checkpoint, recycle-loss, and strategy note metrics", async () => {
+    const user = userEvent.setup();
+    const mockAdvise = vi
+      .fn<(input: EchoTuningAdviceInput) => Promise<EchoTuningAdvice>>()
+      .mockResolvedValueOnce({
+        unlocked_slots: 2,
+        remaining_slots: 3,
+        current_roll_value: 1.6,
+        expected_final_roll_value: 2.35,
+        double_crit_probability_pct: 100.0,
+        at_least_one_crit_probability_pct: 100.0,
+        hit_3_plus_desired_probability_pct: 68.5,
+        beat_target_rv_probability_pct: null,
+        remaining_tuners: 30,
+        remaining_echo_exp: 126_100,
+        remaining_premium_tubes: 26,
+        verdict: "Roll",
+        rationale: "+10 Double Crit sécurisé : monter jusqu'à +15 pour le prochain palier.",
+        strategy: "SaveExp",
+        recommended_next_level: 15,
+        next_step_exp: 23_100,
+        next_step_tuners: 10,
+        invested_echo_exp: 16_500,
+        invested_tuners: 20,
+        net_exp_loss_if_recycled_now: 4_125,
+        net_tuners_loss_if_recycled_now: 14,
+        strategy_note: "Profil Économe en EXP : palier +15 validé grâce au Double Crit acquis.",
+      })
+      .mockResolvedValueOnce({
+        unlocked_slots: 1,
+        remaining_slots: 4,
+        current_roll_value: 0,
+        expected_final_roll_value: 0.72,
+        double_crit_probability_pct: 9.09,
+        at_least_one_crit_probability_pct: 57.58,
+        hit_3_plus_desired_probability_pct: 12.1,
+        beat_target_rv_probability_pct: null,
+        remaining_tuners: 40,
+        remaining_echo_exp: 138_200,
+        remaining_premium_tubes: 28,
+        verdict: "Trash",
+        rationale: "+5 Flat DEF : couper immédiatement sous profil Économe en EXP.",
+        strategy: "SaveExp",
+        recommended_next_level: 0,
+        next_step_exp: 0,
+        next_step_tuners: 0,
+        invested_echo_exp: 4_400,
+        invested_tuners: 10,
+        net_exp_loss_if_recycled_now: 1_100,
+        net_tuners_loss_if_recycled_now: 7,
+        strategy_note: "Recyclage immédiat conseillé pour préserver les Tubes d'EXP.",
+      });
+
+    render(
+      <EchoOptimizerPage
+        catalog={SAMPLE_CATALOG}
+        echoes={SAMPLE_ECHOES}
+        onAdviseEchoTuning={mockAdvise}
+      />,
+    );
+
+    await user.click(screen.getByText("Echo Roll Advisor (+0 → +25)"));
+
+    const strategySelector = screen.getByTestId("tuning-strategy-selector");
+    expect(strategySelector).toHaveTextContent("Équilibré (+10 → +15)");
+    expect(strategySelector).toHaveTextContent("Économe en EXP");
+    expect(strategySelector).toHaveTextContent("Économe en Tuners");
+    expect(strategySelector).toHaveTextContent("Min-Max Double Crit");
+    expect(strategySelector).toHaveTextContent("Build Rapide");
+
+    const saveExpBtn = screen.getByRole("button", { name: "Économe en EXP" });
+    await user.click(saveExpBtn);
+    expect(saveExpBtn).toHaveAttribute("aria-pressed", "true");
+
+    await user.click(screen.getByTestId("advisor-unmaxed-pick-e1"));
+    await user.click(screen.getByRole("button", { name: "Analyser les probabilités (+25)" }));
+
+    await waitFor(() => {
+      expect(mockAdvise).toHaveBeenCalledTimes(1);
+    });
+    expect(mockAdvise.mock.calls[0]?.[0]?.strategy).toBe("SaveExp");
+
+    expect(await screen.findByTestId("advisor-next-checkpoint-card")).toHaveTextContent("+15");
+    expect(screen.getByTestId("advisor-next-step-cost-card")).toHaveTextContent(
+      "23,100 EXP · 10 Tuners",
+    );
+    expect(screen.getByTestId("advisor-recycle-loss-card")).toHaveTextContent(
+      "Perte nette : 4,125 EXP (75 % remb.) · 14 Tuners (30 % remb.)",
+    );
+    expect(screen.getByTestId("advisor-strategy-note")).toHaveTextContent(
+      "Profil Économe en EXP : palier +15 validé grâce au Double Crit acquis.",
+    );
+
+    // Second evaluation returning recommended_next_level === 0 displays "Recycler maintenant"
+    await user.click(screen.getByRole("button", { name: "Analyser les probabilités (+25)" }));
+    await waitFor(() => {
+      expect(mockAdvise).toHaveBeenCalledTimes(2);
+    });
+    expect(await screen.findByTestId("advisor-next-checkpoint-card")).toHaveTextContent(
+      "Recycler maintenant",
+    );
+  });
+
+  it("populates Roll Advisor substats in 1 click from unmaxed inventory quick-pick bar", async () => {
+    const user = userEvent.setup();
+    const maxedEcho: Echo = {
+      id: "e-max",
+      name: "Mourning Aix",
+      cost: "Cost4",
+      sonata_set: "Celestial Light",
+      main_stat_kind: "CritDmg",
+      main_stat_value: 0.44,
+      substats: [
+        { kind: "CritRate", value: 0.084 },
+        { kind: "CritDmg", value: 0.168 },
+        { kind: "AtkPct", value: 0.09 },
+        { kind: "EnergyRegen", value: 0.096 },
+        { kind: "SkillDmgPct", value: 0.09 },
+      ],
+      locked_by_resonator: null,
+    };
+
+    render(<EchoOptimizerPage catalog={SAMPLE_CATALOG} echoes={[...SAMPLE_ECHOES, maxedEcho]} />);
+
+    await user.click(screen.getByText("Echo Roll Advisor (+0 → +25)"));
+
+    const quickPick = screen.getByTestId("advisor-unmaxed-quick-pick");
+    expect(quickPick).toHaveTextContent("Charger un Écho non maxé de mon inventaire (2)");
+    expect(quickPick).toHaveTextContent("Jue (+10 · 2/5)");
+    expect(quickPick).toHaveTextContent("Rocksteady Guardian (+5 · 1/5)");
+    expect(quickPick).not.toHaveTextContent("Mourning Aix");
+
+    await user.click(screen.getByTestId("advisor-unmaxed-pick-e1"));
+
+    expect(screen.getByTestId("advisor-level-badge")).toHaveTextContent("+10 (2/5 substats)");
+    const activeRolls = screen.getByTestId("advisor-active-rolls");
+    expect(activeRolls).toHaveTextContent("Crit Rate (%)");
+    expect(activeRolls).toHaveTextContent("Crit DMG (%)");
+    expect(screen.getByLabelText("Crit Rate (%)")).toHaveValue(8.4);
+    expect(screen.getByLabelText("Crit DMG (%)")).toHaveValue(16.8);
   });
 });

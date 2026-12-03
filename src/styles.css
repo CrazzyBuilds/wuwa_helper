@@ -5740,3 +5740,66 @@ textarea:focus-visible,
   align-items: center;
   gap: 6px;
 }
+
+.overlay-panel--minimal {
+  padding: 0;
+  background: transparent;
+  border-color: transparent;
+  backdrop-filter: none;
+}
+
+.overlay-hud--unlocked .overlay-panel--minimal {
+  padding: 6px 8px;
+  background: rgba(11, 15, 23, 0.84);
+}
+
+.overlay-minimal-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: nowrap;
+  font-size: 0.78rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.2;
+  padding: 6px 10px;
+  border-radius: 999px;
+  background: rgba(11, 15, 23, 0.88);
+  border: 1px solid rgba(56, 189, 248, 0.38);
+  backdrop-filter: blur(8px);
+  color: var(--text-primary);
+  white-space: nowrap;
+  width: fit-content;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.overlay-minimal-slot {
+  color: var(--accent);
+  font-weight: 800;
+}
+
+.overlay-minimal-sep {
+  color: rgba(148, 163, 184, 0.55);
+  font-weight: 400;
+}
+
+.overlay-minimal-item {
+  white-space: nowrap;
+}
+
+.overlay-minimal-item--whiwa {
+  color: #fde047;
+  font-weight: 700;
+}
+
+.overlay-minimal-item--concerto-ready {
+  color: #34d399;
+  font-weight: 800;
+}
+
+.overlay-minimal-item--scan {
+  color: #6ee7b7;
+  font-weight: 700;
+}

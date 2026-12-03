@@ -21,6 +21,10 @@ const ROLLING_WINDOW_SECS: f64 = 5.0;
 /// Shorter returns are treated as quickswap micro-blips.
 const MIN_ROTATION_RETURN_SECS: f64 = 8.0;
 
+/// Minimum interval (seconds) for a 2-slot return to slot 1 (without visiting all 3 team slots)
+/// to count as a full rotation reset in [`LiveOverlayTracker`].
+const MIN_TWO_SLOT_ROTATION_RETURN_SECS: f64 = 14.0;
+
 /// Gap threshold (seconds) between consecutive offensive inputs considered combat downtime.
 const DOWNTIME_GAP_THRESHOLD_SECS: f64 = 1.5;
 
@@ -79,6 +83,14 @@ const VISUAL_SLOT_DEBOUNCE_MAX_DT_MS: u64 = 500;
 /// Visual confidence threshold below which live visual-only slot changes always require 2
 /// consecutive agreeing frames.
 const VISUAL_SLOT_DEBOUNCE_CONFIDENCE: f64 = 0.85;
+
+/// Cooldown (ms) after any `Swap` input before high-confidence visual slot frames can override
+/// the active slot once swap inputs have been observed.
+const SWAP_AUTHORITATIVE_VISUAL_COOLDOWN_MS: u64 = 1_500;
+
+/// Consecutive agreeing visual frames required to override `active_slot` once `Swap` inputs
+/// have been observed.
+const SWAP_AUTHORITATIVE_VISUAL_STREAK: u8 = 3;
 
 /// Small floating-point tolerance for boundary comparisons.
 const FLOAT_EPSILON: f64 = 1e-9;
@@ -267,6 +279,26 @@ impl AutoRunController {
         boss_hp_pct: Option<f64>,
         pause_modal_visible: bool,
     ) -> AutoRunTransition {
+        self.update_with_whiwa(
+            timestamp_ms,
+            timer_secs,
+            boss_hp_pct,
+            pause_modal_visible,
+            false,
+        )
+    }
+
+    /// Advances the auto-run state machine with the latest frame observations, additionally
+    /// keeping active Whimpering Wastes runs alive when `whiwa_hud_visible` is `true` and
+    /// combat VFX temporarily obscures the countdown timer.
+    pub fn update_with_whiwa(
+        &mut self,
+        timestamp_ms: u64,
+        timer_secs: Option<f64>,
+        boss_hp_pct: Option<f64>,
+        pause_modal_visible: bool,
+        whiwa_hud_visible: bool,
+    ) -> AutoRunTransition {
         let timer_secs = timer_secs.filter(|t| t.is_finite() && *t >= 0.0);
         let boss_hp_pct = boss_hp_pct
             .filter(|hp| hp.is_finite())
@@ -398,27 +430,34 @@ impl AutoRunController {
                     }
                     None => {
                         self.timer_stuck_since_ms = None;
-                        self.missing_timer_streak = self.missing_timer_streak.saturating_add(1);
-                        if self.last_timer_secs.is_some() {
-                            let missing_since =
-                                *self.timer_missing_since_ms.get_or_insert(timestamp_ms);
-                            let missing_duration = timestamp_ms.saturating_sub(missing_since);
-                            let modal_recent = pause_modal_visible
-                                || self.last_pause_modal_ms.is_some_and(|seen_ms| {
-                                    timestamp_ms.saturating_sub(seen_ms)
-                                        <= AUTO_RUN_MODAL_RECENT_WINDOW_MS
-                                });
-                            let normal_complete = missing_duration
-                                >= AUTO_RUN_TIMER_MISSING_COMPLETE_MS
-                                && self.missing_timer_streak
-                                    >= AUTO_RUN_TIMER_MISSING_STREAK_COMPLETE;
-                            let modal_complete = modal_recent
-                                && missing_duration >= AUTO_RUN_MODAL_MISSING_COMPLETE_MS
-                                && self.missing_timer_streak
-                                    >= AUTO_RUN_MODAL_MISSING_STREAK_COMPLETE;
-                            if normal_complete || modal_complete {
-                                self.reset_internal();
-                                return AutoRunTransition::Completed;
+                        if whiwa_hud_visible && !pause_modal_visible {
+                            // Combat VFX hid the WhiWa timer while `Total Points` is still visible:
+                            // keep the active run alive cleanly without accumulating missing-timer streaks.
+                            self.timer_missing_since_ms = None;
+                            self.missing_timer_streak = 0;
+                        } else {
+                            self.missing_timer_streak = self.missing_timer_streak.saturating_add(1);
+                            if self.last_timer_secs.is_some() {
+                                let missing_since =
+                                    *self.timer_missing_since_ms.get_or_insert(timestamp_ms);
+                                let missing_duration = timestamp_ms.saturating_sub(missing_since);
+                                let modal_recent = pause_modal_visible
+                                    || self.last_pause_modal_ms.is_some_and(|seen_ms| {
+                                        timestamp_ms.saturating_sub(seen_ms)
+                                            <= AUTO_RUN_MODAL_RECENT_WINDOW_MS
+                                    });
+                                let normal_complete = missing_duration
+                                    >= AUTO_RUN_TIMER_MISSING_COMPLETE_MS
+                                    && self.missing_timer_streak
+                                        >= AUTO_RUN_TIMER_MISSING_STREAK_COMPLETE;
+                                let modal_complete = modal_recent
+                                    && missing_duration >= AUTO_RUN_MODAL_MISSING_COMPLETE_MS
+                                    && self.missing_timer_streak
+                                        >= AUTO_RUN_MODAL_MISSING_STREAK_COMPLETE;
+                                if normal_complete || modal_complete {
+                                    self.reset_internal();
+                                    return AutoRunTransition::Completed;
+                                }
                             }
                         }
                     }
@@ -1941,7 +1980,10 @@ pub struct LiveOverlayTracker {
     last_valid_ts_ms: Option<u64>,
     rotation_start_ts_ms: Option<u64>,
     active_slot: u8,
+    visited_slots_mask: u8,
+    has_seen_swap_input: bool,
     pending_visual_slot: Option<u8>,
+    pending_visual_slot_streak: u8,
     last_swap_input_ms: Option<u64>,
     last_concerto_pct: Option<f64>,
     outro_expires_at_ms: Option<u64>,
@@ -1988,7 +2030,10 @@ impl LiveOverlayTracker {
             last_valid_ts_ms: None,
             rotation_start_ts_ms: None,
             active_slot: 1,
+            visited_slots_mask: 1u8 << 1,
+            has_seen_swap_input: false,
             pending_visual_slot: None,
+            pending_visual_slot_streak: 0,
             last_swap_input_ms: None,
             last_concerto_pct: None,
             outro_expires_at_ms: None,
@@ -2029,8 +2074,10 @@ impl LiveOverlayTracker {
             if !is_valid_slot(new_slot) {
                 return;
             }
+            self.has_seen_swap_input = true;
             self.last_swap_input_ms = Some(event.timestamp_ms);
             self.pending_visual_slot = None;
+            self.pending_visual_slot_streak = 0;
             if new_slot != self.active_slot {
                 self.apply_slot_transition(new_slot, event.timestamp_ms);
             }
@@ -2086,6 +2133,7 @@ impl LiveOverlayTracker {
             if let Some(slot) = sample.active_slot.filter(|&s| is_valid_slot(s)) {
                 if self.last_swap_input_ms.is_none() {
                     self.active_slot = slot;
+                    self.visited_slots_mask |= 1u8 << slot;
                 }
             }
         }
@@ -2095,19 +2143,53 @@ impl LiveOverlayTracker {
             .is_some_and(|swap_ts| now_ms.saturating_sub(swap_ts) <= SWAP_VISUAL_SETTLE_MS);
 
         if !is_first_sample {
-            match sample.active_slot.filter(|&s| is_valid_slot(s)) {
-                Some(slot) if slot != self.active_slot && !visual_suppressed => {
-                    let needs_debounce = sample.confidence < VISUAL_SLOT_DEBOUNCE_CONFIDENCE
-                        || prev_valid_dt_ms.is_some_and(|dt| dt <= VISUAL_SLOT_DEBOUNCE_MAX_DT_MS);
-                    if !needs_debounce || self.pending_visual_slot == Some(slot) {
+            if self.has_seen_swap_input {
+                let visual_cooldown_elapsed = self.last_swap_input_ms.is_none_or(|swap_ts| {
+                    now_ms.saturating_sub(swap_ts) >= SWAP_AUTHORITATIVE_VISUAL_COOLDOWN_MS
+                });
+                match sample.active_slot.filter(|&s| is_valid_slot(s)) {
+                    Some(slot)
+                        if slot != self.active_slot
+                            && sample.confidence >= VISUAL_SLOT_DEBOUNCE_CONFIDENCE
+                            && visual_cooldown_elapsed =>
+                    {
+                        if self.pending_visual_slot == Some(slot) {
+                            self.pending_visual_slot_streak =
+                                self.pending_visual_slot_streak.saturating_add(1);
+                        } else {
+                            self.pending_visual_slot = Some(slot);
+                            self.pending_visual_slot_streak = 1;
+                        }
+                        if self.pending_visual_slot_streak >= SWAP_AUTHORITATIVE_VISUAL_STREAK {
+                            self.pending_visual_slot = None;
+                            self.pending_visual_slot_streak = 0;
+                            self.apply_slot_transition(slot, now_ms);
+                        }
+                    }
+                    _ => {
                         self.pending_visual_slot = None;
-                        self.apply_slot_transition(slot, now_ms);
-                    } else {
-                        self.pending_visual_slot = Some(slot);
+                        self.pending_visual_slot_streak = 0;
                     }
                 }
-                _ => {
-                    self.pending_visual_slot = None;
+            } else {
+                match sample.active_slot.filter(|&s| is_valid_slot(s)) {
+                    Some(slot) if slot != self.active_slot && !visual_suppressed => {
+                        let needs_debounce = sample.confidence < VISUAL_SLOT_DEBOUNCE_CONFIDENCE
+                            || prev_valid_dt_ms
+                                .is_some_and(|dt| dt <= VISUAL_SLOT_DEBOUNCE_MAX_DT_MS);
+                        if !needs_debounce || self.pending_visual_slot == Some(slot) {
+                            self.pending_visual_slot = None;
+                            self.pending_visual_slot_streak = 0;
+                            self.apply_slot_transition(slot, now_ms);
+                        } else {
+                            self.pending_visual_slot = Some(slot);
+                            self.pending_visual_slot_streak = 1;
+                        }
+                    }
+                    _ => {
+                        self.pending_visual_slot = None;
+                        self.pending_visual_slot_streak = 0;
+                    }
                 }
             }
         }
@@ -2123,28 +2205,33 @@ impl LiveOverlayTracker {
             }
         }
 
-        if let Some(score) = sample.whiwa_score {
-            if score <= WHIWA_MAX_PLAUSIBLE_SCORE {
-                let baseline = self.last_whiwa_score.unwrap_or(0);
-                if score < baseline {
-                    // Score never regresses downward during a WhiWa run; ignore transient OCR drops.
-                    self.pending_whiwa_spike = None;
-                } else {
-                    let jump = score - baseline;
-                    let confirmed_spike = self.pending_whiwa_spike.is_some_and(|pending| {
-                        score.abs_diff(pending) <= WHIWA_MAX_UNCONFIRMED_JUMP
-                    });
-                    if jump <= WHIWA_MAX_UNCONFIRMED_JUMP || confirmed_spike {
-                        self.last_whiwa_score = Some(score);
+        if self.config.mode != Some(EndgameMode::Toa) {
+            if let Some(score) = sample.whiwa_score {
+                if score <= WHIWA_MAX_PLAUSIBLE_SCORE {
+                    let baseline = self.last_whiwa_score.unwrap_or(0);
+                    if score < baseline {
+                        // Score never regresses downward during a WhiWa run; ignore transient OCR drops.
                         self.pending_whiwa_spike = None;
                     } else {
-                        self.pending_whiwa_spike = Some(score);
+                        let jump = score - baseline;
+                        let confirmed_spike = self.pending_whiwa_spike.is_some_and(|pending| {
+                            score.abs_diff(pending) <= WHIWA_MAX_UNCONFIRMED_JUMP
+                        });
+                        if jump <= WHIWA_MAX_UNCONFIRMED_JUMP || confirmed_spike {
+                            self.last_whiwa_score = Some(score);
+                            self.pending_whiwa_spike = None;
+                        } else {
+                            self.pending_whiwa_spike = Some(score);
+                        }
                     }
+                } else {
+                    self.pending_whiwa_spike = None;
                 }
             } else {
                 self.pending_whiwa_spike = None;
             }
         } else {
+            self.last_whiwa_score = None;
             self.pending_whiwa_spike = None;
         }
 
@@ -2294,11 +2381,17 @@ impl LiveOverlayTracker {
             self.last_concerto_pct = Some(0.0);
         }
 
+        self.visited_slots_mask |= 1u8 << new_slot;
+
         if new_slot == 1 {
             if let Some(rot_start) = self.rotation_start_ts_ms {
                 let elapsed_rot = ts_ms.saturating_sub(rot_start) as f64 / 1000.0;
-                if elapsed_rot + FLOAT_EPSILON >= MIN_ROTATION_RETURN_SECS {
+                if elapsed_rot + FLOAT_EPSILON >= MIN_ROTATION_RETURN_SECS
+                    && (self.visited_slots_mask.count_ones() >= 3
+                        || elapsed_rot + FLOAT_EPSILON >= MIN_TWO_SLOT_ROTATION_RETURN_SECS)
+                {
                     self.rotation_start_ts_ms = Some(ts_ms);
+                    self.visited_slots_mask = 1u8 << 1;
                 }
             }
         }
@@ -4088,5 +4181,147 @@ mod tests {
             report.measured_avg_rotation_secs, None,
             "suppressed 1-sample blip must not fabricate a rotation cycle"
         );
+    }
+
+    #[test]
+    fn auto_run_update_with_whiwa_stays_running_during_six_second_vfx_timer_occlusion() {
+        let mut ctrl = AutoRunController::new();
+        assert_eq!(
+            ctrl.update_with_whiwa(0, Some(120.0), None, false, true),
+            AutoRunTransition::None
+        );
+        assert_eq!(
+            ctrl.update_with_whiwa(200, Some(119.8), None, false, true),
+            AutoRunTransition::Started
+        );
+        assert_eq!(ctrl.phase(), AutoRunPhase::Running);
+
+        // Timer disappears for 6 full seconds (30 frames at 200ms) while WhiWa Total Points is still visible.
+        for tick in 1..=30u64 {
+            let ts = 200 + tick * 200;
+            assert_eq!(
+                ctrl.update_with_whiwa(ts, None, None, false, true),
+                AutoRunTransition::None,
+                "active WhiWa run must not stop while whiwa_hud_visible is true (tick {tick})"
+            );
+            assert_eq!(ctrl.phase(), AutoRunPhase::Running);
+            assert_eq!(ctrl.missing_timer_streak, 0);
+            assert_eq!(ctrl.timer_missing_since_ms, None);
+        }
+
+        // Once WhiWa HUD disappears (end of stage), normal missing-timer completion works cleanly.
+        assert_eq!(
+            ctrl.update_with_whiwa(10_000, None, None, false, false),
+            AutoRunTransition::None
+        );
+        assert_eq!(
+            ctrl.update_with_whiwa(11_500, None, None, false, false),
+            AutoRunTransition::None
+        );
+        assert_eq!(
+            ctrl.update_with_whiwa(13_000, None, None, false, false),
+            AutoRunTransition::None
+        );
+        assert_eq!(
+            ctrl.update_with_whiwa(14_000, None, None, false, false),
+            AutoRunTransition::Completed
+        );
+        assert_eq!(ctrl.phase(), AutoRunPhase::Waiting);
+    }
+
+    #[test]
+    fn live_overlay_tracker_ignores_whiwa_score_in_toa_mode() {
+        let mut tracker = LiveOverlayTracker::new(LiveOverlayConfig {
+            mode: Some(EndgameMode::Toa),
+            ..LiveOverlayConfig::default()
+        });
+        let snap = tracker.ingest_sample(FrameTelemetrySample {
+            timestamp_ms: 1_000,
+            boss_hp_pct: Some(85.0),
+            timer_remaining_secs: Some(285.0),
+            active_slot: Some(1),
+            concerto_pct: Some(40.0),
+            whiwa_score: Some(180),
+            confidence: 0.95,
+        });
+        assert_eq!(snap.whiwa_score, None);
+        assert_eq!(snap.mode, Some(EndgameMode::Toa));
+    }
+
+    #[test]
+    fn live_overlay_tracker_guards_swap_authoritative_visual_flicker_and_two_slot_quickswap_rotation(
+    ) {
+        let mut tracker = LiveOverlayTracker::new(LiveOverlayConfig {
+            mode: Some(EndgameMode::Toa),
+            target_rotation_secs: 25.0,
+            ..LiveOverlayConfig::default()
+        });
+
+        let s0 = tracker.ingest_sample(sample(0, Some(100.0), Some(1), Some(0.0), 0.95));
+        assert_eq!(s0.active_slot, 1);
+
+        // Explicit Swap(2) at t = 4_000ms sets has_seen_swap_input = true.
+        tracker.ingest_input(InputEvent {
+            timestamp_ms: 4_000,
+            action: CombatAction::Swap(2),
+        });
+
+        // Noisy visual slot-3 flicker within 1500ms cooldown (even at high confidence) is ignored.
+        for ts in [4_500, 4_700, 4_900, 5_100] {
+            let s = tracker.ingest_sample(sample(ts, Some(95.0), Some(3), None, 0.96));
+            assert_eq!(s.active_slot, 2);
+        }
+
+        // After 1500ms cooldown (t >= 5_500), low-confidence (< 0.85) visual flicker is ignored.
+        for ts in [5_600, 5_800, 6_000, 6_200] {
+            let s = tracker.ingest_sample(sample(ts, Some(92.0), Some(3), None, 0.80));
+            assert_eq!(s.active_slot, 2);
+        }
+
+        // High-confidence (>= 0.85) visual flicker lasting only 2 frames (< 3) is also ignored.
+        let s_f1 = tracker.ingest_sample(sample(6_400, Some(90.0), Some(3), None, 0.92));
+        assert_eq!(s_f1.active_slot, 2);
+        let s_f2 = tracker.ingest_sample(sample(6_600, Some(89.0), Some(3), None, 0.92));
+        assert_eq!(s_f2.active_slot, 2);
+        let s_back = tracker.ingest_sample(sample(6_800, Some(88.0), Some(2), None, 0.92));
+        assert_eq!(s_back.active_slot, 2);
+
+        // Quickswap return to slot 1 at t = 9_000ms (9.0s, only 2 slots visited: {1, 2}, < 14s)
+        // must NOT reset rotation timer!
+        tracker.ingest_input(InputEvent {
+            timestamp_ms: 9_000,
+            action: CombatAction::Swap(1),
+        });
+        let s_qs = tracker.ingest_sample(sample(9_500, Some(84.0), Some(1), None, 0.95));
+        assert_eq!(s_qs.active_slot, 1);
+        assert!(
+            (s_qs.current_rotation_secs - 9.5).abs() < 1e-6,
+            "9s 2-slot quickswap must not reset rotation timer, got {}",
+            s_qs.current_rotation_secs
+        );
+
+        // Visiting slot 3 completes all 3 slots ({1, 2, 3}); returning to slot 1 at t = 12_000ms (>= 8s)
+        // DOES reset rotation timer!
+        tracker.ingest_input(InputEvent {
+            timestamp_ms: 10_000,
+            action: CombatAction::Swap(3),
+        });
+        tracker.ingest_input(InputEvent {
+            timestamp_ms: 12_000,
+            action: CombatAction::Swap(1),
+        });
+        let s_full = tracker.ingest_sample(sample(13_000, Some(78.0), Some(1), None, 0.95));
+        assert_eq!(s_full.active_slot, 1);
+        assert!(
+            (s_full.current_rotation_secs - 1.0).abs() < 1e-6,
+            "3-slot return >= 8s must reset rotation timer, got {}",
+            s_full.current_rotation_secs
+        );
+
+        // Verify 3 consecutive high-confidence visual frames after >= 1500ms cooldown CAN switch slot.
+        let _ = tracker.ingest_sample(sample(14_000, Some(76.0), Some(2), None, 0.90));
+        let _ = tracker.ingest_sample(sample(14_200, Some(75.0), Some(2), None, 0.90));
+        let s_v3 = tracker.ingest_sample(sample(14_400, Some(74.0), Some(2), None, 0.90));
+        assert_eq!(s_v3.active_slot, 2);
     }
 }

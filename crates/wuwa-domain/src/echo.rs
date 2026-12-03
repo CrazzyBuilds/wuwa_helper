@@ -410,6 +410,95 @@ impl Echo {
     }
 }
 
+/// Returns the canonical 5-star Level 25 primary main stat value for `(cost, kind)`.
+#[must_use]
+pub const fn canonical_lv25_main_stat_value(cost: EchoCost, kind: MainStatKind) -> f64 {
+    match cost {
+        EchoCost::Cost4 => match kind {
+            MainStatKind::CritRate => 0.22,
+            MainStatKind::CritDmg => 0.44,
+            MainStatKind::HealingBonus => 0.264,
+            MainStatKind::AtkPct | MainStatKind::HpPct => 0.33,
+            MainStatKind::DefPct => 0.418,
+            MainStatKind::ElementalDmg(_) => 0.30,
+            MainStatKind::EnergyRegen => 0.32,
+        },
+        EchoCost::Cost3 => match kind {
+            MainStatKind::ElementalDmg(_) => 0.30,
+            MainStatKind::EnergyRegen => 0.32,
+            MainStatKind::AtkPct | MainStatKind::HpPct => 0.30,
+            MainStatKind::DefPct => 0.38,
+            MainStatKind::CritRate => 0.22,
+            MainStatKind::CritDmg => 0.44,
+            MainStatKind::HealingBonus => 0.264,
+        },
+        EchoCost::Cost1 => match kind {
+            MainStatKind::AtkPct => 0.18,
+            MainStatKind::HpPct => 0.228,
+            MainStatKind::DefPct => 0.18,
+            MainStatKind::CritRate => 0.22,
+            MainStatKind::CritDmg => 0.44,
+            MainStatKind::HealingBonus => 0.264,
+            MainStatKind::ElementalDmg(_) => 0.30,
+            MainStatKind::EnergyRegen => 0.32,
+        },
+    }
+}
+
+/// Projects an unmaxed Echo (`+0..+20`, fewer than 5 substats) to its expected Level 25 main stat
+/// and expected-value substat contributions while preserving [`Echo::validate`] invariants (`<= 5`
+/// unique substats, finite non-negative values).
+///
+/// Echoes already at 5 substats (`+25`) are returned unchanged.
+#[must_use]
+pub fn project_echo_to_lv25_ev(echo: &Echo, desired_substats: &[SubstatKind]) -> Echo {
+    if echo.substats.len() >= MAX_ECHO_SUBSTATS {
+        return echo.clone();
+    }
+
+    let mut projected = echo.clone();
+    projected.main_stat_value = projected
+        .main_stat_value
+        .max(canonical_lv25_main_stat_value(
+            projected.cost,
+            projected.main_stat_kind,
+        ));
+
+    let unlocked = projected.substats.len();
+    let remaining = MAX_ECHO_SUBSTATS.saturating_sub(unlocked);
+    let remaining_pool = TOTAL_SUBSTAT_POOL.saturating_sub(unlocked);
+    if remaining == 0 || remaining_pool == 0 {
+        return projected;
+    }
+
+    let mut existing: HashSet<SubstatKind> =
+        projected.substats.iter().map(|roll| roll.kind).collect();
+    let priority_desired: &[SubstatKind] = if desired_substats.is_empty() {
+        &DEFAULT_TUNING_DESIRED_SUBSTATS
+    } else {
+        desired_substats
+    };
+
+    let hit_prob = (remaining as f64) / (remaining_pool as f64);
+    let mut added = 0usize;
+    for &kind in priority_desired {
+        if added >= remaining {
+            break;
+        }
+        if existing.insert(kind) {
+            let bounds = kind.roll_bounds();
+            let midpoint = 0.5 * (bounds.min + bounds.max);
+            projected.substats.push(SubstatRoll {
+                kind,
+                value: hit_prob * midpoint,
+            });
+            added += 1;
+        }
+    }
+
+    projected
+}
+
 /// Hard constraints and selection settings for the combinatorial Echo optimizer.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct OptimizerConstraints {
@@ -431,6 +520,9 @@ pub struct OptimizerConstraints {
     pub resonator_id: Option<String>,
     /// Number of highest-scoring loadouts to return (default `5`).
     pub top_n: usize,
+    /// When `true`, projects unmaxed Echoes (`+0..+20`) to expected Level 25 main stat & substat EV.
+    #[serde(default)]
+    pub project_unmaxed_to_25: bool,
 }
 
 impl Default for OptimizerConstraints {
@@ -444,6 +536,7 @@ impl Default for OptimizerConstraints {
             min_energy_regen_bonus: 0.0,
             resonator_id: None,
             top_n: 5,
+            project_unmaxed_to_25: false,
         }
     }
 }
@@ -616,8 +709,20 @@ where
     let all_slots_must_match_sonata =
         total_required_sonata_pieces > 0 && total_required_sonata_pieces == constraints.max_slots;
 
+    let projected_inventory = if constraints.project_unmaxed_to_25 {
+        Some(
+            inventory
+                .iter()
+                .map(|echo| project_echo_to_lv25_ev(echo, &DEFAULT_TUNING_DESIRED_SUBSTATS))
+                .collect::<Vec<_>>(),
+        )
+    } else {
+        None
+    };
+    let effective_inventory = projected_inventory.as_deref().unwrap_or(inventory);
+
     // 1. Exact filtering: resonator lock, single-echo cost, and exact full-slot Sonata filter.
-    let mut eligible: Vec<&Echo> = inventory
+    let mut eligible: Vec<&Echo> = effective_inventory
         .iter()
         .filter(|echo| is_echo_unlocked_for(echo, constraints.resonator_id.as_deref()))
         .filter(|echo| echo.cost.cost_value() <= constraints.max_cost)
@@ -1209,8 +1314,36 @@ pub enum TuningAdviceVerdict {
     Complete,
 }
 
+/// Personalized Echo tuning & resource-economy strategy profile.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub enum TuningStrategyProfile {
+    /// Équilibré (+10 → +15) : règle communautaire optimale 2 rolls puis 3e roll si prometteur.
+    #[default]
+    Balanced,
+    /// Économe en EXP / Tubes : coupe vite à +10 sans Crit pour éviter le palier +20→+25 (44,5 % de l'EXP).
+    SaveExp,
+    /// Économe en Tuners : réserve les Tuners au-delà de +10 aux pièces déjà dotées de Crit ou 2+ utiles.
+    SaveTuners,
+    /// Min-Max Double Crit : exige un vrai potentiel Double Crit dès +10/+15.
+    MinMaxDoubleCrit,
+    /// Build Rapide : tolère une pièce 1 Crit + bonnes substats jusqu'à +25 pour rendre un perso jouable vite.
+    FastBuild,
+}
+
+impl TuningStrategyProfile {
+    const fn label_fr(self) -> &'static str {
+        match self {
+            Self::Balanced => "Équilibré",
+            Self::SaveExp => "Économe EXP",
+            Self::SaveTuners => "Économe Tuners",
+            Self::MinMaxDoubleCrit => "Min-Max Double Crit",
+            Self::FastBuild => "Build Rapide",
+        }
+    }
+}
+
 /// Input parameters for evaluating exact combinatorial tuning odds up to `+25`.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct EchoTuningAdviceInput {
     /// Substats already unlocked on the Echo (`0..=5` unique kinds, finite non-negative values).
     pub current_substats: Vec<SubstatRoll>,
@@ -1220,6 +1353,9 @@ pub struct EchoTuningAdviceInput {
     /// Optional benchmark Roll Value of the player's currently equipped Echo in that slot.
     #[serde(default)]
     pub target_min_roll_value: Option<f64>,
+    /// Personalized tuning & resource-economy strategy profile (defaults to `Balanced`).
+    #[serde(default)]
+    pub strategy: TuningStrategyProfile,
 }
 
 /// Exact combinatorial tuning probabilities, resource cost, and verdict for a 5-star Echo.
@@ -1251,6 +1387,33 @@ pub struct EchoTuningAdvice {
     pub verdict: TuningAdviceVerdict,
     /// Concise French recommendation explaining exact odds and next step.
     pub rationale: String,
+    /// Selected tuning strategy profile used for checkpoint & verdict decisions.
+    #[serde(default)]
+    pub strategy: TuningStrategyProfile,
+    /// Recommended next tuning milestone (`0` = Recycler, `5`, `10`, `15`, `20`, `25`).
+    #[serde(default)]
+    pub recommended_next_level: u8,
+    /// Incremental Echo EXP from current level (`unlocked * 5`) to `recommended_next_level` (`0` if `Trash` or `Complete`).
+    #[serde(default)]
+    pub next_step_exp: u32,
+    /// Incremental Tuners to `recommended_next_level` (`0` if `Trash` or `Complete`).
+    #[serde(default)]
+    pub next_step_tuners: u32,
+    /// Cumulative Echo EXP already invested up to current level.
+    #[serde(default)]
+    pub invested_echo_exp: u32,
+    /// Cumulative Premium Tuners already invested up to current level.
+    #[serde(default)]
+    pub invested_tuners: u32,
+    /// Net Echo EXP lost if recycled right now (25% net loss after 75% EXP recycle refund).
+    #[serde(default)]
+    pub net_exp_loss_if_recycled_now: u32,
+    /// Net Premium Tuners lost if recycled right now (70% net loss after 30% Tuner recycle refund).
+    #[serde(default)]
+    pub net_tuners_loss_if_recycled_now: u32,
+    /// Concise French guidance specific to the selected strategy profile and next checkpoint.
+    #[serde(default)]
+    pub strategy_note: String,
 }
 
 /// Computes the exact binomial coefficient `C(n, k)` without overflow for small combinatorics (`n <= 13`).
@@ -1423,28 +1586,136 @@ pub fn evaluate_echo_tuning_advice(
         (prob * 100.0).clamp(0.0, 100.0)
     });
 
+    let strategy = input.strategy;
     let remaining_tuners = (remaining as u32) * TUNERS_PER_SLOT;
-    let cumulative_exp = CUMULATIVE_ECHO_EXP
+    let invested_echo_exp = CUMULATIVE_ECHO_EXP
         .get(unlocked)
         .copied()
         .unwrap_or(MAX_ECHO_EXP);
-    let remaining_echo_exp = MAX_ECHO_EXP.saturating_sub(cumulative_exp);
+    let invested_tuners = (unlocked as u32) * TUNERS_PER_SLOT;
+    let remaining_echo_exp = MAX_ECHO_EXP.saturating_sub(invested_echo_exp);
     let remaining_premium_tubes = remaining_echo_exp.div_ceil(PREMIUM_TUBE_EXP);
+    let net_exp_loss_if_recycled_now =
+        invested_echo_exp.saturating_sub(invested_echo_exp * 75 / 100);
+    let net_tuners_loss_if_recycled_now =
+        invested_tuners.saturating_sub(invested_tuners * 30 / 100);
 
-    let verdict = if remaining == 0 {
-        TuningAdviceVerdict::Complete
-    } else if double_crit_probability_pct >= 25.0
-        || (current_desired_hits >= 2
-            && remaining >= 2
-            && at_least_one_crit_probability_pct >= 50.0)
+    let (verdict, recommended_next_level): (TuningAdviceVerdict, u8) = match unlocked {
+        5 => (TuningAdviceVerdict::Complete, 25),
+        0 => match strategy {
+            TuningStrategyProfile::Balanced => (TuningAdviceVerdict::Risky, 10),
+            TuningStrategyProfile::FastBuild | TuningStrategyProfile::MinMaxDoubleCrit => {
+                (TuningAdviceVerdict::Roll, 10)
+            }
+            TuningStrategyProfile::SaveExp | TuningStrategyProfile::SaveTuners => {
+                (TuningAdviceVerdict::Roll, 5)
+            }
+        },
+        1 => {
+            if current_crits >= 1 || current_desired_hits >= 1 {
+                (TuningAdviceVerdict::Roll, 10)
+            } else {
+                match strategy {
+                    TuningStrategyProfile::FastBuild => (TuningAdviceVerdict::Roll, 10),
+                    TuningStrategyProfile::Balanced
+                    | TuningStrategyProfile::SaveExp
+                    | TuningStrategyProfile::SaveTuners
+                    | TuningStrategyProfile::MinMaxDoubleCrit => (TuningAdviceVerdict::Risky, 10),
+                }
+            }
+        }
+        2 => {
+            if current_crits >= 2 {
+                (TuningAdviceVerdict::Roll, 25)
+            } else if current_crits == 1 {
+                let next_lv = if strategy == TuningStrategyProfile::FastBuild {
+                    25
+                } else {
+                    15
+                };
+                (TuningAdviceVerdict::Roll, next_lv)
+            } else if current_desired_hits == 0 {
+                (TuningAdviceVerdict::Trash, 0)
+            } else if current_desired_hits == 1 {
+                match strategy {
+                    TuningStrategyProfile::SaveExp
+                    | TuningStrategyProfile::SaveTuners
+                    | TuningStrategyProfile::MinMaxDoubleCrit => (TuningAdviceVerdict::Trash, 0),
+                    TuningStrategyProfile::Balanced => (TuningAdviceVerdict::Risky, 15),
+                    TuningStrategyProfile::FastBuild => (TuningAdviceVerdict::Roll, 15),
+                }
+            } else {
+                match strategy {
+                    TuningStrategyProfile::SaveExp | TuningStrategyProfile::MinMaxDoubleCrit => {
+                        (TuningAdviceVerdict::Risky, 15)
+                    }
+                    TuningStrategyProfile::Balanced
+                    | TuningStrategyProfile::FastBuild
+                    | TuningStrategyProfile::SaveTuners => (TuningAdviceVerdict::Roll, 15),
+                }
+            }
+        }
+        3 => {
+            if current_crits >= 2 {
+                (TuningAdviceVerdict::Roll, 25)
+            } else if current_crits == 1 {
+                let next_lv = if strategy == TuningStrategyProfile::FastBuild {
+                    25
+                } else {
+                    20
+                };
+                (TuningAdviceVerdict::Roll, next_lv)
+            } else if strategy == TuningStrategyProfile::FastBuild && current_desired_hits >= 2 {
+                (TuningAdviceVerdict::Risky, 20)
+            } else {
+                (TuningAdviceVerdict::Trash, 0)
+            }
+        }
+        4 => {
+            if current_crits >= 2 {
+                (TuningAdviceVerdict::Roll, 25)
+            } else if current_crits == 1 {
+                if current_desired_hits >= 2 {
+                    match strategy {
+                        TuningStrategyProfile::SaveExp => (TuningAdviceVerdict::Risky, 25),
+                        TuningStrategyProfile::Balanced
+                        | TuningStrategyProfile::FastBuild
+                        | TuningStrategyProfile::MinMaxDoubleCrit
+                        | TuningStrategyProfile::SaveTuners => (TuningAdviceVerdict::Roll, 25),
+                    }
+                } else {
+                    match strategy {
+                        TuningStrategyProfile::SaveExp => (TuningAdviceVerdict::Trash, 0),
+                        TuningStrategyProfile::FastBuild => (TuningAdviceVerdict::Roll, 25),
+                        TuningStrategyProfile::Balanced
+                        | TuningStrategyProfile::SaveTuners
+                        | TuningStrategyProfile::MinMaxDoubleCrit => {
+                            (TuningAdviceVerdict::Risky, 25)
+                        }
+                    }
+                }
+            } else {
+                (TuningAdviceVerdict::Trash, 0)
+            }
+        }
+        _ => (TuningAdviceVerdict::Complete, 25),
+    };
+
+    let (next_step_exp, next_step_tuners) = if matches!(
+        verdict,
+        TuningAdviceVerdict::Trash | TuningAdviceVerdict::Complete
+    ) || recommended_next_level == 0
     {
-        TuningAdviceVerdict::Roll
-    } else if double_crit_probability_pct >= 8.0
-        || (hit_3_plus_desired_probability_pct >= 45.0 && at_least_one_crit_probability_pct >= 40.0)
-    {
-        TuningAdviceVerdict::Risky
+        (0, 0)
     } else {
-        TuningAdviceVerdict::Trash
+        let target_slots = usize::from(recommended_next_level / 5).min(MAX_ECHO_SUBSTATS);
+        let target_exp = CUMULATIVE_ECHO_EXP
+            .get(target_slots)
+            .copied()
+            .unwrap_or(MAX_ECHO_EXP);
+        let step_exp = target_exp.saturating_sub(invested_echo_exp);
+        let step_tuners = (target_slots.saturating_sub(unlocked) as u32) * TUNERS_PER_SLOT;
+        (step_exp, step_tuners)
     };
 
     let level = unlocked * 5;
@@ -1470,15 +1741,43 @@ pub fn evaluate_echo_tuning_advice(
                 )
             } else {
                 format!(
-                    "+{level} {crit_label} ({slot_label}) : {double_crit_probability_pct:.1}% de Double Crit ({at_least_one_crit_probability_pct:.1}% d'au moins 1 Crit) → Continuer à monter ({remaining_tuners} Tuners · {remaining_premium_tubes} Tubes Or)."
+                    "+{level} {crit_label} ({slot_label}) : {double_crit_probability_pct:.1}% de Double Crit ({at_least_one_crit_probability_pct:.1}% d'au moins 1 Crit) → Continuer jusqu'à +{recommended_next_level} ({next_step_tuners} Tuners · {next_step_exp} EXP)."
                 )
             }
         }
         TuningAdviceVerdict::Risky => format!(
-            "+{level} {crit_label} ({slot_label}) : {double_crit_probability_pct:.1}% de Double Crit ({hit_3_plus_desired_probability_pct:.1}% d'atteindre ≥3 substats utiles) → Risqué selon tes ressources ({remaining_tuners} Tuners · {remaining_premium_tubes} Tubes Or, ~30% remboursés si recyclé)."
+            "+{level} {crit_label} ({slot_label}) : {double_crit_probability_pct:.1}% de Double Crit ({hit_3_plus_desired_probability_pct:.1}% d'atteindre ≥3 substats utiles) → Risqué jusqu'à +{recommended_next_level} ({next_step_tuners} Tuners · {next_step_exp} EXP ; recyclage : 75% EXP / 30% Tuners remboursés)."
         ),
         TuningAdviceVerdict::Trash => format!(
-            "+{level} {crit_label} ({slot_label}) : seulement {double_crit_probability_pct:.1}% de Double Crit → Recycler pour économiser {remaining_tuners} Tuners et {remaining_premium_tubes} Tubes Or (~30% remboursés au recyclage) !"
+            "+{level} {crit_label} ({slot_label}) : seulement {double_crit_probability_pct:.1}% de Double Crit → Recycler pour économiser {remaining_tuners} Tuners et {remaining_premium_tubes} Tubes Or (perte nette : {net_exp_loss_if_recycled_now} EXP · {net_tuners_loss_if_recycled_now} Tuners) !"
+        ),
+    };
+
+    let profile_label = strategy.label_fr();
+    let strategy_note = match verdict {
+        TuningAdviceVerdict::Complete => format!(
+            "{profile_label} : Écho déjà +25 ({current_crits}/2 Crit). En recyclage fodder (75 % EXP / 30 % Tuners remboursés), perte nette : {net_exp_loss_if_recycled_now} EXP · {net_tuners_loss_if_recycled_now} Tuners."
+        ),
+        TuningAdviceVerdict::Trash => format!(
+            "{profile_label} : couper à +{level} et recycler maintenant (75 % EXP / 30 % Tuners remboursés → perte nette {net_exp_loss_if_recycled_now} EXP · {net_tuners_loss_if_recycled_now} Tuners, économie de {remaining_echo_exp} EXP · {remaining_tuners} Tuners)."
+        ),
+        TuningAdviceVerdict::Roll | TuningAdviceVerdict::Risky if unlocked == 4 => {
+            let wall_hint = if current_crits >= 2 {
+                "Double Crit sécurisé → terminer +25"
+            } else if verdict == TuningAdviceVerdict::Risky {
+                "dernier slot risqué — vérifier ta réserve de Tubes Or"
+            } else {
+                "profil favorable → tenter le dernier roll +25"
+            };
+            format!(
+                "{profile_label} : palier +20→+25 coûte 63 500 EXP (44,5 % du total) + {next_step_tuners} Tuners — {wall_hint} (perte nette si recyclé maintenant : {net_exp_loss_if_recycled_now} EXP · {net_tuners_loss_if_recycled_now} Tuners)."
+            )
+        }
+        TuningAdviceVerdict::Roll | TuningAdviceVerdict::Risky if unlocked == 0 => format!(
+            "{profile_label} : monter au palier +{recommended_next_level} ({next_step_exp} EXP · {next_step_tuners} Tuners) pour tester les premiers rolls avant de réévaluer."
+        ),
+        TuningAdviceVerdict::Roll | TuningAdviceVerdict::Risky => format!(
+            "{profile_label} : prochain checkpoint +{recommended_next_level} (+{next_step_exp} EXP · +{next_step_tuners} Tuners ; si recyclé maintenant : perte nette {net_exp_loss_if_recycled_now} EXP · {net_tuners_loss_if_recycled_now} Tuners)."
         ),
     };
 
@@ -1496,6 +1795,15 @@ pub fn evaluate_echo_tuning_advice(
         remaining_premium_tubes,
         verdict,
         rationale,
+        strategy,
+        recommended_next_level,
+        next_step_exp,
+        next_step_tuners,
+        invested_echo_exp,
+        invested_tuners,
+        net_exp_loss_if_recycled_now,
+        net_tuners_loss_if_recycled_now,
+        strategy_note,
     })
 }
 
@@ -2237,6 +2545,7 @@ fn triage_single_echo(
             current_substats: echo.substats.clone(),
             desired_substats,
             target_min_roll_value: None,
+            strategy: TuningStrategyProfile::default(),
         })
         .ok();
         let tuning_verdict = tuning_advice.as_ref().map(|advice| advice.verdict);
@@ -3434,6 +3743,7 @@ mod tests {
             min_energy_regen_bonus: 0.0,
             resonator_id: None,
             top_n: 3,
+            project_unmaxed_to_25: false,
         };
 
         let results = optimize_echoes(&inventory, &constraints, |loadout| {
@@ -3586,6 +3896,7 @@ mod tests {
             current_substats: vec![],
             desired_substats: vec![], // defaults to [CritRate, CritDmg, AtkPct, EnergyRegen]
             target_min_roll_value: None,
+            strategy: TuningStrategyProfile::default(),
         })
         .expect("+0 advice");
         assert_eq!(plus0.unlocked_slots, 0);
@@ -3616,6 +3927,7 @@ mod tests {
                 SubstatKind::EnergyRegen,
             ],
             target_min_roll_value: None,
+            strategy: TuningStrategyProfile::default(),
         })
         .expect("+5 no crit advice");
         assert_eq!(plus5_no_crit.unlocked_slots, 1);
@@ -3645,6 +3957,7 @@ mod tests {
                 SubstatKind::EnergyRegen,
             ],
             target_min_roll_value: Some(1.8), // needs j >= 2 desired hits (0.8 + 2*0.5 = 1.8)
+            strategy: TuningStrategyProfile::default(),
         })
         .expect("+10 1 crit advice");
         assert_eq!(plus10_one_crit.unlocked_slots, 2);
@@ -3698,6 +4011,7 @@ mod tests {
                 SubstatKind::EnergyRegen,
             ],
             target_min_roll_value: Some(1.5), // impossible with max j=2 -> max RV = 1.0 < 1.5
+            strategy: TuningStrategyProfile::default(),
         })
         .expect("+15 0 crit advice");
         assert_eq!(plus15_zero_crit.unlocked_slots, 3);
@@ -3742,6 +4056,7 @@ mod tests {
                 SubstatKind::EnergyRegen,
             ],
             target_min_roll_value: None,
+            strategy: TuningStrategyProfile::default(),
         })
         .expect("+20 double crit advice");
         assert_eq!(plus20_double_crit.unlocked_slots, 4);
@@ -3784,6 +4099,7 @@ mod tests {
                 SubstatKind::EnergyRegen,
             ],
             target_min_roll_value: Some(2.5),
+            strategy: TuningStrategyProfile::default(),
         })
         .expect("+25 complete advice");
         assert_eq!(plus25_complete.unlocked_slots, 5);
@@ -3817,6 +4133,7 @@ mod tests {
             ],
             desired_substats: vec![SubstatKind::CritRate, SubstatKind::CritDmg],
             target_min_roll_value: None,
+            strategy: TuningStrategyProfile::default(),
         })
         .expect_err("duplicate substat must fail");
         assert!(matches!(dup_err, DomainError::DuplicateSubstat { .. }));
@@ -3851,6 +4168,7 @@ mod tests {
             ],
             desired_substats: vec![],
             target_min_roll_value: None,
+            strategy: TuningStrategyProfile::default(),
         })
         .expect_err("6 substats must fail");
         assert!(matches!(
@@ -3866,6 +4184,7 @@ mod tests {
             }],
             desired_substats: vec![],
             target_min_roll_value: None,
+            strategy: TuningStrategyProfile::default(),
         })
         .expect_err("negative substat value must fail");
         assert!(matches!(
@@ -3881,6 +4200,7 @@ mod tests {
             current_substats: vec![],
             desired_substats: vec![],
             target_min_roll_value: Some(f64::NAN),
+            strategy: TuningStrategyProfile::default(),
         })
         .expect_err("NaN target RV must fail");
         assert!(matches!(
@@ -4375,5 +4695,329 @@ mod tests {
         assert_eq!(SubstatKind::CritRate.snap_ocr_value(0.22), None);
         assert_eq!(SubstatKind::CritRate.snap_ocr_value(f64::NAN), None);
         assert_eq!(SubstatKind::CritRate.snap_ocr_value(f64::INFINITY), None);
+    }
+
+    #[test]
+    fn tuning_strategy_profiles_diverge_on_plus10_and_plus20_with_exact_net_recycle_math() {
+        let desired = vec![
+            SubstatKind::CritRate,
+            SubstatKind::CritDmg,
+            SubstatKind::AtkPct,
+            SubstatKind::EnergyRegen,
+        ];
+
+        // +0 checkpoints: Balanced/FastBuild -> +10 (16,500 EXP / 20 Tuners); SaveExp/SaveTuners -> +5 (4,400 EXP / 10 Tuners)
+        let plus0_save_exp = evaluate_echo_tuning_advice(&EchoTuningAdviceInput {
+            current_substats: vec![],
+            desired_substats: desired.clone(),
+            target_min_roll_value: None,
+            strategy: TuningStrategyProfile::SaveExp,
+        })
+        .expect("+0 save exp");
+        assert_eq!(plus0_save_exp.verdict, TuningAdviceVerdict::Roll);
+        assert_eq!(plus0_save_exp.recommended_next_level, 5);
+        assert_eq!(plus0_save_exp.next_step_exp, 4_400);
+        assert_eq!(plus0_save_exp.next_step_tuners, 10);
+        assert_eq!(plus0_save_exp.invested_echo_exp, 0);
+        assert_eq!(plus0_save_exp.invested_tuners, 0);
+        assert_eq!(plus0_save_exp.net_exp_loss_if_recycled_now, 0);
+        assert_eq!(plus0_save_exp.net_tuners_loss_if_recycled_now, 0);
+
+        let plus0_fast = evaluate_echo_tuning_advice(&EchoTuningAdviceInput {
+            current_substats: vec![],
+            desired_substats: desired.clone(),
+            target_min_roll_value: None,
+            strategy: TuningStrategyProfile::FastBuild,
+        })
+        .expect("+0 fast build");
+        assert_eq!(plus0_fast.verdict, TuningAdviceVerdict::Roll);
+        assert_eq!(plus0_fast.recommended_next_level, 10);
+        assert_eq!(plus0_fast.next_step_exp, 16_500);
+        assert_eq!(plus0_fast.next_step_tuners, 20);
+
+        // +10 with 0 Crit & 1 desired (ATK% + Flat HP):
+        // SaveExp / SaveTuners / MinMaxDoubleCrit -> Trash (0); Balanced -> Risky (+15); FastBuild -> Roll (+15)
+        let plus10_subs = vec![
+            SubstatRoll {
+                kind: SubstatKind::AtkPct,
+                value: 0.090,
+            },
+            SubstatRoll {
+                kind: SubstatKind::FlatHp,
+                value: 430.0,
+            },
+        ];
+
+        for strict_profile in [
+            TuningStrategyProfile::SaveExp,
+            TuningStrategyProfile::SaveTuners,
+            TuningStrategyProfile::MinMaxDoubleCrit,
+        ] {
+            let res = evaluate_echo_tuning_advice(&EchoTuningAdviceInput {
+                current_substats: plus10_subs.clone(),
+                desired_substats: desired.clone(),
+                target_min_roll_value: None,
+                strategy: strict_profile,
+            })
+            .expect("+10 strict profile");
+            assert_eq!(res.strategy, strict_profile);
+            assert_eq!(res.verdict, TuningAdviceVerdict::Trash);
+            assert_eq!(res.recommended_next_level, 0);
+            assert_eq!(res.next_step_exp, 0);
+            assert_eq!(res.next_step_tuners, 0);
+            assert_eq!(res.invested_echo_exp, 16_500);
+            assert_eq!(res.invested_tuners, 20);
+            // 75% EXP refund -> 25% net loss (16,500 - 12,375 = 4,125)
+            assert_eq!(res.net_exp_loss_if_recycled_now, 4_125);
+            // 30% Tuner refund -> 70% net loss (20 - 6 = 14)
+            assert_eq!(res.net_tuners_loss_if_recycled_now, 14);
+            assert!(!res.strategy_note.is_empty());
+        }
+
+        let plus10_balanced = evaluate_echo_tuning_advice(&EchoTuningAdviceInput {
+            current_substats: plus10_subs.clone(),
+            desired_substats: desired.clone(),
+            target_min_roll_value: None,
+            strategy: TuningStrategyProfile::Balanced,
+        })
+        .expect("+10 balanced");
+        assert_eq!(plus10_balanced.verdict, TuningAdviceVerdict::Risky);
+        assert_eq!(plus10_balanced.recommended_next_level, 15);
+        assert_eq!(plus10_balanced.next_step_exp, 39_600 - 16_500);
+        assert_eq!(plus10_balanced.next_step_tuners, 10);
+
+        let plus10_fast = evaluate_echo_tuning_advice(&EchoTuningAdviceInput {
+            current_substats: plus10_subs,
+            desired_substats: desired.clone(),
+            target_min_roll_value: None,
+            strategy: TuningStrategyProfile::FastBuild,
+        })
+        .expect("+10 fast build");
+        assert_eq!(plus10_fast.verdict, TuningAdviceVerdict::Roll);
+        assert_eq!(plus10_fast.recommended_next_level, 15);
+        assert_eq!(plus10_fast.next_step_exp, 23_100);
+        assert_eq!(plus10_fast.next_step_tuners, 10);
+
+        // +20 with 1 Crit & 1 desired (CritRate + 3 dead stats) — brutal 63,500 EXP wall:
+        // SaveExp -> Trash (0); Balanced/SaveTuners/MinMax -> Risky (+25); FastBuild -> Roll (+25)
+        let plus20_one_crit_only = vec![
+            SubstatRoll {
+                kind: SubstatKind::CritRate,
+                value: 0.087,
+            },
+            SubstatRoll {
+                kind: SubstatKind::FlatHp,
+                value: 390.0,
+            },
+            SubstatRoll {
+                kind: SubstatKind::FlatDef,
+                value: 50.0,
+            },
+            SubstatRoll {
+                kind: SubstatKind::DefPct,
+                value: 0.109,
+            },
+        ];
+
+        let p20_save_exp = evaluate_echo_tuning_advice(&EchoTuningAdviceInput {
+            current_substats: plus20_one_crit_only.clone(),
+            desired_substats: desired.clone(),
+            target_min_roll_value: None,
+            strategy: TuningStrategyProfile::SaveExp,
+        })
+        .expect("+20 save exp");
+        assert_eq!(p20_save_exp.verdict, TuningAdviceVerdict::Trash);
+        assert_eq!(p20_save_exp.recommended_next_level, 0);
+        assert_eq!(p20_save_exp.next_step_exp, 0);
+        assert_eq!(p20_save_exp.next_step_tuners, 0);
+        assert_eq!(p20_save_exp.invested_echo_exp, 79_100);
+        assert_eq!(p20_save_exp.invested_tuners, 40);
+        // 79,100 - (79,100 * 75 / 100) = 79,100 - 59,325 = 19,775
+        assert_eq!(p20_save_exp.net_exp_loss_if_recycled_now, 19_775);
+        // 40 - (40 * 30 / 100) = 40 - 12 = 28
+        assert_eq!(p20_save_exp.net_tuners_loss_if_recycled_now, 28);
+
+        let p20_balanced = evaluate_echo_tuning_advice(&EchoTuningAdviceInput {
+            current_substats: plus20_one_crit_only.clone(),
+            desired_substats: desired.clone(),
+            target_min_roll_value: None,
+            strategy: TuningStrategyProfile::Balanced,
+        })
+        .expect("+20 balanced");
+        assert_eq!(p20_balanced.verdict, TuningAdviceVerdict::Risky);
+        assert_eq!(p20_balanced.recommended_next_level, 25);
+        assert_eq!(p20_balanced.next_step_exp, 63_500);
+        assert_eq!(p20_balanced.next_step_tuners, 10);
+        assert!(p20_balanced.strategy_note.contains("63 500"));
+
+        let p20_fast = evaluate_echo_tuning_advice(&EchoTuningAdviceInput {
+            current_substats: plus20_one_crit_only,
+            desired_substats: desired.clone(),
+            target_min_roll_value: None,
+            strategy: TuningStrategyProfile::FastBuild,
+        })
+        .expect("+20 fast build");
+        assert_eq!(p20_fast.verdict, TuningAdviceVerdict::Roll);
+        assert_eq!(p20_fast.recommended_next_level, 25);
+        assert_eq!(p20_fast.next_step_exp, 63_500);
+        assert_eq!(p20_fast.next_step_tuners, 10);
+
+        // +20 with 1 Crit & 2 desired -> SaveExp warns Risky (+25), Balanced/FastBuild/MinMax -> Roll (+25)
+        let plus20_one_crit_two_desired = vec![
+            SubstatRoll {
+                kind: SubstatKind::CritRate,
+                value: 0.087,
+            },
+            SubstatRoll {
+                kind: SubstatKind::AtkPct,
+                value: 0.094,
+            },
+            SubstatRoll {
+                kind: SubstatKind::FlatHp,
+                value: 390.0,
+            },
+            SubstatRoll {
+                kind: SubstatKind::FlatDef,
+                value: 50.0,
+            },
+        ];
+        let p20_two_save = evaluate_echo_tuning_advice(&EchoTuningAdviceInput {
+            current_substats: plus20_one_crit_two_desired.clone(),
+            desired_substats: desired.clone(),
+            target_min_roll_value: None,
+            strategy: TuningStrategyProfile::SaveExp,
+        })
+        .expect("+20 1 crit 2 desired save exp");
+        assert_eq!(p20_two_save.verdict, TuningAdviceVerdict::Risky);
+        assert_eq!(p20_two_save.recommended_next_level, 25);
+        assert_eq!(p20_two_save.next_step_exp, 63_500);
+
+        let p20_two_balanced = evaluate_echo_tuning_advice(&EchoTuningAdviceInput {
+            current_substats: plus20_one_crit_two_desired,
+            desired_substats: desired,
+            target_min_roll_value: None,
+            strategy: TuningStrategyProfile::Balanced,
+        })
+        .expect("+20 1 crit 2 desired balanced");
+        assert_eq!(p20_two_balanced.verdict, TuningAdviceVerdict::Roll);
+        assert_eq!(p20_two_balanced.recommended_next_level, 25);
+    }
+
+    #[test]
+    fn project_unmaxed_to_25_lets_promising_plus10_double_crit_beat_mediocre_plus25_in_optimize_echoes(
+    ) {
+        let desired = [
+            SubstatKind::CritRate,
+            SubstatKind::CritDmg,
+            SubstatKind::AtkPct,
+            SubstatKind::EnergyRegen,
+        ];
+
+        // Canonical Lv25 main stat sanity check
+        assert!(
+            (canonical_lv25_main_stat_value(EchoCost::Cost4, MainStatKind::CritRate) - 0.22).abs()
+                < 1e-12
+        );
+        assert!(
+            (canonical_lv25_main_stat_value(EchoCost::Cost4, MainStatKind::CritDmg) - 0.44).abs()
+                < 1e-12
+        );
+        assert!(
+            (canonical_lv25_main_stat_value(
+                EchoCost::Cost3,
+                MainStatKind::ElementalDmg(Element::Spectro)
+            ) - 0.30)
+                .abs()
+                < 1e-12
+        );
+        assert!(
+            (canonical_lv25_main_stat_value(EchoCost::Cost1, MainStatKind::HpPct) - 0.228).abs()
+                < 1e-12
+        );
+
+        // +10 Double Crit Echo (current RV = 0.084/0.105 + 0.168/0.210 = 1.60, main stat Lv10 = 11.8%)
+        let promising_plus10 = make_echo(
+            "jue-plus10",
+            "Jue",
+            EchoCost::Cost4,
+            "Celestial Light",
+            MainStatKind::CritRate,
+            0.118,
+            vec![
+                SubstatRoll {
+                    kind: SubstatKind::CritRate,
+                    value: 0.084,
+                },
+                SubstatRoll {
+                    kind: SubstatKind::CritDmg,
+                    value: 0.168,
+                },
+            ],
+        );
+
+        let projected = project_echo_to_lv25_ev(&promising_plus10, &desired);
+        assert!(projected.validate().is_ok());
+        assert!((projected.main_stat_value - 0.22).abs() < 1e-12);
+        assert!(projected.substats.len() <= MAX_ECHO_SUBSTATS);
+        assert!(projected.roll_value_score(&desired) > promising_plus10.roll_value_score(&desired));
+
+        // Mediocre +25 Echo (current RV = 0.063/0.105 + 0.071/0.116 + 0.076/0.149 = 0.60 + 0.612 + 0.510 = 1.722 > 1.60)
+        let mediocre_plus25 = make_echo(
+            "jue-plus25",
+            "Jue",
+            EchoCost::Cost4,
+            "Celestial Light",
+            MainStatKind::CritRate,
+            0.22,
+            vec![
+                SubstatRoll {
+                    kind: SubstatKind::CritRate,
+                    value: 0.063,
+                },
+                SubstatRoll {
+                    kind: SubstatKind::AtkPct,
+                    value: 0.071,
+                },
+                SubstatRoll {
+                    kind: SubstatKind::EnergyRegen,
+                    value: 0.076,
+                },
+                SubstatRoll {
+                    kind: SubstatKind::FlatHp,
+                    value: 360.0,
+                },
+                SubstatRoll {
+                    kind: SubstatKind::FlatDef,
+                    value: 50.0,
+                },
+            ],
+        );
+
+        let inventory = vec![promising_plus10, mediocre_plus25];
+
+        // Exact mode (default: project_unmaxed_to_25 = false): mediocre +25 wins (1.722 > 1.60)
+        let exact_constraints = OptimizerConstraints {
+            max_cost: 4,
+            max_slots: 1,
+            top_n: 2,
+            ..OptimizerConstraints::default()
+        };
+        let exact = optimize_echoes(&inventory, &exact_constraints, |loadout| {
+            loadout.iter().map(|e| e.roll_value_score(&desired)).sum()
+        })
+        .expect("exact optimize");
+        assert_eq!(exact[0].echo_ids, vec!["jue-plus25".to_string()]);
+
+        // Projected Lv25 EV mode (project_unmaxed_to_25 = true): promising +10 Double Crit wins!
+        let projected_constraints = OptimizerConstraints {
+            project_unmaxed_to_25: true,
+            ..exact_constraints
+        };
+        let proj_res = optimize_echoes(&inventory, &projected_constraints, |loadout| {
+            loadout.iter().map(|e| e.roll_value_score(&desired)).sum()
+        })
+        .expect("projected optimize");
+        assert_eq!(proj_res[0].echo_ids, vec!["jue-plus10".to_string()]);
+        assert!(proj_res[0].score > proj_res[1].score);
     }
 }

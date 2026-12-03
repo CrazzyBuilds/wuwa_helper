@@ -110,6 +110,10 @@ export interface TeamsRosterPageProps {
 
 const SEQUENCE_NODES = [0, 1, 2, 3, 4, 5, 6] as const;
 const WEAPON_RANKS = [1, 2, 3, 4, 5] as const;
+const FORTE_SKILL_LABELS = ["Normal", "Compétence", "Forte", "Libération", "Intro"] as const;
+const FORTE_SKILL_LEVELS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10] as const;
+const FORTE_BONUS_NODE_COUNTS = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10] as const;
+const DEFAULT_FORTE_LEVELS: [number, number, number, number, number] = [1, 1, 1, 1, 1];
 
 interface MetaTeamTemplate {
   id: string;
@@ -341,6 +345,10 @@ export function TeamsRosterPage({
   const [buildWeaponId, setBuildWeaponId] = useState<string>(() => weapons[0]?.id ?? "");
   const [buildWeaponRank, setBuildWeaponRank] = useState<number>(1);
   const [buildWeaponLevel, setBuildWeaponLevel] = useState<string>("90");
+  const [buildForteLevels, setBuildForteLevels] = useState<
+    [number, number, number, number, number]
+  >(() => [...DEFAULT_FORTE_LEVELS]);
+  const [buildForteBonusNodes, setBuildForteBonusNodes] = useState<number>(0);
   const [isSavingBuild, setIsSavingBuild] = useState(false);
   const [buildStatus, setBuildStatus] = useState<string | null>(null);
   const [buildError, setBuildError] = useState<IpcError | null>(null);
@@ -762,6 +770,8 @@ export function TeamsRosterPage({
       weapon_id: buildWeaponId || null,
       weapon_rank: buildWeaponRank,
       weapon_level: clampedWeaponLevel,
+      forte_levels: [...buildForteLevels] as [number, number, number, number, number],
+      forte_bonus_nodes_unlocked: Math.min(10, Math.max(0, Math.round(buildForteBonusNodes))),
       updated_at: new Date().toISOString(),
     };
 
@@ -783,6 +793,15 @@ export function TeamsRosterPage({
     }
   };
 
+  const handleBuildForteLevelChange = (index: number, rawValue: number) => {
+    const clamped = Number.isFinite(rawValue) ? Math.min(10, Math.max(1, Math.round(rawValue))) : 1;
+    setBuildForteLevels((prev) => {
+      const next: [number, number, number, number, number] = [...prev];
+      next[index] = clamped;
+      return next;
+    });
+  };
+
   const handleEditBuild = (build: SavedResonatorBuild) => {
     setBuildResonatorId(build.resonator_id);
     setBuildLevel(String(build.level));
@@ -790,6 +809,18 @@ export function TeamsRosterPage({
     setBuildWeaponId(build.weapon_id ?? "");
     setBuildWeaponRank(build.weapon_rank);
     setBuildWeaponLevel(String(build.weapon_level ?? 90));
+    setBuildForteLevels(
+      build.forte_levels && build.forte_levels.length === 5
+        ? [
+            build.forte_levels[0],
+            build.forte_levels[1],
+            build.forte_levels[2],
+            build.forte_levels[3],
+            build.forte_levels[4],
+          ]
+        : [...DEFAULT_FORTE_LEVELS],
+    );
+    setBuildForteBonusNodes(build.forte_bonus_nodes_unlocked ?? 0);
     setBuildStatus(null);
     setBuildError(null);
     setIsBuildFormOpen(true);
@@ -1256,6 +1287,15 @@ export function TeamsRosterPage({
                             <span className="badge-cost">
                               Lv.{build.level} · S{build.sequence_node}
                             </span>
+                            {build.forte_levels && (
+                              <span
+                                className="badge-sonata"
+                                data-testid={`build-forte-badge-${build.resonator_id}`}
+                              >
+                                Forte {build.forte_levels.join("/")} ·{" "}
+                                {build.forte_bonus_nodes_unlocked ?? 0}/10 nœuds
+                              </span>
+                            )}
                           </div>
                         </div>
                       </div>
@@ -1406,6 +1446,55 @@ export function TeamsRosterPage({
                         value={buildWeaponLevel}
                         onChange={(e) => setBuildWeaponLevel(e.target.value)}
                       />
+                    </div>
+                  </div>
+
+                  <div className="manual-substat-slots" data-testid="build-forte-fields">
+                    <div className="manual-substat-slots-header">
+                      <strong>Forte — Compétences (1–10) &amp; Nœuds bonus (0–10)</strong>
+                      <span className="text-muted">
+                        Forte {buildForteLevels.join("/")} · {buildForteBonusNodes}/10 nœuds
+                      </span>
+                    </div>
+                    <div
+                      style={{
+                        display: "grid",
+                        gridTemplateColumns: "repeat(auto-fit, minmax(105px, 1fr))",
+                        gap: "8px",
+                      }}
+                    >
+                      {FORTE_SKILL_LABELS.map((skillLabel, idx) => (
+                        <div key={skillLabel} className="field">
+                          <label htmlFor={`build-forte-skill-${idx}`}>{skillLabel}</label>
+                          <select
+                            id={`build-forte-skill-${idx}`}
+                            value={buildForteLevels[idx]}
+                            onChange={(e) =>
+                              handleBuildForteLevelChange(idx, Number(e.target.value))
+                            }
+                          >
+                            {FORTE_SKILL_LEVELS.map((lvl) => (
+                              <option key={lvl} value={lvl}>
+                                {lvl}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                      ))}
+                      <div className="field">
+                        <label htmlFor="build-forte-bonus-nodes">Nœuds bonus</label>
+                        <select
+                          id="build-forte-bonus-nodes"
+                          value={buildForteBonusNodes}
+                          onChange={(e) => setBuildForteBonusNodes(Number(e.target.value))}
+                        >
+                          {FORTE_BONUS_NODE_COUNTS.map((count) => (
+                            <option key={count} value={count}>
+                              {count}/10
+                            </option>
+                          ))}
+                        </select>
+                      </div>
                     </div>
                   </div>
 

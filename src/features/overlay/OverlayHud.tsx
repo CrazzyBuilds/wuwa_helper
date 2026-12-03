@@ -581,6 +581,20 @@ export function OverlayHud({
     overlaySettings.show_rotation ||
     overlaySettings.show_outro;
 
+  const overlayScale = Math.max(
+    0.75,
+    Math.min(
+      1.35,
+      typeof overlaySettings.scale === "number" && Number.isFinite(overlaySettings.scale)
+        ? overlaySettings.scale
+        : 1,
+    ),
+  );
+  const isMinimal = overlaySettings.minimal === true;
+  const hasBossHp = bossHpPct !== null && Number.isFinite(bossHpPct);
+  const minimalBossHpPct = hasBossHp ? Math.round(clampPct(bossHpPct)) : null;
+  const minimalScanLabel = scanToast?.title ?? lastScanSummary?.title ?? "F10 prêt";
+
   const renderScanToast = () =>
     scanToast ? (
       <output
@@ -593,6 +607,84 @@ export function OverlayHud({
       </output>
     ) : null;
 
+  const renderMinimalBar = () => {
+    if (effectiveHudMode === "scan") {
+      return (
+        <div className="overlay-minimal-bar" data-testid="overlay-minimal-bar">
+          <span className="overlay-minimal-item overlay-minimal-item--scan">Scan</span>
+          <span className="overlay-minimal-sep" aria-hidden="true">
+            ·
+          </span>
+          <span className="overlay-minimal-item">{minimalScanLabel}</span>
+        </div>
+      );
+    }
+
+    if (effectiveHudMode === "whiwa") {
+      return (
+        <div className="overlay-minimal-bar" data-testid="overlay-minimal-bar">
+          <span className="overlay-minimal-slot">[{activeSlotLabel}]</span>
+          <span className="overlay-minimal-sep" aria-hidden="true">
+            ·
+          </span>
+          <span className="overlay-minimal-item">{stageTimerLabel}</span>
+          <span className="overlay-minimal-sep" aria-hidden="true">
+            ·
+          </span>
+          <span className="overlay-minimal-item overlay-minimal-item--whiwa">
+            {formatNumber(whiwaScore ?? 0, 0)} pts
+          </span>
+          {concertoPct !== null && (
+            <>
+              <span className="overlay-minimal-sep" aria-hidden="true">
+                ·
+              </span>
+              <span
+                className={`overlay-minimal-item ${concertoReady ? "overlay-minimal-item--concerto-ready" : ""}`.trim()}
+              >
+                Concerto {concertoPct}%
+              </span>
+            </>
+          )}
+        </div>
+      );
+    }
+
+    return (
+      <div className="overlay-minimal-bar" data-testid="overlay-minimal-bar">
+        <span className="overlay-minimal-slot">[{activeSlotLabel}]</span>
+        <span className="overlay-minimal-sep" aria-hidden="true">
+          ·
+        </span>
+        <span className="overlay-minimal-item">{stageTimerLabel}</span>
+        {minimalBossHpPct !== null && (
+          <>
+            <span className="overlay-minimal-sep" aria-hidden="true">
+              ·
+            </span>
+            <span className="overlay-minimal-item">Boss {minimalBossHpPct}%</span>
+          </>
+        )}
+        {concertoPct !== null && (
+          <>
+            <span className="overlay-minimal-sep" aria-hidden="true">
+              ·
+            </span>
+            <span
+              className={`overlay-minimal-item ${concertoReady ? "overlay-minimal-item--concerto-ready" : ""}`.trim()}
+            >
+              Concerto {concertoPct}%{concertoReady ? " Outro!" : ""}
+            </span>
+          </>
+        )}
+        <span className="overlay-minimal-sep" aria-hidden="true">
+          ·
+        </span>
+        <span className="overlay-minimal-item">Rot {rotationLabel}</span>
+      </div>
+    );
+  };
+
   return (
     <main
       className={`overlay-hud ${locked ? "" : "overlay-hud--unlocked"}`}
@@ -600,8 +692,12 @@ export function OverlayHud({
       onMouseDown={handleMouseDown}
     >
       <section
-        className={`overlay-panel ${overlaySettings.compact ? "overlay-card--compact" : ""}`}
-        style={{ opacity: overlaySettings.opacity }}
+        className={`overlay-panel ${overlaySettings.compact ? "overlay-card--compact" : ""} ${isMinimal ? "overlay-panel--minimal" : ""}`.trim()}
+        style={{
+          opacity: overlaySettings.opacity,
+          transform: overlayScale !== 1 ? `scale(${overlayScale})` : undefined,
+          transformOrigin: "top left",
+        }}
         data-testid="overlay-panel"
         data-tauri-drag-region={locked ? undefined : ""}
         onMouseDown={handlePanelMouseDown}
@@ -640,262 +736,271 @@ export function OverlayHud({
           </>
         )}
 
-        <header className="overlay-header">
-          <div className="overlay-title-group">
-            <span className="overlay-title">WuWa Helper HUD</span>
-            <span
-              className={`overlay-mode-badge overlay-mode-badge--${effectiveHudMode}`}
-              data-testid="overlay-hud-mode-badge"
-            >
-              {getEffectiveModeLabel(effectiveHudMode)}
-            </span>
-          </div>
-          <div className="overlay-status-group">
-            {effectiveHudMode !== "scan" && overlaySettings.show_active_slot && (
-              <span className="overlay-slot-badge" data-testid="overlay-active-slot">
-                {activeSlotLabel}
-              </span>
-            )}
-            <span className={statusMeta.className} data-testid="overlay-status-pill">
-              {statusMeta.label}
-            </span>
-          </div>
-        </header>
-
-        {effectiveHudMode === "toa" && (
+        {isMinimal ? (
+          renderMinimalBar()
+        ) : (
           <>
-            <div className="overlay-run-strip" data-testid="overlay-run-strip">
-              <div className="overlay-run-chip">
-                <span className="overlay-run-chip-label">Chrono</span>
-                <strong className="overlay-run-chip-value" data-testid="overlay-timer">
-                  {stageTimerLabel}
-                </strong>
-              </div>
-              <div className="overlay-run-chip">
-                <span className="overlay-run-chip-label">Écoulé</span>
-                <strong className="overlay-run-chip-value" data-testid="overlay-elapsed">
-                  {elapsedLabel}
-                </strong>
-              </div>
-              {whiwaScore !== null && (
-                <div className="overlay-run-chip overlay-run-chip--whiwa">
-                  <span className="overlay-run-chip-label">WhiWa</span>
-                  <strong className="overlay-run-chip-value" data-testid="overlay-whiwa-score">
-                    {formatNumber(whiwaScore, 0)} pts
-                  </strong>
-                </div>
-              )}
-              {concertoPct !== null && (
-                <div
-                  className={`overlay-run-chip overlay-run-chip--concerto ${concertoReady ? "overlay-run-chip--concerto-ready" : ""}`.trim()}
-                  title={concertoReady ? "Outro prêt !" : "Énergie Concerto"}
-                  data-testid="overlay-concerto-chip"
+            <header className="overlay-header">
+              <div className="overlay-title-group">
+                <span className="overlay-title">WuWa Helper HUD</span>
+                <span
+                  className={`overlay-mode-badge overlay-mode-badge--${effectiveHudMode}`}
+                  data-testid="overlay-hud-mode-badge"
                 >
-                  <span className="overlay-run-chip-label">Concerto</span>
-                  <strong className="overlay-run-chip-value" data-testid="overlay-concerto">
-                    {concertoPct}%{concertoReady ? " · Outro prêt !" : ""}
-                  </strong>
-                </div>
-              )}
-              <div className="overlay-run-chip overlay-run-chip--inputs">
-                <span className="overlay-run-chip-label">Inputs</span>
-                <strong className="overlay-run-chip-value" data-testid="overlay-inputs">
-                  {lastAction ? (
-                    <>
-                      {inputCount} · <span className="overlay-last-action">{lastAction}</span>
-                    </>
-                  ) : (
-                    `${inputCount} inputs`
+                  {getEffectiveModeLabel(effectiveHudMode)}
+                </span>
+              </div>
+              <div className="overlay-status-group">
+                {effectiveHudMode !== "scan" && overlaySettings.show_active_slot && (
+                  <span className="overlay-slot-badge" data-testid="overlay-active-slot">
+                    {activeSlotLabel}
+                  </span>
+                )}
+                <span className={statusMeta.className} data-testid="overlay-status-pill">
+                  {statusMeta.label}
+                </span>
+              </div>
+            </header>
+
+            {effectiveHudMode === "toa" && (
+              <>
+                <div className="overlay-run-strip" data-testid="overlay-run-strip">
+                  <div className="overlay-run-chip">
+                    <span className="overlay-run-chip-label">Chrono</span>
+                    <strong className="overlay-run-chip-value" data-testid="overlay-timer">
+                      {stageTimerLabel}
+                    </strong>
+                  </div>
+                  <div className="overlay-run-chip">
+                    <span className="overlay-run-chip-label">Écoulé</span>
+                    <strong className="overlay-run-chip-value" data-testid="overlay-elapsed">
+                      {elapsedLabel}
+                    </strong>
+                  </div>
+                  {whiwaScore !== null && (
+                    <div className="overlay-run-chip overlay-run-chip--whiwa">
+                      <span className="overlay-run-chip-label">WhiWa</span>
+                      <strong className="overlay-run-chip-value" data-testid="overlay-whiwa-score">
+                        {formatNumber(whiwaScore, 0)} pts
+                      </strong>
+                    </div>
                   )}
-                </strong>
-              </div>
-            </div>
-
-            {hasVisibleGridMetrics && (
-              <div className="overlay-metrics">
-                {overlaySettings.show_pace && (
-                  <div className="overlay-metric-cell">
-                    <div className="overlay-metric-label">3★ Pace</div>
+                  {concertoPct !== null && (
                     <div
-                      className={`overlay-metric-value overlay-pace-${pace.tone}`}
-                      data-testid="overlay-pace"
+                      className={`overlay-run-chip overlay-run-chip--concerto ${concertoReady ? "overlay-run-chip--concerto-ready" : ""}`.trim()}
+                      title={concertoReady ? "Outro prêt !" : "Énergie Concerto"}
+                      data-testid="overlay-concerto-chip"
                     >
-                      {pace.label}
+                      <span className="overlay-run-chip-label">Concerto</span>
+                      <strong className="overlay-run-chip-value" data-testid="overlay-concerto">
+                        {concertoPct}%{concertoReady ? " · Outro prêt !" : ""}
+                      </strong>
                     </div>
+                  )}
+                  <div className="overlay-run-chip overlay-run-chip--inputs">
+                    <span className="overlay-run-chip-label">Inputs</span>
+                    <strong className="overlay-run-chip-value" data-testid="overlay-inputs">
+                      {lastAction ? (
+                        <>
+                          {inputCount} · <span className="overlay-last-action">{lastAction}</span>
+                        </>
+                      ) : (
+                        `${inputCount} inputs`
+                      )}
+                    </strong>
+                  </div>
+                </div>
+
+                {hasVisibleGridMetrics && (
+                  <div className="overlay-metrics">
+                    {overlaySettings.show_pace && (
+                      <div className="overlay-metric-cell">
+                        <div className="overlay-metric-label">3★ Pace</div>
+                        <div
+                          className={`overlay-metric-value overlay-pace-${pace.tone}`}
+                          data-testid="overlay-pace"
+                        >
+                          {pace.label}
+                        </div>
+                      </div>
+                    )}
+
+                    {overlaySettings.show_dps && (
+                      <div className="overlay-metric-cell">
+                        <div className="overlay-metric-label">Rolling DPS</div>
+                        <div className="overlay-metric-value" data-testid="overlay-dps">
+                          {rollingDps}
+                        </div>
+                      </div>
+                    )}
+
+                    {overlaySettings.show_boss_hp && (
+                      <div className="overlay-metric-cell">
+                        <div className="overlay-metric-label">Boss HP</div>
+                        <div className="overlay-metric-value" data-testid="overlay-boss-hp">
+                          {bossHpLabel}
+                        </div>
+                        <div className="overlay-hp-track" aria-hidden="true">
+                          <div
+                            className="overlay-hp-fill"
+                            style={{ width: `${bossHpPct !== null ? clampPct(bossHpPct) : 0}%` }}
+                          />
+                        </div>
+                      </div>
+                    )}
+
+                    {overlaySettings.show_rotation && (
+                      <div className="overlay-metric-cell">
+                        <div className="overlay-metric-label">Rotation</div>
+                        <div className="overlay-metric-value" data-testid="overlay-rotation">
+                          {rotationLabel}
+                        </div>
+                      </div>
+                    )}
+
+                    {overlaySettings.show_outro && (
+                      <div className="overlay-metric-cell">
+                        <div className="overlay-metric-label">Outro Buff</div>
+                        <div
+                          className={`overlay-metric-value ${outroActive ? "overlay-outro-active" : ""}`}
+                          data-testid="overlay-outro"
+                        >
+                          {outroLabel}
+                        </div>
+                      </div>
+                    )}
                   </div>
                 )}
 
-                {overlaySettings.show_dps && (
-                  <div className="overlay-metric-cell">
-                    <div className="overlay-metric-label">Rolling DPS</div>
-                    <div className="overlay-metric-value" data-testid="overlay-dps">
-                      {rollingDps}
-                    </div>
-                  </div>
-                )}
-
-                {overlaySettings.show_boss_hp && (
-                  <div className="overlay-metric-cell">
-                    <div className="overlay-metric-label">Boss HP</div>
-                    <div className="overlay-metric-value" data-testid="overlay-boss-hp">
-                      {bossHpLabel}
-                    </div>
-                    <div className="overlay-hp-track" aria-hidden="true">
-                      <div
-                        className="overlay-hp-fill"
-                        style={{ width: `${bossHpPct !== null ? clampPct(bossHpPct) : 0}%` }}
-                      />
-                    </div>
-                  </div>
-                )}
-
-                {overlaySettings.show_rotation && (
-                  <div className="overlay-metric-cell">
-                    <div className="overlay-metric-label">Rotation</div>
-                    <div className="overlay-metric-value" data-testid="overlay-rotation">
-                      {rotationLabel}
-                    </div>
-                  </div>
-                )}
-
-                {overlaySettings.show_outro && (
-                  <div className="overlay-metric-cell">
-                    <div className="overlay-metric-label">Outro Buff</div>
-                    <div
-                      className={`overlay-metric-value ${outroActive ? "overlay-outro-active" : ""}`}
-                      data-testid="overlay-outro"
-                    >
-                      {outroLabel}
-                    </div>
-                  </div>
-                )}
-              </div>
+                {renderScanToast()}
+              </>
             )}
 
-            {renderScanToast()}
-          </>
-        )}
-
-        {effectiveHudMode === "whiwa" && (
-          <>
-            <div className="overlay-run-strip" data-testid="overlay-run-strip">
-              <div className="overlay-run-chip">
-                <span className="overlay-run-chip-label">Chrono</span>
-                <strong className="overlay-run-chip-value" data-testid="overlay-timer">
-                  {stageTimerLabel}
-                </strong>
-              </div>
-              <div className="overlay-run-chip">
-                <span className="overlay-run-chip-label">Écoulé</span>
-                <strong className="overlay-run-chip-value" data-testid="overlay-elapsed">
-                  {elapsedLabel}
-                </strong>
-              </div>
-              {concertoPct !== null && (
-                <div
-                  className={`overlay-run-chip overlay-run-chip--concerto ${concertoReady ? "overlay-run-chip--concerto-ready" : ""}`.trim()}
-                  title={concertoReady ? "Outro prêt !" : "Énergie Concerto"}
-                  data-testid="overlay-concerto-chip"
-                >
-                  <span className="overlay-run-chip-label">Concerto</span>
-                  <strong className="overlay-run-chip-value" data-testid="overlay-concerto">
-                    {concertoPct}%{concertoReady ? " · Outro prêt !" : ""}
-                  </strong>
-                </div>
-              )}
-              <div className="overlay-run-chip overlay-run-chip--inputs">
-                <span className="overlay-run-chip-label">Inputs</span>
-                <strong className="overlay-run-chip-value" data-testid="overlay-inputs">
-                  {lastAction ? (
-                    <>
-                      {inputCount} · <span className="overlay-last-action">{lastAction}</span>
-                    </>
-                  ) : (
-                    `${inputCount} inputs`
+            {effectiveHudMode === "whiwa" && (
+              <>
+                <div className="overlay-run-strip" data-testid="overlay-run-strip">
+                  <div className="overlay-run-chip">
+                    <span className="overlay-run-chip-label">Chrono</span>
+                    <strong className="overlay-run-chip-value" data-testid="overlay-timer">
+                      {stageTimerLabel}
+                    </strong>
+                  </div>
+                  <div className="overlay-run-chip">
+                    <span className="overlay-run-chip-label">Écoulé</span>
+                    <strong className="overlay-run-chip-value" data-testid="overlay-elapsed">
+                      {elapsedLabel}
+                    </strong>
+                  </div>
+                  {concertoPct !== null && (
+                    <div
+                      className={`overlay-run-chip overlay-run-chip--concerto ${concertoReady ? "overlay-run-chip--concerto-ready" : ""}`.trim()}
+                      title={concertoReady ? "Outro prêt !" : "Énergie Concerto"}
+                      data-testid="overlay-concerto-chip"
+                    >
+                      <span className="overlay-run-chip-label">Concerto</span>
+                      <strong className="overlay-run-chip-value" data-testid="overlay-concerto">
+                        {concertoPct}%{concertoReady ? " · Outro prêt !" : ""}
+                      </strong>
+                    </div>
                   )}
-                </strong>
-              </div>
-            </div>
+                  <div className="overlay-run-chip overlay-run-chip--inputs">
+                    <span className="overlay-run-chip-label">Inputs</span>
+                    <strong className="overlay-run-chip-value" data-testid="overlay-inputs">
+                      {lastAction ? (
+                        <>
+                          {inputCount} · <span className="overlay-last-action">{lastAction}</span>
+                        </>
+                      ) : (
+                        `${inputCount} inputs`
+                      )}
+                    </strong>
+                  </div>
+                </div>
 
-            <div className="overlay-whiwa-grid" data-testid="overlay-whiwa-grid">
-              <div className="overlay-whiwa-score-card">
-                <div className="overlay-whiwa-score-header">
-                  <span className="overlay-metric-label">Score WhiWa</span>
-                  <span
-                    className={`overlay-whiwa-grade ${whiwaGrade.className}`}
-                    data-testid="overlay-whiwa-grade"
-                  >
-                    {whiwaGrade.label}
+                <div className="overlay-whiwa-grid" data-testid="overlay-whiwa-grid">
+                  <div className="overlay-whiwa-score-card">
+                    <div className="overlay-whiwa-score-header">
+                      <span className="overlay-metric-label">Score WhiWa</span>
+                      <span
+                        className={`overlay-whiwa-grade ${whiwaGrade.className}`}
+                        data-testid="overlay-whiwa-grade"
+                      >
+                        {whiwaGrade.label}
+                      </span>
+                    </div>
+                    <div className="overlay-whiwa-score-meta">
+                      <strong
+                        className="overlay-whiwa-score-value"
+                        data-testid="overlay-whiwa-score"
+                      >
+                        {formatNumber(whiwaScoreValue, 0)} pts
+                      </strong>
+                      {whiwaPtsPerMin !== null && (
+                        <span className="overlay-whiwa-cadence" data-testid="overlay-whiwa-cadence">
+                          {formatNumber(whiwaPtsPerMin, 0)} pts/min
+                        </span>
+                      )}
+                    </div>
+                  </div>
+
+                  {(overlaySettings.show_rotation || overlaySettings.show_outro) && (
+                    <div className="overlay-whiwa-side-metrics">
+                      {overlaySettings.show_rotation && (
+                        <div className="overlay-metric-cell">
+                          <div className="overlay-metric-label">Rotation</div>
+                          <div className="overlay-metric-value" data-testid="overlay-rotation">
+                            {rotationLabel}
+                          </div>
+                        </div>
+                      )}
+
+                      {overlaySettings.show_outro && (
+                        <div className="overlay-metric-cell">
+                          <div className="overlay-metric-label">Outro Buff</div>
+                          <div
+                            className={`overlay-metric-value ${outroActive ? "overlay-outro-active" : ""}`}
+                            data-testid="overlay-outro"
+                          >
+                            {outroLabel}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+
+                {renderScanToast()}
+              </>
+            )}
+
+            {effectiveHudMode === "scan" && (
+              <div className="overlay-scan-panel" data-testid="overlay-scan-panel">
+                <div className="overlay-scan-panel-header">
+                  <span className="badge-zero-touch">Mode Scan 0-Touch</span>
+                  <span className="overlay-scan-counter" data-testid="overlay-scan-counter">
+                    {scanSessionCount} scanné(s)
                   </span>
                 </div>
-                <div className="overlay-whiwa-score-meta">
-                  <strong className="overlay-whiwa-score-value" data-testid="overlay-whiwa-score">
-                    {formatNumber(whiwaScoreValue, 0)} pts
-                  </strong>
-                  {whiwaPtsPerMin !== null && (
-                    <span className="overlay-whiwa-cadence" data-testid="overlay-whiwa-cadence">
-                      {formatNumber(whiwaPtsPerMin, 0)} pts/min
-                    </span>
-                  )}
+                <div className="overlay-scan-hint" data-testid="overlay-scan-hint">
+                  {watchScanActive
+                    ? `Watch & Scan actif (${watchScanKind === "roster" ? "Persos & Armes" : "Échos"}) · F10 disponible`
+                    : "F10 : Scan universel (Écho / Perso / Arme / S0–S6)"}
                 </div>
-              </div>
-
-              {(overlaySettings.show_rotation || overlaySettings.show_outro) && (
-                <div className="overlay-whiwa-side-metrics">
-                  {overlaySettings.show_rotation && (
-                    <div className="overlay-metric-cell">
-                      <div className="overlay-metric-label">Rotation</div>
-                      <div className="overlay-metric-value" data-testid="overlay-rotation">
-                        {rotationLabel}
-                      </div>
-                    </div>
-                  )}
-
-                  {overlaySettings.show_outro && (
-                    <div className="overlay-metric-cell">
-                      <div className="overlay-metric-label">Outro Buff</div>
-                      <div
-                        className={`overlay-metric-value ${outroActive ? "overlay-outro-active" : ""}`}
-                        data-testid="overlay-outro"
-                      >
-                        {outroLabel}
-                      </div>
-                    </div>
-                  )}
-                </div>
-              )}
-            </div>
-
-            {renderScanToast()}
-          </>
-        )}
-
-        {effectiveHudMode === "scan" && (
-          <div className="overlay-scan-panel" data-testid="overlay-scan-panel">
-            <div className="overlay-scan-panel-header">
-              <span className="badge-zero-touch">Mode Scan 0-Touch</span>
-              <span className="overlay-scan-counter" data-testid="overlay-scan-counter">
-                {scanSessionCount} scanné(s)
-              </span>
-            </div>
-            <div className="overlay-scan-hint" data-testid="overlay-scan-hint">
-              {watchScanActive
-                ? `Watch & Scan actif (${watchScanKind === "roster" ? "Persos & Armes" : "Échos"}) · F10 disponible`
-                : "F10 : Scan universel (Écho / Perso / Arme / S0–S6)"}
-            </div>
-            {scanToast ? (
-              renderScanToast()
-            ) : lastScanSummary ? (
-              <div className="overlay-scan-waiting" data-testid="overlay-scan-last-summary">
-                Dernier scan : {lastScanSummary.title} — {lastScanSummary.detail}
-              </div>
-            ) : (
-              <div className="overlay-scan-waiting" data-testid="overlay-scan-waiting">
-                Prêt — ouvrez un Écho, Perso, Arme ou Chaîne de résonance en jeu, puis appuyez sur
-                F10.
+                {scanToast ? (
+                  renderScanToast()
+                ) : lastScanSummary ? (
+                  <div className="overlay-scan-waiting" data-testid="overlay-scan-last-summary">
+                    Dernier scan : {lastScanSummary.title} — {lastScanSummary.detail}
+                  </div>
+                ) : (
+                  <div className="overlay-scan-waiting" data-testid="overlay-scan-waiting">
+                    Prêt — ouvrez un Écho, Perso, Arme ou Chaîne de résonance en jeu, puis appuyez
+                    sur F10.
+                  </div>
+                )}
               </div>
             )}
-          </div>
+          </>
         )}
       </section>
     </main>

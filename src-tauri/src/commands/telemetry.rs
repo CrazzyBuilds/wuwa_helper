@@ -14,11 +14,11 @@ use wuwa_capture::ports::{CaptureError, Frame, FrameSource, OcrEngine};
 use wuwa_capture::replay::{StubOcrEngine, SyntheticHudBuilder};
 use wuwa_capture::roi::{
     crop_roi_rgba, detect_active_slot, detect_pause_modal, detect_resonance_chain_sequence,
-    extract_telemetry_sample, extract_telemetry_sample_with_debug, extract_whiwa_score_with_debug,
+    extract_telemetry_sample, extract_telemetry_sample_for_mode, extract_whiwa_score_with_debug,
     measure_boss_hp_pct, measure_concerto_pct, parse_timer_text,
-    threshold_bright_text_to_bw_padded, threshold_hud_timer_to_bw_padded,
-    threshold_whiwa_cyan_timer_to_bw_padded, threshold_whiwa_score_to_bw_padded,
-    HudCalibrationProfile, NormalizedRect,
+    preprocess_whiwa_soft_timer_for_ocr, threshold_bright_text_to_bw_padded,
+    threshold_hud_timer_to_bw_padded, threshold_whiwa_cyan_timer_to_bw_padded,
+    threshold_whiwa_score_to_bw_padded, HudCalibrationProfile, NormalizedRect,
 };
 use wuwa_data::storage::CombatRunRecord;
 use wuwa_domain::telemetry::{
@@ -798,7 +798,8 @@ impl LiveTelemetryProcessor {
         ocr: Option<&dyn OcrEngine>,
     ) -> LiveFrameStepOutput {
         let pause_modal_visible = detect_pause_modal(frame, profile.pause_modal);
-        let (mut sample, raw_timer_ocr) = extract_telemetry_sample_with_debug(frame, profile, ocr);
+        let (mut sample, raw_timer_ocr) =
+            extract_telemetry_sample_for_mode(frame, profile, ocr, Some(self.meta.mode));
         let safe_conf = if sample.confidence.is_finite() {
             sample.confidence.clamp(0.0, 1.0)
         } else {
@@ -809,11 +810,14 @@ impl LiveTelemetryProcessor {
             .filter(|t| t.is_finite() && *t >= 0.0);
 
         if self.meta.auto_mode {
-            let transition = self.auto_controller.update(
+            let whiwa_hud_visible =
+                self.meta.mode == EndgameMode::WhiWa && sample.whiwa_score.is_some();
+            let transition = self.auto_controller.update_with_whiwa(
                 frame.timestamp_ms,
                 sample.timer_remaining_secs,
                 sample.boss_hp_pct,
                 pause_modal_visible,
+                whiwa_hud_visible,
             );
 
             match transition {
@@ -1257,39 +1261,56 @@ pub fn test_capture_diagnostics_with_sources(
                 bw_frame = pass2_bw;
                 (Some(parsed), pass2_trimmed)
             } else {
-                // Pass 3: Broader luminance threshold for dimmer/shaded screens.
-                let pass3_bw = threshold_bright_text_to_bw_padded(
+                // Pass 3: Soft anti-aliased WhiWa cyan + urgent red (< 30s) timer preprocessor.
+                let pass3_soft = preprocess_whiwa_soft_timer_for_ocr(
                     crop_w,
                     crop_h,
                     &crop_rgba,
-                    155,
                     24,
                     frame.timestamp_ms,
                 )?;
-                let pass3_text = engine.read_text(&pass3_bw).ok();
+                let pass3_text = engine.read_text(&pass3_soft).ok();
                 let pass3_trimmed = trim_non_empty(&pass3_text);
 
                 if let Some(parsed) = pass3_text.as_deref().and_then(parse_timer_text) {
-                    bw_frame = pass3_bw;
+                    bw_frame = pass3_soft;
                     (Some(parsed), pass3_trimmed)
                 } else {
-                    // Pass 4: Raw RGBA crop fallback.
-                    let pass4_text =
-                        Frame::try_new(frame.timestamp_ms, crop_w, crop_h, crop_rgba.clone())
-                            .ok()
-                            .and_then(|crop| engine.read_text(&crop).ok());
+                    // Pass 4: Broader luminance threshold for dimmer/shaded screens.
+                    let pass4_bw = threshold_bright_text_to_bw_padded(
+                        crop_w,
+                        crop_h,
+                        &crop_rgba,
+                        155,
+                        24,
+                        frame.timestamp_ms,
+                    )?;
+                    let pass4_text = engine.read_text(&pass4_bw).ok();
                     let pass4_trimmed = trim_non_empty(&pass4_text);
 
                     if let Some(parsed) = pass4_text.as_deref().and_then(parse_timer_text) {
+                        bw_frame = pass4_bw;
                         (Some(parsed), pass4_trimmed)
                     } else {
-                        (
-                            None,
-                            pass1_trimmed
-                                .or(pass2_trimmed)
-                                .or(pass3_trimmed)
-                                .or(pass4_trimmed),
-                        )
+                        // Pass 5: Raw RGBA crop fallback.
+                        let pass5_text =
+                            Frame::try_new(frame.timestamp_ms, crop_w, crop_h, crop_rgba.clone())
+                                .ok()
+                                .and_then(|crop| engine.read_text(&crop).ok());
+                        let pass5_trimmed = trim_non_empty(&pass5_text);
+
+                        if let Some(parsed) = pass5_text.as_deref().and_then(parse_timer_text) {
+                            (Some(parsed), pass5_trimmed)
+                        } else {
+                            (
+                                None,
+                                pass1_trimmed
+                                    .or(pass2_trimmed)
+                                    .or(pass3_trimmed)
+                                    .or(pass4_trimmed)
+                                    .or(pass5_trimmed),
+                            )
+                        }
                     }
                 }
             }

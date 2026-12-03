@@ -5,7 +5,7 @@
 //! Windows CI alike.
 
 use serde::{Deserialize, Serialize};
-use wuwa_domain::telemetry::FrameTelemetrySample;
+use wuwa_domain::telemetry::{EndgameMode, FrameTelemetrySample};
 
 use crate::ports::{CaptureError, Frame, OcrEngine};
 
@@ -563,6 +563,136 @@ pub fn threshold_whiwa_cyan_timer_to_bw_padded(
     }
 
     Frame::try_new(timestamp_ms, out_w_u32, out_h_u32, out)
+}
+
+/// Converts a Whimpering Wastes countdown timer RGBA8 crop into an anti-aliased dark-on-white
+/// grayscale padded [`Frame`] preserving smooth glyph edges for both bright cyan digits and
+/// urgent red/orange (`< 30s`) digits while stripping white labels and water/foam noise.
+///
+/// Matches:
+/// - WhiWa bright cyan digits (`b >= r.saturating_add(10) && g >= 165 && b >= 185`):
+///   `strength = g.min(b)`, `ink = ((strength as i32 - 175) * 4).clamp(0, 255) as u8`
+/// - Urgent red/orange `< 30s` digits (`r >= 195 && r >= g.saturating_add(40) && r >= b.saturating_add(40)`):
+///   `ink = ((r as i32 - 180) * 4).clamp(0, 255) as u8`
+///
+/// Writes `255 - ink` grayscale onto a pure white canvas padded by `border` pixels on every side.
+pub fn preprocess_whiwa_soft_timer_for_ocr(
+    width: u32,
+    height: u32,
+    rgba: &[u8],
+    border: u32,
+    timestamp_ms: u64,
+) -> Result<Frame, CaptureError> {
+    let invalid = || CaptureError::InvalidFrame { width, height };
+    if width == 0 || height == 0 {
+        return Err(invalid());
+    }
+
+    let src_w = usize::try_from(width).map_err(|_| invalid())?;
+    let src_h = usize::try_from(height).map_err(|_| invalid())?;
+    let expected_len = src_w
+        .checked_mul(src_h)
+        .and_then(|px| px.checked_mul(4))
+        .ok_or_else(invalid)?;
+    if rgba.len() != expected_len {
+        return Err(invalid());
+    }
+
+    let pad_total = border.checked_mul(2).ok_or_else(invalid)?;
+    let out_w_u32 = width.checked_add(pad_total).ok_or_else(invalid)?;
+    let out_h_u32 = height.checked_add(pad_total).ok_or_else(invalid)?;
+    let out_w = usize::try_from(out_w_u32).map_err(|_| invalid())?;
+    let out_h = usize::try_from(out_h_u32).map_err(|_| invalid())?;
+    let border_us = usize::try_from(border).map_err(|_| invalid())?;
+    let out_len = out_w
+        .checked_mul(out_h)
+        .and_then(|px| px.checked_mul(4))
+        .ok_or_else(invalid)?;
+
+    let mut out = vec![255u8; out_len];
+
+    for y in 0..src_h {
+        let src_row = y * src_w;
+        let dst_row = (y + border_us) * out_w + border_us;
+        for x in 0..src_w {
+            let src_idx = (src_row + x) * 4;
+            let r = rgba[src_idx];
+            let g = rgba[src_idx + 1];
+            let b = rgba[src_idx + 2];
+
+            let ink = if b >= r.saturating_add(10) && g >= 165 && b >= 185 {
+                let strength = g.min(b);
+                ((i32::from(strength) - 175) * 4).clamp(0, 255) as u8
+            } else if r >= 195 && r >= g.saturating_add(40) && r >= b.saturating_add(40) {
+                ((i32::from(r) - 180) * 4).clamp(0, 255) as u8
+            } else {
+                0
+            };
+
+            if ink > 0 {
+                let gray = 255u8.saturating_sub(ink);
+                let dst_idx = (dst_row + x) * 4;
+                out[dst_idx] = gray;
+                out[dst_idx + 1] = gray;
+                out[dst_idx + 2] = gray;
+                out[dst_idx + 3] = 255;
+            }
+        }
+    }
+
+    Frame::try_new(timestamp_ms, out_w_u32, out_h_u32, out)
+}
+
+/// Composes a temporal minimum composite [`Frame`] across `frames` to erase transient bright
+/// 3D background particles behind translucent UI panels while preserving static bright UI text.
+///
+/// - Rejects empty slices or mismatched frame dimensions with [`CaptureError::InvalidFrame`].
+/// - For a single frame, returns a clone of that frame.
+/// - For `N >= 2` frames, computes per-pixel channel-wise `min(r)`, `min(g)`, `min(b)` with
+///   `a = 255` and uses the last frame's `timestamp_ms`.
+pub fn compose_temporal_min_frame(frames: &[&Frame]) -> Result<Frame, CaptureError> {
+    let Some(first) = frames.first() else {
+        return Err(CaptureError::InvalidFrame {
+            width: 0,
+            height: 0,
+        });
+    };
+
+    if frames.len() == 1 {
+        return Ok((*first).clone());
+    }
+
+    let width = first.width();
+    let height = first.height();
+    for frame in &frames[1..] {
+        if frame.width() != width || frame.height() != height {
+            return Err(CaptureError::InvalidFrame {
+                width: frame.width(),
+                height: frame.height(),
+            });
+        }
+    }
+
+    let mut out = first.rgba().to_vec();
+    for frame in &frames[1..] {
+        let src = frame.rgba();
+        for (dst_px, src_px) in out
+            .as_chunks_mut::<4>()
+            .0
+            .iter_mut()
+            .zip(src.as_chunks::<4>().0.iter())
+        {
+            dst_px[0] = dst_px[0].min(src_px[0]);
+            dst_px[1] = dst_px[1].min(src_px[1]);
+            dst_px[2] = dst_px[2].min(src_px[2]);
+            dst_px[3] = 255;
+        }
+    }
+
+    let timestamp_ms = frames
+        .last()
+        .map_or(first.timestamp_ms, |frame| frame.timestamp_ms);
+    Frame::try_new(timestamp_ms, width, height, out)
 }
 
 /// Converts a Whimpering Wastes score RGBA8 crop into a high-contrast black-on-white padded
@@ -1209,7 +1339,7 @@ pub fn measure_concerto_pct(frame: &Frame, roi: NormalizedRect) -> (Option<f64>,
         return (None, 0.25);
     }
 
-    let concerto_pct = if last_filled >= SECTORS - 4 {
+    let concerto_pct = if last_filled >= SECTORS - 2 && total_filled_bins >= SECTORS - 3 {
         100.0
     } else {
         ((arc_span as f64 / SECTORS as f64) * 100.0).clamp(0.0, 100.0)
@@ -1449,6 +1579,496 @@ pub fn detect_resonance_chain_sequence(frame: &Frame) -> Option<u8> {
     }
 
     Some(seq)
+}
+
+/// Detected 16:9 Character Forte screen skill levels and unlocked bonus nodes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ForteScreenDetection {
+    /// Skill levels (`1..=10`) in left-to-right tree order:
+    /// `[Normal Attack, Resonance Skill, Forte Circuit, Resonance Liberation, Intro Skill]`.
+    pub skill_levels: [u8; 5],
+    /// Count of unlocked Forte bonus/inherent nodes (`0..=10`).
+    pub bonus_nodes_unlocked: u8,
+    /// Per-node unlocked flags across the 10 calibrated bonus nodes (columns 1..=5, bottom then top).
+    pub bonus_node_flags: [bool; 10],
+}
+
+/// Calibrated 16:9 normalized `(x, y)` centers for the 10 Forte upper bonus/inherent nodes
+/// ordered by column `1..=5`, bottom node then top node.
+const FORTE_BONUS_NODE_CENTERS_16_9: [(f64, f64); 10] = [
+    (0.244, 0.579),
+    (0.244, 0.371),
+    (0.360, 0.456),
+    (0.360, 0.250),
+    (0.502, 0.415),
+    (0.502, 0.207),
+    (0.644, 0.456),
+    (0.644, 0.250),
+    (0.757, 0.579),
+    (0.757, 0.371),
+];
+
+/// Calibrated 16:9 normalized ROIs for the 5 bottom Forte skill level badges (`Lv.1..10`):
+/// `[Normal Attack, Resonance Skill, Forte Circuit, Resonance Liberation, Intro Skill]`.
+const FORTE_SKILL_LEVEL_ROIS_16_9: [NormalizedRect; 5] = [
+    NormalizedRect {
+        x: 0.195,
+        y: 0.875,
+        w: 0.100,
+        h: 0.042,
+    },
+    NormalizedRect {
+        x: 0.310,
+        y: 0.748,
+        w: 0.100,
+        h: 0.042,
+    },
+    NormalizedRect {
+        x: 0.450,
+        y: 0.708,
+        w: 0.105,
+        h: 0.042,
+    },
+    NormalizedRect {
+        x: 0.592,
+        y: 0.748,
+        w: 0.105,
+        h: 0.042,
+    },
+    NormalizedRect {
+        x: 0.708,
+        y: 0.875,
+        w: 0.100,
+        h: 0.042,
+    },
+];
+
+/// Measures `(gold_ratio, dark_ratio)` inside a normalized sidebar ROI on a 16:9 frame.
+fn measure_sidebar_gold_and_dark_ratios(frame: &Frame, roi: NormalizedRect) -> Option<(f64, f64)> {
+    let width = frame.width();
+    let height = frame.height();
+    let (x0, y0, w, h) = roi.to_pixel_bounds(width, height).ok()?;
+    let total = u64::from(w) * u64::from(h);
+    if total == 0 {
+        return None;
+    }
+
+    let frame_w = width as usize;
+    let rgba = frame.rgba();
+    let mut gold: u64 = 0;
+    let mut dark: u64 = 0;
+
+    for py in y0..(y0 + h) {
+        let row_base = py as usize * frame_w;
+        for px in x0..(x0 + w) {
+            let idx = (row_base + px as usize) * 4;
+            let (r, g, b) = (rgba[idx], rgba[idx + 1], rgba[idx + 2]);
+            if is_resonance_chain_gold_pixel(r, g, b) {
+                gold += 1;
+            } else if r < 110 && g < 120 && b < 135 {
+                dark += 1;
+            }
+        }
+    }
+
+    let total_f = total as f64;
+    Some((gold as f64 / total_f, dark as f64 / total_f))
+}
+
+/// Detects the unlocked upper Forte bonus/inherent nodes (`0..=10`) directly from a 16:9
+/// Character Forte screen frame without requiring OCR.
+///
+/// Verifies three sidebar invariants before sampling the 10 calibrated node boxes:
+/// 1. 4th left-sidebar Forte icon (`x: 0.020..0.058, y: 0.525..0.605`) carries warm-gold active
+///    highlight (`gold_ratio >= 0.03`),
+/// 2. Inactive sidebar region above (`x: 0.020..0.058, y: 0.16..0.46`) is dark and non-gold
+///    (`dark_ratio >= 0.45 && gold_ratio <= 0.02`),
+/// 3. 5th Resonance Chain star tab below (`x: 0.024..0.056, y: 0.635..0.715`) is non-gold
+///    (`gold_ratio <= 0.02`).
+///
+/// Around each of the 10 calibrated node centers, samples a rectangular box of half-extents
+/// `rx = 0.0115 * width, ry = 0.020 * height` and marks the node unlocked when at least `45%`
+/// of sampled pixels have Rec.709 luminance `>= 190.0`.
+#[must_use]
+pub fn detect_forte_bonus_nodes(frame: &Frame) -> Option<(u8, [bool; 10])> {
+    let width = frame.width();
+    let height = frame.height();
+    if width < 64 || height < 64 {
+        return None;
+    }
+
+    let forte_tab_roi = NormalizedRect {
+        x: 0.020,
+        y: 0.525,
+        w: 0.038,
+        h: 0.080,
+    };
+    let (forte_gold_ratio, _) = measure_sidebar_gold_and_dark_ratios(frame, forte_tab_roi)?;
+    if forte_gold_ratio < 0.03 {
+        return None;
+    }
+
+    let above_sidebar_roi = NormalizedRect {
+        x: 0.020,
+        y: 0.160,
+        w: 0.038,
+        h: 0.300,
+    };
+    let (above_gold_ratio, above_dark_ratio) =
+        measure_sidebar_gold_and_dark_ratios(frame, above_sidebar_roi)?;
+    if above_dark_ratio < 0.45 || above_gold_ratio > 0.02 {
+        return None;
+    }
+
+    let star_tab_roi = NormalizedRect {
+        x: 0.024,
+        y: 0.635,
+        w: 0.032,
+        h: 0.080,
+    };
+    let (star_gold_ratio, _) = measure_sidebar_gold_and_dark_ratios(frame, star_tab_roi)?;
+    if star_gold_ratio > 0.02 {
+        return None;
+    }
+
+    let frame_w = width as usize;
+    let rgba = frame.rgba();
+    let fw = f64::from(width);
+    let fh = f64::from(height);
+    let rx = (0.0115 * fw).max(1.0);
+    let ry = (0.020 * fh).max(1.0);
+    let max_x = width - 1;
+    let max_y = height - 1;
+
+    let mut flags = [false; 10];
+    let mut unlocked_count = 0u8;
+
+    for (idx, &(nx, ny)) in FORTE_BONUS_NODE_CENTERS_16_9.iter().enumerate() {
+        let cx = nx * fw;
+        let cy = ny * fh;
+        let x0 = ((cx - rx).floor().max(0.0) as u32).min(max_x);
+        let x1 = ((cx + rx).ceil().max(0.0) as u32).min(max_x);
+        let y0 = ((cy - ry).floor().max(0.0) as u32).min(max_y);
+        let y1 = ((cy + ry).ceil().max(0.0) as u32).min(max_y);
+
+        let mut bright_count: u64 = 0;
+        let mut sample_count: u64 = 0;
+
+        for py in y0..=y1 {
+            let row_base = py as usize * frame_w;
+            for px in x0..=x1 {
+                let idx_rgba = (row_base + px as usize) * 4;
+                let r = f64::from(rgba[idx_rgba]);
+                let g = f64::from(rgba[idx_rgba + 1]);
+                let b = f64::from(rgba[idx_rgba + 2]);
+                let luma = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+                if luma >= 190.0 {
+                    bright_count += 1;
+                }
+                sample_count += 1;
+            }
+        }
+
+        if sample_count == 0 {
+            return None;
+        }
+        let unlocked = (bright_count as f64 / sample_count as f64) >= 0.45;
+        flags[idx] = unlocked;
+        if unlocked {
+            unlocked_count += 1;
+        }
+    }
+
+    Some((unlocked_count, flags))
+}
+
+/// Converts a Forte skill level badge RGBA8 crop into a dark-on-white padded [`Frame`] using
+/// red-channel local-background-adaptive white text isolation.
+///
+/// Estimates local background `(mr, mg)` from the top and bottom 3 border rows of the crop,
+/// then renders pixels matching `r - mr >= 35.0 && g - mg >= 25.0 && r >= 200` as dark ink
+/// proportional to `dr = r - mr` on a pure white canvas padded by `border` white pixels on
+/// every side.
+pub fn preprocess_forte_level_crop_for_ocr(
+    width: u32,
+    height: u32,
+    rgba: &[u8],
+    border: u32,
+    timestamp_ms: u64,
+) -> Result<Frame, CaptureError> {
+    let invalid = || CaptureError::InvalidFrame { width, height };
+    if width == 0 || height == 0 {
+        return Err(invalid());
+    }
+
+    let src_w = usize::try_from(width).map_err(|_| invalid())?;
+    let src_h = usize::try_from(height).map_err(|_| invalid())?;
+    let expected_len = src_w
+        .checked_mul(src_h)
+        .and_then(|px| px.checked_mul(4))
+        .ok_or_else(invalid)?;
+    if rgba.len() != expected_len {
+        return Err(invalid());
+    }
+
+    let pad_total = border.checked_mul(2).ok_or_else(invalid)?;
+    let out_w_u32 = width.checked_add(pad_total).ok_or_else(invalid)?;
+    let out_h_u32 = height.checked_add(pad_total).ok_or_else(invalid)?;
+    let out_w = usize::try_from(out_w_u32).map_err(|_| invalid())?;
+    let out_h = usize::try_from(out_h_u32).map_err(|_| invalid())?;
+    let border_us = usize::try_from(border).map_err(|_| invalid())?;
+    let out_len = out_w
+        .checked_mul(out_h)
+        .and_then(|px| px.checked_mul(4))
+        .ok_or_else(invalid)?;
+
+    let mut sum_r: f64 = 0.0;
+    let mut sum_g: f64 = 0.0;
+    let mut bg_count: u64 = 0;
+    let bottom_start = src_h.saturating_sub(3);
+
+    for y in 0..src_h {
+        if y >= 3 && y < bottom_start {
+            continue;
+        }
+        let row_base = y * src_w;
+        for x in 0..src_w {
+            let idx = (row_base + x) * 4;
+            sum_r += f64::from(rgba[idx]);
+            sum_g += f64::from(rgba[idx + 1]);
+            bg_count += 1;
+        }
+    }
+
+    let (mr, mg) = if bg_count > 0 {
+        (sum_r / bg_count as f64, sum_g / bg_count as f64)
+    } else {
+        (0.0, 0.0)
+    };
+
+    let mut out = vec![255u8; out_len];
+
+    for y in 0..src_h {
+        let src_row = y * src_w;
+        let dst_row = (y + border_us) * out_w + border_us;
+        for x in 0..src_w {
+            let src_idx = (src_row + x) * 4;
+            let r = rgba[src_idx];
+            let g = rgba[src_idx + 1];
+            let dr = f64::from(r) - mr;
+            let dg = f64::from(g) - mg;
+            if dr >= 35.0 && dg >= 25.0 && r >= 200 {
+                let ink = (dr * 3.5).clamp(0.0, 255.0).round() as u8;
+                let gray = 255u8.saturating_sub(ink);
+                let dst_idx = (dst_row + x) * 4;
+                out[dst_idx] = gray;
+                out[dst_idx + 1] = gray;
+                out[dst_idx + 2] = gray;
+                out[dst_idx + 3] = 255;
+            }
+        }
+    }
+
+    Frame::try_new(timestamp_ms, out_w_u32, out_h_u32, out)
+}
+
+#[inline]
+const fn is_forte_digit_like(ch: char) -> bool {
+    ch.is_ascii_digit() || matches!(ch, 'l' | 'I' | '|' | 'O' | 'o')
+}
+
+fn parse_normalized_forte_level_token(token: &str) -> Option<u8> {
+    let trimmed = token
+        .trim()
+        .trim_matches(|ch| matches!(ch, '.' | ',' | ':'));
+    if trimmed.is_empty() || trimmed.len() > 2 {
+        return None;
+    }
+    let mut digits = String::with_capacity(trimmed.len());
+    for ch in trimmed.chars() {
+        let mapped = match ch {
+            '0'..='9' => ch,
+            'l' | 'I' | '|' => '1',
+            'O' | 'o' => '0',
+            _ => return None,
+        };
+        digits.push(mapped);
+    }
+    let level = digits.parse::<u8>().ok()?;
+    (1..=10).contains(&level).then_some(level)
+}
+
+/// Parses a Forte skill level (`1..=10`) from raw OCR text of a Forte skill badge.
+///
+/// Accepts `Lv.<1..=10>`, `Niv.<1..=10>`, `<1..=10>/10`, and standalone numeric badges while
+/// normalizing common OCR glyph confusions (`l`/`I`/`|` -> `1`, `O`/`o` -> `0`) and avoiding
+/// false positives on bare `/10` denominators or out-of-range values (`0`, `>= 11`).
+#[must_use]
+pub fn parse_forte_level_text(raw: &str) -> Option<u8> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+
+    let chars: Vec<char> = trimmed.chars().collect();
+    let lower: Vec<char> = chars.iter().map(|ch| ch.to_ascii_lowercase()).collect();
+    let len = chars.len();
+
+    // Pass 1: Explicit `Lv.` / `Niv.` prefix (case-insensitive, word-boundary guarded).
+    for i in 0..len {
+        let prev_is_alpha = i > 0 && chars[i - 1].is_ascii_alphabetic();
+        if prev_is_alpha {
+            continue;
+        }
+        let after_prefix = if i + 2 <= len && lower[i] == 'l' && lower[i + 1] == 'v' {
+            Some(i + 2)
+        } else if i + 3 <= len && lower[i] == 'n' && lower[i + 1] == 'i' && lower[i + 2] == 'v' {
+            Some(i + 3)
+        } else {
+            None
+        };
+
+        if let Some(mut pos) = after_prefix {
+            while pos < len && (chars[pos].is_whitespace() || matches!(chars[pos], '.' | ':')) {
+                pos += 1;
+            }
+            let start = pos;
+            while pos < len && is_forte_digit_like(chars[pos]) {
+                pos += 1;
+            }
+            if pos > start {
+                let token: String = chars[start..pos].iter().collect();
+                if let Some(level) = parse_normalized_forte_level_token(&token) {
+                    return Some(level);
+                }
+            }
+        }
+    }
+
+    // Pass 2: Slash-delimited fraction form (`8/10`, `10 / 10`, `l0/10`, `I/10`).
+    let mut saw_slash_ten = false;
+    for (slash_idx, &ch) in chars.iter().enumerate() {
+        if ch != '/' {
+            continue;
+        }
+        let mut right = slash_idx + 1;
+        while right < len && chars[right].is_whitespace() {
+            right += 1;
+        }
+        let right_start = right;
+        while right < len && is_forte_digit_like(chars[right]) {
+            right += 1;
+        }
+        let right_token: String = chars[right_start..right].iter().collect();
+        let right_is_ten = parse_normalized_forte_level_token(&right_token) == Some(10);
+        if right_is_ten {
+            saw_slash_ten = true;
+        }
+
+        let mut left_end = slash_idx;
+        while left_end > 0 && chars[left_end - 1].is_whitespace() {
+            left_end -= 1;
+        }
+        let mut left_start = left_end;
+        while left_start > 0 && is_forte_digit_like(chars[left_start - 1]) {
+            left_start -= 1;
+        }
+        if left_end > left_start {
+            let token: String = chars[left_start..left_end].iter().collect();
+            if let Some(level) = parse_normalized_forte_level_token(&token) {
+                return Some(level);
+            }
+        }
+    }
+
+    // Never misread a bare `/10` denominator with no numerator as level 10.
+    if saw_slash_ten {
+        return None;
+    }
+
+    // Pass 3: Standalone numeric token containing at least one ASCII digit (excluding slash denominators).
+    let mut i = 0;
+    while i < len {
+        if chars[i] == '/' {
+            i += 1;
+            while i < len && (chars[i].is_whitespace() || is_forte_digit_like(chars[i])) {
+                i += 1;
+            }
+            continue;
+        }
+        if is_forte_digit_like(chars[i]) {
+            let start = i;
+            let mut has_ascii_digit = false;
+            while i < len && is_forte_digit_like(chars[i]) {
+                if chars[i].is_ascii_digit() {
+                    has_ascii_digit = true;
+                }
+                i += 1;
+            }
+            let prev_alpha = start > 0 && chars[start - 1].is_ascii_alphabetic();
+            let next_alpha = i < len && chars[i].is_ascii_alphabetic();
+            if has_ascii_digit && !prev_alpha && !next_alpha {
+                let token: String = chars[start..i].iter().collect();
+                if let Some(level) = parse_normalized_forte_level_token(&token) {
+                    return Some(level);
+                }
+            }
+        } else {
+            i += 1;
+        }
+    }
+
+    None
+}
+
+/// Extracts all 5 Forte skill levels (`Lv.1..10`) and 10 upper bonus node flags from a 16:9
+/// Character Forte screen frame.
+///
+/// Immediately returns `None` on non-Forte screens via [`detect_forte_bonus_nodes`]. For each of
+/// the 5 calibrated skill-level ROIs, preprocesses the crop with
+/// [`preprocess_forte_level_crop_for_ocr`] (`20px` white border) and runs `ocr.read_text`,
+/// falling back to the raw crop when preprocessed OCR is empty or unparseable, and defaulting
+/// unreadable skills to `1`.
+#[must_use]
+pub fn extract_forte_screen_with_ocr(
+    frame: &Frame,
+    ocr: &dyn OcrEngine,
+) -> Option<ForteScreenDetection> {
+    let (bonus_nodes_unlocked, bonus_node_flags) = detect_forte_bonus_nodes(frame)?;
+    let mut skill_levels = [1u8; 5];
+
+    for (idx, roi) in FORTE_SKILL_LEVEL_ROIS_16_9.iter().enumerate() {
+        let Ok((w, h, rgba)) = crop_roi_rgba(frame, *roi) else {
+            continue;
+        };
+
+        let mut parsed_level = None;
+        if let Ok(preproc) =
+            preprocess_forte_level_crop_for_ocr(w, h, &rgba, 20, frame.timestamp_ms)
+        {
+            if let Ok(text) = ocr.read_text(&preproc) {
+                parsed_level = parse_forte_level_text(&text);
+            }
+        }
+
+        if parsed_level.is_none() {
+            if let Ok(raw_crop) = Frame::try_new(frame.timestamp_ms, w, h, rgba) {
+                if let Ok(raw_text) = ocr.read_text(&raw_crop) {
+                    parsed_level = parse_forte_level_text(&raw_text);
+                }
+            }
+        }
+
+        if let Some(level) = parsed_level {
+            skill_levels[idx] = level;
+        }
+    }
+
+    Some(ForteScreenDetection {
+        skill_levels,
+        bonus_nodes_unlocked,
+        bonus_node_flags,
+    })
 }
 
 #[inline]
@@ -1824,6 +2444,36 @@ pub fn parse_timer_text(ocr_text: &str) -> Option<f64> {
         }
     }
 
+    // Tier 4: Isolated 6-digit contiguous `MMSSCC` token (e.g. `"005479"` -> `00:54:79` = `54.79s`)
+    // when OCR drops both colons and merges all 6 digits together.
+    let mut idx = 0;
+    while idx < len {
+        if !chars[idx].is_ascii_digit() {
+            idx += 1;
+            continue;
+        }
+        let start = idx;
+        while idx < len && chars[idx].is_ascii_digit() {
+            idx += 1;
+        }
+        let end = idx;
+        if end - start == 6 {
+            let left_boundary = start == 0 || !chars[start - 1].is_ascii_alphanumeric();
+            let right_boundary = end == len || !chars[end].is_ascii_alphanumeric();
+            if left_boundary && right_boundary {
+                if let (Some(mins), Some(secs), Some(centis)) = (
+                    parse_ascii_u32_slice(&chars[start..start + 2]),
+                    parse_ascii_u32_slice(&chars[start + 2..start + 4]),
+                    parse_ascii_u32_slice(&chars[start + 4..start + 6]),
+                ) {
+                    if mins <= 5 && secs < 60 && centis < 100 {
+                        return Some(f64::from(mins * 60 + secs) + f64::from(centis) / 100.0);
+                    }
+                }
+            }
+        }
+    }
+
     None
 }
 
@@ -1906,7 +2556,8 @@ fn normalize_whiwa_score_ocr(raw: &str) -> String {
                 'S' => {
                     let prev_is_digit = idx > start && chars[idx - 1].is_ascii_digit();
                     let next_is_digit = idx + 1 < end && chars[idx + 1].is_ascii_digit();
-                    if prev_is_digit || next_is_digit {
+                    let is_trailing_seconds_suffix = idx + 1 == end && prev_is_digit;
+                    if !is_trailing_seconds_suffix && (prev_is_digit || next_is_digit) {
                         out[idx] = '5';
                     }
                 }
@@ -1924,6 +2575,15 @@ fn normalize_whiwa_score_ocr(raw: &str) -> String {
 /// ignoring implausible combat damage spikes above `50_000`.
 #[must_use]
 pub fn parse_whiwa_score(ocr_text: &str) -> Option<u32> {
+    let lower = ocr_text.to_ascii_lowercase();
+    if lower.contains("at least")
+        || lower.contains("tower")
+        || lower.contains("floor")
+        || lower.contains("clear the challenge")
+    {
+        return None;
+    }
+
     let normalized = normalize_whiwa_score_ocr(ocr_text);
     let chars: Vec<char> = normalized.chars().collect();
     let len = chars.len();
@@ -1961,6 +2621,11 @@ pub fn parse_whiwa_score(ocr_text: &str) -> Option<u32> {
             continue;
         }
 
+        // Reject duration tokens immediately followed (no space) by `'s'` or `'S'` (e.g. `"120s"`, `"180s"`).
+        if i < len && matches!(chars[i], 's' | 'S') {
+            continue;
+        }
+
         // Merge grouped thousands segments separated by ',', '.', or a single space/NBSP
         // followed by exactly 3 digits (not immediately followed by a 4th digit).
         while i < len {
@@ -1979,6 +2644,11 @@ pub fn parse_whiwa_score(ocr_text: &str) -> Option<u32> {
             } else {
                 break;
             }
+        }
+
+        // Reject grouped numeric tokens immediately followed by `'s'` or `'S'`.
+        if i < len && matches!(chars[i], 's' | 'S') {
+            continue;
         }
 
         if let Ok(value) = digits.parse::<u32>() {
@@ -2048,14 +2718,18 @@ pub fn extract_whiwa_score_with_debug(
     (None, pass1_trimmed.or(pass2_trimmed).or(pass3_trimmed))
 }
 
-/// Runs all normalized ROI analyzers (and optional OCR on `stage_timer` and `whiwa_score`)
-/// to produce a ready-to-ingest [`FrameTelemetrySample`] along with the trimmed raw timer
-/// OCR text for live diagnostics.
+/// Runs all normalized ROI analyzers (and optional mode-aware OCR on `stage_timer` and
+/// `whiwa_score`) to produce a ready-to-ingest [`FrameTelemetrySample`] along with the trimmed
+/// raw timer OCR text for live diagnostics.
+///
+/// When `mode == Some(EndgameMode::Toa)`, Whimpering Wastes score OCR is skipped completely
+/// (`whiwa_score = None`) so Tower of Adversity objective text can never leak as phantom points.
 #[must_use]
-pub fn extract_telemetry_sample_with_debug(
+pub fn extract_telemetry_sample_for_mode(
     frame: &Frame,
     profile: &HudCalibrationProfile,
     ocr: Option<&dyn OcrEngine>,
+    mode: Option<EndgameMode>,
 ) -> (FrameTelemetrySample, Option<String>) {
     let (boss_hp_pct, hp_conf) = measure_boss_hp_pct(frame, profile.boss_hp_bar);
     let (active_slot, slot_conf) = detect_active_slot(frame, profile);
@@ -2091,38 +2765,50 @@ pub fn extract_telemetry_sample_with_debug(
                 if let Some(parsed) = pass2_text.as_deref().and_then(parse_timer_text) {
                     (Some(parsed), pass2_trimmed)
                 } else {
-                    // Pass 3: Broader luminance threshold for dimmer/shaded screens.
-                    let pass3_text = threshold_bright_text_to_bw_padded(
-                        w,
-                        h,
-                        &rgba,
-                        155,
-                        24,
-                        frame.timestamp_ms,
-                    )
-                    .ok()
-                    .and_then(|bw_frame| engine.read_text(&bw_frame).ok());
+                    // Pass 3: Soft anti-aliased WhiWa cyan + urgent red (< 30s) timer preprocessor.
+                    let pass3_text =
+                        preprocess_whiwa_soft_timer_for_ocr(w, h, &rgba, 24, frame.timestamp_ms)
+                            .ok()
+                            .and_then(|soft_frame| engine.read_text(&soft_frame).ok());
                     let pass3_trimmed = trim_non_empty(&pass3_text);
 
                     if let Some(parsed) = pass3_text.as_deref().and_then(parse_timer_text) {
                         (Some(parsed), pass3_trimmed)
                     } else {
-                        // Pass 4: Raw RGBA crop fallback.
-                        let pass4_text = Frame::try_new(frame.timestamp_ms, w, h, rgba)
-                            .ok()
-                            .and_then(|crop| engine.read_text(&crop).ok());
+                        // Pass 4: Broader luminance threshold for dimmer/shaded screens.
+                        let pass4_text = threshold_bright_text_to_bw_padded(
+                            w,
+                            h,
+                            &rgba,
+                            155,
+                            24,
+                            frame.timestamp_ms,
+                        )
+                        .ok()
+                        .and_then(|bw_frame| engine.read_text(&bw_frame).ok());
                         let pass4_trimmed = trim_non_empty(&pass4_text);
 
                         if let Some(parsed) = pass4_text.as_deref().and_then(parse_timer_text) {
                             (Some(parsed), pass4_trimmed)
                         } else {
-                            (
-                                None,
-                                pass1_trimmed
-                                    .or(pass2_trimmed)
-                                    .or(pass3_trimmed)
-                                    .or(pass4_trimmed),
-                            )
+                            // Pass 5: Raw RGBA crop fallback.
+                            let pass5_text = Frame::try_new(frame.timestamp_ms, w, h, rgba)
+                                .ok()
+                                .and_then(|crop| engine.read_text(&crop).ok());
+                            let pass5_trimmed = trim_non_empty(&pass5_text);
+
+                            if let Some(parsed) = pass5_text.as_deref().and_then(parse_timer_text) {
+                                (Some(parsed), pass5_trimmed)
+                            } else {
+                                (
+                                    None,
+                                    pass1_trimmed
+                                        .or(pass2_trimmed)
+                                        .or(pass3_trimmed)
+                                        .or(pass4_trimmed)
+                                        .or(pass5_trimmed),
+                                )
+                            }
                         }
                     }
                 }
@@ -2131,7 +2817,11 @@ pub fn extract_telemetry_sample_with_debug(
             (None, None)
         };
 
-        let (score, _) = extract_whiwa_score_with_debug(frame, profile.whiwa_score, engine);
+        let score = if mode == Some(EndgameMode::Toa) {
+            None
+        } else {
+            extract_whiwa_score_with_debug(frame, profile.whiwa_score, engine).0
+        };
 
         (timer, raw_timer, score)
     } else {
@@ -2174,6 +2864,18 @@ pub fn extract_telemetry_sample_with_debug(
         },
         raw_timer_ocr,
     )
+}
+
+/// Runs all normalized ROI analyzers (and optional OCR on `stage_timer` and `whiwa_score`)
+/// to produce a ready-to-ingest [`FrameTelemetrySample`] along with the trimmed raw timer
+/// OCR text for live diagnostics.
+#[must_use]
+pub fn extract_telemetry_sample_with_debug(
+    frame: &Frame,
+    profile: &HudCalibrationProfile,
+    ocr: Option<&dyn OcrEngine>,
+) -> (FrameTelemetrySample, Option<String>) {
+    extract_telemetry_sample_for_mode(frame, profile, ocr, None)
 }
 
 /// Runs all normalized ROI analyzers (and optional OCR on `stage_timer` and `whiwa_score`)
@@ -3599,5 +4301,429 @@ mod tests {
             .build()
             .expect("golden arena frame");
         assert_eq!(detect_resonance_chain_sequence(&golden_arena), None);
+    }
+
+    #[test]
+    fn parse_whiwa_score_rejects_toa_objective_cues_and_seconds_suffix_tokens() {
+        assert_eq!(
+            parse_whiwa_score("Clear the challenge with at least 180s left"),
+            None
+        );
+        assert_eq!(parse_whiwa_score("Hazard Tower 300"), None);
+        assert_eq!(parse_whiwa_score("Floor 4 Remaining 150"), None);
+        assert_eq!(parse_whiwa_score("120s"), None);
+        assert_eq!(parse_whiwa_score("180S"), None);
+        assert_eq!(parse_whiwa_score("120s left"), None);
+        assert_eq!(parse_whiwa_score("180s  Total Points: 2,450"), Some(2_450));
+        assert_eq!(parse_whiwa_score("Total Points: 1,250"), Some(1_250));
+    }
+
+    #[test]
+    fn extract_telemetry_sample_for_mode_skips_whiwa_score_in_toa() {
+        let profile = HudCalibrationProfile::default_16_9();
+        let frame = SyntheticHudBuilder::new(1280, 720, profile.clone())
+            .timestamp_ms(10_000)
+            .boss_hp_pct(70.0)
+            .active_slot(1)
+            .build()
+            .expect("toa frame");
+
+        let (_, _, timer_w, timer_h) = profile
+            .stage_timer
+            .to_pixel_bounds(1280, 720)
+            .expect("timer bounds");
+        let ocr = StubOcrEngine::with_fn(move |crop| {
+            if crop.width() == timer_w + 48 && crop.height() == timer_h + 48 {
+                Ok("04:12:30".to_string())
+            } else {
+                Ok("Total Points: 2,450".to_string())
+            }
+        });
+
+        let (toa_sample, toa_raw) =
+            extract_telemetry_sample_for_mode(&frame, &profile, Some(&ocr), Some(EndgameMode::Toa));
+        assert_eq!(toa_sample.whiwa_score, None);
+        assert!(toa_sample
+            .timer_remaining_secs
+            .is_some_and(|v| (v - 252.30).abs() < 1e-9));
+        assert_eq!(toa_raw.as_deref(), Some("04:12:30"));
+
+        let (whiwa_sample, _) = extract_telemetry_sample_for_mode(
+            &frame,
+            &profile,
+            Some(&ocr),
+            Some(EndgameMode::WhiWa),
+        );
+        assert_eq!(whiwa_sample.whiwa_score, Some(2_450));
+    }
+
+    #[test]
+    fn parse_timer_text_supports_tier4_contiguous_six_digit_mmsscc_and_soft_timer_preprocess() {
+        assert!(
+            parse_timer_text("005479").is_some_and(|v| (v - 54.79).abs() < 1e-9),
+            "expected 54.79 for 005479, got {:?}",
+            parse_timer_text("005479")
+        );
+        assert!(
+            parse_timer_text("Countdown 012005").is_some_and(|v| (v - 80.05).abs() < 1e-9),
+            "expected 80.05 for Countdown 012005"
+        );
+        // Reject out-of-range minutes (> 5), invalid seconds (>= 60), 7+ digits, and non-isolated tokens.
+        assert_eq!(parse_timer_text("060000"), None);
+        assert_eq!(parse_timer_text("006000"), None);
+        assert_eq!(parse_timer_text("0054791"), None);
+        assert_eq!(parse_timer_text("abc005479"), None);
+        assert_eq!(parse_timer_text("005479s"), None);
+
+        // Soft timer preprocessor isolates bright cyan & urgent red (< 30s) digits while stripping white/water.
+        // (0,0) bright cyan core        (140, 230, 245) -> strength=230, ink=220, gray=35
+        // (1,0) soft cyan anti-alias    (130, 195, 210) -> strength=195, ink=80,  gray=175
+        // (2,0) urgent red digit (<30s) (245,  70,  65) -> r=245, ink=255, gray=0
+        // (3,0) soft urgent red edge    (205,  80,  75) -> r=205, ink=100, gray=155
+        // (4,0) white "Countdown" label (248, 248, 248) -> stripped (255)
+        // (5,0) dark arena water        ( 30, 110, 165) -> stripped (255)
+        let rgba: Vec<u8> = vec![
+            140, 230, 245, 255, // cyan core
+            130, 195, 210, 255, // cyan edge
+            245, 70, 65, 255, // urgent red core
+            205, 80, 75, 255, // urgent red edge
+            248, 248, 248, 255, // white label
+            30, 110, 165, 255, // dark water
+        ];
+        let border = 4u32;
+        let out = preprocess_whiwa_soft_timer_for_ocr(6, 1, &rgba, border, 9_001)
+            .expect("soft timer preprocess");
+        assert_eq!(out.timestamp_ms, 9_001);
+        assert_eq!(out.width(), 6 + 2 * border);
+        assert_eq!(out.height(), 1 + 2 * border);
+
+        let px = |x: u32| -> [u8; 4] {
+            let idx = (border as usize * out.width() as usize + (border + x) as usize) * 4;
+            [
+                out.rgba()[idx],
+                out.rgba()[idx + 1],
+                out.rgba()[idx + 2],
+                out.rgba()[idx + 3],
+            ]
+        };
+        assert_eq!(px(0), [35, 35, 35, 255]);
+        assert_eq!(px(1), [175, 175, 175, 255]);
+        assert_eq!(px(2), [0, 0, 0, 255]);
+        assert_eq!(px(3), [155, 155, 155, 255]);
+        assert_eq!(px(4), [255, 255, 255, 255]);
+        assert_eq!(px(5), [255, 255, 255, 255]);
+
+        // Verify pass 3 (soft timer) fires after pass 1 & pass 2 fail in extract_telemetry_sample_for_mode.
+        let profile = HudCalibrationProfile::default_16_9();
+        let frame = SyntheticHudBuilder::new(1280, 720, profile.clone())
+            .timestamp_ms(8_500)
+            .build()
+            .expect("frame");
+        let calls = std::sync::atomic::AtomicUsize::new(0);
+        let ocr = StubOcrEngine::with_fn(move |_| {
+            let n = calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            if n == 2 {
+                Ok("005479".to_string())
+            } else {
+                Ok(String::new())
+            }
+        });
+        let (sample, raw) = extract_telemetry_sample_for_mode(
+            &frame,
+            &profile,
+            Some(&ocr),
+            Some(EndgameMode::WhiWa),
+        );
+        assert!(sample
+            .timer_remaining_secs
+            .is_some_and(|v| (v - 54.79).abs() < 1e-9));
+        assert_eq!(raw.as_deref(), Some("005479"));
+    }
+
+    #[test]
+    fn compose_temporal_min_frame_erases_moving_particles_and_preserves_static_text() {
+        // 3x1 pixels across 3 frames:
+        // px 0: static white UI text [240, 242, 245] in all 3 frames -> stays [240, 242, 245, 255]
+        // px 1: dark panel [30, 34, 40], hit by bright particle [250, 230, 180] on frame 2 -> [30, 34, 40, 255]
+        // px 2: dark panel [28, 32, 38], hit by bright particle [220, 240, 255] on frame 0 -> [28, 32, 38, 255]
+        let f0 = Frame::try_new(
+            100,
+            3,
+            1,
+            vec![240, 242, 245, 255, 30, 34, 40, 255, 220, 240, 255, 255],
+        )
+        .expect("f0");
+        let f1 = Frame::try_new(
+            155,
+            3,
+            1,
+            vec![240, 242, 245, 255, 30, 34, 40, 255, 28, 32, 38, 255],
+        )
+        .expect("f1");
+        let f2 = Frame::try_new(
+            210,
+            3,
+            1,
+            vec![240, 242, 245, 255, 250, 230, 180, 255, 28, 32, 38, 255],
+        )
+        .expect("f2");
+
+        let min_frame = compose_temporal_min_frame(&[&f0, &f1, &f2]).expect("temporal min");
+        assert_eq!(min_frame.timestamp_ms, 210);
+        assert_eq!(min_frame.width(), 3);
+        assert_eq!(min_frame.height(), 1);
+        assert_eq!(
+            min_frame.rgba(),
+            &[240, 242, 245, 255, 30, 34, 40, 255, 28, 32, 38, 255]
+        );
+
+        // Single frame clones identically.
+        let single = compose_temporal_min_frame(&[&f0]).expect("single frame");
+        assert_eq!(single, f0);
+
+        // Empty slice and mismatched dimensions return InvalidFrame.
+        assert!(compose_temporal_min_frame(&[]).is_err());
+        let wrong_size = Frame::try_new(300, 2, 1, vec![0u8; 8]).expect("wrong size");
+        assert!(compose_temporal_min_frame(&[&f0, &wrong_size]).is_err());
+    }
+
+    #[test]
+    fn measure_concerto_pct_reads_94_pct_accurately_without_premature_100_snap() {
+        let profile = HudCalibrationProfile::default_16_9();
+        let havoc_magenta = [227, 75, 165, 255];
+
+        let f94 = synthesize_concerto_frame(
+            1920,
+            1080,
+            &profile,
+            [36, 68, 92, 255],
+            None,
+            havoc_magenta,
+            94.0,
+        );
+        let (p94, c94) = measure_concerto_pct(&f94, profile.concerto_gauge);
+        assert!(
+            p94.is_some_and(|v| (90.0..98.5).contains(&v)),
+            "expected ~94% Concerto without snapping to 100%, got {p94:?}"
+        );
+        assert!(c94 >= 0.75);
+    }
+
+    /// Synthesizes a 16:9 Forte screen frame with optional active gold 4th sidebar tab,
+    /// optional 5th star tab, and a 10-element bitmask selecting which bonus nodes are unlocked.
+    fn synthesize_forte_frame(
+        width: u32,
+        height: u32,
+        forte_tab_lit: bool,
+        star_tab_lit: bool,
+        unlocked_nodes: [bool; 10],
+    ) -> Frame {
+        let mut rgba = vec![0u8; (width as usize) * (height as usize) * 4];
+        // Dark slate Forte background.
+        for px in rgba.as_chunks_mut::<4>().0 {
+            *px = [32, 40, 52, 255];
+        }
+
+        let gold = [242, 218, 138, 255];
+        let unlocked_bright = [232, 236, 240, 255];
+        let locked_dim = [72, 78, 88, 255];
+
+        let paint_rect = |buf: &mut [u8], roi: NormalizedRect, color: [u8; 4]| {
+            let (x0, y0, w, h) = roi.to_pixel_bounds(width, height).expect("roi bounds");
+            for py in y0..(y0 + h) {
+                let row_base = py as usize * width as usize;
+                for px in x0..(x0 + w) {
+                    let idx = (row_base + px as usize) * 4;
+                    buf[idx..idx + 4].copy_from_slice(&color);
+                }
+            }
+        };
+
+        if forte_tab_lit {
+            paint_rect(
+                &mut rgba,
+                NormalizedRect {
+                    x: 0.028,
+                    y: 0.545,
+                    w: 0.020,
+                    h: 0.040,
+                },
+                gold,
+            );
+        }
+
+        if star_tab_lit {
+            paint_rect(
+                &mut rgba,
+                NormalizedRect {
+                    x: 0.030,
+                    y: 0.655,
+                    w: 0.020,
+                    h: 0.040,
+                },
+                gold,
+            );
+        }
+
+        let fw = f64::from(width);
+        let fh = f64::from(height);
+        let rx = 0.0115 * fw;
+        let ry = 0.020 * fh;
+        for (i, &(nx, ny)) in FORTE_BONUS_NODE_CENTERS_16_9.iter().enumerate() {
+            let color = if unlocked_nodes[i] {
+                unlocked_bright
+            } else {
+                locked_dim
+            };
+            let cx = nx * fw;
+            let cy = ny * fh;
+            let x0 = ((cx - rx).floor().max(0.0) as u32).min(width - 1);
+            let x1 = ((cx + rx).ceil().max(0.0) as u32).min(width - 1);
+            let y0 = ((cy - ry).floor().max(0.0) as u32).min(height - 1);
+            let y1 = ((cy + ry).ceil().max(0.0) as u32).min(height - 1);
+            for py in y0..=y1 {
+                let row_base = py as usize * width as usize;
+                for px in x0..=x1 {
+                    let idx = (row_base + px as usize) * 4;
+                    rgba[idx..idx + 4].copy_from_slice(&color);
+                }
+            }
+        }
+
+        Frame::try_new(0, width, height, rgba).expect("forte synthetic frame")
+    }
+
+    #[test]
+    fn golden_detect_forte_bonus_nodes_0_6_10_and_non_forte_negatives() {
+        let f_0 = synthesize_forte_frame(1920, 1080, true, false, [false; 10]);
+        assert_eq!(detect_forte_bonus_nodes(&f_0), Some((0, [false; 10])));
+
+        let flags_6 = [
+            true, false, true, true, true, true, true, false, false, false,
+        ];
+        let f_6 = synthesize_forte_frame(1920, 1080, true, false, flags_6);
+        assert_eq!(detect_forte_bonus_nodes(&f_6), Some((6, flags_6)));
+
+        let f_10 = synthesize_forte_frame(1920, 1080, true, false, [true; 10]);
+        assert_eq!(detect_forte_bonus_nodes(&f_10), Some((10, [true; 10])));
+
+        // Missing Forte gold sidebar tab -> None.
+        let f_no_tab = synthesize_forte_frame(1920, 1080, false, false, [true; 10]);
+        assert_eq!(detect_forte_bonus_nodes(&f_no_tab), None);
+
+        // Both Forte & Resonance Chain star tabs gold -> None.
+        let f_both_tabs = synthesize_forte_frame(1920, 1080, true, true, [true; 10]);
+        assert_eq!(detect_forte_bonus_nodes(&f_both_tabs), None);
+
+        // Resonance Chain screen (5th star tab active) must return None.
+        let chain_frame = synthesize_resonance_chain_frame(1920, 1080, true, [true; 6]);
+        assert_eq!(detect_forte_bonus_nodes(&chain_frame), None);
+
+        // Combat frame & bright golden arena must return None.
+        let profile = HudCalibrationProfile::default_16_9();
+        let combat = SyntheticHudBuilder::new(1920, 1080, profile.clone())
+            .boss_hp_pct(70.0)
+            .active_slot(1)
+            .build()
+            .expect("combat frame");
+        assert_eq!(detect_forte_bonus_nodes(&combat), None);
+
+        let golden_arena = SyntheticHudBuilder::new(1920, 1080, profile)
+            .background([235, 200, 118, 255])
+            .build()
+            .expect("golden arena frame");
+        assert_eq!(detect_forte_bonus_nodes(&golden_arena), None);
+    }
+
+    #[test]
+    fn parse_forte_level_text_handles_prefixes_ocr_confusions_fractions_and_rejects_invalid() {
+        assert_eq!(parse_forte_level_text("Lv.10"), Some(10));
+        assert_eq!(parse_forte_level_text("Lv. 10"), Some(10));
+        assert_eq!(parse_forte_level_text("LV.6"), Some(6));
+        assert_eq!(parse_forte_level_text("Lv1"), Some(1));
+        assert_eq!(parse_forte_level_text("Niv. 8"), Some(8));
+        assert_eq!(parse_forte_level_text("Lv.l0"), Some(10));
+        assert_eq!(parse_forte_level_text("Lv.I0"), Some(10));
+        assert_eq!(parse_forte_level_text("Lv.1O"), Some(10));
+        assert_eq!(parse_forte_level_text("Lv.lo"), Some(10));
+        assert_eq!(parse_forte_level_text("Lv. l"), Some(1));
+        assert_eq!(parse_forte_level_text("Lv. 8/10"), Some(8));
+        assert_eq!(parse_forte_level_text("10/10"), Some(10));
+        assert_eq!(parse_forte_level_text("6 / 10"), Some(6));
+        assert_eq!(parse_forte_level_text("l0/10"), Some(10));
+        assert_eq!(parse_forte_level_text("I/10"), Some(1));
+        assert_eq!(parse_forte_level_text("9"), Some(9));
+
+        // Bare `/10`, out-of-range, empty, and non-numeric text must return None.
+        assert_eq!(parse_forte_level_text("/10"), None);
+        assert_eq!(parse_forte_level_text("Lv.0"), None);
+        assert_eq!(parse_forte_level_text("Lv.11"), None);
+        assert_eq!(parse_forte_level_text("Lv.90"), None);
+        assert_eq!(parse_forte_level_text("Basic Attack"), None);
+        assert_eq!(parse_forte_level_text(""), None);
+    }
+
+    #[test]
+    fn extract_forte_screen_with_ocr_reads_levels_with_raw_fallback_and_defaults_unreadable() {
+        let flags = [
+            true, true, true, true, true, true, false, false, false, false,
+        ];
+        let frame = synthesize_forte_frame(1920, 1080, true, false, flags);
+
+        let call_idx = std::sync::atomic::AtomicUsize::new(0);
+        // Skill 0: preprocessed succeeds ("Lv.10")
+        // Skill 1: preprocessed empty -> raw fallback succeeds ("Lv. 8/10")
+        // Skill 2: preprocessed succeeds ("Lv.l0")
+        // Skill 3: both empty -> defaults to 1
+        // Skill 4: preprocessed succeeds ("6/10")
+        let ocr = StubOcrEngine::with_fn(move |_| {
+            let n = call_idx.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            match n {
+                0 => Ok("Lv.10".to_string()),
+                1 => Ok(String::new()),
+                2 => Ok("Lv. 8/10".to_string()),
+                3 => Ok("Lv.l0".to_string()),
+                4 => Ok("/10".to_string()),
+                5 => Ok(String::new()),
+                6 => Ok("6/10".to_string()),
+                _ => Ok(String::new()),
+            }
+        });
+
+        let detected =
+            extract_forte_screen_with_ocr(&frame, &ocr).expect("forte screen must be detected");
+        assert_eq!(detected.skill_levels, [10, 8, 10, 1, 6]);
+        assert_eq!(detected.bonus_nodes_unlocked, 6);
+        assert_eq!(detected.bonus_node_flags, flags);
+
+        // Non-Forte screen returns None immediately without invoking OCR.
+        let non_forte = synthesize_forte_frame(1920, 1080, false, false, [true; 10]);
+        let panic_ocr = StubOcrEngine::with_fn(|_| panic!("OCR must not run on non-Forte screen"));
+        assert_eq!(extract_forte_screen_with_ocr(&non_forte, &panic_ocr), None);
+
+        // Verify red-channel local-background-adaptive preprocessor isolates white text on tinted bg.
+        // 4x7 image: top/bottom 3 rows are tinted background [140, 120, 150], middle row has white text [245, 245, 248].
+        let mut rgba = Vec::with_capacity(4 * 7 * 4);
+        for y in 0..7 {
+            for x in 0..4 {
+                if y == 3 && (x == 1 || x == 2) {
+                    rgba.extend_from_slice(&[245, 245, 248, 255]);
+                } else {
+                    rgba.extend_from_slice(&[140, 120, 150, 255]);
+                }
+            }
+        }
+        let preproc =
+            preprocess_forte_level_crop_for_ocr(4, 7, &rgba, 20, 42).expect("forte preproc");
+        assert_eq!(preproc.width(), 44);
+        assert_eq!(preproc.height(), 47);
+        assert_eq!(preproc.timestamp_ms, 42);
+        let px_at = |x: usize, y: usize| -> u8 {
+            let idx = ((y + 20) * 44 + (x + 20)) * 4;
+            preproc.rgba()[idx]
+        };
+        assert_eq!(px_at(0, 3), 255, "background pixel must remain white");
+        assert_eq!(px_at(1, 3), 0, "white text pixel must become dark ink");
+        assert_eq!(px_at(2, 3), 0, "white text pixel must become dark ink");
     }
 }

@@ -637,4 +637,133 @@ describe("OverlayHud", () => {
       vi.useRealTimers();
     }
   });
+
+  it("applies clamped scale transform with top-left origin to overlay-panel when scale differs from 1", () => {
+    const { rerender } = render(
+      <OverlayHud
+        initialSnapshot={ACTIVE_SNAPSHOT}
+        initialOverlaySettings={{ ...DEFAULT_OVERLAY_SETTINGS, scale: 1.2 }}
+      />,
+    );
+
+    const panel = screen.getByTestId("overlay-panel");
+    expect(panel).toHaveStyle({
+      transform: "scale(1.2)",
+      transformOrigin: "top left",
+    });
+
+    rerender(
+      <OverlayHud
+        initialSnapshot={ACTIVE_SNAPSHOT}
+        initialOverlaySettings={{ ...DEFAULT_OVERLAY_SETTINGS, scale: 0.4 }}
+      />,
+    );
+    expect(screen.getByTestId("overlay-panel")).toHaveStyle({
+      transform: "scale(0.75)",
+      transformOrigin: "top left",
+    });
+
+    rerender(
+      <OverlayHud
+        initialSnapshot={ACTIVE_SNAPSHOT}
+        initialOverlaySettings={{ ...DEFAULT_OVERLAY_SETTINGS, scale: 2.0 }}
+      />,
+    );
+    expect(screen.getByTestId("overlay-panel")).toHaveStyle({
+      transform: "scale(1.35)",
+      transformOrigin: "top left",
+    });
+  });
+
+  it("renders single-line overlay-minimal-bar for toa, whiwa, and scan when minimal is true without full metric grid", () => {
+    const savedToast: EchoScanToastPayload = {
+      source: "f10",
+      status: "saved",
+      title: "Dreamless",
+      detail: "5/5 substats · ajouté à l'inventaire",
+      echo_name: "Dreamless",
+      substat_count: 5,
+      saved_count: 1,
+      duplicate_count: 0,
+    };
+
+    const { rerender } = render(
+      <OverlayHud
+        initialSnapshot={{
+          ...ACTIVE_SNAPSHOT,
+          timer_remaining_secs: 272,
+          concerto_pct: 94.2,
+        }}
+        initialLocked={false}
+        initialOverlaySettings={{ ...DEFAULT_OVERLAY_SETTINGS, hud_mode: "toa", minimal: true }}
+      />,
+    );
+
+    const toaBar = screen.getByTestId("overlay-minimal-bar");
+    expect(toaBar).toHaveTextContent("[P2]");
+    expect(toaBar).toHaveTextContent("04:32");
+    expect(toaBar).toHaveTextContent("Boss 61%");
+    expect(toaBar).toHaveTextContent("Concerto 94% Outro!");
+    expect(toaBar).toHaveTextContent("Rot 18.4s");
+    // Drag banner + mode switcher remain accessible when unlocked
+    expect(screen.getByTestId("overlay-drag-banner")).toBeInTheDocument();
+    expect(screen.getByTestId("overlay-mode-switcher")).toBeInTheDocument();
+    // Full metric grid & run strip are hidden
+    expect(screen.queryByTestId("overlay-run-strip")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("overlay-dps")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("overlay-boss-hp")).not.toBeInTheDocument();
+
+    // WhiWa minimal
+    rerender(
+      <OverlayHud
+        initialSnapshot={{
+          ...ACTIVE_SNAPSHOT,
+          mode: "WhiWa",
+          boss_hp_pct: null,
+          timer_remaining_secs: 60,
+          whiwa_score: 2900,
+          concerto_pct: 72,
+        }}
+        initialLocked={true}
+        initialOverlaySettings={{ ...DEFAULT_OVERLAY_SETTINGS, hud_mode: "whiwa", minimal: true }}
+      />,
+    );
+
+    const whiwaBar = screen.getByTestId("overlay-minimal-bar");
+    expect(whiwaBar).toHaveTextContent("[P2]");
+    expect(whiwaBar).toHaveTextContent("01:00");
+    expect(whiwaBar).toHaveTextContent("2,900 pts");
+    expect(whiwaBar).toHaveTextContent("Concerto 72%");
+    expect(screen.queryByTestId("overlay-whiwa-grid")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("overlay-dps")).not.toBeInTheDocument();
+
+    // Scan minimal with active toast
+    rerender(
+      <OverlayHud
+        initialSnapshot={null}
+        initialScanToast={savedToast}
+        initialLocked={true}
+        initialOverlaySettings={{ ...DEFAULT_OVERLAY_SETTINGS, hud_mode: "scan", minimal: true }}
+      />,
+    );
+
+    const scanBarWithToast = screen.getByTestId("overlay-minimal-bar");
+    expect(scanBarWithToast).toHaveTextContent("Scan");
+    expect(scanBarWithToast).toHaveTextContent("Dreamless");
+    expect(screen.queryByTestId("overlay-scan-panel")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("overlay-dps")).not.toBeInTheDocument();
+
+    // Scan minimal idle fallback ("F10 prêt") on fresh mount
+    const { unmount } = render(
+      <OverlayHud
+        initialSnapshot={null}
+        initialLocked={true}
+        initialOverlaySettings={{ ...DEFAULT_OVERLAY_SETTINGS, hud_mode: "scan", minimal: true }}
+      />,
+    );
+    const bars = screen.getAllByTestId("overlay-minimal-bar");
+    expect(bars[bars.length - 1]).toHaveTextContent("Scan");
+    expect(bars[bars.length - 1]).toHaveTextContent("F10 prêt");
+    unmount();
+  });
 });

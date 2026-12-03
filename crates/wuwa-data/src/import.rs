@@ -141,6 +141,12 @@ pub struct ScannedRosterItem {
     pub weapon_level: Option<u8>,
     /// Extracted Weapon Syntonization rank (`1..=5`), if present.
     pub weapon_rank: Option<u8>,
+    /// Extracted Forte 5 skill levels (`1..=10`), when scanning the Character Forte screen.
+    #[serde(default)]
+    pub forte_levels: Option<[u8; 5]>,
+    /// Extracted count of unlocked Forte bonus nodes (`0..=10`), when scanning the Character Forte screen.
+    #[serde(default)]
+    pub forte_bonus_nodes_unlocked: Option<u8>,
     /// Optional Character Menu Overview stats (HP, ATK, DEF, Energy Regen, Crit. Rate, Crit. DMG).
     #[serde(default)]
     pub overview_stats: Option<ScannedResonatorStats>,
@@ -2768,7 +2774,8 @@ fn process_discord_echo_line(line: &str, draft: &mut DiscordEchoDraft, warnings:
 
     let Some((label, number, had_percent)) = split_stat_label_and_value(stat_text) else {
         // Recover Cost-1 bare percentage main stats when Windows OCR drops the main stat label
-        // (e.g. `1800/0` -> `18.0%` ATK%, `18.0%` -> ATK%, `22.8%` -> HP%).
+        // (supports both Lv25 e.g. `1800/0` -> `18.0%` ATK%, `22.8%` -> HP% and unmaxed +0..+20
+        // values such as `3.0%`..`15.0%` / `9.7%`).
         if draft.main_stat.is_none() && !explicit_sub && draft.cost == Some(EchoCost::Cost1) {
             if let Ok((raw_val, true)) = parse_numeric_str(stat_text) {
                 let val = if raw_val > 100.0 && raw_val <= 1000.0 {
@@ -2776,7 +2783,7 @@ fn process_discord_echo_line(line: &str, draft: &mut DiscordEchoDraft, warnings:
                 } else {
                     raw_val
                 };
-                if (14.0..=20.0).contains(&val) {
+                if (2.5..=20.0).contains(&val) {
                     draft.main_stat = Some((MainStatKind::AtkPct, val / 100.0));
                     return;
                 }
@@ -2788,7 +2795,8 @@ fn process_discord_echo_line(line: &str, draft: &mut DiscordEchoDraft, warnings:
         }
 
         // Skip bare fixed secondary main stat values when Windows OCR drops the `ATK`/`HP` label
-        // (Cost 3 bare `100`, Cost 4 bare `150`, Cost 1 bare `2280`).
+        // (including unmaxed +0..+20 values when `COST N` is already known, e.g. Cost 1 `1200`,
+        // Cost 3 `50`, Cost 4 `75`, as well as Lv25 `100` / `150` / `2280`).
         if draft.main_stat.is_some()
             && !draft.skipped_secondary_main
             && draft.substats.is_empty()
@@ -2798,9 +2806,9 @@ fn process_discord_echo_line(line: &str, draft: &mut DiscordEchoDraft, warnings:
         {
             if let Ok((val, false)) = parse_numeric_str(stat_text) {
                 let matched_secondary = match draft.cost {
-                    Some(EchoCost::Cost3) => (75.0..=120.0).contains(&val),
-                    Some(EchoCost::Cost4) => (120.0..=200.0).contains(&val),
-                    Some(EchoCost::Cost1) => (800.0..=2500.0).contains(&val),
+                    Some(EchoCost::Cost3) => (10.0..=150.0).contains(&val),
+                    Some(EchoCost::Cost4) => (10.0..=200.0).contains(&val),
+                    Some(EchoCost::Cost1) => (200.0..=2500.0).contains(&val),
                     None => {
                         if (75.0..=120.0).contains(&val) {
                             draft.cost = Some(EchoCost::Cost3);
@@ -2854,7 +2862,7 @@ fn process_discord_echo_line(line: &str, draft: &mut DiscordEchoDraft, warnings:
     if explicit_main || (draft.main_stat.is_none() && !explicit_sub) {
         match parse_main_stat_label(&label) {
             Ok(kind) => {
-                if !explicit_main && !had_percent {
+                if !explicit_main && !had_percent && !label.trim_end().ends_with('%') {
                     if kind == MainStatKind::HpPct && number >= 200.0 {
                         draft.skipped_secondary_main = true;
                         if draft.cost.is_none() && draft.invalid_reason.is_none() {
@@ -2862,7 +2870,12 @@ fn process_discord_echo_line(line: &str, draft: &mut DiscordEchoDraft, warnings:
                         }
                         return;
                     }
-                    if kind == MainStatKind::AtkPct && number >= 75.0 {
+                    let is_known_cost_flat_atk_secondary =
+                        matches!(draft.cost, Some(EchoCost::Cost3 | EchoCost::Cost4))
+                            && (10.0..=200.0).contains(&number);
+                    if kind == MainStatKind::AtkPct
+                        && (number >= 75.0 || is_known_cost_flat_atk_secondary)
+                    {
                         draft.skipped_secondary_main = true;
                         return;
                     }
@@ -4161,6 +4174,8 @@ pub fn parse_roster_screen_ocr(
         weapon_name,
         weapon_level,
         weapon_rank,
+        forte_levels: None,
+        forte_bonus_nodes_unlocked: None,
         overview_stats,
         warnings,
         raw_ocr_text: Some(raw_text.to_string()),
@@ -4733,6 +4748,8 @@ fn parse_community_character_entry(
         weapon_id,
         weapon_level,
         weapon_rank,
+        forte_levels: [1, 1, 1, 1, 1],
+        forte_bonus_nodes_unlocked: 0,
         updated_at: String::new(),
     })
 }
@@ -4853,6 +4870,8 @@ pub fn import_community_roster_json(
                 weapon_id: Some(weapon_id.clone()),
                 weapon_level: *weapon_level,
                 weapon_rank: *weapon_rank,
+                forte_levels: [1, 1, 1, 1, 1],
+                forte_bonus_nodes_unlocked: 0,
                 updated_at: String::new(),
             });
         }
@@ -4919,6 +4938,8 @@ mod tests {
             weapon_id: Some("ages_of_harvest".to_string()),
             weapon_level: 90,
             weapon_rank: 1,
+            forte_levels: [1, 1, 1, 1, 1],
+            forte_bonus_nodes_unlocked: 0,
             updated_at: "2026-11-28T12:00:00Z".to_string(),
         }
     }
@@ -7007,5 +7028,90 @@ Crit. DMG 232.4%
         assert_eq!(by_id("jinhsi").weapon_level, 80);
         assert_eq!(by_id("phrolova").weapon_level, 70);
         assert_eq!(by_id("verina").weapon_level, 90);
+    }
+
+    #[test]
+    fn parses_unmaxed_echoes_cleanly_without_misreading_lower_main_or_secondary_stats() {
+        // +10 Cost-1 with lower ATK 9.7% main stat and HP 1200 secondary
+        let cost1_plus10 = r#"
+Whisperin Core +10
+COST 1
+ATK 9.7%
+HP 1200
+Crit. Rate 8.1%
+Crit. DMG 16.2%
+Sonata Effect
+Celestial Light
+"#;
+        let parsed_c1 = parse_discord_card_ocr(cost1_plus10).expect("parse +10 Cost-1");
+        assert!(parsed_c1.warnings.is_empty(), "{:?}", parsed_c1.warnings);
+        assert_eq!(parsed_c1.echoes.len(), 1);
+        let c1 = &parsed_c1.echoes[0];
+        assert_eq!(c1.cost, EchoCost::Cost1);
+        assert_eq!(c1.main_stat_kind, MainStatKind::AtkPct);
+        assert!((c1.main_stat_value - 0.097).abs() < 1e-9);
+        assert_eq!(c1.substats.len(), 2);
+
+        // +10 Cost-1 with dropped main-stat label (bare 9.7% + bare 1200)
+        let cost1_bare = r#"
+Excarat +10
+COST 1
+9.7%
+1200
+Crit. Rate 7.5%
+Crit. DMG 15.0%
+Sonata Effect
+Havoc Eclipse
+"#;
+        let parsed_bare = parse_discord_card_ocr(cost1_bare).expect("parse +10 Cost-1 bare");
+        assert!(
+            parsed_bare.warnings.is_empty(),
+            "{:?}",
+            parsed_bare.warnings
+        );
+        assert_eq!(parsed_bare.echoes.len(), 1);
+        assert_eq!(parsed_bare.echoes[0].main_stat_kind, MainStatKind::AtkPct);
+        assert!((parsed_bare.echoes[0].main_stat_value - 0.097).abs() < 1e-9);
+        assert_eq!(parsed_bare.echoes[0].substats.len(), 2);
+
+        // +10 Cost-4 with Crit. Rate 11.8% main stat and ATK 75 secondary
+        let cost4_plus10 = r#"
+Jue +10
+COST 4
+Crit. Rate 11.8%
+ATK 75
+Crit. Rate 8.7%
+Crit. DMG 17.4%
+Sonata Effect
+Celestial Light
+"#;
+        let parsed_c4 = parse_discord_card_ocr(cost4_plus10).expect("parse +10 Cost-4");
+        assert!(parsed_c4.warnings.is_empty(), "{:?}", parsed_c4.warnings);
+        assert_eq!(parsed_c4.echoes.len(), 1);
+        let c4 = &parsed_c4.echoes[0];
+        assert_eq!(c4.cost, EchoCost::Cost4);
+        assert_eq!(c4.main_stat_kind, MainStatKind::CritRate);
+        assert!((c4.main_stat_value - 0.118).abs() < 1e-9);
+        assert_eq!(c4.substats.len(), 2);
+
+        // +0 Cost-4 with ATK 25 secondary appearing before main stat must NOT become AtkPct 0.25
+        let cost4_plus0 = r#"
+Jue +0
+COST 4
+ATK 25
+Crit. Rate 3.6%
+Sonata Effect
+Celestial Light
+"#;
+        let parsed_c4_0 = parse_discord_card_ocr(cost4_plus0).expect("parse +0 Cost-4");
+        assert!(
+            parsed_c4_0.warnings.is_empty(),
+            "{:?}",
+            parsed_c4_0.warnings
+        );
+        assert_eq!(parsed_c4_0.echoes.len(), 1);
+        assert_eq!(parsed_c4_0.echoes[0].main_stat_kind, MainStatKind::CritRate);
+        assert!((parsed_c4_0.echoes[0].main_stat_value - 0.036).abs() < 1e-9);
+        assert!(parsed_c4_0.echoes[0].substats.is_empty());
     }
 }

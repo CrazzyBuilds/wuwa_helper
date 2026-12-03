@@ -6,8 +6,9 @@ use serde::{Deserialize, Serialize};
 use tauri::State;
 use wuwa_domain::damage::{calculate_direct_hit, DamageResult, DirectHitInput};
 use wuwa_domain::echo::{
-    analyze_weak_links, evaluate_echo_tuning_advice, optimize_echoes, Echo, EchoTuningAdvice,
-    EchoTuningAdviceInput, OptimizerConstraints, ScoredLoadout, SubstatKind, WeakLinkReport,
+    analyze_weak_links, canonical_lv25_main_stat_value, evaluate_echo_tuning_advice,
+    optimize_echoes, Echo, EchoTuningAdvice, EchoTuningAdviceInput, OptimizerConstraints,
+    ScoredLoadout, SubstatKind, TuningStrategyProfile, WeakLinkReport,
 };
 use wuwa_domain::model::{EnemyProfile, ResonatorStats, WeaponStats};
 use wuwa_domain::rotation::{
@@ -233,12 +234,56 @@ pub fn optimize_echo_loadout_impl(
         repo.list_echoes()?
     };
 
-    let loadouts = optimize_echoes(&inventory, &request.constraints, |loadout| {
-        loadout
+    let loadouts = if request.constraints.project_unmaxed_to_25 {
+        let upgraded_inventory: Vec<Echo> = inventory
             .iter()
-            .map(|echo| echo.roll_value_score(&request.desired_substats))
-            .sum()
-    })?;
+            .map(|echo| {
+                if echo.substats.len() < 5 {
+                    let mut cloned = echo.clone();
+                    cloned.main_stat_value = cloned.main_stat_value.max(
+                        canonical_lv25_main_stat_value(cloned.cost, cloned.main_stat_kind),
+                    );
+                    cloned
+                } else {
+                    echo.clone()
+                }
+            })
+            .collect();
+        let mut inner_constraints = request.constraints.clone();
+        inner_constraints.project_unmaxed_to_25 = false;
+
+        optimize_echoes(&upgraded_inventory, &inner_constraints, |loadout| {
+            if request.desired_substats.is_empty() {
+                return 0.0;
+            }
+            loadout
+                .iter()
+                .map(|echo| {
+                    if echo.substats.len() < 5 {
+                        evaluate_echo_tuning_advice(&EchoTuningAdviceInput {
+                            current_substats: echo.substats.clone(),
+                            desired_substats: request.desired_substats.clone(),
+                            target_min_roll_value: None,
+                            strategy: TuningStrategyProfile::Balanced,
+                        })
+                        .map_or_else(
+                            |_| echo.roll_value_score(&request.desired_substats),
+                            |advice| advice.expected_final_roll_value,
+                        )
+                    } else {
+                        echo.roll_value_score(&request.desired_substats)
+                    }
+                })
+                .sum()
+        })?
+    } else {
+        optimize_echoes(&inventory, &request.constraints, |loadout| {
+            loadout
+                .iter()
+                .map(|echo| echo.roll_value_score(&request.desired_substats))
+                .sum()
+        })?
+    };
 
     let weak_links = if let Some(top) = loadouts.first() {
         let by_id: HashMap<&str, &Echo> = inventory

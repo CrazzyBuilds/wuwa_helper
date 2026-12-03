@@ -28,10 +28,15 @@ const MIGRATIONS: &[Migration] = &[
         version: 3,
         sql: include_str!("../migrations/0003_weapon_level.sql"),
     },
+    Migration {
+        version: 4,
+        sql: include_str!("../migrations/0004_forte_skills.sql"),
+    },
 ];
 
 const ECHO_MAIN_STAT_PATH: &str = "<sqlite:echoes.main_stat_kind_json>";
 const ECHO_SUBSTATS_PATH: &str = "<sqlite:echoes.substats_json>";
+const FORTE_LEVELS_PATH: &str = "<sqlite:resonator_builds.forte_levels_json>";
 const TEAM_MEMBERS_PATH: &str = "<sqlite:teams.member_ids_json>";
 const COMBAT_EVENTS_PATH: &str = "<sqlite:combat_runs.events_json>";
 const UPSERT_ECHO_SQL: &str = "INSERT INTO echoes (
@@ -54,6 +59,10 @@ const fn default_weapon_level() -> u8 {
     90
 }
 
+const fn default_forte_levels() -> [u8; 5] {
+    [1, 1, 1, 1, 1]
+}
+
 /// Saved Resonator build configuration persisted in SQLite.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SavedResonatorBuild {
@@ -72,6 +81,13 @@ pub struct SavedResonatorBuild {
     pub weapon_level: u8,
     /// Weapon Syntonization rank (`1..=5` when equipped, or `0..=5` if unequipped).
     pub weapon_rank: u8,
+    /// Forte 5 skill levels (`1..=10`) in order:
+    /// `[Normal Attack, Resonance Skill, Forte Circuit, Resonance Liberation, Intro Skill]`.
+    #[serde(default = "default_forte_levels")]
+    pub forte_levels: [u8; 5],
+    /// Count of unlocked Forte bonus/inherent nodes (`0..=10`).
+    #[serde(default)]
+    pub forte_bonus_nodes_unlocked: u8,
     /// ISO-8601 UTC timestamp of the last update (if empty on upsert, filled by SQLite UTC clock).
     pub updated_at: String,
 }
@@ -489,12 +505,19 @@ impl SqliteRepository {
     pub fn upsert_resonator_build(&self, build: &SavedResonatorBuild) -> Result<(), DataError> {
         validate_resonator_build(build)?;
 
+        let forte_levels_json =
+            serde_json::to_string(&build.forte_levels).map_err(|source| DataError::Json {
+                path: PathBuf::from(FORTE_LEVELS_PATH),
+                source,
+            })?;
+
         self.conn.execute(
             "INSERT INTO resonator_builds (
-                id, resonator_id, level, sequence_node, weapon_id, weapon_level, weapon_rank, updated_at
+                id, resonator_id, level, sequence_node, weapon_id, weapon_level, weapon_rank,
+                forte_levels_json, forte_bonus_nodes_unlocked, updated_at
             ) VALUES (
-                ?1, ?2, ?3, ?4, ?5, ?6, ?7,
-                COALESCE(NULLIF(?8, ''), strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+                ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9,
+                COALESCE(NULLIF(?10, ''), strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
             )
             ON CONFLICT(id) DO UPDATE SET
                 resonator_id = excluded.resonator_id,
@@ -503,6 +526,8 @@ impl SqliteRepository {
                 weapon_id = excluded.weapon_id,
                 weapon_level = excluded.weapon_level,
                 weapon_rank = excluded.weapon_rank,
+                forte_levels_json = excluded.forte_levels_json,
+                forte_bonus_nodes_unlocked = excluded.forte_bonus_nodes_unlocked,
                 updated_at = excluded.updated_at",
             params![
                 build.id,
@@ -512,6 +537,8 @@ impl SqliteRepository {
                 build.weapon_id,
                 i64::from(build.weapon_level),
                 i64::from(build.weapon_rank),
+                forte_levels_json,
+                i64::from(build.forte_bonus_nodes_unlocked),
                 build.updated_at,
             ],
         )?;
@@ -521,7 +548,8 @@ impl SqliteRepository {
     /// Lists all saved Resonator builds ordered deterministically by ID.
     pub fn list_resonator_builds(&self) -> Result<Vec<SavedResonatorBuild>, DataError> {
         let mut stmt = self.conn.prepare(
-            "SELECT id, resonator_id, level, sequence_node, weapon_id, weapon_level, weapon_rank, updated_at
+            "SELECT id, resonator_id, level, sequence_node, weapon_id, weapon_level, weapon_rank,
+                    forte_levels_json, forte_bonus_nodes_unlocked, updated_at
              FROM resonator_builds
              ORDER BY id ASC",
         )?;
@@ -535,6 +563,8 @@ impl SqliteRepository {
                 row.get::<_, i64>(5)?,
                 row.get::<_, i64>(6)?,
                 row.get::<_, String>(7)?,
+                row.get::<_, i64>(8)?,
+                row.get::<_, String>(9)?,
             ))
         })?;
 
@@ -548,8 +578,15 @@ impl SqliteRepository {
                 weapon_id,
                 weapon_level_raw,
                 rank_raw,
+                forte_levels_json,
+                forte_bonus_raw,
                 updated_at,
             ) = raw_row?;
+            let forte_levels: [u8; 5] =
+                serde_json::from_str(&forte_levels_json).map_err(|source| DataError::Json {
+                    path: PathBuf::from(FORTE_LEVELS_PATH),
+                    source,
+                })?;
             builds.push(SavedResonatorBuild {
                 id,
                 resonator_id,
@@ -558,6 +595,11 @@ impl SqliteRepository {
                 weapon_id,
                 weapon_level: i64_to_u8("resonator_builds.weapon_level", weapon_level_raw)?,
                 weapon_rank: i64_to_u8("resonator_builds.weapon_rank", rank_raw)?,
+                forte_levels,
+                forte_bonus_nodes_unlocked: i64_to_u8(
+                    "resonator_builds.forte_bonus_nodes_unlocked",
+                    forte_bonus_raw,
+                )?,
                 updated_at,
             });
         }
@@ -1061,6 +1103,19 @@ pub fn validate_resonator_build(build: &SavedResonatorBuild) -> Result<(), DataE
             build.weapon_rank
         )));
     }
+    for (idx, &lv) in build.forte_levels.iter().enumerate() {
+        if !(1..=10).contains(&lv) {
+            return Err(DataError::Validation(format!(
+                "resonator_build.forte_levels[{idx}] must be in 1..=10 (got {lv})"
+            )));
+        }
+    }
+    if build.forte_bonus_nodes_unlocked > 10 {
+        return Err(DataError::Validation(format!(
+            "resonator_build.forte_bonus_nodes_unlocked must be in 0..=10 (got {})",
+            build.forte_bonus_nodes_unlocked
+        )));
+    }
     Ok(())
 }
 
@@ -1181,19 +1236,19 @@ mod tests {
     #[test]
     fn applies_migrations_idempotently() {
         let mut repo = SqliteRepository::open_in_memory().expect("open in-memory db");
-        assert_eq!(repo.schema_version().expect("schema version"), 3);
+        assert_eq!(repo.schema_version().expect("schema version"), 4);
         assert_eq!(
             repo.applied_migrations().expect("migrations"),
-            vec![1, 2, 3]
+            vec![1, 2, 3, 4]
         );
 
         // Re-running migrations must succeed cleanly without duplicating migration rows.
         repo.apply_migrations()
             .expect("second migration pass must be idempotent");
-        assert_eq!(repo.schema_version().expect("schema version"), 3);
+        assert_eq!(repo.schema_version().expect("schema version"), 4);
         assert_eq!(
             repo.applied_migrations().expect("migrations"),
-            vec![1, 2, 3]
+            vec![1, 2, 3, 4]
         );
 
         // Verify file-backed open + reopen is also idempotent.
@@ -1205,13 +1260,13 @@ mod tests {
         ));
         {
             let file_repo = SqliteRepository::open(&db_path).expect("open file db");
-            assert_eq!(file_repo.schema_version().expect("file schema version"), 3);
+            assert_eq!(file_repo.schema_version().expect("file schema version"), 4);
         }
         {
             let reopened = SqliteRepository::open(&db_path).expect("reopen file db");
             assert_eq!(
                 reopened.applied_migrations().expect("reopened"),
-                vec![1, 2, 3]
+                vec![1, 2, 3, 4]
             );
         }
         let _ = fs::remove_file(&db_path);
@@ -1363,6 +1418,8 @@ mod tests {
             weapon_id: Some("ages_of_harvest".to_string()),
             weapon_level: 90,
             weapon_rank: 1,
+            forte_levels: [1, 1, 1, 1, 1],
+            forte_bonus_nodes_unlocked: 0,
             updated_at: "2026-11-28T20:00:00Z".to_string(),
         };
         let shorekeeper_build = SavedResonatorBuild {
@@ -1373,6 +1430,8 @@ mod tests {
             weapon_id: None,
             weapon_level: 90,
             weapon_rank: 0,
+            forte_levels: [1, 1, 1, 1, 1],
+            forte_bonus_nodes_unlocked: 0,
             updated_at: "2026-11-28T20:05:00Z".to_string(),
         };
 
@@ -1884,7 +1943,7 @@ mod tests {
     #[test]
     fn weapon_level_migration_roundtrip_validation_and_legacy_json_default() {
         let repo = SqliteRepository::open_in_memory().expect("open in-memory db");
-        assert_eq!(repo.schema_version().expect("schema version"), 3);
+        assert_eq!(repo.schema_version().expect("schema version"), 4);
 
         let mut build = SavedResonatorBuild {
             id: "build-phrolova".to_string(),
@@ -1894,6 +1953,8 @@ mod tests {
             weapon_id: Some("lethean_elegy".to_string()),
             weapon_level: 80,
             weapon_rank: 2,
+            forte_levels: [10, 10, 10, 10, 10],
+            forte_bonus_nodes_unlocked: 10,
             updated_at: "2026-12-02T12:00:00Z".to_string(),
         };
         repo.upsert_resonator_build(&build)
@@ -1934,7 +1995,66 @@ mod tests {
         let parsed_legacy: SavedResonatorBuild =
             serde_json::from_str(legacy_json).expect("deserialize legacy build JSON");
         assert_eq!(parsed_legacy.weapon_level, 90);
+        assert_eq!(parsed_legacy.forte_levels, [1, 1, 1, 1, 1]);
+        assert_eq!(parsed_legacy.forte_bonus_nodes_unlocked, 0);
         repo.upsert_resonator_build(&parsed_legacy)
             .expect("persist legacy deserialized build");
+    }
+
+    #[test]
+    fn forte_skills_migration_roundtrip_and_validation() {
+        let repo = SqliteRepository::open_in_memory().expect("open in-memory db");
+        assert_eq!(repo.schema_version().expect("schema version"), 4);
+
+        let mut build = SavedResonatorBuild {
+            id: "build-cantarella".to_string(),
+            resonator_id: "cantarella".to_string(),
+            level: 90,
+            sequence_node: 0,
+            weapon_id: Some("cosmic_ripples".to_string()),
+            weapon_level: 90,
+            weapon_rank: 1,
+            forte_levels: [6, 8, 10, 9, 6],
+            forte_bonus_nodes_unlocked: 6,
+            updated_at: "2026-12-03T15:00:00Z".to_string(),
+        };
+        repo.upsert_resonator_build(&build)
+            .expect("insert build with forte skills");
+
+        let loaded = repo.list_resonator_builds().expect("list builds");
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(loaded[0].forte_levels, [6, 8, 10, 9, 6]);
+        assert_eq!(loaded[0].forte_bonus_nodes_unlocked, 6);
+
+        build.forte_levels = [10, 10, 10, 10, 10];
+        build.forte_bonus_nodes_unlocked = 10;
+        repo.upsert_resonator_build(&build)
+            .expect("update forte skills");
+
+        let reloaded = repo.list_resonator_builds().expect("relist builds");
+        assert_eq!(reloaded[0].forte_levels, [10, 10, 10, 10, 10]);
+        assert_eq!(reloaded[0].forte_bonus_nodes_unlocked, 10);
+
+        // Reject out-of-range skill levels (0 or 11).
+        for bad_levels in [[0, 1, 1, 1, 1], [1, 1, 11, 1, 1]] {
+            let bad = SavedResonatorBuild {
+                forte_levels: bad_levels,
+                ..build.clone()
+            };
+            assert!(matches!(
+                repo.upsert_resonator_build(&bad),
+                Err(DataError::Validation(_))
+            ));
+        }
+
+        // Reject out-of-range bonus nodes (> 10).
+        let bad_nodes = SavedResonatorBuild {
+            forte_bonus_nodes_unlocked: 11,
+            ..build
+        };
+        assert!(matches!(
+            repo.upsert_resonator_build(&bad_nodes),
+            Err(DataError::Validation(_))
+        ));
     }
 }

@@ -20,6 +20,7 @@ import {
   type SubstatKind,
   type SubstatRoll,
   type TuningAdviceVerdict,
+  type TuningStrategyProfile,
   type WeakLinkReport,
   adviseEchoTuning,
   equipEchoLoadout,
@@ -61,6 +62,43 @@ export interface EchoOptimizerPageProps {
 }
 
 const RANKS = [1, 2, 3, 4, 5] as const;
+
+const TUNING_STRATEGIES: ReadonlyArray<{
+  id: TuningStrategyProfile;
+  label: string;
+  tooltip: string;
+}> = [
+  {
+    id: "Balanced",
+    label: "Équilibré (+10 → +15)",
+    tooltip:
+      "Compromis recommandé : teste jusqu'à +10/+15 avant de couper si aucun Crit ou substat clé n'est sorti.",
+  },
+  {
+    id: "SaveExp",
+    label: "Économe en EXP",
+    tooltip:
+      "Préserve les Tubes d'EXP (75 % remboursés au recyclage) : coupe très tôt (+5/+10) sur les départs faibles.",
+  },
+  {
+    id: "SaveTuners",
+    label: "Économe en Tuners",
+    tooltip:
+      "Préserve les Tuners (seulement 30 % remboursés) : exige un fort potentiel avant de débloquer +15/+20.",
+  },
+  {
+    id: "MinMaxDoubleCrit",
+    label: "Min-Max Double Crit",
+    tooltip:
+      "Optimisation endgame exigeante : coupe rapidement tout Écho dont la probabilité de Double Crit chute trop bas.",
+  },
+  {
+    id: "FastBuild",
+    label: "Build Rapide",
+    tooltip:
+      "Accélère l'équipement d'un nouveau Résonateur : tolère plus de variance et valorise les substats utiles globales.",
+  },
+];
 
 const SUBSTAT_MAX_ROLL: Record<SubstatKind, number> = {
   CritRate: 0.105,
@@ -288,6 +326,7 @@ export function EchoOptimizerPage({
   const [selectedWeaponId, setSelectedWeaponId] = useState<string>(() => weapons[0]?.id ?? "");
   const [selectedWeaponRank, setSelectedWeaponRank] = useState<number>(1);
   const [applyLoadoutPassives, setApplyLoadoutPassives] = useState<boolean>(true);
+  const [projectUnmaxedTo25, setProjectUnmaxedTo25] = useState<boolean>(false);
   const [selectedSonata, setSelectedSonata] = useState<string>("");
   const [sonataPieces, setSonataPieces] = useState<"2" | "3" | "5">("5");
   const [secondarySonata, setSecondarySonata] = useState<string>("");
@@ -311,6 +350,7 @@ export function EchoOptimizerPage({
   const [refarmError, setRefarmError] = useState<IpcError | null>(null);
 
   const [advisorEchoId, setAdvisorEchoId] = useState<string>("");
+  const [advisorStrategy, setAdvisorStrategy] = useState<TuningStrategyProfile>("Balanced");
   const [advisorSubstats, setAdvisorSubstats] = useState<AdvisorSubstatEntry[]>([]);
   const [advisorTargetRv, setAdvisorTargetRv] = useState<string>("");
   const [advisorTargetRvAutoFilled, setAdvisorTargetRvAutoFilled] = useState<boolean>(false);
@@ -361,6 +401,16 @@ export function EchoOptimizerPage({
   );
 
   const echoById = useMemo(() => indexEchoesById(loadedEchoes), [loadedEchoes]);
+
+  const unmaxedEchoes = useMemo(
+    () => loadedEchoes.filter((echo) => echo.substats.length < 5),
+    [loadedEchoes],
+  );
+
+  const activeStrategyMeta = useMemo(
+    () => TUNING_STRATEGIES.find((item) => item.id === advisorStrategy) ?? TUNING_STRATEGIES[0],
+    [advisorStrategy],
+  );
 
   const sonataById = useMemo(() => new Map(sonataSets.map((set) => [set.id, set])), [sonataSets]);
 
@@ -460,6 +510,7 @@ export function EchoOptimizerPage({
       min_energy_regen_bonus: erBonusPct / 100,
       resonator_id: snapshotResonator ? snapshotResonator.id : null,
       top_n: parsedTopN,
+      ...(projectUnmaxedTo25 ? { project_unmaxed_to_25: true } : {}),
     };
 
     if (mode === "dps") {
@@ -701,6 +752,7 @@ export function EchoOptimizerPage({
       desired_substats:
         desiredSubstats.length > 0 ? [...desiredSubstats] : [...DEFAULT_DESIRED_SUBSTATS],
       target_min_roll_value: parsedTargetRv,
+      strategy: advisorStrategy,
     };
 
     setIsAdvisingTuning(true);
@@ -979,19 +1031,31 @@ export function EchoOptimizerPage({
             </div>
           </div>
 
-          {mode === "dps" && (
-            <div className="loadout-passives-toggle">
-              <label className="telemetry-checkbox-label" htmlFor="opt-dps-apply-passives">
+          <div className="loadout-passives-toggle">
+            <div className="team-allocator-checkboxes">
+              {mode === "dps" && (
+                <label className="telemetry-checkbox-label" htmlFor="opt-dps-apply-passives">
+                  <input
+                    id="opt-dps-apply-passives"
+                    type="checkbox"
+                    checked={applyLoadoutPassives}
+                    onChange={(e) => setApplyLoadoutPassives(e.target.checked)}
+                  />
+                  <span>Appliquer auto. bonus Sonata &amp; Écho principal</span>
+                </label>
+              )}
+              <label className="telemetry-checkbox-label" htmlFor="opt-project-unmaxed-ev">
                 <input
-                  id="opt-dps-apply-passives"
+                  id="opt-project-unmaxed-ev"
                   type="checkbox"
-                  checked={applyLoadoutPassives}
-                  onChange={(e) => setApplyLoadoutPassives(e.target.checked)}
+                  data-testid="project-unmaxed-ev-checkbox"
+                  checked={projectUnmaxedTo25}
+                  onChange={(e) => setProjectUnmaxedTo25(e.target.checked)}
                 />
-                <span>Appliquer auto. bonus Sonata &amp; Écho principal</span>
+                <span>Projeter les Échos non maxés (&lt; 5 substats) en valeur espérée +25</span>
               </label>
             </div>
-          )}
+          </div>
 
           {selectedResonator && (
             <div className="meta-guide-card" data-testid="meta-build-guide">
@@ -1574,6 +1638,66 @@ export function EchoOptimizerPage({
           </summary>
 
           <div className="expert-drawer-body">
+            {unmaxedEchoes.length > 0 && (
+              <div className="advisor-substat-builder" data-testid="advisor-unmaxed-quick-pick">
+                <div className="advisor-builder-header">
+                  <span className="kv-label">
+                    Charger un Écho non maxé de mon inventaire ({unmaxedEchoes.length})
+                  </span>
+                </div>
+                <div className="advisor-quick-pills">
+                  {unmaxedEchoes.map((echo) => {
+                    const active = advisorEchoId === echo.id;
+                    return (
+                      <button
+                        key={echo.id}
+                        type="button"
+                        className={`advisor-substat-pill ${active ? "advisor-substat-pill--active" : ""}`}
+                        aria-pressed={active}
+                        data-testid={`advisor-unmaxed-pick-${echo.id}`}
+                        title={`${echo.name} — ${echo.sonata_set} · ${formatMainStat(echo.main_stat_kind, echo.main_stat_value)}`}
+                        onClick={() => handleLoadAdvisorEcho(echo.id)}
+                      >
+                        {echo.name} (+{echo.substats.length * 5} · {echo.substats.length}/5)
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            <div className="advisor-substat-builder">
+              <div className="advisor-builder-header">
+                <span className="kv-label">Profil de stratégie Tuning &amp; Farm</span>
+                <span className="advisor-metric-sub">{activeStrategyMeta.tooltip}</span>
+              </div>
+              <fieldset
+                className="advisor-quick-pills"
+                aria-label="Profil de stratégie de tuning"
+                data-testid="tuning-strategy-selector"
+              >
+                {TUNING_STRATEGIES.map((profile) => {
+                  const active = advisorStrategy === profile.id;
+                  return (
+                    <button
+                      key={profile.id}
+                      type="button"
+                      className={`advisor-substat-pill ${active ? "advisor-substat-pill--active" : ""}`}
+                      aria-pressed={active}
+                      title={profile.tooltip}
+                      onClick={() => {
+                        setAdvisorStrategy(profile.id);
+                        setAdvisorError(null);
+                        setTuningAdvice(null);
+                      }}
+                    >
+                      {profile.label}
+                    </button>
+                  );
+                })}
+              </fieldset>
+            </div>
+
             <div className="form-grid">
               <div className="field">
                 <label htmlFor="advisor-echo-select">
@@ -1729,7 +1853,57 @@ export function EchoOptimizerPage({
                   <p className="advisor-rationale">{tuningAdvice.rationale}</p>
                 </div>
 
+                {tuningAdvice.strategy_note && (
+                  <p className="advisor-rationale" data-testid="advisor-strategy-note">
+                    {tuningAdvice.strategy_note}
+                  </p>
+                )}
+
                 <div className="advisor-metrics-grid">
+                  {tuningAdvice.recommended_next_level !== undefined && (
+                    <div
+                      className="advisor-metric-card advisor-metric-card--accent"
+                      data-testid="advisor-next-checkpoint-card"
+                    >
+                      <span className="stat-sheet-label">Prochain palier conseillé</span>
+                      <strong className="advisor-metric-value">
+                        {tuningAdvice.recommended_next_level === 0
+                          ? "Recycler maintenant"
+                          : `+${tuningAdvice.recommended_next_level}`}
+                      </strong>
+                    </div>
+                  )}
+                  {tuningAdvice.next_step_exp !== undefined &&
+                    tuningAdvice.next_step_tuners !== undefined && (
+                      <div
+                        className="advisor-metric-card"
+                        data-testid="advisor-next-step-cost-card"
+                      >
+                        <span className="stat-sheet-label">Coût prochain palier</span>
+                        <strong className="advisor-metric-value">
+                          {formatNumber(tuningAdvice.next_step_exp, 0)} EXP ·{" "}
+                          {tuningAdvice.next_step_tuners} Tuners
+                        </strong>
+                      </div>
+                    )}
+                  {tuningAdvice.net_exp_loss_if_recycled_now !== undefined &&
+                    tuningAdvice.net_tuners_loss_if_recycled_now !== undefined && (
+                      <div className="advisor-metric-card" data-testid="advisor-recycle-loss-card">
+                        <span className="stat-sheet-label">Si recyclé maintenant</span>
+                        <strong className="advisor-metric-value">
+                          Perte nette : {formatNumber(tuningAdvice.net_exp_loss_if_recycled_now, 0)}{" "}
+                          EXP (75 % remb.) · {tuningAdvice.net_tuners_loss_if_recycled_now} Tuners
+                          (30 % remb.)
+                        </strong>
+                        {tuningAdvice.invested_echo_exp !== undefined &&
+                          tuningAdvice.invested_tuners !== undefined && (
+                            <span className="advisor-metric-sub">
+                              Investi : {formatNumber(tuningAdvice.invested_echo_exp, 0)} EXP ·{" "}
+                              {tuningAdvice.invested_tuners} Tuners
+                            </span>
+                          )}
+                      </div>
+                    )}
                   <div className="advisor-metric-card">
                     <span className="stat-sheet-label">Prob. Double Crit</span>
                     <strong className="advisor-metric-value">
@@ -1762,8 +1936,8 @@ export function EchoOptimizerPage({
                       {tuningAdvice.remaining_premium_tubes} Tubes Or
                     </strong>
                     <span className="advisor-metric-sub">
-                      {formatNumber(tuningAdvice.remaining_echo_exp, 0)} EXP (~30% remboursés si
-                      recyclé)
+                      {formatNumber(tuningAdvice.remaining_echo_exp, 0)} EXP (75 % EXP / 30 % Tuners
+                      remb.)
                     </span>
                   </div>
                   {tuningAdvice.beat_target_rv_probability_pct !== null && (

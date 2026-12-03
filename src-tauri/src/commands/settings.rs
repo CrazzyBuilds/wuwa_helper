@@ -552,13 +552,20 @@ pub fn update_capture_settings(
     Ok(normalized)
 }
 
-/// Validates [`OverlaySettings`] fields (opacity must be finite and within `0.45..=1.0`,
-/// and `hud_mode` must be one of `"auto"`, `"toa"`, `"whiwa"`, or `"scan"`).
+/// Validates [`OverlaySettings`] fields (`opacity` must be finite and within `0.45..=1.0`,
+/// `scale` must be finite and within `0.75..=1.35`, and `hud_mode` must be one of `"auto"`,
+/// `"toa"`, `"whiwa"`, or `"scan"`).
 pub fn validate_overlay_settings(settings: &OverlaySettings) -> Result<(), IpcError> {
     if !settings.opacity.is_finite() || !(0.45..=1.0).contains(&settings.opacity) {
         return Err(IpcError::invalid_input(format!(
             "overlay opacity must be finite and in 0.45..=1.0 (got {})",
             settings.opacity
+        )));
+    }
+    if !settings.scale.is_finite() || !(0.75..=1.35).contains(&settings.scale) {
+        return Err(IpcError::invalid_input(format!(
+            "overlay scale must be finite and in 0.75..=1.35 (got {})",
+            settings.scale
         )));
     }
     let normalized_mode = settings.hud_mode.trim().to_ascii_lowercase();

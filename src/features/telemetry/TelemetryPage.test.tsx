@@ -2213,4 +2213,75 @@ describe("TelemetryPage", () => {
       });
     }
   });
+
+  it("updates overlay scale slider (75%-135%) and minimal 1-line mode checkbox via onUpdateOverlaySettings", async () => {
+    const user = userEvent.setup();
+    const initialOverlaySettings: OverlaySettings = {
+      hud_mode: "auto",
+      opacity: 0.9,
+      compact: false,
+      scale: 1,
+      minimal: false,
+      show_pace: true,
+      show_dps: true,
+      show_boss_hp: true,
+      show_rotation: true,
+      show_outro: true,
+      show_active_slot: true,
+    };
+
+    const mockGetOverlaySettings = vi
+      .fn<() => Promise<OverlaySettings>>()
+      .mockResolvedValue(initialOverlaySettings);
+    const mockUpdateOverlaySettings = vi
+      .fn<(settings: OverlaySettings) => Promise<OverlaySettings>>()
+      .mockImplementation(async (settings) => settings);
+
+    render(
+      <TelemetryPage
+        catalog={SAMPLE_CATALOG}
+        initialSubTab="settings"
+        onGetCaptureCapabilities={vi.fn().mockResolvedValue(WINDOWS_CAPABILITIES)}
+        onGetOverlaySettings={mockGetOverlaySettings}
+        onUpdateOverlaySettings={mockUpdateOverlaySettings}
+        onListCombatRuns={vi.fn().mockResolvedValue([])}
+        onListTeams={vi.fn().mockResolvedValue([])}
+      />,
+    );
+
+    const panel = await screen.findByTestId("overlay-settings-panel");
+    await waitFor(() => {
+      expect(mockGetOverlaySettings).toHaveBeenCalledTimes(1);
+    });
+
+    const scaleSlider = within(panel).getByTestId("overlay-scale-slider");
+    const minimalCheckbox = within(panel).getByTestId("overlay-minimal-checkbox");
+
+    expect(scaleSlider).toHaveAttribute("min", "75");
+    expect(scaleSlider).toHaveAttribute("max", "135");
+    expect(scaleSlider).toHaveAttribute("step", "5");
+    expect(within(panel).getByTestId("overlay-scale-readout")).toHaveTextContent("100%");
+    expect(minimalCheckbox).not.toBeChecked();
+
+    fireEvent.change(scaleSlider, { target: { value: "120" } });
+    expect(within(panel).getByTestId("overlay-scale-readout")).toHaveTextContent("120%");
+
+    await user.click(minimalCheckbox);
+    expect(minimalCheckbox).toBeChecked();
+
+    await user.click(within(panel).getByRole("button", { name: "Appliquer à l'Overlay" }));
+
+    await waitFor(() => {
+      expect(mockUpdateOverlaySettings).toHaveBeenCalledWith(
+        expect.objectContaining({
+          scale: 1.2,
+          minimal: true,
+        }),
+      );
+    });
+
+    expect(await screen.findByTestId("overlay-settings-success")).toHaveTextContent(
+      /taille 120%.*mode minimal/,
+    );
+  });
 });

@@ -321,6 +321,8 @@ fn resonator_builds_and_teams_crud_roundtrip_and_validate() {
         weapon_id: Some("ages_of_harvest".to_string()),
         weapon_level: 90,
         weapon_rank: 1,
+        forte_levels: [1, 1, 1, 1, 1],
+        forte_bonus_nodes_unlocked: 0,
         updated_at: "2026-11-28T12:00:00.000Z".to_string(),
     };
     upsert_resonator_build_impl(&state, &build).expect("insert build");
@@ -755,6 +757,8 @@ fn import_and_export_inventory_json_roundtrip_and_skip_invalid_items() {
         weapon_id: Some("ages_of_harvest".to_string()),
         weapon_level: 90,
         weapon_rank: 1,
+        forte_levels: [1, 1, 1, 1, 1],
+        forte_bonus_nodes_unlocked: 0,
         updated_at: "2026-11-28T12:00:00.000Z".to_string(),
     };
     upsert_resonator_build_impl(&state, &build).expect("upsert build");
@@ -1550,6 +1554,7 @@ fn equip_echo_loadout_and_mixed_3p_2p_optimize_command_roundtrip() {
             min_energy_regen_bonus: 0.0,
             resonator_id: Some("phrolova".to_string()),
             top_n: 3,
+            project_unmaxed_to_25: false,
         },
         desired_substats: vec![SubstatKind::CritRate, SubstatKind::CritDmg],
     };
@@ -1593,6 +1598,8 @@ fn overlay_settings_default_roundtrip_corrupt_fallback_and_opacity_validation() 
     let custom = OverlaySettings {
         hud_mode: "auto".to_string(),
         opacity: 0.72,
+        scale: 1.15,
+        minimal: true,
         compact: true,
         show_pace: true,
         show_dps: false,
@@ -1703,6 +1710,8 @@ fn full_profile_backup_roundtrip_and_atomic_rejection_on_invalid_payloads() {
         weapon_id: Some("ages_of_harvest".to_string()),
         weapon_level: 90,
         weapon_rank: 1,
+        forte_levels: [1, 1, 1, 1, 1],
+        forte_bonus_nodes_unlocked: 0,
         updated_at: "2026-11-29T10:00:00Z".to_string(),
     };
     upsert_resonator_build_impl(&source_state, &build).expect("seed build");
@@ -1746,6 +1755,8 @@ fn full_profile_backup_roundtrip_and_atomic_rejection_on_invalid_payloads() {
     let overlay = OverlaySettings {
         hud_mode: "auto".to_string(),
         opacity: 0.78,
+        scale: 0.90,
+        minimal: false,
         compact: true,
         show_pace: true,
         show_dps: true,
@@ -2864,7 +2875,7 @@ fn test_echo_capture_diagnostics_returns_valid_pngs_parsed_echoes_and_black_fram
 
 #[test]
 fn advise_echo_tuning_impl_computes_exact_odds_and_maps_domain_errors() {
-    use wuwa_domain::echo::{SubstatRoll, TuningAdviceVerdict};
+    use wuwa_domain::echo::{SubstatRoll, TuningAdviceVerdict, TuningStrategyProfile};
 
     // +10 with 1 Crit (CritRate) -> 3/11 = 27.27% Double Crit -> Roll
     let roll_advice = advise_echo_tuning_impl(EchoTuningAdviceInput {
@@ -2885,6 +2896,7 @@ fn advise_echo_tuning_impl_computes_exact_odds_and_maps_domain_errors() {
             SubstatKind::EnergyRegen,
         ],
         target_min_roll_value: Some(2.0),
+        strategy: TuningStrategyProfile::default(),
     })
     .expect("valid tuning advice");
 
@@ -2910,6 +2922,7 @@ fn advise_echo_tuning_impl_computes_exact_odds_and_maps_domain_errors() {
         ],
         desired_substats: vec![],
         target_min_roll_value: None,
+        strategy: TuningStrategyProfile::default(),
     })
     .expect_err("duplicate substats must return IpcError");
     assert_eq!(err.code, "DUPLICATE_SUBSTAT");
@@ -4000,6 +4013,8 @@ fn weapon_scan_rejects_incompatible_fallback_resonator() {
         weapon_id: Some("ages_of_harvest".to_string()),
         weapon_level: 90,
         weapon_rank: 1,
+        forte_levels: [1, 1, 1, 1, 1],
+        forte_bonus_nodes_unlocked: 0,
         updated_at: "2026-12-01T10:00:00Z".to_string(),
     };
     upsert_resonator_build_impl(&state, &jinhsi_build).expect("seed jinhsi build");
@@ -4057,6 +4072,8 @@ fn resonance_chain_scan_updates_last_scanned_resonator_sequence() {
         weapon_name: None,
         weapon_level: None,
         weapon_rank: None,
+        forte_levels: None,
+        forte_bonus_nodes_unlocked: None,
         overview_stats: None,
         warnings: Vec::new(),
         raw_ocr_text: None,
@@ -4481,4 +4498,683 @@ fn smart_scan_frame_blank_screen_returns_nothing_detected_error_toast() {
         }
         other => panic!("expected SmartScanOutcome::NothingDetected, got {other:?}"),
     }
+}
+
+#[test]
+fn overlay_settings_scale_and_minimal_validate_persist_and_sanitize() {
+    let state = test_state();
+
+    // Fresh defaults: scale = 1.0, minimal = false.
+    let initial = get_overlay_settings_impl(&state).expect("default overlay settings");
+    assert!((initial.scale - 1.0).abs() < 1e-9);
+    assert!(!initial.minimal);
+
+    // Boundary scale values 0.75 and 1.35 + minimal toggle persist cleanly.
+    let min_saved = update_overlay_settings_impl(
+        &state,
+        OverlaySettings {
+            scale: 0.75,
+            minimal: true,
+            ..OverlaySettings::default()
+        },
+    )
+    .expect("0.75 scale accepted");
+    assert!((min_saved.scale - 0.75).abs() < 1e-9);
+    assert!(min_saved.minimal);
+
+    let reloaded = get_overlay_settings_impl(&state).expect("reload min scale");
+    assert!((reloaded.scale - 0.75).abs() < 1e-9);
+    assert!(reloaded.minimal);
+
+    let max_saved = update_overlay_settings_impl(
+        &state,
+        OverlaySettings {
+            scale: 1.35,
+            minimal: false,
+            ..OverlaySettings::default()
+        },
+    )
+    .expect("1.35 scale accepted");
+    assert!((max_saved.scale - 1.35).abs() < 1e-9);
+    assert!(!max_saved.minimal);
+
+    // Reject out-of-range and non-finite scale values with INVALID_INPUT.
+    for bad_scale in [
+        0.74,
+        0.5,
+        0.0,
+        -1.0,
+        1.36,
+        2.0,
+        f64::NAN,
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+    ] {
+        let err = update_overlay_settings_impl(
+            &state,
+            OverlaySettings {
+                scale: bad_scale,
+                ..OverlaySettings::default()
+            },
+        )
+        .expect_err("out-of-range scale must be rejected");
+        assert_eq!(err.code, "INVALID_INPUT");
+    }
+
+    // Legacy JSON without scale/minimal defaults cleanly, and out-of-range persisted scale clamps.
+    {
+        let repo = state.lock_repo().expect("lock repo");
+        repo.set_setting(
+            crate::state::OVERLAY_SETTINGS_KEY,
+            r#"{"opacity":0.85,"compact":false}"#,
+        )
+        .expect("write legacy overlay json");
+    }
+    let legacy = get_overlay_settings_impl(&state).expect("load legacy overlay");
+    assert!((legacy.scale - 1.0).abs() < 1e-9);
+    assert!(!legacy.minimal);
+
+    {
+        let repo = state.lock_repo().expect("lock repo");
+        repo.set_setting(
+            crate::state::OVERLAY_SETTINGS_KEY,
+            r#"{"opacity":0.85,"scale":2.5,"minimal":true}"#,
+        )
+        .expect("write out-of-bounds scale json");
+    }
+    let clamped = get_overlay_settings_impl(&state).expect("load clamped overlay");
+    assert!((clamped.scale - 1.35).abs() < 1e-9);
+    assert!(clamped.minimal);
+}
+
+#[test]
+fn smart_scan_burst_prefers_temporal_min_composite_over_particle_corrupted_latest_frame() {
+    use std::time::Duration;
+    use wuwa_capture::replay::MemoryFrameSource;
+
+    let state = test_state();
+    let profile = HudCalibrationProfile::default_16_9();
+    let (echo_x, echo_y, _, _) = profile
+        .echo_details_panel
+        .to_pixel_bounds(640, 360)
+        .expect("echo panel bounds");
+
+    // 3 frames: frames 0 & 1 have a clean dark Echo panel [24, 28, 36]; frame 2 (latest) is
+    // blasted by a bright 3D particle [250, 240, 220] across the panel.
+    // Temporal minimum erases the particle cleanly, keeping dark pixels [24, 28, 36].
+    let clean_f0 = SyntheticHudBuilder::new(640, 360, profile.clone())
+        .timestamp_ms(1_000)
+        .background([24, 28, 36, 255])
+        .build()
+        .expect("clean f0");
+    let clean_f1 = SyntheticHudBuilder::new(640, 360, profile.clone())
+        .timestamp_ms(1_055)
+        .background([24, 28, 36, 255])
+        .build()
+        .expect("clean f1");
+    let particle_f2 = SyntheticHudBuilder::new(640, 360, profile.clone())
+        .timestamp_ms(1_110)
+        .background([24, 28, 36, 255])
+        .fill_rect(profile.echo_details_panel, [250, 240, 220, 255])
+        .build()
+        .expect("particle f2");
+
+    // Verify our test pixel inside the Echo panel differs between latest and temporal-min.
+    let probe_idx = ((echo_y as usize * 640) + echo_x as usize) * 4;
+    assert_eq!(particle_f2.rgba()[probe_idx], 250);
+    assert_eq!(clean_f0.rgba()[probe_idx], 24);
+
+    // Stub OCR inspects the crop's interior pixel: on the dark temporal-min composite (which
+    // preprocesses to bright white background >= 200), it returns all 5 substats cleanly; on the
+    // particle-washed latest frame (preprocesses to black background <= 50), it returns 2 substats.
+    let ocr = StubOcrEngine::with_fn(|crop| {
+        let mid_idx = ((crop.height() as usize / 2) * crop.width() as usize
+            + (crop.width() as usize / 2))
+            * 4;
+        let mid_r = crop.rgba()[mid_idx];
+        // Preprocessed clean dark panel has white background (mid_r >= 240);
+        // raw clean panel has dark background (mid_r <= 40).
+        // Preprocessed bright particle frame has black background (mid_r <= 10);
+        // raw bright particle frame has bright pixel (mid_r == 250).
+        if mid_r >= 240 && mid_r == 255 {
+            Ok(
+                "Reminiscence: Fenrico +25\nCOST 4\nCrit. DMG 44.0%\nATK 150\n+ Crit. Rate 8.7%\n+ ATK 9.4%\n+ Resonance Skill DMG Bonus 9.4%\n+ Basic Attack DMG Bonus 10.9%\n+ Energy Regen 9.2%\nSonata Effect\nDream of the Lost (3/3)\n"
+                    .to_string(),
+            )
+        } else {
+            Ok(
+                "Reminiscence: Fenrico +25\nCOST 4\nCrit. DMG 44.0%\n+ Crit. Rate 8.7%\n+ ATK 9.4%\n"
+                    .to_string(),
+            )
+        }
+    });
+
+    let mut source = MemoryFrameSource::new([clean_f0, clean_f1, particle_f2]);
+    let outcome =
+        smart_scan_burst_with_sources(&state, &mut source, &ocr, &profile, 3, Duration::ZERO)
+            .expect("burst smart scan");
+    match outcome {
+        SmartScanOutcome::Echoes {
+            card,
+            saved_count,
+            toast,
+            ..
+        } => {
+            assert_eq!(saved_count, 1);
+            assert_eq!(card.echoes.len(), 1);
+            assert_eq!(
+                card.echoes[0].substats.len(),
+                5,
+                "temporal-min composite must beat particle-washed latest frame"
+            );
+            assert_eq!(toast.status, "saved");
+        }
+        other => panic!("expected SmartScanOutcome::Echoes, got {other:?}"),
+    }
+}
+
+#[test]
+fn live_telemetry_processor_blocks_whiwa_in_toa_and_guards_whiwa_vfx_timer_gaps() {
+    use super::telemetry::{LiveTelemetryProcessor, LiveTelemetryRunMeta};
+
+    let profile = HudCalibrationProfile::default_16_9();
+    let frame = SyntheticHudBuilder::new(1280, 720, profile.clone())
+        .timestamp_ms(1_000)
+        .boss_hp_pct(80.0)
+        .active_slot(1)
+        .build()
+        .expect("toa frame");
+
+    // 1. In ToA mode, LiveTelemetryProcessor skips WhiWa score extraction completely.
+    let mut toa_proc = LiveTelemetryProcessor::new(LiveTelemetryRunMeta {
+        mode: EndgameMode::Toa,
+        auto_mode: false,
+        floor_id: None,
+        floor_name: "Hazard Tower F1".to_string(),
+        team_id: None,
+        total_boss_hp: Some(2_000_000.0),
+        three_star_time_limit_secs: Some(120),
+        theoretical_team_dps: None,
+        target_rotation_secs: 25.0,
+        member_names: ["A".to_string(), "B".to_string(), "C".to_string()],
+        whiwa_target_s_score: None,
+    });
+    let (_, _, timer_w, timer_h) = profile
+        .stage_timer
+        .to_pixel_bounds(1280, 720)
+        .expect("timer bounds");
+    let toa_ocr = StubOcrEngine::with_fn(move |crop| {
+        if crop.width() == timer_w + 48 && crop.height() == timer_h + 48 {
+            Ok("04:50:10".to_string())
+        } else {
+            Ok("Total Points: 180".to_string())
+        }
+    });
+    let toa_step = toa_proc.ingest_frame(&frame, &profile, Some(&toa_ocr));
+    assert_eq!(toa_step.snapshot.whiwa_score, None);
+
+    // 2. In WhiWa auto-mode, missing timer for 6s while WhiWa score is visible must stay ACTIVE.
+    let mut whiwa_proc = LiveTelemetryProcessor::new(LiveTelemetryRunMeta {
+        mode: EndgameMode::WhiWa,
+        auto_mode: true,
+        floor_id: None,
+        floor_name: "Infinite Torrents".to_string(),
+        team_id: None,
+        total_boss_hp: None,
+        three_star_time_limit_secs: Some(120),
+        theoretical_team_dps: None,
+        target_rotation_secs: 25.0,
+        member_names: ["A".to_string(), "B".to_string(), "C".to_string()],
+        whiwa_target_s_score: Some(2_250),
+    });
+
+    let start_ocr_1 = StubOcrEngine::with_fn(move |crop| {
+        if crop.width() == timer_w + 48 && crop.height() == timer_h + 48 {
+            Ok("02:00:00".to_string())
+        } else {
+            Ok("Total Points: 0".to_string())
+        }
+    });
+    let start_ocr_2 = StubOcrEngine::with_fn(move |crop| {
+        if crop.width() == timer_w + 48 && crop.height() == timer_h + 48 {
+            Ok("01:59:80".to_string())
+        } else {
+            Ok("Total Points: 50".to_string())
+        }
+    });
+    let vfx_hidden_timer_ocr = StubOcrEngine::with_fn(move |crop| {
+        let is_timer = (crop.width() == timer_w + 48 && crop.height() == timer_h + 48)
+            || (crop.width() == timer_w && crop.height() == timer_h);
+        if is_timer {
+            Ok(String::new())
+        } else {
+            Ok("Total Points: 450".to_string())
+        }
+    });
+
+    let f0 = SyntheticHudBuilder::new(1280, 720, profile.clone())
+        .timestamp_ms(0)
+        .build()
+        .expect("f0");
+    let f1 = SyntheticHudBuilder::new(1280, 720, profile.clone())
+        .timestamp_ms(200)
+        .build()
+        .expect("f1");
+    let _ = whiwa_proc.ingest_frame(&f0, &profile, Some(&start_ocr_1));
+    let s_start = whiwa_proc.ingest_frame(&f1, &profile, Some(&start_ocr_2));
+    assert_eq!(s_start.snapshot.status, "ACTIVE");
+    assert_eq!(s_start.snapshot.whiwa_score, Some(50));
+
+    for tick in 1..=12u64 {
+        let fx = SyntheticHudBuilder::new(1280, 720, profile.clone())
+            .timestamp_ms(200 + tick * 500)
+            .build()
+            .expect("fx");
+        let step = whiwa_proc.ingest_frame(&fx, &profile, Some(&vfx_hidden_timer_ocr));
+        assert_eq!(step.snapshot.status, "ACTIVE");
+        assert!(step.completed_attempt.is_none());
+        assert_eq!(step.snapshot.whiwa_score, Some(450));
+    }
+}
+
+#[test]
+fn forte_scan_updates_last_scanned_resonator_and_smart_scan_handles_forte_screen() {
+    use wuwa_capture::replay::MemoryFrameSource;
+
+    let state = test_state();
+    let profile = HudCalibrationProfile::default_16_9();
+
+    let make_forte_frame = |ts: u64, unlocked: usize| -> Frame {
+        let width = 1920u32;
+        let height = 1080u32;
+        let mut rgba = vec![0u8; (width as usize) * (height as usize) * 4];
+        for px in rgba.as_chunks_mut::<4>().0 {
+            *px = [32, 40, 52, 255];
+        }
+        let paint_rect = |buf: &mut [u8], roi: NormalizedRect, color: [u8; 4]| {
+            let (x0, y0, w, h) = roi.to_pixel_bounds(width, height).expect("roi bounds");
+            for py in y0..(y0 + h) {
+                let row_base = py as usize * width as usize;
+                for px in x0..(x0 + w) {
+                    let idx = (row_base + px as usize) * 4;
+                    buf[idx..idx + 4].copy_from_slice(&color);
+                }
+            }
+        };
+        // Gold 4th sidebar Forte tab; inactive tabs above and 5th star tab below remain dark.
+        paint_rect(
+            &mut rgba,
+            NormalizedRect {
+                x: 0.028,
+                y: 0.545,
+                w: 0.020,
+                h: 0.040,
+            },
+            [242, 218, 138, 255],
+        );
+        let centers = [
+            (0.244_f32, 0.579_f32),
+            (0.244, 0.371),
+            (0.360, 0.456),
+            (0.360, 0.250),
+            (0.502, 0.415),
+            (0.502, 0.207),
+            (0.644, 0.456),
+            (0.644, 0.250),
+            (0.757, 0.579),
+            (0.757, 0.371),
+        ];
+        for (idx, (nx, ny)) in centers.into_iter().enumerate() {
+            if idx < unlocked {
+                paint_rect(
+                    &mut rgba,
+                    NormalizedRect {
+                        x: nx - 0.012,
+                        y: ny - 0.021,
+                        w: 0.024,
+                        h: 0.042,
+                    },
+                    [236, 240, 244, 255],
+                );
+            }
+        }
+        Frame::try_new(ts, width, height, rgba).expect("synthetic forte frame")
+    };
+
+    // 1. Before any Resonator is scanned, F10 Smart Scan on a Forte screen returns a partial toast.
+    let mut partial_source = MemoryFrameSource::new([make_forte_frame(1_000, 6)]);
+    let forte_ocr_calls = std::sync::atomic::AtomicUsize::new(0);
+    let partial_ocr = StubOcrEngine::with_fn(move |crop| {
+        // Skill level preprocessed crops have height = round(0.042*1080) + 40 = 85 (width 232 or 242).
+        if crop.height() < 120 {
+            let n = forte_ocr_calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let texts = ["Lv.6", "Lv.8", "Lv.10", "Lv.9", "Lv.6"];
+            Ok(texts.get(n).copied().unwrap_or("").to_string())
+        } else {
+            Ok(String::new())
+        }
+    });
+    let partial_outcome =
+        smart_scan_frame_with_sources(&state, &mut partial_source, &partial_ocr, &profile)
+            .expect("smart scan forte without resonator");
+    match partial_outcome {
+        SmartScanOutcome::Roster { result, toast } => {
+            assert_eq!(result.scanned.source_screen, "resonator_forte");
+            assert_eq!(result.scanned.forte_levels, Some([6, 8, 10, 9, 6]));
+            assert_eq!(result.scanned.forte_bonus_nodes_unlocked, Some(6));
+            assert!(!result.updated);
+            assert!(result.saved_build.is_none());
+            assert_eq!(toast.status, "partial");
+            assert!(toast.title.contains("Forte 6/8/10/9/6"));
+            assert!(toast.title.contains("6/10 nœuds"));
+        }
+        other => panic!("expected partial SmartScanOutcome::Roster, got {other:?}"),
+    }
+
+    // 2. Scan Phrolova Overview first so `last_scanned_resonator_id` becomes `"phrolova"`.
+    let overview = wuwa_data::import::parse_roster_screen_ocr(
+        "Phrolova\nLv. 90/90\nSequence 1",
+        state.dataset(),
+    )
+    .expect("parse phrolova overview");
+    let saved_overview = merge_scanned_roster_into_build(&state, &overview, None)
+        .expect("merge overview")
+        .expect("saved phrolova build");
+    assert_eq!(saved_overview.resonator_id, "phrolova");
+    assert_eq!(saved_overview.forte_levels, [1, 1, 1, 1, 1]);
+    assert_eq!(saved_overview.forte_bonus_nodes_unlocked, 0);
+
+    // 3. F10 Smart Scan on a 10/10 Forte screen merges onto Phrolova and persists to SQLite.
+    let mut full_source = MemoryFrameSource::new([make_forte_frame(2_000, 10)]);
+    let full_ocr = StubOcrEngine::with_fn(|crop| {
+        if crop.height() < 120 {
+            Ok("Lv.10".to_string())
+        } else {
+            Ok(String::new())
+        }
+    });
+    let full_outcome = smart_scan_frame_with_sources(&state, &mut full_source, &full_ocr, &profile)
+        .expect("smart scan forte with phrolova");
+    match full_outcome {
+        SmartScanOutcome::Roster { result, toast } => {
+            assert_eq!(result.scanned.source_screen, "resonator_forte");
+            assert_eq!(result.scanned.forte_levels, Some([10, 10, 10, 10, 10]));
+            assert_eq!(result.scanned.forte_bonus_nodes_unlocked, Some(10));
+            assert!(result.updated);
+            let saved = result.saved_build.expect("updated phrolova build");
+            assert_eq!(saved.resonator_id, "phrolova");
+            assert_eq!(saved.level, 90);
+            assert_eq!(saved.sequence_node, 1);
+            assert_eq!(saved.forte_levels, [10, 10, 10, 10, 10]);
+            assert_eq!(saved.forte_bonus_nodes_unlocked, 10);
+            assert_eq!(toast.source, "f10");
+            assert_eq!(toast.status, "saved");
+            assert_eq!(toast.title, "Phrolova");
+            assert_eq!(
+                toast.detail,
+                "Forte 10/10/10/10/10 · 10/10 nœuds · enregistré"
+            );
+            assert_eq!(toast.saved_count, 1);
+        }
+        other => panic!("expected saved SmartScanOutcome::Roster, got {other:?}"),
+    }
+
+    let persisted = list_resonator_builds_impl(&state).expect("list stored builds");
+    assert_eq!(persisted.len(), 1);
+    assert_eq!(persisted[0].resonator_id, "phrolova");
+    assert_eq!(persisted[0].forte_levels, [10, 10, 10, 10, 10]);
+    assert_eq!(persisted[0].forte_bonus_nodes_unlocked, 10);
+}
+
+#[test]
+fn advise_echo_tuning_strategies_and_net_recycle_math_roundtrip() {
+    use wuwa_domain::echo::{TuningAdviceVerdict, TuningStrategyProfile};
+
+    let desired = vec![
+        SubstatKind::CritRate,
+        SubstatKind::CritDmg,
+        SubstatKind::AtkPct,
+        SubstatKind::EnergyRegen,
+    ];
+
+    // +10 with 0 Crit & 1 desired (ATK% + Flat HP): strategy profiles diverge cleanly
+    let plus10_subs = vec![
+        SubstatRoll {
+            kind: SubstatKind::AtkPct,
+            value: 0.094,
+        },
+        SubstatRoll {
+            kind: SubstatKind::FlatHp,
+            value: 390.0,
+        },
+    ];
+
+    let save_exp = advise_echo_tuning_impl(EchoTuningAdviceInput {
+        current_substats: plus10_subs.clone(),
+        desired_substats: desired.clone(),
+        target_min_roll_value: None,
+        strategy: TuningStrategyProfile::SaveExp,
+    })
+    .expect("save exp +10");
+    assert_eq!(save_exp.verdict, TuningAdviceVerdict::Trash);
+    assert_eq!(save_exp.recommended_next_level, 0);
+    assert_eq!(save_exp.next_step_exp, 0);
+    assert_eq!(save_exp.next_step_tuners, 0);
+    assert_eq!(save_exp.invested_echo_exp, 16_500);
+    assert_eq!(save_exp.invested_tuners, 20);
+    assert_eq!(save_exp.net_exp_loss_if_recycled_now, 4_125);
+    assert_eq!(save_exp.net_tuners_loss_if_recycled_now, 14);
+
+    let balanced = advise_echo_tuning_impl(EchoTuningAdviceInput {
+        current_substats: plus10_subs.clone(),
+        desired_substats: desired.clone(),
+        target_min_roll_value: None,
+        strategy: TuningStrategyProfile::Balanced,
+    })
+    .expect("balanced +10");
+    assert_eq!(balanced.verdict, TuningAdviceVerdict::Risky);
+    assert_eq!(balanced.recommended_next_level, 15);
+    assert_eq!(balanced.next_step_exp, 23_100);
+    assert_eq!(balanced.next_step_tuners, 10);
+
+    let fast_build = advise_echo_tuning_impl(EchoTuningAdviceInput {
+        current_substats: plus10_subs,
+        desired_substats: desired.clone(),
+        target_min_roll_value: None,
+        strategy: TuningStrategyProfile::FastBuild,
+    })
+    .expect("fast build +10");
+    assert_eq!(fast_build.verdict, TuningAdviceVerdict::Roll);
+    assert_eq!(fast_build.recommended_next_level, 15);
+    assert_eq!(fast_build.next_step_exp, 23_100);
+    assert_eq!(fast_build.next_step_tuners, 10);
+
+    // +20 with 1 Crit & 1 desired: SaveExp -> Trash, Balanced -> Risky (+25), FastBuild -> Roll (+25)
+    let plus20_one_crit = vec![
+        SubstatRoll {
+            kind: SubstatKind::CritDmg,
+            value: 0.174,
+        },
+        SubstatRoll {
+            kind: SubstatKind::FlatHp,
+            value: 430.0,
+        },
+        SubstatRoll {
+            kind: SubstatKind::FlatDef,
+            value: 50.0,
+        },
+        SubstatRoll {
+            kind: SubstatKind::DefPct,
+            value: 0.100,
+        },
+    ];
+    let p20_save_exp = advise_echo_tuning_impl(EchoTuningAdviceInput {
+        current_substats: plus20_one_crit.clone(),
+        desired_substats: desired.clone(),
+        target_min_roll_value: None,
+        strategy: TuningStrategyProfile::SaveExp,
+    })
+    .expect("save exp +20");
+    assert_eq!(p20_save_exp.verdict, TuningAdviceVerdict::Trash);
+    assert_eq!(p20_save_exp.net_exp_loss_if_recycled_now, 19_775);
+    assert_eq!(p20_save_exp.net_tuners_loss_if_recycled_now, 28);
+
+    let p20_fast = advise_echo_tuning_impl(EchoTuningAdviceInput {
+        current_substats: plus20_one_crit,
+        desired_substats: desired,
+        target_min_roll_value: None,
+        strategy: TuningStrategyProfile::FastBuild,
+    })
+    .expect("fast build +20");
+    assert_eq!(p20_fast.verdict, TuningAdviceVerdict::Roll);
+    assert_eq!(p20_fast.recommended_next_level, 25);
+    assert_eq!(p20_fast.next_step_exp, 63_500);
+    assert_eq!(p20_fast.next_step_tuners, 10);
+}
+
+#[test]
+fn project_unmaxed_to_25_promotes_plus10_double_crit_in_rv_and_dps_optimizers() {
+    let state = test_state();
+
+    // Promising +10 Double Crit Cost-4 (main stat Lv10 Crit DMG 23.5%, 2/5 substats, current RV = 1.60)
+    let promising_plus10 = Echo {
+        id: "jue-plus10".to_string(),
+        name: "Jue".to_string(),
+        cost: EchoCost::Cost4,
+        sonata_set: "Celestial Light".to_string(),
+        main_stat_kind: MainStatKind::CritDmg,
+        main_stat_value: 0.235,
+        substats: vec![
+            SubstatRoll {
+                kind: SubstatKind::CritRate,
+                value: 0.084,
+            },
+            SubstatRoll {
+                kind: SubstatKind::CritDmg,
+                value: 0.168,
+            },
+        ],
+        locked_by_resonator: None,
+    };
+
+    // Mediocre +25 Cost-4 (main stat Lv25 Crit DMG 44.0%, 5/5 substats, current RV = 1.722)
+    let mediocre_plus25 = Echo {
+        id: "jue-plus25".to_string(),
+        name: "Jue".to_string(),
+        cost: EchoCost::Cost4,
+        sonata_set: "Celestial Light".to_string(),
+        main_stat_kind: MainStatKind::CritDmg,
+        main_stat_value: 0.44,
+        substats: vec![
+            SubstatRoll {
+                kind: SubstatKind::CritRate,
+                value: 0.063,
+            },
+            SubstatRoll {
+                kind: SubstatKind::AtkPct,
+                value: 0.071,
+            },
+            SubstatRoll {
+                kind: SubstatKind::EnergyRegen,
+                value: 0.076,
+            },
+            SubstatRoll {
+                kind: SubstatKind::FlatHp,
+                value: 360.0,
+            },
+            SubstatRoll {
+                kind: SubstatKind::FlatDef,
+                value: 50.0,
+            },
+        ],
+        locked_by_resonator: None,
+    };
+
+    upsert_echo_impl(&state, &promising_plus10).expect("upsert +10 echo");
+    upsert_echo_impl(&state, &mediocre_plus25).expect("upsert +25 echo");
+
+    let desired = vec![
+        SubstatKind::CritRate,
+        SubstatKind::CritDmg,
+        SubstatKind::AtkPct,
+        SubstatKind::EnergyRegen,
+    ];
+
+    // 1. RV Optimizer (`optimize_echo_loadout_impl`): exact -> +25 wins; projected -> +10 wins!
+    let exact_rv = optimize_echo_loadout_impl(
+        &state,
+        &OptimizeEchoesRequest {
+            constraints: OptimizerConstraints {
+                max_cost: 4,
+                max_slots: 1,
+                top_n: 2,
+                project_unmaxed_to_25: false,
+                ..OptimizerConstraints::default()
+            },
+            desired_substats: desired.clone(),
+        },
+    )
+    .expect("exact rv optimize");
+    assert_eq!(exact_rv.loadouts[0].echo_ids, vec!["jue-plus25"]);
+
+    let projected_rv = optimize_echo_loadout_impl(
+        &state,
+        &OptimizeEchoesRequest {
+            constraints: OptimizerConstraints {
+                max_cost: 4,
+                max_slots: 1,
+                top_n: 2,
+                project_unmaxed_to_25: true,
+                ..OptimizerConstraints::default()
+            },
+            desired_substats: desired,
+        },
+    )
+    .expect("projected rv optimize");
+    assert_eq!(projected_rv.loadouts[0].echo_ids, vec!["jue-plus10"]);
+    assert!(projected_rv.loadouts[0].score > projected_rv.loadouts[1].score);
+
+    // 2. DPS Optimizer (`optimize_echoes_dps_impl`): exact -> +25 wins; projected -> +10 wins!
+    let exact_dps = optimize_echoes_dps_impl(
+        &state,
+        &OptimizeEchoesDpsRequest {
+            resonator_id: "jinhsi".to_string(),
+            weapon_id: "ages_of_harvest".to_string(),
+            weapon_rank: 1,
+            constraints: OptimizerConstraints {
+                max_cost: 4,
+                max_slots: 1,
+                top_n: 2,
+                project_unmaxed_to_25: false,
+                ..OptimizerConstraints::default()
+            },
+            active_buffs: ActiveBuffs::default(),
+            apply_loadout_passives: false,
+            top_n: 2,
+        },
+    )
+    .expect("exact dps optimize");
+    assert_eq!(exact_dps.loadouts[0].echo_ids, vec!["jue-plus25"]);
+
+    let projected_dps = optimize_echoes_dps_impl(
+        &state,
+        &OptimizeEchoesDpsRequest {
+            resonator_id: "jinhsi".to_string(),
+            weapon_id: "ages_of_harvest".to_string(),
+            weapon_rank: 1,
+            constraints: OptimizerConstraints {
+                max_cost: 4,
+                max_slots: 1,
+                top_n: 2,
+                project_unmaxed_to_25: true,
+                ..OptimizerConstraints::default()
+            },
+            active_buffs: ActiveBuffs::default(),
+            apply_loadout_passives: false,
+            top_n: 2,
+        },
+    )
+    .expect("projected dps optimize");
+    assert_eq!(projected_dps.loadouts[0].echo_ids, vec!["jue-plus10"]);
+    assert!(projected_dps.loadouts[0].expected_damage > projected_dps.loadouts[1].expected_damage);
 }

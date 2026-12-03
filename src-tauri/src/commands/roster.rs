@@ -12,7 +12,8 @@ use wuwa_capture::platform::{default_frame_source_for_target, default_ocr_engine
 use wuwa_capture::ports::{CaptureError, Frame, FrameSource, OcrEngine};
 use wuwa_capture::roi::{
     crop_roi_rgba, detect_frame_change, detect_resonance_chain_sequence,
-    preprocess_dark_panel_for_ocr, HudCalibrationProfile, NormalizedRect,
+    extract_forte_screen_with_ocr, preprocess_dark_panel_for_ocr, HudCalibrationProfile,
+    NormalizedRect,
 };
 use wuwa_data::import::{
     default_weapon_id_for_resonator, import_community_roster_json, parse_roster_screen_ocr,
@@ -521,6 +522,12 @@ fn score_scanned_roster(item: &ScannedRosterItem) -> isize {
     if item.sequence.is_some() {
         score += 20;
     }
+    if item.forte_levels.is_some() {
+        score += 20;
+    }
+    if item.forte_bonus_nodes_unlocked.is_some() {
+        score += 10;
+    }
     if let Some(ref stats) = item.overview_stats {
         let stat_bonus = isize::try_from(stats.count().saturating_mul(5)).unwrap_or(0);
         score += stat_bonus;
@@ -658,6 +665,26 @@ pub(super) fn scan_frame_for_roster(
                     weapon_name: None,
                     weapon_level: None,
                     weapon_rank: None,
+                    forte_levels: None,
+                    forte_bonus_nodes_unlocked: None,
+                    overview_stats: None,
+                    warnings: Vec::new(),
+                    raw_ocr_text: None,
+                });
+            }
+            if let Some(forte) = extract_forte_screen_with_ocr(frame, ocr) {
+                return Ok(ScannedRosterItem {
+                    source_screen: "resonator_forte".to_string(),
+                    resonator_id: None,
+                    resonator_name: None,
+                    resonator_level: None,
+                    sequence: None,
+                    weapon_id: None,
+                    weapon_name: None,
+                    weapon_level: None,
+                    weapon_rank: None,
+                    forte_levels: Some(forte.skill_levels),
+                    forte_bonus_nodes_unlocked: Some(forte.bonus_nodes_unlocked),
                     overview_stats: None,
                     warnings: Vec::new(),
                     raw_ocr_text: None,
@@ -691,7 +718,9 @@ pub fn merge_scanned_roster_into_build(
         || scanned.weapon_level.is_some()
         || scanned.weapon_rank.is_some()
         || scanned.resonator_level.is_some()
-        || scanned.sequence.is_some();
+        || scanned.sequence.is_some()
+        || scanned.forte_levels.is_some()
+        || scanned.forte_bonus_nodes_unlocked.is_some();
 
     if !has_actionable_data {
         return Ok(None);
@@ -769,6 +798,12 @@ pub fn merge_scanned_roster_into_build(
             if let Some(rank) = scanned.weapon_rank {
                 prev.weapon_rank = rank.clamp(1, 5);
             }
+            if let Some(levels) = scanned.forte_levels {
+                prev.forte_levels = levels.map(|lv| lv.clamp(1, 10));
+            }
+            if let Some(nodes) = scanned.forte_bonus_nodes_unlocked {
+                prev.forte_bonus_nodes_unlocked = nodes.min(10);
+            }
             if prev.weapon_id.is_none() {
                 prev.weapon_id = default_weapon_id_for_resonator(&target_resonator_id, dataset);
                 prev.weapon_rank = prev.weapon_rank.clamp(1, 5);
@@ -782,6 +817,12 @@ pub fn merge_scanned_roster_into_build(
                 .or_else(|| default_weapon_id_for_resonator(&target_resonator_id, dataset));
             let weapon_level = scanned.weapon_level.unwrap_or(90).clamp(1, 90);
             let weapon_rank = scanned.weapon_rank.unwrap_or(1).clamp(1, 5);
+            let forte_levels = scanned
+                .forte_levels
+                .map(|levels| levels.map(|lv| lv.clamp(1, 10)))
+                .unwrap_or([1, 1, 1, 1, 1]);
+            let forte_bonus_nodes_unlocked =
+                scanned.forte_bonus_nodes_unlocked.unwrap_or(0).min(10);
             SavedResonatorBuild {
                 id: format!("build-{target_resonator_id}"),
                 resonator_id: target_resonator_id,
@@ -790,6 +831,8 @@ pub fn merge_scanned_roster_into_build(
                 weapon_id,
                 weapon_level,
                 weapon_rank,
+                forte_levels,
+                forte_bonus_nodes_unlocked,
                 updated_at: String::new(),
             }
         }
@@ -838,6 +881,14 @@ pub(super) fn build_roster_scan_toast(
                             .flatten()
                             .map(|seq| format!("Chaîne de résonance S{seq}"))
                     })
+                    .or_else(|| {
+                        (scan.scanned.source_screen == "resonator_forte").then(|| {
+                            scan.scanned
+                                .forte_levels
+                                .map(|[a, b, c, d, e]| format!("Forte {a}/{b}/{c}/{d}/{e}"))
+                                .unwrap_or_else(|| "Forte".to_string())
+                        })
+                    })
                     .unwrap_or_else(|| "Scan Perso / Arme".to_string());
                 return EchoScanToastPayload {
                     source: source.to_string(),
@@ -856,21 +907,29 @@ pub(super) fn build_roster_scan_toast(
                     .resonator(&build.resonator_id)
                     .map(|r| r.name.clone())
                     .unwrap_or_else(|| build.resonator_id.clone());
-                let weapon_label = build
-                    .weapon_id
-                    .as_deref()
-                    .and_then(|wid| dataset.weapon(wid))
-                    .map(|w| {
-                        format!(
-                            " · {} Lv.{} R{}",
-                            w.name, build.weapon_level, build.weapon_rank
-                        )
-                    })
-                    .unwrap_or_default();
-                let detail = format!(
-                    "Lv.{} · S{}{weapon_label} · enregistré",
-                    build.level, build.sequence_node
-                );
+                let detail = if scan.scanned.source_screen == "resonator_forte" {
+                    let [a, b, c, d, e] = build.forte_levels;
+                    format!(
+                        "Forte {a}/{b}/{c}/{d}/{e} · {}/10 nœuds · enregistré",
+                        build.forte_bonus_nodes_unlocked
+                    )
+                } else {
+                    let weapon_label = build
+                        .weapon_id
+                        .as_deref()
+                        .and_then(|wid| dataset.weapon(wid))
+                        .map(|w| {
+                            format!(
+                                " · {} Lv.{} R{}",
+                                w.name, build.weapon_level, build.weapon_rank
+                            )
+                        })
+                        .unwrap_or_default();
+                    format!(
+                        "Lv.{} · S{}{weapon_label} · enregistré",
+                        build.level, build.sequence_node
+                    )
+                };
                 return EchoScanToastPayload {
                     source: source.to_string(),
                     status: "saved".to_string(),
@@ -924,6 +983,34 @@ pub(super) fn build_roster_scan_toast(
                 }
             }
 
+            if scan.scanned.source_screen == "resonator_forte"
+                && (scan.scanned.forte_levels.is_some()
+                    || scan.scanned.forte_bonus_nodes_unlocked.is_some())
+            {
+                let levels_label = scan
+                    .scanned
+                    .forte_levels
+                    .map(|[a, b, c, d, e]| format!("Forte {a}/{b}/{c}/{d}/{e}"))
+                    .unwrap_or_else(|| "Forte".to_string());
+                let nodes_suffix = scan
+                    .scanned
+                    .forte_bonus_nodes_unlocked
+                    .map(|n| format!(" · {n}/10 nœuds"))
+                    .unwrap_or_default();
+                return EchoScanToastPayload {
+                    source: source.to_string(),
+                    status: "partial".to_string(),
+                    title: format!("{levels_label}{nodes_suffix}"),
+                    detail:
+                        "Scannez d'abord l'Aperçu du Résonateur pour associer ses aptitudes Forte"
+                            .to_string(),
+                    echo_name: None,
+                    substat_count: 0,
+                    saved_count: 0,
+                    duplicate_count: 0,
+                };
+            }
+
             let detail = scan.scanned.warnings.first().cloned().unwrap_or_else(|| {
                 "Aucun Résonateur ou Arme détecté dans la zone capturée".to_string()
             });
@@ -946,7 +1033,7 @@ fn roster_scan_signature(
     effective_resonator_id: Option<&str>,
 ) -> String {
     format!(
-        "{}|{}|{:?}|{:?}|{}|{:?}|{:?}",
+        "{}|{}|{:?}|{:?}|{}|{:?}|{:?}|{:?}|{:?}",
         scanned.source_screen,
         effective_resonator_id.unwrap_or(""),
         scanned.resonator_level,
@@ -954,6 +1041,8 @@ fn roster_scan_signature(
         scanned.weapon_id.as_deref().unwrap_or(""),
         scanned.weapon_level,
         scanned.weapon_rank,
+        scanned.forte_levels,
+        scanned.forte_bonus_nodes_unlocked,
     )
 }
 
@@ -1220,6 +1309,8 @@ pub fn start_watch_and_scan_roster(
                                     if scanned.resonator_id.is_some()
                                         || scanned.weapon_id.is_some()
                                         || scanned.sequence.is_some()
+                                        || scanned.forte_levels.is_some()
+                                        || scanned.forte_bonus_nodes_unlocked.is_some()
                                     {
                                         let sig = roster_scan_signature(&scanned, effective_res);
                                         if !seen_signatures.insert(sig.clone()) {

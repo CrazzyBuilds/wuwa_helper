@@ -1403,8 +1403,9 @@ export function TelemetryPage({
     try {
       const saved = await onUpdateOverlaySettings(overlaySettingsForm);
       setOverlaySettingsForm(saved);
+      const savedScalePct = Math.round((saved.scale ?? 1) * 100);
       setOverlaySettingsSuccess(
-        `Apparence de l'Overlay appliquée (opacité ${Math.round(saved.opacity * 100)}%${saved.compact ? ", mode compact" : ""}).`,
+        `Apparence de l'Overlay appliquée (opacité ${Math.round(saved.opacity * 100)}%, taille ${savedScalePct}%${saved.compact ? ", mode compact" : ""}${saved.minimal ? ", mode minimal" : ""}).`,
       );
       onNotify?.({
         tone: "success",
@@ -3620,8 +3621,8 @@ export function TelemetryPage({
               Personnalisation Overlay HUD
             </h2>
             <p className="card-description">
-              Ajustez l'opacité, le mode compact et les métriques visibles sur votre overlay
-              transparent en jeu.
+              Ajustez l'opacité, la taille, le mode compact/minimal et les métriques visibles sur
+              votre overlay transparent en jeu.
             </p>
 
             <div className="capture-settings-body">
@@ -3689,6 +3690,49 @@ export function TelemetryPage({
                     }
                   />
                   <span>Mode compact</span>
+                </label>
+              </div>
+
+              <div className="overlay-settings-top-row">
+                <div className="field">
+                  <label htmlFor="overlay-scale-slider">
+                    Taille de l'Overlay :{" "}
+                    <strong data-testid="overlay-scale-readout">
+                      {Math.round((overlaySettingsForm.scale ?? 1) * 100)}%
+                    </strong>
+                  </label>
+                  <input
+                    id="overlay-scale-slider"
+                    type="range"
+                    min={75}
+                    max={135}
+                    step={5}
+                    data-testid="overlay-scale-slider"
+                    value={Math.round((overlaySettingsForm.scale ?? 1) * 100)}
+                    onChange={(e) => {
+                      const pct = Number(e.target.value);
+                      setOverlaySettingsForm((prev) => ({
+                        ...prev,
+                        scale: pct / 100,
+                      }));
+                    }}
+                  />
+                </div>
+
+                <label className="telemetry-checkbox-label" htmlFor="overlay-minimal-mode">
+                  <input
+                    id="overlay-minimal-mode"
+                    type="checkbox"
+                    data-testid="overlay-minimal-checkbox"
+                    checked={Boolean(overlaySettingsForm.minimal)}
+                    onChange={(e) =>
+                      setOverlaySettingsForm((prev) => ({
+                        ...prev,
+                        minimal: e.target.checked,
+                      }))
+                    }
+                  />
+                  <span>Mode Minimal (1 ligne)</span>
                 </label>
               </div>
 

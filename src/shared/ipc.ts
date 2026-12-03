@@ -100,6 +100,7 @@ export interface OptimizerConstraints {
   min_energy_regen_bonus: number;
   resonator_id: string | null;
   top_n: number;
+  project_unmaxed_to_25?: boolean;
 }
 
 export interface ScoredLoadout {
@@ -212,10 +213,18 @@ export interface TeamEquipAssignment {
 
 export type TuningAdviceVerdict = "Roll" | "Risky" | "Trash" | "Complete";
 
+export type TuningStrategyProfile =
+  | "Balanced"
+  | "SaveExp"
+  | "SaveTuners"
+  | "MinMaxDoubleCrit"
+  | "FastBuild";
+
 export interface EchoTuningAdviceInput {
   current_substats: SubstatRoll[];
   desired_substats: SubstatKind[];
   target_min_roll_value?: number | null;
+  strategy?: TuningStrategyProfile;
 }
 
 export interface EchoTuningAdvice {
@@ -232,6 +241,15 @@ export interface EchoTuningAdvice {
   remaining_premium_tubes: number;
   verdict: TuningAdviceVerdict;
   rationale: string;
+  strategy?: TuningStrategyProfile;
+  recommended_next_level?: number;
+  next_step_exp?: number;
+  next_step_tuners?: number;
+  invested_echo_exp?: number;
+  invested_tuners?: number;
+  net_exp_loss_if_recycled_now?: number;
+  net_tuners_loss_if_recycled_now?: number;
+  strategy_note?: string;
 }
 
 export type EchoTriageVerdict = "Keep" | "UpgradeCandidate" | "Situational" | "Discard";
@@ -349,6 +367,8 @@ export interface SavedResonatorBuild {
   weapon_id: string | null;
   weapon_rank: number;
   weapon_level?: number;
+  forte_levels?: [number, number, number, number, number];
+  forte_bonus_nodes_unlocked?: number;
   updated_at: string;
 }
 
@@ -962,6 +982,7 @@ export type RosterScanSourceScreen =
   | "resonator_overview"
   | "resonator_weapon"
   | "resonator_chain"
+  | "resonator_forte"
   | "backpack_weapon"
   | "unknown";
 
@@ -985,6 +1006,8 @@ export interface ScannedRosterItem {
   weapon_level: number | null;
   weapon_rank: number | null;
   overview_stats?: ScannedResonatorStats | null;
+  forte_levels?: [number, number, number, number, number] | null;
+  forte_bonus_nodes_unlocked?: number | null;
   warnings: string[];
   raw_ocr_text?: string | null;
 }
@@ -1038,6 +1061,8 @@ export interface OverlaySettings {
   hud_mode?: OverlayHudMode;
   opacity: number;
   compact: boolean;
+  scale?: number;
+  minimal?: boolean;
   show_pace: boolean;
   show_dps: boolean;
   show_boss_hp: boolean;
@@ -1050,6 +1075,8 @@ export const DEFAULT_OVERLAY_SETTINGS: OverlaySettings = {
   hud_mode: "auto",
   opacity: 0.9,
   compact: false,
+  scale: 1,
+  minimal: false,
   show_pace: true,
   show_dps: true,
   show_boss_hp: true,

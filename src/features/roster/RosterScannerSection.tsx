@@ -76,6 +76,8 @@ function formatSourceScreenBadge(sourceScreen: string): string {
       return "Onglet Arme";
     case "resonator_chain":
       return "Chaîne de résonance (S0–S6)";
+    case "resonator_forte":
+      return "Forte (Compétences & Nœuds)";
     case "backpack_weapon":
       return "Sac → Armes";
     default:
@@ -102,6 +104,12 @@ function formatScannedSummary(item: ScannedRosterItem): string {
   }
   if (item.weapon_rank !== null) {
     parts.push(`R${item.weapon_rank}`);
+  }
+  if (item.forte_levels) {
+    parts.push(`Forte ${item.forte_levels.join("/")}`);
+  }
+  if (item.forte_bonus_nodes_unlocked != null) {
+    parts.push(`${item.forte_bonus_nodes_unlocked}/10 nœuds`);
   }
   return parts.length > 0 ? parts.join(" · ") : "Aucun Perso / Arme reconnu";
 }
@@ -559,6 +567,12 @@ export function RosterScannerSection({
                           ? (lastScanResult.saved_build.weapon_level ?? 90)
                           : (lastScanResult.scanned.weapon_level ?? 90)}{" "}
                         R{lastScanResult.saved_build.weapon_rank}
+                      </span>
+                    )}
+                    {lastScanResult.saved_build.forte_levels && (
+                      <span className="badge-cost" data-testid="roster-last-scan-forte-badge">
+                        Forte {lastScanResult.saved_build.forte_levels.join("/")} ·{" "}
+                        {lastScanResult.saved_build.forte_bonus_nodes_unlocked ?? 0}/10 nœuds
                       </span>
                     )}
                   </div>

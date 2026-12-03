@@ -2003,4 +2003,113 @@ describe("TeamsRosterPage", () => {
     expect(await screen.findByTestId("toa-vigor-planner-section")).toBeInTheDocument();
     expect(screen.queryByTestId("team-echo-allocator-panel")).not.toBeInTheDocument();
   });
+
+  it("displays Forte levels and bonus nodes on saved build cards, persists on save, hydrates on edit, and renders resonator_forte scanner output", async () => {
+    const user = userEvent.setup();
+    let storedBuilds: SavedResonatorBuild[] = [];
+
+    const mockListBuilds = vi
+      .fn<() => Promise<SavedResonatorBuild[]>>()
+      .mockImplementation(async () => [...storedBuilds]);
+    const mockUpsertBuild = vi
+      .fn<(build: SavedResonatorBuild) => Promise<void>>()
+      .mockImplementation(async (build) => {
+        storedBuilds = [...storedBuilds.filter((item) => item.id !== build.id), build];
+      });
+    const mockScanOnce = vi.fn().mockImplementation(async () => {
+      const scannedBuild: SavedResonatorBuild = {
+        id: "build-cantarella",
+        resonator_id: "cantarella",
+        level: 90,
+        sequence_node: 1,
+        weapon_id: "stellar_symphony",
+        weapon_rank: 1,
+        weapon_level: 90,
+        forte_levels: [8, 10, 10, 9, 7],
+        forte_bonus_nodes_unlocked: 10,
+        updated_at: "2026-12-03T15:00:00Z",
+      };
+      storedBuilds = [...storedBuilds.filter((item) => item.id !== scannedBuild.id), scannedBuild];
+      return {
+        scanned: {
+          source_screen: "resonator_forte",
+          resonator_id: "cantarella",
+          resonator_name: "Cantarella",
+          resonator_level: null,
+          sequence: null,
+          weapon_id: null,
+          weapon_name: null,
+          weapon_level: null,
+          weapon_rank: null,
+          forte_levels: [8, 10, 10, 9, 7] as [number, number, number, number, number],
+          forte_bonus_nodes_unlocked: 10,
+          warnings: [],
+        },
+        saved_build: scannedBuild,
+        updated: true,
+      };
+    });
+
+    render(
+      <TeamsRosterPage
+        catalog={SAMPLE_CATALOG}
+        echoes={SAMPLE_ECHOES}
+        onListResonatorBuilds={mockListBuilds}
+        onUpsertResonatorBuild={mockUpsertBuild}
+        onListTeams={vi.fn().mockResolvedValue([])}
+        onScanScreenRosterOnce={mockScanOnce}
+      />,
+    );
+
+    // 1. Edit the 5 Forte levels + bonus nodes and save
+    await user.selectOptions(screen.getByLabelText("Résonateur"), "phrolova");
+    await user.selectOptions(screen.getByLabelText("Normal"), "10");
+    await user.selectOptions(screen.getByLabelText("Compétence"), "10");
+    await user.selectOptions(screen.getByLabelText("Forte"), "10");
+    await user.selectOptions(screen.getByLabelText("Libération"), "9");
+    await user.selectOptions(screen.getByLabelText("Intro"), "8");
+    await user.selectOptions(screen.getByLabelText("Nœuds bonus"), "9");
+
+    await user.click(screen.getByRole("button", { name: "Enregistrer le build" }));
+
+    await waitFor(() => {
+      expect(mockUpsertBuild).toHaveBeenCalledWith(
+        expect.objectContaining({
+          id: "build-phrolova",
+          resonator_id: "phrolova",
+          forte_levels: [10, 10, 10, 9, 8],
+          forte_bonus_nodes_unlocked: 9,
+        }),
+      );
+    });
+
+    // 2. Saved build card displays Forte badge
+    const card = await screen.findByTestId("build-card-phrolova");
+    expect(within(card).getByTestId("build-forte-badge-phrolova")).toHaveTextContent(
+      "Forte 10/10/10/9/8 · 9/10 nœuds",
+    );
+
+    // 3. Clicking Modifier re-hydrates the Forte fields from the saved build
+    await user.selectOptions(screen.getByLabelText("Normal"), "1");
+    await user.selectOptions(screen.getByLabelText("Nœuds bonus"), "0");
+    await user.click(within(card).getByRole("button", { name: "Modifier" }));
+    expect(screen.getByLabelText("Normal")).toHaveValue("10");
+    expect(screen.getByLabelText("Compétence")).toHaveValue("10");
+    expect(screen.getByLabelText("Forte")).toHaveValue("10");
+    expect(screen.getByLabelText("Libération")).toHaveValue("9");
+    expect(screen.getByLabelText("Intro")).toHaveValue("8");
+    expect(screen.getByLabelText("Nœuds bonus")).toHaveValue("9");
+
+    // 4. Scanner resonator_forte renders badge, summary, and linked saved_build Forte badge
+    await user.click(screen.getByRole("button", { name: "Scanner écran Perso / Arme" }));
+    const summaryBox = await screen.findByTestId("roster-last-scan-summary");
+    expect(summaryBox).toHaveTextContent("Forte (Compétences & Nœuds)");
+    expect(summaryBox).toHaveTextContent("Forte 8/10/10/9/7 · 10/10 nœuds");
+    expect(screen.getByTestId("roster-last-scan-forte-badge")).toHaveTextContent(
+      "Forte 8/10/10/9/7 · 10/10 nœuds",
+    );
+    expect(await screen.findByTestId("build-forte-badge-cantarella")).toHaveTextContent(
+      "Forte 8/10/10/9/7 · 10/10 nœuds",
+    );
+  });
 });

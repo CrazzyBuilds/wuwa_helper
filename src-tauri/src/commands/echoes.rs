@@ -13,8 +13,8 @@ use tauri::{AppHandle, Emitter, Manager, State};
 use wuwa_capture::platform::{default_frame_source_for_target, default_ocr_engine};
 use wuwa_capture::ports::{CaptureError, Frame, FrameSource, OcrEngine};
 use wuwa_capture::roi::{
-    crop_roi_rgba, detect_frame_change, preprocess_dark_panel_for_ocr, HudCalibrationProfile,
-    NormalizedRect,
+    compose_temporal_min_frame, crop_roi_rgba, detect_frame_change, preprocess_dark_panel_for_ocr,
+    HudCalibrationProfile, NormalizedRect,
 };
 use wuwa_data::import::{
     export_inventory_snapshot, import_echoes_from_json, parse_discord_card_ocr,
@@ -39,6 +39,8 @@ use crate::state::{resolved_hud_profile, AppState, CaptureSettings};
 pub(crate) const WATCH_SCAN_CHANGE_THRESHOLD: f64 = 0.04;
 pub(crate) const WATCH_SCAN_POLL_INTERVAL: Duration = Duration::from_millis(250);
 pub(crate) const ECHO_DIAG_PREVIEW_MAX_DIM: u32 = 480;
+pub(crate) const ECHO_BURST_FRAME_COUNT: usize = 3;
+pub(crate) const ECHO_BURST_INTERVAL: Duration = Duration::from_millis(55);
 
 /// Tauri event emitted to `"dashboard"` whenever F10 or Watch & Scan parses Echoes.
 pub const SCANNER_ECHO_DETECTED_EVENT: &str = "scanner://echo-detected";
@@ -582,6 +584,94 @@ pub fn test_echo_capture_diagnostics(
     test_echo_capture_diagnostics_impl(state.inner())
 }
 
+/// Captures up to `count` sequential frames spaced by `interval`, tolerating `Ok(None)` cleanly
+/// once a finite source ends (so single-frame mock sources in unit tests work without error).
+pub fn capture_burst_frames(
+    frame_source: &mut dyn FrameSource,
+    count: usize,
+    interval: Duration,
+) -> Result<Vec<Frame>, IpcError> {
+    let target = count.max(1);
+    let mut frames = Vec::with_capacity(target);
+    for idx in 0..target {
+        if idx > 0 && !interval.is_zero() {
+            thread::sleep(interval);
+        }
+        match frame_source.next_frame()? {
+            Some(frame) => frames.push(frame),
+            None => break,
+        }
+    }
+    if frames.is_empty() {
+        return Err(IpcError::from(CaptureError::Unavailable(
+            "no screen frame available from capture source".to_string(),
+        )));
+    }
+    Ok(frames)
+}
+
+fn scan_echo_panel_single_frame(
+    frame: &Frame,
+    echo_roi: NormalizedRect,
+    ocr: &dyn OcrEngine,
+) -> Result<ParsedDiscordCard, IpcError> {
+    let (w, h, rgba) = crop_roi_rgba(frame, echo_roi)?;
+    scan_echo_panel_dual_pass(w, h, &rgba, frame.timestamp_ms, ocr)
+}
+
+/// Runs Echo panel OCR across a captured burst: when `frames.len() >= 2`, builds a per-pixel
+/// temporal-minimum composite frame (erasing transient bright 3D particles behind translucent
+/// Echo cards) and compares its parsed card score against the latest single frame, picking
+/// whichever [`ParsedDiscordCard`] has the higher `score_parsed_echo_card`.
+fn scan_echo_panel_from_frames(
+    frames: &[Frame],
+    echo_roi: NormalizedRect,
+    ocr: &dyn OcrEngine,
+) -> Result<ParsedDiscordCard, IpcError> {
+    let latest = frames.last().ok_or_else(|| {
+        IpcError::from(CaptureError::Unavailable(
+            "no screen frame available from capture source".to_string(),
+        ))
+    })?;
+
+    if frames.len() < 2 {
+        return scan_echo_panel_single_frame(latest, echo_roi, ocr);
+    }
+
+    let frame_refs: Vec<&Frame> = frames.iter().collect();
+    let temporal_result = compose_temporal_min_frame(&frame_refs)
+        .map_err(IpcError::from)
+        .and_then(|composite| scan_echo_panel_single_frame(&composite, echo_roi, ocr));
+    let latest_result = scan_echo_panel_single_frame(latest, echo_roi, ocr);
+
+    match (temporal_result, latest_result) {
+        (Ok(card_min), Ok(card_latest)) => {
+            if score_parsed_echo_card(&card_min) >= score_parsed_echo_card(&card_latest) {
+                Ok(card_min)
+            } else {
+                Ok(card_latest)
+            }
+        }
+        (Ok(card_min), Err(_)) => Ok(card_min),
+        (Err(_), Ok(card_latest)) => Ok(card_latest),
+        (Err(err), Err(_)) => Err(err),
+    }
+}
+
+/// Pure testable helper capturing a burst of up to `burst_count` frames, building an anti-particle
+/// temporal-minimum composite when `burst_count >= 2`, and returning the highest-scoring parsed
+/// Echo card.
+pub fn scan_screen_echo_burst_with_sources(
+    frame_source: &mut dyn FrameSource,
+    ocr: &dyn OcrEngine,
+    profile: &HudCalibrationProfile,
+    burst_count: usize,
+    interval: Duration,
+) -> Result<ParsedDiscordCard, IpcError> {
+    let frames = capture_burst_frames(frame_source, burst_count, interval)?;
+    scan_echo_panel_from_frames(&frames, profile.echo_details_panel, ocr)
+}
+
 /// Pure testable helper capturing one frame, cropping the Echo details panel ROI, running dual-pass
 /// OCR (dark-on-white preprocessed + raw RGBA fallback), and parsing the Echo card.
 pub fn scan_screen_echo_with_sources(
@@ -589,24 +679,23 @@ pub fn scan_screen_echo_with_sources(
     ocr: &dyn OcrEngine,
     profile: &HudCalibrationProfile,
 ) -> Result<ParsedDiscordCard, IpcError> {
-    let frame = frame_source.next_frame()?.ok_or_else(|| {
-        IpcError::from(CaptureError::Unavailable(
-            "no screen frame available from capture source".to_string(),
-        ))
-    })?;
-
-    let (w, h, rgba) = crop_roi_rgba(&frame, profile.echo_details_panel)?;
-    scan_echo_panel_dual_pass(w, h, &rgba, frame.timestamp_ms, ocr)
+    scan_screen_echo_burst_with_sources(frame_source, ocr, profile, 1, Duration::ZERO)
 }
 
-/// Captures a single screen frame using the persisted capture target and HUD profile
+/// Captures a 3-frame anti-particle burst using the persisted capture target and HUD profile
 /// and parses the Echo details panel.
 pub fn scan_screen_echo_once_impl(state: &AppState) -> Result<ParsedDiscordCard, IpcError> {
     let settings = state.load_capture_settings().unwrap_or_default();
     let mut frame_source = default_frame_source_for_target(Some(settings.capture_target.as_str()))?;
     let ocr = default_ocr_engine()?;
     let profile = resolved_hud_profile(&settings);
-    let mut card = scan_screen_echo_with_sources(frame_source.as_mut(), ocr.as_ref(), &profile)?;
+    let mut card = scan_screen_echo_burst_with_sources(
+        frame_source.as_mut(),
+        ocr.as_ref(),
+        &profile,
+        ECHO_BURST_FRAME_COUNT,
+        ECHO_BURST_INTERVAL,
+    )?;
     refine_parsed_echoes_with_dataset(&mut card, state.dataset());
     Ok(card)
 }
@@ -798,61 +887,63 @@ pub(super) fn emit_scanner_status_changed(app: &AppHandle, active: bool, kind: &
     let _ = app.emit_to("dashboard", SCANNER_STATUS_CHANGED_EVENT, &payload);
 }
 
-/// Pure testable universal `F10` Smart Scan pipeline on a single captured frame:
-/// 1. Captures one [`Frame`] from `frame_source`.
-/// 2. Runs dual-pass Echo OCR on `profile.echo_details_panel` (+ dataset refinement) and persists
-///    unseen Echoes with deduplication if at least one Echo was parsed.
+/// Pure testable universal `F10` Smart Scan pipeline over a burst of up to `burst_count` frames:
+/// 1. Captures up to `burst_count` sequential frames spaced by `interval`.
+/// 2. Runs Echo OCR on the temporal-minimum composite vs. the latest single frame (picking the
+///    higher-scoring [`ParsedDiscordCard`]), refines against the dataset, and persists unseen
+///    Echoes with deduplication if at least one Echo was parsed.
 /// 3. Otherwise falls back to [`scan_frame_for_roster`] (Resonator Overview, Weapon tab,
-///    Backpack Weapons, or Resonance Chain `S0–S6` visual detection) on the exact same frame
+///    Backpack Weapons, or Resonance Chain `S0–S6` visual detection) on the latest frame
 ///    and merges into SQLite.
 /// 4. Returns [`SmartScanOutcome::NothingDetected`] with a clear French error toast when neither
 ///    an Echo nor a Roster entity was detected.
-pub fn smart_scan_frame_with_sources(
+pub fn smart_scan_burst_with_sources(
     state: &AppState,
     frame_source: &mut dyn FrameSource,
     ocr: &dyn OcrEngine,
     profile: &HudCalibrationProfile,
+    burst_count: usize,
+    interval: Duration,
 ) -> Result<SmartScanOutcome, IpcError> {
-    let frame = frame_source.next_frame()?.ok_or_else(|| {
+    let frames = capture_burst_frames(frame_source, burst_count, interval)?;
+    let latest_frame = frames.last().ok_or_else(|| {
         IpcError::from(CaptureError::Unavailable(
             "no screen frame available from capture source".to_string(),
         ))
     })?;
 
-    // Step 1: Try Echo details panel on the right half.
-    if let Ok((echo_w, echo_h, echo_rgba)) = crop_roi_rgba(&frame, profile.echo_details_panel) {
-        if let Ok(mut card) =
-            scan_echo_panel_dual_pass(echo_w, echo_h, &echo_rgba, frame.timestamp_ms, ocr)
-        {
-            refine_parsed_echoes_with_dataset(&mut card, state.dataset());
-            if !card.echoes.is_empty() {
-                let (saved, duplicate_count) = persist_scanned_echoes_dedup(state, &card.echoes)?;
-                let saved_ids_by_sig: HashMap<String, String> = saved
-                    .iter()
-                    .map(|echo| (echo_dedup_signature(echo), echo.id.clone()))
-                    .collect();
-                for echo in &mut card.echoes {
-                    if let Some(persisted_id) = saved_ids_by_sig.get(&echo_dedup_signature(echo)) {
-                        echo.id = persisted_id.clone();
-                    }
+    // Step 1: Try Echo details panel on the right half (temporal-min composite vs latest frame).
+    if let Ok(mut card) = scan_echo_panel_from_frames(&frames, profile.echo_details_panel, ocr) {
+        refine_parsed_echoes_with_dataset(&mut card, state.dataset());
+        if !card.echoes.is_empty() {
+            let (saved, duplicate_count) = persist_scanned_echoes_dedup(state, &card.echoes)?;
+            let saved_ids_by_sig: HashMap<String, String> = saved
+                .iter()
+                .map(|echo| (echo_dedup_signature(echo), echo.id.clone()))
+                .collect();
+            for echo in &mut card.echoes {
+                if let Some(persisted_id) = saved_ids_by_sig.get(&echo_dedup_signature(echo)) {
+                    echo.id = persisted_id.clone();
                 }
-                let toast = build_scan_toast_payload("f10", Ok((&card, &saved, duplicate_count)));
-                let saved_count = saved.len();
-                return Ok(SmartScanOutcome::Echoes {
-                    card,
-                    saved_count,
-                    duplicate_count,
-                    toast,
-                });
             }
+            let toast = build_scan_toast_payload("f10", Ok((&card, &saved, duplicate_count)));
+            let saved_count = saved.len();
+            return Ok(SmartScanOutcome::Echoes {
+                card,
+                saved_count,
+                duplicate_count,
+                toast,
+            });
         }
     }
 
-    // Step 2: Fall back to Resonator Overview / Weapon / Resonance Chain S0–S6 on the same frame.
-    if let Ok(scanned) = scan_frame_for_roster(&frame, profile, ocr, state.dataset()) {
+    // Step 2: Fall back to Resonator Overview / Weapon / Resonance Chain S0–S6 on the latest frame.
+    if let Ok(scanned) = scan_frame_for_roster(latest_frame, profile, ocr, state.dataset()) {
         if scanned.resonator_id.is_some()
             || scanned.weapon_id.is_some()
             || scanned.sequence.is_some()
+            || scanned.forte_levels.is_some()
+            || scanned.forte_bonus_nodes_unlocked.is_some()
         {
             let saved_build = merge_scanned_roster_into_build(state, &scanned, None)?;
             let updated = saved_build.is_some();
@@ -880,14 +971,31 @@ pub fn smart_scan_frame_with_sources(
     Ok(SmartScanOutcome::NothingDetected { toast })
 }
 
-/// Captures a single screen frame using persisted capture settings and executes the universal
-/// `F10` Smart Scan pipeline (Echo → Roster / Weapon / Resonance Chain `S0–S6`).
+/// Pure testable universal `F10` Smart Scan pipeline on a single captured frame.
+pub fn smart_scan_frame_with_sources(
+    state: &AppState,
+    frame_source: &mut dyn FrameSource,
+    ocr: &dyn OcrEngine,
+    profile: &HudCalibrationProfile,
+) -> Result<SmartScanOutcome, IpcError> {
+    smart_scan_burst_with_sources(state, frame_source, ocr, profile, 1, Duration::ZERO)
+}
+
+/// Captures a 3-frame anti-particle burst using persisted capture settings and executes the
+/// universal `F10` Smart Scan pipeline (Echo → Roster / Weapon / Resonance Chain `S0–S6`).
 pub fn smart_scan_screen_once_impl(state: &AppState) -> Result<SmartScanOutcome, IpcError> {
     let settings = state.load_capture_settings().unwrap_or_default();
     let mut frame_source = default_frame_source_for_target(Some(settings.capture_target.as_str()))?;
     let ocr = default_ocr_engine()?;
     let profile = resolved_hud_profile(&settings);
-    smart_scan_frame_with_sources(state, frame_source.as_mut(), ocr.as_ref(), &profile)
+    smart_scan_burst_with_sources(
+        state,
+        frame_source.as_mut(),
+        ocr.as_ref(),
+        &profile,
+        ECHO_BURST_FRAME_COUNT,
+        ECHO_BURST_INTERVAL,
+    )
 }
 
 /// Runs the universal global `F10` Smart Scan pipeline: captures a single frame under capture

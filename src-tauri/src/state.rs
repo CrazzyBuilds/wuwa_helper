@@ -133,6 +133,10 @@ fn default_overlay_hud_mode() -> String {
     "auto".to_string()
 }
 
+fn default_overlay_scale() -> f64 {
+    1.0
+}
+
 /// Persisted visual appearance and metric visibility settings for the Overlay HUD.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -142,6 +146,12 @@ pub struct OverlaySettings {
     pub hud_mode: String,
     /// Overlay card opacity in `0.45..=1.0` (default `0.90`).
     pub opacity: f64,
+    /// Overlay UI scale factor in `0.75..=1.35` (default `1.0`).
+    #[serde(default = "default_overlay_scale")]
+    pub scale: f64,
+    /// Ultra-compact minimal pill presentation mode (default `false`).
+    #[serde(default)]
+    pub minimal: bool,
     /// Compact density mode (default `false`).
     pub compact: bool,
     /// Show the 3-star pace delta tile (default `true`).
@@ -163,6 +173,8 @@ impl Default for OverlaySettings {
         Self {
             hud_mode: default_overlay_hud_mode(),
             opacity: 0.90,
+            scale: default_overlay_scale(),
+            minimal: false,
             compact: false,
             show_pace: true,
             show_dps: true,
@@ -186,6 +198,11 @@ fn parse_persisted_overlay_settings(raw: Option<String>) -> OverlaySettings {
         parsed.opacity.clamp(0.45, 1.0)
     } else {
         OverlaySettings::default().opacity
+    };
+    parsed.scale = if parsed.scale.is_finite() {
+        parsed.scale.clamp(0.75, 1.35)
+    } else {
+        default_overlay_scale()
     };
     parsed
 }

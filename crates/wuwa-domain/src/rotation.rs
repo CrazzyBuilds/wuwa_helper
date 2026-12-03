@@ -9,7 +9,8 @@ use crate::damage::{
     NegativeStatusInput, NegativeStatusKind,
 };
 use crate::echo::{
-    optimize_echoes, Echo, OptimizerConstraints, ScoredLoadout, SubstatKind, SubstatRoll,
+    optimize_echoes, project_echo_to_lv25_ev, Echo, OptimizerConstraints, ScoredLoadout,
+    SubstatKind, SubstatRoll,
 };
 use crate::error::DomainError;
 use crate::model::{DamageKind, EnemyProfile, ResonatorStats, ScalingStat, WeaponStats};
@@ -867,8 +868,25 @@ pub fn optimize_echoes_for_dps(
         return Err(DomainError::NoValidLoadout);
     }
 
+    let rv_substats = relevant_roll_value_substats(input.scaling_stat, input.primary_damage_kind);
+    let projected_inventory = if input.constraints.project_unmaxed_to_25 {
+        for echo in inventory {
+            echo.validate()?;
+        }
+        Some(
+            inventory
+                .iter()
+                .map(|echo| project_echo_to_lv25_ev(echo, &rv_substats))
+                .collect::<Vec<_>>(),
+        )
+    } else {
+        None
+    };
+    let effective_inventory = projected_inventory.as_deref().unwrap_or(inventory);
+
     let mut inner_constraints = input.constraints.clone();
     inner_constraints.top_n = input.top_n;
+    inner_constraints.project_unmaxed_to_25 = false;
 
     // Relax the echo-only ER floor inside the inner DFS by weapon ER + active buff ER +
     // max possible Sonata/Main-Slot ER passives so valid loadouts relying on weapon or passive ER
@@ -917,13 +935,12 @@ pub fn optimize_echoes_for_dps(
         .unwrap_or(f64::NEG_INFINITY)
     };
 
-    let scored_loadouts = optimize_echoes(inventory, &inner_constraints, score_fn)?;
+    let scored_loadouts = optimize_echoes(effective_inventory, &inner_constraints, score_fn)?;
 
-    let echo_by_id: HashMap<&str, &Echo> = inventory
+    let echo_by_id: HashMap<&str, &Echo> = effective_inventory
         .iter()
         .map(|echo| (echo.id.as_str(), echo))
         .collect();
-    let rv_substats = relevant_roll_value_substats(input.scaling_stat, input.primary_damage_kind);
 
     let mut loadouts: Vec<DpsEchoLoadout> = Vec::with_capacity(scored_loadouts.len());
     let mut top_sensitivity_context: Option<(UnbuffedStatTotals, ActiveBuffs, f64)> = None;
@@ -1397,6 +1414,23 @@ fn evaluate_weapon_option(
     // Upfront validation of resonator, weapon, and all rotation steps before optimizer search.
     evaluate_solo_rotation_damage(resonator, &option.weapon, &[], None, effective_steps, enemy)?;
 
+    let projected_inventory = if constraints.project_unmaxed_to_25 {
+        for echo in inventory {
+            echo.validate()?;
+        }
+        Some(
+            inventory
+                .iter()
+                .map(|echo| project_echo_to_lv25_ev(echo, &[]))
+                .collect::<Vec<_>>(),
+        )
+    } else {
+        None
+    };
+    let effective_inventory = projected_inventory.as_deref().unwrap_or(inventory);
+    let mut base_constraints = constraints.clone();
+    base_constraints.project_unmaxed_to_25 = false;
+
     let score_base = |echoes: &[&Echo]| -> f64 {
         let totals = UnbuffedStatTotals::from_loadout_unchecked(resonator, &option.weapon, echoes);
         let extra = if apply_loadout_passives {
@@ -1432,10 +1466,10 @@ fn evaluate_weapon_option(
     let loadouts = if apply_loadout_passives && required_echo_er > THRESHOLD_EPSILON {
         // Allow passive ER from Sonata sets / Main-Slot Echoes to help meet `min_energy_regen`,
         // while rejecting loadouts whose post-passive total ER still falls short.
-        let mut er_aware_constraints = constraints.clone();
+        let mut er_aware_constraints = base_constraints.clone();
         let relaxed_echo_er = (required_echo_er - MAX_LOADOUT_PASSIVE_ER_BONUS).max(0.0);
         er_aware_constraints.min_energy_regen_bonus =
-            constraints.min_energy_regen_bonus.max(relaxed_echo_er);
+            base_constraints.min_energy_regen_bonus.max(relaxed_echo_er);
 
         let strict_er_score_fn = |echoes: &[&Echo]| -> f64 {
             let totals =
@@ -1462,25 +1496,30 @@ fn evaluate_weapon_option(
             .unwrap_or(0.0)
         };
 
-        match optimize_echoes(inventory, &er_aware_constraints, strict_er_score_fn) {
+        match optimize_echoes(
+            effective_inventory,
+            &er_aware_constraints,
+            strict_er_score_fn,
+        ) {
             Ok(results) => results,
             Err(DomainError::NoValidLoadout) => {
-                optimize_echoes(inventory, constraints, score_base)?
+                optimize_echoes(effective_inventory, &base_constraints, score_base)?
             }
             Err(err) => return Err(err),
         }
     } else {
-        let mut er_aware_constraints = constraints.clone();
-        er_aware_constraints.min_energy_regen_bonus =
-            constraints.min_energy_regen_bonus.max(required_echo_er);
+        let mut er_aware_constraints = base_constraints.clone();
+        er_aware_constraints.min_energy_regen_bonus = base_constraints
+            .min_energy_regen_bonus
+            .max(required_echo_er);
 
-        match optimize_echoes(inventory, &er_aware_constraints, score_base) {
+        match optimize_echoes(effective_inventory, &er_aware_constraints, score_base) {
             Ok(results) => results,
             Err(DomainError::NoValidLoadout)
                 if er_aware_constraints.min_energy_regen_bonus
-                    > constraints.min_energy_regen_bonus + THRESHOLD_EPSILON =>
+                    > base_constraints.min_energy_regen_bonus + THRESHOLD_EPSILON =>
             {
-                optimize_echoes(inventory, constraints, score_base)?
+                optimize_echoes(effective_inventory, &base_constraints, score_base)?
             }
             Err(err) => return Err(err),
         }
@@ -1491,7 +1530,10 @@ fn evaluate_weapon_option(
         .next()
         .ok_or(DomainError::NoValidLoadout)?;
 
-    let echo_by_id: HashMap<&str, &Echo> = inventory.iter().map(|e| (e.id.as_str(), e)).collect();
+    let echo_by_id: HashMap<&str, &Echo> = effective_inventory
+        .iter()
+        .map(|e| (e.id.as_str(), e))
+        .collect();
     let selected_echoes: Vec<&Echo> = best_loadout
         .echo_ids
         .iter()
@@ -4051,5 +4093,71 @@ mod tests {
         // Option A has 1.00 ER (< 1.20 required => 0.20 deficit), Option B gets +0.20 ER from seq_b => 0.0 deficit!
         assert!(approx_eq(result.option_a.er_deficit, 0.20, 1e-9));
         assert!(approx_eq(result.option_b.er_deficit, 0.0, 1e-9));
+    }
+
+    #[test]
+    fn optimize_echoes_for_dps_projects_unmaxed_plus10_double_crit_above_mediocre_plus25() {
+        let resonator = jinhsi();
+        let weapon = weapon_crit_rate();
+
+        // +10 Double Crit Cost-4 (main stat Lv10 Crit DMG 23.5%, 2/5 substats)
+        let promising_plus10 = make_echo(
+            "jue-plus10-dc",
+            "Jue",
+            EchoCost::Cost4,
+            "Celestial Light",
+            MainStatKind::CritDmg,
+            0.235,
+            vec![
+                (SubstatKind::CritRate, 0.087),
+                (SubstatKind::CritDmg, 0.174),
+            ],
+        );
+
+        // Mediocre +25 Cost-4 (main stat Lv25 Crit DMG 44.0%, 5/5 substats with only 1 low Crit + dead stats)
+        let mediocre_plus25 = make_echo(
+            "jue-plus25-med",
+            "Jue",
+            EchoCost::Cost4,
+            "Celestial Light",
+            MainStatKind::CritDmg,
+            0.44,
+            vec![
+                (SubstatKind::CritRate, 0.063),
+                (SubstatKind::AtkPct, 0.071),
+                (SubstatKind::FlatHp, 390.0),
+                (SubstatKind::FlatDef, 50.0),
+                (SubstatKind::DefPct, 0.090),
+            ],
+        );
+
+        let inventory = vec![promising_plus10, mediocre_plus25];
+
+        // Exact Lv25-only comparison (default false): +25 piece wins because of 44% vs 23.5% Crit DMG main stat
+        let exact_input = DpsOptimizeEchoesInput {
+            resonator: resonator.clone(),
+            weapon: weapon.clone(),
+            scaling_stat: ScalingStat::Atk,
+            primary_damage_kind: DamageKind::Skill,
+            active_buffs: ActiveBuffs::default(),
+            constraints: OptimizerConstraints {
+                max_cost: 4,
+                max_slots: 1,
+                top_n: 2,
+                ..OptimizerConstraints::default()
+            },
+            apply_loadout_passives: false,
+            top_n: 2,
+        };
+        let exact_res = optimize_echoes_for_dps(&inventory, &exact_input).expect("exact dps opt");
+        assert_eq!(exact_res.loadouts[0].echo_ids, vec!["jue-plus25-med"]);
+
+        // Projected +0..+25 EV comparison (true): +10 Double Crit upgrades main stat to 44% + EV substats and wins!
+        let mut projected_input = exact_input;
+        projected_input.constraints.project_unmaxed_to_25 = true;
+        let proj_res =
+            optimize_echoes_for_dps(&inventory, &projected_input).expect("projected dps opt");
+        assert_eq!(proj_res.loadouts[0].echo_ids, vec!["jue-plus10-dc"]);
+        assert!(proj_res.loadouts[0].expected_damage > proj_res.loadouts[1].expected_damage);
     }
 }
