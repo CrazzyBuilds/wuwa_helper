@@ -2284,4 +2284,161 @@ describe("TelemetryPage", () => {
       /taille 120%.*mode minimal/,
     );
   });
+
+  it("renders mode-aware WhiWa post-run report: hides ToA Boss DPS tiles and shows WhiWa score timeline chart, duration, pts/min, and outro efficiency", async () => {
+    const whiwaDetailedReport: RunDiagnosticReport = {
+      ...SAMPLE_REPORT,
+      mode: "WhiWa",
+      floor_name: "Whimpering Wastes — Chasm Torrents",
+      duration_secs: 120,
+      observed_dps: 0,
+      theoretical_team_dps: null,
+      required_dps: null,
+      execution_efficiency_pct: null,
+      timeline: [],
+      verdict: "Cleared",
+      summary_message: "WhiWa Grade S — Score 2640 / 2250 cible S.",
+      whiwa_summary: {
+        final_score: 2640,
+        target_s_score: 2250,
+        target_ss_score: 2750,
+        target_sss_score: 3250,
+        points_per_sec: 22.0,
+        projected_score: 2640,
+        grade: "S",
+      },
+      whiwa_timeline: [
+        { elapsed_secs: 0, score: 0, rolling_points_per_sec: 0 },
+        { elapsed_secs: 40, score: 920, rolling_points_per_sec: 23.0 },
+        { elapsed_secs: 80, score: 1880, rolling_points_per_sec: 28.4 },
+        { elapsed_secs: 120, score: 2640, rolling_points_per_sec: 19.0 },
+      ],
+      concerto_summary: {
+        total_swaps: 12,
+        outro_ready_swaps: 9,
+        outro_efficiency_pct: 75.0,
+        avg_concerto_at_swap_pct: 88.2,
+        peak_concerto_pct: 100.0,
+      },
+      input_summary: {
+        total_inputs: 96,
+        swap_count: 12,
+        basic_attack_count: 42,
+        heavy_attack_count: 8,
+        skill_count: 14,
+        liberation_count: 6,
+        echo_count: 6,
+        dodge_count: 6,
+        jump_count: 2,
+        actions_per_minute: 48.0,
+        action_log: [
+          { timestamp_secs: 2.0, action: "Basic" },
+          { timestamp_secs: 6.5, action: "Swap P2" },
+          { timestamp_secs: 12.0, action: "Lib" },
+        ],
+      },
+    };
+
+    render(
+      <TelemetryPage
+        catalog={SAMPLE_CATALOG}
+        initialReport={whiwaDetailedReport}
+        onGetCaptureCapabilities={vi.fn().mockResolvedValue(WINDOWS_CAPABILITIES)}
+        onListCombatRuns={vi.fn().mockResolvedValue([])}
+        onListTeams={vi.fn().mockResolvedValue([])}
+      />,
+    );
+
+    const kpiGrid = await screen.findByTestId("telemetry-kpi-grid");
+    expect(within(kpiGrid).queryByTestId("kpi-observed-dps")).not.toBeInTheDocument();
+    expect(within(kpiGrid).queryByText("DPS Observé")).not.toBeInTheDocument();
+    expect(within(kpiGrid).queryByText("DPS Théorique")).not.toBeInTheDocument();
+    expect(within(kpiGrid).queryByText("DPS Requis 3★")).not.toBeInTheDocument();
+    expect(within(kpiGrid).queryByText("Efficacité %")).not.toBeInTheDocument();
+
+    expect(within(kpiGrid).getByTestId("kpi-duration")).toHaveTextContent("02:00");
+    expect(within(kpiGrid).getByTestId("kpi-whiwa-pts-per-min")).toHaveTextContent("1,320 pts/min");
+    expect(within(kpiGrid).getByTestId("kpi-outro-efficiency")).toHaveTextContent("9/12 (75%)");
+
+    expect(screen.getByText("Évolution du Score WhiWa")).toBeInTheDocument();
+    expect(screen.getByTestId("whiwa-score-timeline-chart")).toBeInTheDocument();
+    expect(screen.getByTestId("chart-whiwa-score-line")).toBeInTheDocument();
+    expect(screen.getByTestId("whiwa-peak-pace-legend")).toHaveTextContent(
+      "Pic cadence : 28.4 pts/s",
+    );
+    expect(screen.getByTestId("combat-cadence-chart")).toBeInTheDocument();
+
+    const concertoStrip = screen.getByTestId("telemetry-concerto-summary");
+    expect(concertoStrip).toHaveTextContent("Outros réussis (Concerto ≥ 90 %) : 9/12 swaps (75 %)");
+    expect(concertoStrip).toHaveTextContent("Concerto moy. au swap : 88 %");
+    expect(concertoStrip).toHaveTextContent("Pic : 100 %");
+  });
+
+  it("renders ToA post-run duration, boss HP remaining, rotation cycles breakdown table, and concerto summary strip", async () => {
+    const toaEnrichedReport: RunDiagnosticReport = {
+      ...SAMPLE_REPORT,
+      duration_secs: 54.2,
+      boss_hp_remaining_pct: 12.4,
+      target_rotation_secs: 25.0,
+      concerto_summary: {
+        total_swaps: 8,
+        outro_ready_swaps: 7,
+        outro_efficiency_pct: 87.5,
+        avg_concerto_at_swap_pct: 94.0,
+        peak_concerto_pct: 100.0,
+      },
+      rotation_cycles: [
+        {
+          cycle_index: 1,
+          start_secs: 0.0,
+          end_secs: 24.5,
+          duration_secs: 24.5,
+          slots_visited: [1, 2, 3],
+          input_count: 32,
+          liberation_count: 3,
+        },
+        {
+          cycle_index: 2,
+          start_secs: 24.5,
+          end_secs: 54.2,
+          duration_secs: 29.7,
+          slots_visited: [1, 3, 2],
+          input_count: 35,
+          liberation_count: 2,
+        },
+      ],
+    };
+
+    render(
+      <TelemetryPage
+        catalog={SAMPLE_CATALOG}
+        initialReport={toaEnrichedReport}
+        onGetCaptureCapabilities={vi.fn().mockResolvedValue(LINUX_CAPABILITIES)}
+        onListCombatRuns={vi.fn().mockResolvedValue([])}
+        onListTeams={vi.fn().mockResolvedValue([])}
+      />,
+    );
+
+    const kpiGrid = await screen.findByTestId("telemetry-kpi-grid");
+    expect(within(kpiGrid).getByTestId("kpi-duration")).toHaveTextContent("54.2s");
+    expect(within(kpiGrid).getByTestId("kpi-observed-dps")).toHaveTextContent("32,500");
+    expect(within(kpiGrid).getByTestId("kpi-boss-hp-remaining")).toHaveTextContent("12.4%");
+    expect(within(kpiGrid).getByTestId("kpi-outro-efficiency")).toHaveTextContent("7/8 (88%)");
+
+    const concertoStrip = screen.getByTestId("telemetry-concerto-summary");
+    expect(concertoStrip).toHaveTextContent("Outros réussis (Concerto ≥ 90 %) : 7/8 swaps (88 %)");
+    expect(concertoStrip).toHaveTextContent("Concerto moy. au swap : 94 %");
+    expect(concertoStrip).toHaveTextContent("Pic : 100 %");
+
+    const cyclesSection = screen.getByTestId("telemetry-rotation-cycles");
+    expect(within(cyclesSection).getByText("Détail par Rotation (2)")).toBeInTheDocument();
+    expect(within(cyclesSection).getByText("#1")).toBeInTheDocument();
+    expect(within(cyclesSection).getByText("0.0s → 24.5s")).toBeInTheDocument();
+    expect(within(cyclesSection).getByText("24.5s")).toHaveClass("rotation-duration-ok");
+    expect(within(cyclesSection).getByText("P1 → P2 → P3")).toBeInTheDocument();
+    expect(within(cyclesSection).getByText("#2")).toBeInTheDocument();
+    expect(within(cyclesSection).getByText("24.5s → 54.2s")).toBeInTheDocument();
+    expect(within(cyclesSection).getByText("29.7s")).toHaveClass("rotation-duration-slow");
+    expect(within(cyclesSection).getByText("P1 → P3 → P2")).toBeInTheDocument();
+  });
 });

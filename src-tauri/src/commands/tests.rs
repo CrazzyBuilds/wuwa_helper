@@ -5178,3 +5178,163 @@ fn project_unmaxed_to_25_promotes_plus10_double_crit_in_rv_and_dps_optimizers() 
     assert_eq!(projected_dps.loadouts[0].echo_ids, vec!["jue-plus10"]);
     assert!(projected_dps.loadouts[0].expected_damage > projected_dps.loadouts[1].expected_damage);
 }
+
+#[test]
+fn lot21_post_run_report_parity_whiwa_timeline_rotations_concerto_and_legacy_roundtrip() {
+    use wuwa_domain::telemetry::FrameTelemetrySample;
+
+    let state = test_state();
+
+    // 1. Demo ToA simulation populates rotation_cycles & concerto_summary, leaves whiwa_timeline empty,
+    //    and roundtrips through SQLite get_combat_run_report_impl.
+    let demo_report =
+        run_demo_telemetry_simulation_impl(&state, Some("toa_v1_hazard_f1"), Some(28_000.0))
+            .expect("demo run");
+    assert!(demo_report.whiwa_timeline.is_empty());
+    assert_eq!(demo_report.rotation_cycles.len(), 1);
+    assert_eq!(demo_report.rotation_cycles[0].cycle_index, 1);
+    assert!((demo_report.rotation_cycles[0].duration_secs - 29.0).abs() < 1e-6);
+    assert_eq!(demo_report.rotation_cycles[0].slots_visited, vec![1, 2, 3]);
+    assert_eq!(demo_report.rotation_cycles[0].liberation_count, 1);
+
+    let demo_concerto = demo_report
+        .concerto_summary
+        .as_ref()
+        .expect("demo concerto_summary");
+    assert_eq!(demo_concerto.total_swaps, 3);
+    assert_eq!(demo_concerto.outro_ready_swaps, 3);
+    assert!((demo_concerto.outro_efficiency_pct - 100.0).abs() < 1e-6);
+    assert!((demo_concerto.avg_concerto_at_swap_pct - 96.0).abs() < 1e-6);
+    assert!((demo_concerto.peak_concerto_pct - 96.0).abs() < 1e-6);
+
+    let runs = list_combat_runs_impl(&state, 5).expect("list runs");
+    assert_eq!(runs.len(), 1);
+    let reloaded = get_combat_run_report_impl(&state, &runs[0].id).expect("reload demo report");
+    assert_eq!(reloaded.rotation_cycles, demo_report.rotation_cycles);
+    assert_eq!(reloaded.concerto_summary, demo_report.concerto_summary);
+    assert!(reloaded.whiwa_timeline.is_empty());
+
+    // 2. Legacy stored full RunDiagnosticReport JSON without the 3 new fields deserializes cleanly.
+    let legacy_full_record = CombatRunRecord {
+        id: "legacy-full-v0".to_string(),
+        mode: "tower_of_adversity".to_string(),
+        floor_id: Some("toa_v1_hazard_f1".to_string()),
+        team_id: None,
+        duration_secs: 60.0,
+        boss_hp_remaining_pct: 10.0,
+        observed_dps: 30_000.0,
+        theoretical_dps: Some(36_000.0),
+        required_dps: Some(25_000.0),
+        events: vec![serde_json::json!({
+            "mode": "Toa",
+            "floor_name": "Hazard Tower Floor 1 (Pre-Lot21)",
+            "duration_secs": 60.0,
+            "boss_hp_remaining_pct": 10.0,
+            "observed_dps": 30000.0,
+            "theoretical_team_dps": 36000.0,
+            "required_dps": 25000.0,
+            "execution_efficiency_pct": 83.3,
+            "pace_delta_secs": 5.0,
+            "measured_avg_rotation_secs": 24.0,
+            "target_rotation_secs": 25.0,
+            "downtime_secs": 1.5,
+            "dodge_count": 2,
+            "total_inputs": 40,
+            "field_segments": [],
+            "field_shares": [],
+            "timeline": [],
+            "findings": [],
+            "verdict": "Cleared",
+            "summary_message": "Pre-Lot21 stored JSON"
+        })],
+        note: None,
+        created_at: "2026-12-01T10:00:00Z".to_string(),
+    };
+    {
+        let repo = state.lock_repo().expect("lock repo");
+        repo.insert_combat_run(&legacy_full_record)
+            .expect("insert pre-lot21 report");
+    }
+    let parsed_legacy =
+        get_combat_run_report_impl(&state, "legacy-full-v0").expect("deserialize pre-lot21 JSON");
+    assert_eq!(parsed_legacy.floor_name, "Hazard Tower Floor 1 (Pre-Lot21)");
+    assert!(parsed_legacy.whiwa_timeline.is_empty());
+    assert!(parsed_legacy.rotation_cycles.is_empty());
+    assert!(parsed_legacy.concerto_summary.is_none());
+
+    // 3. Offline WhiWa analysis via command impl returns monotonic whiwa_timeline + concerto_summary.
+    let whiwa_report = analyze_combat_run_impl(&RunAnalysisInput {
+        mode: EndgameMode::WhiWa,
+        floor_name: "Infinite Torrents".to_string(),
+        total_boss_hp: None,
+        three_star_time_limit_secs: Some(120),
+        theoretical_team_dps: None,
+        target_rotation_secs: 25.0,
+        member_names: [
+            "Camellya".to_string(),
+            "Sanhua".to_string(),
+            "Shorekeeper".to_string(),
+        ],
+        samples: vec![
+            FrameTelemetrySample {
+                timestamp_ms: 0,
+                boss_hp_pct: None,
+                timer_remaining_secs: Some(120.0),
+                active_slot: Some(1),
+                concerto_pct: Some(25.0),
+                whiwa_score: Some(0),
+                confidence: 0.95,
+            },
+            FrameTelemetrySample {
+                timestamp_ms: 9_500,
+                boss_hp_pct: None,
+                timer_remaining_secs: Some(110.5),
+                active_slot: Some(1),
+                concerto_pct: Some(92.0),
+                whiwa_score: Some(400),
+                confidence: 0.95,
+            },
+            FrameTelemetrySample {
+                timestamp_ms: 19_500,
+                boss_hp_pct: None,
+                timer_remaining_secs: Some(100.5),
+                active_slot: Some(2),
+                concerto_pct: Some(55.0),
+                whiwa_score: Some(1_100),
+                confidence: 0.95,
+            },
+            FrameTelemetrySample {
+                timestamp_ms: 25_000,
+                boss_hp_pct: None,
+                timer_remaining_secs: Some(95.0),
+                active_slot: Some(1),
+                concerto_pct: Some(40.0),
+                whiwa_score: Some(1_450),
+                confidence: 0.95,
+            },
+        ],
+        inputs: vec![
+            InputEvent {
+                timestamp_ms: 10_000,
+                action: CombatAction::Swap(2),
+            },
+            InputEvent {
+                timestamp_ms: 20_000,
+                action: CombatAction::Swap(1),
+            },
+        ],
+        whiwa_target_s_score: Some(2_250),
+    })
+    .expect("whiwa command analysis");
+    assert_eq!(whiwa_report.whiwa_timeline.len(), 4);
+    assert_eq!(whiwa_report.whiwa_timeline[0].score, 0);
+    assert_eq!(whiwa_report.whiwa_timeline[3].score, 1_450);
+    assert_eq!(whiwa_report.rotation_cycles.len(), 1);
+    assert!((whiwa_report.rotation_cycles[0].duration_secs - 20.0).abs() < 1e-6);
+    let whiwa_concerto = whiwa_report
+        .concerto_summary
+        .expect("whiwa concerto summary");
+    assert_eq!(whiwa_concerto.total_swaps, 2);
+    assert_eq!(whiwa_concerto.outro_ready_swaps, 1);
+    assert!((whiwa_concerto.outro_efficiency_pct - 50.0).abs() < 1e-6);
+}

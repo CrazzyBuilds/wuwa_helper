@@ -5803,3 +5803,81 @@ textarea:focus-visible,
   color: #6ee7b7;
   font-weight: 700;
 }
+
+.concerto-summary-strip {
+  margin-top: 12px;
+  padding: 10px 14px;
+  border-radius: 10px;
+  background: linear-gradient(135deg, rgba(14, 24, 42, 0.85), rgba(17, 30, 50, 0.78));
+  border: 1px solid rgba(52, 211, 153, 0.28);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 10px;
+  font-size: 0.84rem;
+  color: var(--text-primary);
+  font-variant-numeric: tabular-nums;
+}
+
+.concerto-summary-sep {
+  color: var(--text-muted);
+  opacity: 0.65;
+}
+
+.rotation-cycles-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.84rem;
+  font-variant-numeric: tabular-nums;
+  background: rgba(11, 17, 30, 0.64);
+  border: 1px solid var(--border-subtle);
+  border-radius: 10px;
+  overflow: hidden;
+}
+
+.rotation-cycles-table th,
+.rotation-cycles-table td {
+  padding: 8px 12px;
+  text-align: left;
+  border-bottom: 1px solid rgba(148, 163, 184, 0.12);
+}
+
+.rotation-cycles-table th {
+  font-size: 0.74rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-muted);
+  background: rgba(15, 23, 42, 0.72);
+}
+
+.rotation-cycles-table tbody tr:last-child td {
+  border-bottom: none;
+}
+
+.rotation-cycles-table tbody tr:hover {
+  background: rgba(56, 189, 248, 0.06);
+}
+
+.rotation-duration-ok,
+.rotation-duration-slow {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 0.78rem;
+  font-weight: 700;
+  border: 1px solid transparent;
+}
+
+.rotation-duration-ok {
+  background: rgba(16, 185, 129, 0.16);
+  border-color: rgba(52, 211, 153, 0.45);
+  color: #6ee7b7;
+}
+
+.rotation-duration-slow {
+  background: rgba(245, 158, 11, 0.18);
+  border-color: rgba(251, 191, 36, 0.5);
+  color: #fde68a;
+}

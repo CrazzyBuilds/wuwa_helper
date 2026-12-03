@@ -64,6 +64,7 @@ import {
   FieldTimeRibbon,
   ProgressionTrendsPanel,
   TelemetryTimelineChart,
+  WhiwaScoreTimelineChart,
   formatRunTimestamp,
   hasBossHpTelemetry,
 } from "./TelemetryCharts";
@@ -203,6 +204,19 @@ function formatHealthTimerMmSs(secs: number): string {
   const minutes = Math.floor(totalSecs / 60);
   const seconds = totalSecs % 60;
   return `${String(minutes).padStart(2, "0")}:${String(seconds).padStart(2, "0")}`;
+}
+
+function formatRunDuration(secs: number): string {
+  if (!Number.isFinite(secs) || secs < 0) {
+    return "--";
+  }
+  if (secs >= 60) {
+    const totalSecs = Math.round(secs);
+    const minutes = Math.floor(totalSecs / 60);
+    const seconds = totalSecs % 60;
+    return `${String(minutes).padStart(2, "0")}:${String(seconds).padStart(2, "0")}`;
+  }
+  return `${secs.toFixed(1)}s`;
 }
 
 const DIAG_RAW_OCR_MAX_CHARS = 600;
@@ -1584,6 +1598,7 @@ export function TelemetryPage({
   const selectedFloor = toaFloors.find((floor) => floor.id === selectedFloorId);
 
   const verdictMeta = report ? VERDICT_META[report.verdict] : null;
+  const isWhiwaReport = report?.mode === "WhiWa";
   const reportHasBossHp = report ? hasBossHpTelemetry(report) : false;
   const hasCompletedRotation =
     report !== null &&
@@ -2305,91 +2320,302 @@ export function TelemetryPage({
 
               <div className="telemetry-kpi-grid" data-testid="telemetry-kpi-grid">
                 <div className="result-tile">
-                  <div className="result-label">DPS Observé</div>
-                  <div className="result-value" data-testid="kpi-observed-dps">
-                    {reportHasBossHp ? (
-                      formatNumber(report.observed_dps, 0)
-                    ) : (
-                      <span className="telemetry-kpi-wave-badge" data-testid="kpi-wave-mode-label">
-                        Mode Vagues / Sans barre Boss
-                      </span>
-                    )}
+                  <div className="result-label">Durée du run</div>
+                  <div className="result-value telemetry-value-compact" data-testid="kpi-duration">
+                    {formatRunDuration(report.duration_secs)}
                   </div>
                 </div>
-                <div className="result-tile">
-                  <div className="result-label">DPS Théorique</div>
-                  <div className="result-value">
-                    {report.theoretical_team_dps !== null
-                      ? formatNumber(report.theoretical_team_dps, 0)
-                      : "--"}
-                  </div>
-                </div>
-                <div className="result-tile">
-                  <div className="result-label">DPS Requis 3★</div>
-                  <div className="result-value">
-                    {report.required_dps !== null ? formatNumber(report.required_dps, 0) : "--"}
-                  </div>
-                </div>
-                <div className="result-tile">
-                  <div className="result-label">Efficacité %</div>
-                  <div className="result-value">
-                    {report.execution_efficiency_pct !== null
-                      ? `${report.execution_efficiency_pct.toFixed(1)}%`
-                      : "--"}
-                  </div>
-                </div>
-                <div className="result-tile">
-                  <div className="result-label">Rotation Moy. vs Cible</div>
-                  <div
-                    className="result-value telemetry-value-compact"
-                    data-testid="kpi-avg-rotation"
-                  >
-                    {hasCompletedRotation && report.measured_avg_rotation_secs !== null
-                      ? `${report.measured_avg_rotation_secs.toFixed(1)}s`
-                      : "— (< 1 rota)"}{" "}
-                    <span className="text-muted">/ {report.target_rotation_secs.toFixed(1)}s</span>
-                  </div>
-                </div>
-                <div className="result-tile">
-                  <div className="result-label">Downtime</div>
-                  <div className="result-value telemetry-value-compact">
-                    {report.downtime_secs.toFixed(1)}s
-                  </div>
-                </div>
-                <div className="result-tile">
-                  <div className="result-label">Esquives</div>
-                  <div className="result-value telemetry-value-compact">{report.dodge_count}</div>
-                </div>
-              </div>
-
-              <div className="telemetry-section-block">
-                {reportHasBossHp ? (
+                {isWhiwaReport ? (
                   <>
-                    <h3 className="subsection-title">
-                      Courbe Temps Réel — PV Boss % &amp; DPS Observé
-                    </h3>
-                    <TelemetryTimelineChart
-                      timeline={report.timeline}
-                      requiredDps={report.required_dps}
-                      theoreticalDps={report.theoretical_team_dps}
-                    />
+                    <div className="result-tile">
+                      <div className="result-label">Cadence (pts/min)</div>
+                      <div
+                        className="result-value telemetry-value-compact"
+                        data-testid="kpi-whiwa-pts-per-min"
+                      >
+                        {report.whiwa_summary
+                          ? `${formatNumber(report.whiwa_summary.points_per_sec * 60, 0)} pts/min`
+                          : "--"}
+                      </div>
+                    </div>
+                    <div className="result-tile">
+                      <div className="result-label">Rotation Moy. vs Cible</div>
+                      <div
+                        className="result-value telemetry-value-compact"
+                        data-testid="kpi-avg-rotation"
+                      >
+                        {hasCompletedRotation && report.measured_avg_rotation_secs !== null
+                          ? `${report.measured_avg_rotation_secs.toFixed(1)}s`
+                          : "— (< 1 rota)"}{" "}
+                        <span className="text-muted">
+                          / {report.target_rotation_secs.toFixed(1)}s
+                        </span>
+                      </div>
+                    </div>
+                    <div className="result-tile">
+                      <div className="result-label">Downtime</div>
+                      <div className="result-value telemetry-value-compact">
+                        {report.downtime_secs.toFixed(1)}s
+                      </div>
+                    </div>
+                    <div className="result-tile">
+                      <div className="result-label">Esquives</div>
+                      <div className="result-value telemetry-value-compact">
+                        {report.dodge_count}
+                      </div>
+                    </div>
+                    {report.concerto_summary && (
+                      <div className="result-tile">
+                        <div className="result-label">Efficacité Outro</div>
+                        <div
+                          className="result-value telemetry-value-compact"
+                          data-testid="kpi-outro-efficiency"
+                        >
+                          {report.concerto_summary.outro_ready_swaps}/
+                          {report.concerto_summary.total_swaps} (
+                          {report.concerto_summary.outro_efficiency_pct.toFixed(0)}%)
+                        </div>
+                      </div>
+                    )}
                   </>
                 ) : (
                   <>
-                    <h3 className="subsection-title">Activité Combat &amp; Cadence (Actions/s)</h3>
+                    <div className="result-tile">
+                      <div className="result-label">DPS Observé</div>
+                      <div className="result-value" data-testid="kpi-observed-dps">
+                        {reportHasBossHp ? (
+                          formatNumber(report.observed_dps, 0)
+                        ) : (
+                          <span
+                            className="telemetry-kpi-wave-badge"
+                            data-testid="kpi-wave-mode-label"
+                          >
+                            Mode Vagues / Sans barre Boss
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                    {reportHasBossHp && (
+                      <div className="result-tile">
+                        <div className="result-label">PV Boss restants</div>
+                        <div
+                          className="result-value telemetry-value-compact"
+                          data-testid="kpi-boss-hp-remaining"
+                        >
+                          {report.boss_hp_remaining_pct.toFixed(1)}%
+                        </div>
+                      </div>
+                    )}
+                    <div className="result-tile">
+                      <div className="result-label">DPS Théorique</div>
+                      <div className="result-value">
+                        {report.theoretical_team_dps !== null
+                          ? formatNumber(report.theoretical_team_dps, 0)
+                          : "--"}
+                      </div>
+                    </div>
+                    <div className="result-tile">
+                      <div className="result-label">DPS Requis 3★</div>
+                      <div className="result-value">
+                        {report.required_dps !== null ? formatNumber(report.required_dps, 0) : "--"}
+                      </div>
+                    </div>
+                    <div className="result-tile">
+                      <div className="result-label">Efficacité %</div>
+                      <div className="result-value">
+                        {report.execution_efficiency_pct !== null
+                          ? `${report.execution_efficiency_pct.toFixed(1)}%`
+                          : "--"}
+                      </div>
+                    </div>
+                    <div className="result-tile">
+                      <div className="result-label">Rotation Moy. vs Cible</div>
+                      <div
+                        className="result-value telemetry-value-compact"
+                        data-testid="kpi-avg-rotation"
+                      >
+                        {hasCompletedRotation && report.measured_avg_rotation_secs !== null
+                          ? `${report.measured_avg_rotation_secs.toFixed(1)}s`
+                          : "— (< 1 rota)"}{" "}
+                        <span className="text-muted">
+                          / {report.target_rotation_secs.toFixed(1)}s
+                        </span>
+                      </div>
+                    </div>
+                    <div className="result-tile">
+                      <div className="result-label">Downtime</div>
+                      <div className="result-value telemetry-value-compact">
+                        {report.downtime_secs.toFixed(1)}s
+                      </div>
+                    </div>
+                    <div className="result-tile">
+                      <div className="result-label">Esquives</div>
+                      <div className="result-value telemetry-value-compact">
+                        {report.dodge_count}
+                      </div>
+                    </div>
+                    {report.concerto_summary && (
+                      <div className="result-tile">
+                        <div className="result-label">Efficacité Outro</div>
+                        <div
+                          className="result-value telemetry-value-compact"
+                          data-testid="kpi-outro-efficiency"
+                        >
+                          {report.concerto_summary.outro_ready_swaps}/
+                          {report.concerto_summary.total_swaps} (
+                          {report.concerto_summary.outro_efficiency_pct.toFixed(0)}%)
+                        </div>
+                      </div>
+                    )}
+                  </>
+                )}
+              </div>
+
+              {report.concerto_summary && (
+                <div className="concerto-summary-strip" data-testid="telemetry-concerto-summary">
+                  <span>
+                    <strong>Outros réussis (Concerto ≥ 90 %) :</strong>{" "}
+                    {report.concerto_summary.outro_ready_swaps}/
+                    {report.concerto_summary.total_swaps} swaps (
+                    {report.concerto_summary.outro_efficiency_pct.toFixed(0)} %)
+                  </span>
+                  <span className="concerto-summary-sep" aria-hidden="true">
+                    ·
+                  </span>
+                  <span>
+                    <strong>Concerto moy. au swap :</strong>{" "}
+                    {report.concerto_summary.avg_concerto_at_swap_pct.toFixed(0)} %
+                  </span>
+                  <span className="concerto-summary-sep" aria-hidden="true">
+                    ·
+                  </span>
+                  <span>
+                    <strong>Pic :</strong> {report.concerto_summary.peak_concerto_pct.toFixed(0)} %
+                  </span>
+                </div>
+              )}
+
+              {isWhiwaReport ? (
+                <>
+                  {report.whiwa_timeline && report.whiwa_timeline.length > 0 && (
+                    <div className="telemetry-section-block">
+                      <h3 className="subsection-title">Évolution du Score WhiWa</h3>
+                      <WhiwaScoreTimelineChart
+                        timeline={report.whiwa_timeline}
+                        targetSScore={report.whiwa_summary?.target_s_score ?? null}
+                        targetSsScore={report.whiwa_summary?.target_ss_score ?? null}
+                        targetSssScore={report.whiwa_summary?.target_sss_score ?? null}
+                      />
+                    </div>
+                  )}
+                  <div className="telemetry-section-block">
+                    <div className="captured-inputs-header">
+                      <h3 className="subsection-title">
+                        Activité Combat &amp; Cadence (Actions/s)
+                      </h3>
+                      {!reportHasBossHp && (
+                        <span
+                          className="telemetry-kpi-wave-badge"
+                          data-testid="kpi-wave-mode-label"
+                        >
+                          Mode Vagues / Sans barre Boss
+                        </span>
+                      )}
+                    </div>
                     <CombatCadenceChart
                       actionLog={report.input_summary?.action_log ?? []}
                       durationSecs={report.duration_secs}
                       whiwaSummary={report.whiwa_summary ?? null}
                     />
-                  </>
-                )}
-              </div>
+                  </div>
+                </>
+              ) : (
+                <div className="telemetry-section-block">
+                  {reportHasBossHp ? (
+                    <>
+                      <h3 className="subsection-title">
+                        Courbe Temps Réel — PV Boss % &amp; DPS Observé
+                      </h3>
+                      <TelemetryTimelineChart
+                        timeline={report.timeline}
+                        requiredDps={report.required_dps}
+                        theoreticalDps={report.theoretical_team_dps}
+                      />
+                    </>
+                  ) : (
+                    <>
+                      <h3 className="subsection-title">
+                        Activité Combat &amp; Cadence (Actions/s)
+                      </h3>
+                      <CombatCadenceChart
+                        actionLog={report.input_summary?.action_log ?? []}
+                        durationSecs={report.duration_secs}
+                        whiwaSummary={report.whiwa_summary ?? null}
+                      />
+                    </>
+                  )}
+                </div>
+              )}
 
               <div className="telemetry-section-block">
                 <h3 className="subsection-title">Répartition du Temps Terrain (Field-Time)</h3>
                 <FieldTimeRibbon fieldShares={report.field_shares} />
               </div>
+
+              {report.rotation_cycles && report.rotation_cycles.length > 0 && (
+                <div className="telemetry-section-block" data-testid="telemetry-rotation-cycles">
+                  <h3 className="subsection-title">
+                    Détail par Rotation ({report.rotation_cycles.length})
+                  </h3>
+                  <div className="runs-table-wrap">
+                    <table className="rotation-cycles-table">
+                      <thead>
+                        <tr>
+                          <th>Rotation</th>
+                          <th>Fenêtre</th>
+                          <th>Durée</th>
+                          <th>Slots visités</th>
+                          <th>Inputs</th>
+                          <th>Libérations</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {report.rotation_cycles.map((cycle) => {
+                          const isOnTarget =
+                            report.target_rotation_secs <= 0 ||
+                            cycle.duration_secs <= report.target_rotation_secs * 1.12;
+                          const slotsLabel =
+                            cycle.slots_visited.length > 0
+                              ? cycle.slots_visited.map((slot) => `P${slot}`).join(" → ")
+                              : "--";
+                          return (
+                            <tr key={`rotation-cycle-${cycle.cycle_index}-${cycle.start_secs}`}>
+                              <td>
+                                <strong>#{cycle.cycle_index}</strong>
+                              </td>
+                              <td>
+                                {cycle.start_secs.toFixed(1)}s → {cycle.end_secs.toFixed(1)}s
+                              </td>
+                              <td>
+                                <span
+                                  className={
+                                    isOnTarget ? "rotation-duration-ok" : "rotation-duration-slow"
+                                  }
+                                >
+                                  {cycle.duration_secs.toFixed(1)}s
+                                </span>
+                              </td>
+                              <td>{slotsLabel}</td>
+                              <td>{cycle.input_count}</td>
+                              <td>{cycle.liberation_count}</td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              )}
 
               <div className="telemetry-section-block" data-testid="telemetry-captured-inputs">
                 {(() => {

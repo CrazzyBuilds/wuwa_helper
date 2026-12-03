@@ -788,6 +788,30 @@ export interface InputActionSummary {
   action_log: RecordedInputPoint[];
 }
 
+export interface WhiwaTimelinePoint {
+  elapsed_secs: number;
+  score: number;
+  rolling_points_per_sec: number;
+}
+
+export interface RotationCycleSummary {
+  cycle_index: number;
+  start_secs: number;
+  end_secs: number;
+  duration_secs: number;
+  slots_visited: number[];
+  input_count: number;
+  liberation_count: number;
+}
+
+export interface ConcertoExecutionSummary {
+  total_swaps: number;
+  outro_ready_swaps: number;
+  outro_efficiency_pct: number;
+  avg_concerto_at_swap_pct: number;
+  peak_concerto_pct: number;
+}
+
 export interface RunDiagnosticReport {
   mode: EndgameMode;
   floor_name: string;
@@ -812,6 +836,9 @@ export interface RunDiagnosticReport {
   whiwa_summary?: WhiwaScoreSummary | null;
   input_summary?: InputActionSummary;
   note?: string | null;
+  whiwa_timeline?: WhiwaTimelinePoint[];
+  rotation_cycles?: RotationCycleSummary[];
+  concerto_summary?: ConcertoExecutionSummary | null;
 }
 
 export interface LiveOverlaySnapshot {

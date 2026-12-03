@@ -304,4 +304,61 @@ describe("reportExport", () => {
     const whiwaOnly = extractRunTrendPoints(runs, "whiwa");
     expect(whiwaOnly.map((p) => p.id)).toEqual(["run-2"]);
   });
+
+  it("omits empty ToA Boss DPS rows on WhiWa runs with empty timeline and includes WhiWa KPIs, Concerto summary, and rotation cycles table in Markdown", () => {
+    const whiwaPureReport: RunDiagnosticReport = {
+      ...SAMPLE_WHIWA_REPORT,
+      duration_secs: 120.0,
+      observed_dps: 0,
+      theoretical_team_dps: null,
+      required_dps: null,
+      execution_efficiency_pct: null,
+      timeline: [],
+      concerto_summary: {
+        total_swaps: 10,
+        outro_ready_swaps: 8,
+        outro_efficiency_pct: 80.0,
+        avg_concerto_at_swap_pct: 91.4,
+        peak_concerto_pct: 100.0,
+      },
+      rotation_cycles: [
+        {
+          cycle_index: 1,
+          start_secs: 0.0,
+          end_secs: 24.5,
+          duration_secs: 24.5,
+          slots_visited: [1, 2, 3],
+          input_count: 34,
+          liberation_count: 3,
+        },
+        {
+          cycle_index: 2,
+          start_secs: 24.5,
+          end_secs: 54.0,
+          duration_secs: 29.5,
+          slots_visited: [1, 3, 2],
+          input_count: 38,
+          liberation_count: 2,
+        },
+      ],
+    };
+
+    const md = formatRunReportMarkdown(whiwaPureReport);
+
+    expect(md).toContain("| Durée | 120.0s |");
+    expect(md).toContain("| Grade WhiWa | SS |");
+    expect(md).toContain("| Score WhiWa | 5,600 pts |");
+    expect(md).toContain("| Rythme WhiWa | 23.3 pts/s (1,398 pts/min) |");
+    expect(md).toContain("| Score projeté WhiWa | 5,600 pts |");
+    expect(md).not.toContain("| PV Boss restants |");
+    expect(md).not.toContain("| DPS moyen observé |");
+    expect(md).not.toContain("| DPS requis 3★ |");
+    expect(md).toContain(
+      "| Efficacité Outro (Concerto ≥ 90 %) | 8/10 swaps (80%) · moy. 91% · pic 100% |",
+    );
+    expect(md).toContain("## Détail par rotation");
+    expect(md).toContain("| Rotation | Fenêtre | Durée | Slots | Inputs | Libérations |");
+    expect(md).toContain("| #1 | 0.0s → 24.5s | 24.5s | P1 → P2 → P3 | 34 | 3 |");
+    expect(md).toContain("| #2 | 24.5s → 54.0s | 29.5s | P1 → P3 → P2 | 38 | 2 |");
+  });
 });

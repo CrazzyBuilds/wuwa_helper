@@ -76,6 +76,13 @@ const BOSS_HP_MAX_SINGLE_STEP_DROP_PCT: f64 = 25.0;
 /// Maximum upward boss HP jump (%) tolerated on a 2-sample window before anti-glitch rejection.
 const BOSS_HP_MAX_TWO_SAMPLE_UP_JUMP_PCT: f64 = 8.0;
 
+/// Minimum inter-sample gap (ms) before offline timeline analysis relaxes single-step downward
+/// boss HP drop clamping for sparse synthetic/replay timelines.
+const BOSS_HP_SPARSE_DT_MS: u64 = 5_000;
+
+/// Maximum lookback window (ms) before a team swap to evaluate the outgoing Concerto percentage.
+const CONCERTO_SWAP_LOOKBACK_MS: u64 = 1_500;
+
 /// Inter-frame interval (ms) at or below which live visual-only slot changes require 2
 /// consecutive agreeing frames to prevent 1-frame VFX/cutscene slot blips.
 const VISUAL_SLOT_DEBOUNCE_MAX_DT_MS: u64 = 500;
@@ -162,6 +169,9 @@ const WHIWA_SPARSE_DT_MS: u64 = 5_000;
 
 /// Additional WhiWa points/second allowance when offline samples are spaced > 5 seconds apart.
 const WHIWA_SPARSE_MAX_PTS_PER_SEC: u64 = 100;
+
+/// Trailing window duration (seconds) used for Whimpering Wastes rolling points/sec pace.
+const WHIWA_ROLLING_WINDOW_SECS: f64 = 10.0;
 
 /// Physical keyboard layout used to map Echo skill polling without colliding with movement keys.
 ///
@@ -734,6 +744,51 @@ pub struct WhiwaScoreSummary {
     pub grade: String,
 }
 
+/// Single timestamped point on the Whimpering Wastes score progression curve.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WhiwaTimelinePoint {
+    /// Elapsed combat time in seconds from run start.
+    pub elapsed_secs: f64,
+    /// Monotonic accepted Whimpering Wastes score at this timestamp.
+    pub score: u32,
+    /// Trailing 10-second rolling points/sec pace.
+    pub rolling_points_per_sec: f64,
+}
+
+/// Detailed metrics for an individual completed rotation cycle.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RotationCycleSummary {
+    /// 1-based rotation index (`1`, `2`, `3`, ...).
+    pub cycle_index: u32,
+    /// Start time in seconds relative to run start.
+    pub start_secs: f64,
+    /// End time in seconds relative to run start.
+    pub end_secs: f64,
+    /// Cycle duration in seconds (`end_secs - start_secs`).
+    pub duration_secs: f64,
+    /// Distinct team slots visited during this rotation in chronological first-visit order.
+    pub slots_visited: Vec<u8>,
+    /// Total combat inputs recorded inside `[start_secs, end_secs]`.
+    pub input_count: u32,
+    /// Number of Resonance Liberation inputs inside `[start_secs, end_secs]`.
+    pub liberation_count: u32,
+}
+
+/// Summary of Concerto Energy & Outro trigger discipline across team swaps.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ConcertoExecutionSummary {
+    /// Total team swaps observed with a recent Concerto reading (`<= 1.5s` prior).
+    pub total_swaps: u32,
+    /// Swaps triggered while Concerto was `>= 90.0%` (true Outro activation).
+    pub outro_ready_swaps: u32,
+    /// Percentage of evaluated swaps that triggered an Outro (`0.0..=100.0`).
+    pub outro_efficiency_pct: f64,
+    /// Mean Concerto percentage right before evaluated swaps (`0.0..=100.0`).
+    pub avg_concerto_at_swap_pct: f64,
+    /// Highest Concerto percentage observed during the run (`0.0..=100.0`).
+    pub peak_concerto_pct: f64,
+}
+
 /// Single timestamped combat action point recorded in a run's input timeline.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RecordedInputPoint {
@@ -825,6 +880,15 @@ pub struct RunDiagnosticReport {
     /// Optional user-edited note attached to this combat run.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
+    /// Monotonic Whimpering Wastes score progression curve (`mode == EndgameMode::WhiWa`).
+    #[serde(default)]
+    pub whiwa_timeline: Vec<WhiwaTimelinePoint>,
+    /// Detailed breakdown of each completed rotation cycle returning to slot 1.
+    #[serde(default)]
+    pub rotation_cycles: Vec<RotationCycleSummary>,
+    /// Summary of Concerto Energy & Outro trigger discipline across team swaps.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub concerto_summary: Option<ConcertoExecutionSummary>,
 }
 
 /// Configuration for the streaming [`LiveOverlayTracker`].
@@ -984,6 +1048,53 @@ fn compute_pace_delta_secs(
     Some(expected_elapsed_for_hp - elapsed_secs)
 }
 
+/// Applies 3-sample rolling median smoothing and anti-glitch guarding to incoming
+/// `boss_hp_pct` readings so 1-frame VFX flashes (spiking up or plunging sharply)
+/// do not corrupt live or post-run HP%, rolling DPS, or pace delta while steady
+/// combat drops remain zero-lag.
+fn smooth_boss_hp_sample(
+    window: &mut VecDeque<f64>,
+    last_hp: Option<f64>,
+    raw_clamped: f64,
+) -> f64 {
+    if window.len() >= BOSS_HP_MEDIAN_WINDOW {
+        let _ = window.pop_front();
+    }
+    window.push_back(raw_clamped);
+
+    match window.len() {
+        0 | 1 => raw_clamped,
+        2 => {
+            let Some(prev_hp) = last_hp else {
+                return raw_clamped;
+            };
+            if raw_clamped > prev_hp + BOSS_HP_MAX_TWO_SAMPLE_UP_JUMP_PCT
+                || prev_hp - raw_clamped > BOSS_HP_MAX_SINGLE_STEP_DROP_PCT
+            {
+                prev_hp
+            } else {
+                raw_clamped
+            }
+        }
+        _ => {
+            let mut sorted = [window[0], window[1], window[2]];
+            sorted.sort_by(f64::total_cmp);
+            let median = sorted[1];
+            match last_hp {
+                Some(prev_hp) if raw_clamped > prev_hp + FLOAT_EPSILON => {
+                    if window[0] > prev_hp + 5.0 {
+                        median
+                    } else {
+                        median.min(prev_hp)
+                    }
+                }
+                Some(prev_hp) if prev_hp - raw_clamped > BOSS_HP_MAX_SINGLE_STEP_DROP_PCT => median,
+                _ => raw_clamped,
+            }
+        }
+    }
+}
+
 /// Builds the DPS and pace timeline from confident samples.
 fn build_timeline(
     confident_samples: &[&FrameTelemetrySample],
@@ -994,6 +1105,9 @@ fn build_timeline(
 ) -> Vec<DpsTimelinePoint> {
     let mut timeline = Vec::with_capacity(confident_samples.len());
     let mut damage_points: Vec<(f64, f64)> = Vec::with_capacity(confident_samples.len());
+    let mut boss_hp_window: VecDeque<f64> = VecDeque::with_capacity(BOSS_HP_MEDIAN_WINDOW);
+    let mut last_boss_hp_pct: Option<f64> = None;
+    let mut last_hp_ts_ms: Option<u64> = None;
 
     for sample in confident_samples {
         let Some(raw_hp) = sample.boss_hp_pct else {
@@ -1003,7 +1117,20 @@ fn build_timeline(
             continue;
         }
 
-        let boss_hp_pct = raw_hp.clamp(0.0, 100.0);
+        let raw_clamped = raw_hp.clamp(0.0, 100.0);
+        let is_sparse_downward_drop = last_hp_ts_ms.is_some_and(|prev_ts| {
+            sample.timestamp_ms.saturating_sub(prev_ts) > BOSS_HP_SPARSE_DT_MS
+        }) && last_boss_hp_pct
+            .is_some_and(|prev_hp| raw_clamped <= prev_hp);
+        let smoothing_prev = if is_sparse_downward_drop {
+            None
+        } else {
+            last_boss_hp_pct
+        };
+        let boss_hp_pct = smooth_boss_hp_sample(&mut boss_hp_window, smoothing_prev, raw_clamped);
+        last_boss_hp_pct = Some(boss_hp_pct);
+        last_hp_ts_ms = Some(sample.timestamp_ms);
+
         let elapsed_secs = sample.timestamp_ms.saturating_sub(start_ts_ms) as f64 / 1000.0;
         let damage_dealt = total_boss_hp.map_or(0.0, |hp| hp * (100.0 - boss_hp_pct) / 100.0);
         let cumulative_dps = if elapsed_secs > 0.0 {
@@ -1235,20 +1362,25 @@ fn reconstruct_field_time(
     (field_segments, field_shares)
 }
 
-/// Estimates average rotation duration from genuine completed return cycles to slot 1
+/// Extracts detailed summaries for every genuine completed rotation cycle returning to slot 1
 /// (after visiting at least one other slot and lasting `>= MIN_ROTATION_RETURN_SECS` = `8.0s`).
-///
-/// Returns `None` when zero full cycles were completed (e.g., short runs or single-slot runs).
-fn estimate_avg_rotation_secs(field_segments: &[FieldTimeSegment]) -> Option<f64> {
+fn extract_rotation_cycles(
+    field_segments: &[FieldTimeSegment],
+    sorted_inputs: &[InputEvent],
+    start_ts_ms: u64,
+) -> Vec<RotationCycleSummary> {
     let mut last_anchor_secs: Option<f64> = None;
     let mut visited_other_slot = false;
-    let mut total_interval_secs = 0.0;
-    let mut cycle_count: u32 = 0;
+    let mut slots_visited: Vec<u8> = Vec::new();
+    let mut cycles: Vec<RotationCycleSummary> = Vec::new();
 
     for seg in field_segments {
         if seg.slot != 1 {
             if last_anchor_secs.is_some() {
                 visited_other_slot = true;
+                if !slots_visited.contains(&seg.slot) {
+                    slots_visited.push(seg.slot);
+                }
             }
             continue;
         }
@@ -1256,24 +1388,144 @@ fn estimate_avg_rotation_secs(field_segments: &[FieldTimeSegment]) -> Option<f64
             None => {
                 last_anchor_secs = Some(seg.start_secs);
                 visited_other_slot = false;
+                slots_visited.clear();
+                slots_visited.push(1);
             }
             Some(anchor) => {
                 let interval = seg.start_secs - anchor;
                 if visited_other_slot && interval + FLOAT_EPSILON >= MIN_ROTATION_RETURN_SECS {
-                    total_interval_secs += interval;
-                    cycle_count += 1;
+                    let end_secs = seg.start_secs;
+                    let mut input_count: u32 = 0;
+                    let mut liberation_count: u32 = 0;
+
+                    for ev in sorted_inputs {
+                        if ev.timestamp_ms < start_ts_ms {
+                            continue;
+                        }
+                        let ev_secs = (ev.timestamp_ms - start_ts_ms) as f64 / 1000.0;
+                        if ev_secs + FLOAT_EPSILON >= anchor && ev_secs <= end_secs + FLOAT_EPSILON
+                        {
+                            input_count = input_count.saturating_add(1);
+                            if ev.action == CombatAction::Liberation {
+                                liberation_count = liberation_count.saturating_add(1);
+                            }
+                        }
+                    }
+
+                    let cycle_index =
+                        u32::try_from(cycles.len().saturating_add(1)).unwrap_or(u32::MAX);
+                    cycles.push(RotationCycleSummary {
+                        cycle_index,
+                        start_secs: anchor,
+                        end_secs,
+                        duration_secs: interval.max(0.0),
+                        slots_visited: slots_visited.clone(),
+                        input_count,
+                        liberation_count,
+                    });
+
                     last_anchor_secs = Some(seg.start_secs);
                     visited_other_slot = false;
+                    slots_visited.clear();
+                    slots_visited.push(1);
                 }
             }
         }
     }
 
-    if cycle_count > 0 {
-        Some(total_interval_secs / f64::from(cycle_count))
-    } else {
-        None
+    cycles
+}
+
+/// Evaluates Concerto Energy & Outro trigger discipline across team swaps.
+///
+/// Prefers explicit `CombatAction::Swap` inputs in `[start_ts_ms, end_ts_ms]` when present,
+/// falling back to `field_segments.windows(2)` slot transitions when no explicit swaps were logged.
+fn build_concerto_summary(
+    confident_samples: &[&FrameTelemetrySample],
+    field_segments: &[FieldTimeSegment],
+    sorted_inputs: &[InputEvent],
+    start_ts_ms: u64,
+    end_ts_ms: u64,
+) -> Option<ConcertoExecutionSummary> {
+    let concerto_samples: Vec<(u64, Option<u8>, f64)> = confident_samples
+        .iter()
+        .filter_map(|s| {
+            s.concerto_pct
+                .filter(|c| c.is_finite())
+                .map(|c| (s.timestamp_ms, s.active_slot, c.clamp(0.0, 100.0)))
+        })
+        .collect();
+
+    if concerto_samples.is_empty() {
+        return None;
     }
+
+    let peak_concerto_pct = concerto_samples
+        .iter()
+        .map(|&(_, _, pct)| pct)
+        .fold(0.0_f64, f64::max);
+
+    let explicit_swaps: Vec<(u64, u8)> = sorted_inputs
+        .iter()
+        .filter(|e| e.timestamp_ms >= start_ts_ms && e.timestamp_ms <= end_ts_ms)
+        .filter_map(|e| match e.action {
+            CombatAction::Swap(slot) if is_valid_slot(slot) => Some((e.timestamp_ms, slot)),
+            _ => None,
+        })
+        .collect();
+
+    let swap_events: Vec<(u64, u8)> = if !explicit_swaps.is_empty() {
+        explicit_swaps
+    } else {
+        field_segments
+            .windows(2)
+            .map(|pair| {
+                let offset_ms = (pair[1].start_secs * 1000.0).round().max(0.0) as u64;
+                (start_ts_ms.saturating_add(offset_ms), pair[1].slot)
+            })
+            .collect()
+    };
+
+    let mut total_swaps: u32 = 0;
+    let mut outro_ready_swaps: u32 = 0;
+    let mut concerto_sum = 0.0_f64;
+
+    for (swap_ts, target_slot) in swap_events {
+        let end_idx = concerto_samples.partition_point(|&(ts, _, _)| ts <= swap_ts);
+        let min_ts = swap_ts.saturating_sub(CONCERTO_SWAP_LOOKBACK_MS);
+        let reading = concerto_samples[..end_idx]
+            .iter()
+            .rev()
+            .take_while(|&&(ts, _, _)| ts >= min_ts)
+            .find(|&&(ts, active_slot, _)| !(ts == swap_ts && active_slot == Some(target_slot)))
+            .map(|&(_, _, pct)| pct);
+
+        if let Some(concerto) = reading {
+            total_swaps = total_swaps.saturating_add(1);
+            concerto_sum += concerto;
+            if concerto + FLOAT_EPSILON >= OUTRO_CONCERTO_THRESHOLD_PCT {
+                outro_ready_swaps = outro_ready_swaps.saturating_add(1);
+            }
+        }
+    }
+
+    let (outro_efficiency_pct, avg_concerto_at_swap_pct) = if total_swaps > 0 {
+        let denom = f64::from(total_swaps);
+        (
+            (f64::from(outro_ready_swaps) / denom) * 100.0,
+            concerto_sum / denom,
+        )
+    } else {
+        (0.0, 0.0)
+    };
+
+    Some(ConcertoExecutionSummary {
+        total_swaps,
+        outro_ready_swaps,
+        outro_efficiency_pct,
+        avg_concerto_at_swap_pct,
+        peak_concerto_pct,
+    })
 }
 
 /// Aggregated input-cadence metrics derived from sorted [`InputEvent`] logs.
@@ -1506,20 +1758,23 @@ fn resolve_whiwa_targets(whiwa_target_s_score: Option<u32>) -> (u32, u32, u32) {
     }
 }
 
-/// Computes the [`WhiwaScoreSummary`] when `mode == EndgameMode::WhiWa` and at least one
-/// confident sample carries a plausible monotonic `whiwa_score` reading.
-fn build_whiwa_score_summary(
+/// Computes the [`WhiwaScoreSummary`] and monotonic [`WhiwaTimelinePoint`] progression curve
+/// when `mode == EndgameMode::WhiWa` and at least one confident sample carries a plausible
+/// monotonic `whiwa_score` reading.
+fn build_whiwa_score_summary_and_timeline(
     input: &RunAnalysisInput,
     confident_samples: &[&FrameTelemetrySample],
+    start_ts_ms: u64,
     duration_secs: f64,
-) -> Option<WhiwaScoreSummary> {
+) -> (Option<WhiwaScoreSummary>, Vec<WhiwaTimelinePoint>) {
     if input.mode != EndgameMode::WhiWa {
-        return None;
+        return (None, Vec::new());
     }
 
     let mut accepted_score: Option<u32> = None;
     let mut last_accepted_ts_ms: Option<u64> = None;
     let mut pending_spike: Option<u32> = None;
+    let mut accepted_points: Vec<(f64, u32)> = Vec::new();
 
     for sample in confident_samples {
         let Some(score) = sample.whiwa_score else {
@@ -1551,6 +1806,8 @@ fn build_whiwa_score_summary(
         let confirmed_spike = pending_spike
             .is_some_and(|pending| score.abs_diff(pending) <= WHIWA_MAX_UNCONFIRMED_JUMP);
         if jump <= max_unconfirmed_jump || confirmed_spike {
+            let elapsed_secs = sample.timestamp_ms.saturating_sub(start_ts_ms) as f64 / 1000.0;
+            accepted_points.push((elapsed_secs, score));
             accepted_score = Some(score);
             last_accepted_ts_ms = Some(sample.timestamp_ms);
             pending_spike = None;
@@ -1559,7 +1816,48 @@ fn build_whiwa_score_summary(
         }
     }
 
-    let final_score = accepted_score?;
+    let Some(final_score) = accepted_score else {
+        return (None, Vec::new());
+    };
+
+    let mut whiwa_timeline = Vec::with_capacity(accepted_points.len());
+    for (idx, &(elapsed_secs, score)) in accepted_points.iter().enumerate() {
+        let is_first = idx == 0;
+        let is_last = idx + 1 == accepted_points.len();
+        let score_changed = idx > 0 && score != accepted_points[idx - 1].1;
+        let duplicate_of_prev = whiwa_timeline
+            .last()
+            .is_some_and(|prev: &WhiwaTimelinePoint| {
+                (prev.elapsed_secs - elapsed_secs).abs() <= FLOAT_EPSILON && prev.score == score
+            });
+
+        if (is_first || is_last || score_changed) && !duplicate_of_prev {
+            let window_start = elapsed_secs - WHIWA_ROLLING_WINDOW_SECS - FLOAT_EPSILON;
+            let anchor = accepted_points[..idx]
+                .iter()
+                .copied()
+                .find(|(t, _)| *t >= window_start)
+                .or_else(|| accepted_points[..idx].last().copied());
+
+            let rolling_points_per_sec = match anchor {
+                Some((anchor_t, anchor_score)) => {
+                    let dt = elapsed_secs - anchor_t;
+                    if dt > 0.0 {
+                        f64::from(score.saturating_sub(anchor_score)) / dt
+                    } else {
+                        0.0
+                    }
+                }
+                None => 0.0,
+            };
+
+            whiwa_timeline.push(WhiwaTimelinePoint {
+                elapsed_secs,
+                score,
+                rolling_points_per_sec,
+            });
+        }
+    }
 
     let (target_s_score, target_ss_score, target_sss_score) =
         resolve_whiwa_targets(input.whiwa_target_s_score);
@@ -1590,15 +1888,18 @@ fn build_whiwa_score_summary(
         "B"
     };
 
-    Some(WhiwaScoreSummary {
-        final_score,
-        target_s_score,
-        target_ss_score,
-        target_sss_score,
-        points_per_sec,
-        projected_score,
-        grade: grade.to_string(),
-    })
+    (
+        Some(WhiwaScoreSummary {
+            final_score,
+            target_s_score,
+            target_ss_score,
+            target_sss_score,
+            points_per_sec,
+            projected_score,
+            grade: grade.to_string(),
+        }),
+        whiwa_timeline,
+    )
 }
 
 /// Builds a concise, human-readable summary message for a Whimpering Wastes scored run.
@@ -1791,6 +2092,9 @@ pub fn analyze_combat_run(input: &RunAnalysisInput) -> Result<RunDiagnosticRepor
             whiwa_summary: None,
             input_summary,
             note: None,
+            whiwa_timeline: Vec::new(),
+            rotation_cycles: Vec::new(),
+            concerto_summary: None,
         });
     };
 
@@ -1836,6 +2140,9 @@ pub fn analyze_combat_run(input: &RunAnalysisInput) -> Result<RunDiagnosticRepor
             whiwa_summary: None,
             input_summary,
             note: None,
+            whiwa_timeline: Vec::new(),
+            rotation_cycles: Vec::new(),
+            concerto_summary: None,
         });
     }
 
@@ -1881,7 +2188,20 @@ pub fn analyze_combat_run(input: &RunAnalysisInput) -> Result<RunDiagnosticRepor
         &input.member_names,
     );
 
-    let measured_avg_rotation_secs = estimate_avg_rotation_secs(&field_segments);
+    let rotation_cycles = extract_rotation_cycles(&field_segments, &sorted_inputs, start_ts_ms);
+    let measured_avg_rotation_secs = if rotation_cycles.is_empty() {
+        None
+    } else {
+        let total: f64 = rotation_cycles.iter().map(|c| c.duration_secs).sum();
+        Some(total / rotation_cycles.len() as f64)
+    };
+    let concerto_summary = build_concerto_summary(
+        &confident_samples,
+        &field_segments,
+        &sorted_inputs,
+        start_ts_ms,
+        end_ts_ms,
+    );
     let cadence = analyze_input_cadence(&sorted_inputs, dodge_count);
 
     let findings = collect_execution_findings(
@@ -1892,7 +2212,12 @@ pub fn analyze_combat_run(input: &RunAnalysisInput) -> Result<RunDiagnosticRepor
         &field_shares,
     );
 
-    let whiwa_summary = build_whiwa_score_summary(input, &confident_samples, duration_secs);
+    let (whiwa_summary, whiwa_timeline) = build_whiwa_score_summary_and_timeline(
+        input,
+        &confident_samples,
+        start_ts_ms,
+        duration_secs,
+    );
 
     let within_time_limit = input
         .three_star_time_limit_secs
@@ -1967,6 +2292,9 @@ pub fn analyze_combat_run(input: &RunAnalysisInput) -> Result<RunDiagnosticRepor
         whiwa_summary,
         input_summary,
         note: None,
+        whiwa_timeline,
+        rotation_cycles,
+        concerto_summary,
     })
 }
 
@@ -2327,49 +2655,7 @@ impl LiveOverlayTracker {
     /// do not corrupt live HP%, rolling DPS, or pace delta while steady combat drops remain
     /// zero-lag.
     fn smooth_boss_hp(&mut self, raw_clamped: f64) -> f64 {
-        if self.boss_hp_window.len() >= BOSS_HP_MEDIAN_WINDOW {
-            let _ = self.boss_hp_window.pop_front();
-        }
-        self.boss_hp_window.push_back(raw_clamped);
-
-        let prev = self.last_boss_hp_pct;
-        match self.boss_hp_window.len() {
-            0 | 1 => raw_clamped,
-            2 => {
-                let Some(prev_hp) = prev else {
-                    return raw_clamped;
-                };
-                if raw_clamped > prev_hp + BOSS_HP_MAX_TWO_SAMPLE_UP_JUMP_PCT
-                    || prev_hp - raw_clamped > BOSS_HP_MAX_SINGLE_STEP_DROP_PCT
-                {
-                    prev_hp
-                } else {
-                    raw_clamped
-                }
-            }
-            _ => {
-                let mut sorted = [
-                    self.boss_hp_window[0],
-                    self.boss_hp_window[1],
-                    self.boss_hp_window[2],
-                ];
-                sorted.sort_by(f64::total_cmp);
-                let median = sorted[1];
-                match prev {
-                    Some(prev_hp) if raw_clamped > prev_hp + FLOAT_EPSILON => {
-                        if self.boss_hp_window[0] > prev_hp + 5.0 {
-                            median
-                        } else {
-                            median.min(prev_hp)
-                        }
-                    }
-                    Some(prev_hp) if prev_hp - raw_clamped > BOSS_HP_MAX_SINGLE_STEP_DROP_PCT => {
-                        median
-                    }
-                    _ => raw_clamped,
-                }
-            }
-        }
+        smooth_boss_hp_sample(&mut self.boss_hp_window, self.last_boss_hp_pct, raw_clamped)
     }
 
     fn apply_slot_transition(&mut self, new_slot: u8, ts_ms: u64) {
@@ -4323,5 +4609,348 @@ mod tests {
         let _ = tracker.ingest_sample(sample(14_200, Some(75.0), Some(2), None, 0.90));
         let s_v3 = tracker.ingest_sample(sample(14_400, Some(74.0), Some(2), None, 0.90));
         assert_eq!(s_v3.active_slot, 2);
+    }
+
+    #[test]
+    fn post_run_timeline_filters_one_frame_boss_hp_vfx_glitches_identically_to_live_tracker() {
+        let samples = vec![
+            sample(1_000, Some(88.0), Some(1), None, 0.95),
+            sample(1_100, Some(86.0), Some(1), None, 0.95),
+            sample(1_200, Some(12.0), Some(1), None, 0.95), // 1-frame downward VFX plunge!
+            sample(1_300, Some(84.0), Some(1), None, 0.95),
+            sample(1_400, Some(99.0), Some(1), None, 0.95), // 1-frame upward VFX spike!
+            sample(1_500, Some(82.0), Some(1), None, 0.95),
+        ];
+
+        let mut tracker = LiveOverlayTracker::new(LiveOverlayConfig {
+            total_boss_hp: Some(2_000_000.0),
+            three_star_time_limit_secs: Some(120),
+            target_rotation_secs: 25.0,
+            outro_buff_duration_secs: 14.0,
+            mode: Some(EndgameMode::Toa),
+        });
+        let live_hps: Vec<f64> = samples
+            .iter()
+            .map(|s| {
+                tracker
+                    .ingest_sample(s.clone())
+                    .boss_hp_pct
+                    .expect("live smoothed hp")
+            })
+            .collect();
+
+        let report = analyze_combat_run(&RunAnalysisInput {
+            mode: EndgameMode::Toa,
+            floor_name: "Boss HP Parity Test".to_string(),
+            total_boss_hp: Some(2_000_000.0),
+            three_star_time_limit_secs: Some(120),
+            theoretical_team_dps: Some(40_000.0),
+            target_rotation_secs: 25.0,
+            member_names: default_members(),
+            samples,
+            inputs: vec![],
+            whiwa_target_s_score: None,
+        })
+        .expect("parity analysis");
+
+        let post_run_hps: Vec<f64> = report.timeline.iter().map(|p| p.boss_hp_pct).collect();
+        assert_eq!(post_run_hps, vec![88.0, 86.0, 86.0, 84.0, 84.0, 82.0]);
+        assert_eq!(post_run_hps, live_hps);
+        assert!((report.boss_hp_remaining_pct - 82.0).abs() < 1e-9);
+        assert!(report.whiwa_timeline.is_empty());
+    }
+
+    #[test]
+    fn whiwa_timeline_emits_monotonic_score_points_with_ten_second_rolling_pace_and_empty_on_toa() {
+        let make_whiwa = |ts_ms: u64, score: Option<u32>| FrameTelemetrySample {
+            timestamp_ms: ts_ms,
+            boss_hp_pct: None,
+            timer_remaining_secs: Some(120.0 - (ts_ms as f64 / 1000.0)),
+            active_slot: Some(1),
+            concerto_pct: None,
+            whiwa_score: score,
+            confidence: 0.95,
+        };
+
+        let whiwa_report = analyze_combat_run(&RunAnalysisInput {
+            mode: EndgameMode::WhiWa,
+            floor_name: "Infinite Torrents".to_string(),
+            total_boss_hp: None,
+            three_star_time_limit_secs: Some(120),
+            theoretical_team_dps: None,
+            target_rotation_secs: 25.0,
+            member_names: default_members(),
+            samples: vec![
+                make_whiwa(10_000, Some(0)),     // t=0s: first accepted
+                make_whiwa(15_000, Some(200)),   // t=5s: changed (+200 over 5s => 40 pts/s)
+                make_whiwa(16_000, Some(200)),   // t=6s: unchanged (not emitted)
+                make_whiwa(16_100, Some(9_900)), // stray spike (rejected)
+                make_whiwa(16_200, Some(50)),    // downward drop (rejected)
+                make_whiwa(20_000, Some(500)),   // t=10s: changed (+500 over 10s => 50 pts/s)
+                make_whiwa(25_000, Some(900)), // t=15s: changed (anchor t=5s, +700 / 10s => 70 pts/s)
+                make_whiwa(30_000, Some(900)), // t=20s: last accepted (anchor t=10s, +400 / 10s => 40 pts/s)
+            ],
+            inputs: vec![],
+            whiwa_target_s_score: Some(2_250),
+        })
+        .expect("whiwa timeline analysis");
+
+        assert_eq!(whiwa_report.whiwa_timeline.len(), 5);
+        assert_eq!(whiwa_report.whiwa_timeline[0].elapsed_secs, 0.0);
+        assert_eq!(whiwa_report.whiwa_timeline[0].score, 0);
+        assert_eq!(whiwa_report.whiwa_timeline[0].rolling_points_per_sec, 0.0);
+
+        assert!((whiwa_report.whiwa_timeline[1].elapsed_secs - 5.0).abs() < 1e-6);
+        assert_eq!(whiwa_report.whiwa_timeline[1].score, 200);
+        assert!((whiwa_report.whiwa_timeline[1].rolling_points_per_sec - 40.0).abs() < 1e-6);
+
+        assert!((whiwa_report.whiwa_timeline[2].elapsed_secs - 10.0).abs() < 1e-6);
+        assert_eq!(whiwa_report.whiwa_timeline[2].score, 500);
+        assert!((whiwa_report.whiwa_timeline[2].rolling_points_per_sec - 50.0).abs() < 1e-6);
+
+        assert!((whiwa_report.whiwa_timeline[3].elapsed_secs - 15.0).abs() < 1e-6);
+        assert_eq!(whiwa_report.whiwa_timeline[3].score, 900);
+        assert!((whiwa_report.whiwa_timeline[3].rolling_points_per_sec - 70.0).abs() < 1e-6);
+
+        assert!((whiwa_report.whiwa_timeline[4].elapsed_secs - 20.0).abs() < 1e-6);
+        assert_eq!(whiwa_report.whiwa_timeline[4].score, 900);
+        assert!((whiwa_report.whiwa_timeline[4].rolling_points_per_sec - 40.0).abs() < 1e-6);
+
+        // ToA runs must always leave whiwa_timeline empty even if a stray whiwa_score exists.
+        let toa_report = analyze_combat_run(&RunAnalysisInput {
+            mode: EndgameMode::Toa,
+            floor_name: "Hazard Tower Floor 1".to_string(),
+            total_boss_hp: Some(2_000_000.0),
+            three_star_time_limit_secs: Some(120),
+            theoretical_team_dps: Some(30_000.0),
+            target_rotation_secs: 25.0,
+            member_names: default_members(),
+            samples: vec![
+                FrameTelemetrySample {
+                    timestamp_ms: 0,
+                    boss_hp_pct: Some(100.0),
+                    timer_remaining_secs: Some(120.0),
+                    active_slot: Some(1),
+                    concerto_pct: None,
+                    whiwa_score: Some(100),
+                    confidence: 0.95,
+                },
+                FrameTelemetrySample {
+                    timestamp_ms: 10_000,
+                    boss_hp_pct: Some(90.0),
+                    timer_remaining_secs: Some(110.0),
+                    active_slot: Some(1),
+                    concerto_pct: None,
+                    whiwa_score: Some(500),
+                    confidence: 0.95,
+                },
+            ],
+            inputs: vec![],
+            whiwa_target_s_score: None,
+        })
+        .expect("toa analysis");
+        assert!(toa_report.whiwa_timeline.is_empty());
+        assert!(toa_report.whiwa_summary.is_none());
+    }
+
+    #[test]
+    fn rotation_cycles_report_exact_durations_slots_visited_and_input_liberation_counts() {
+        // Two completed rotations starting at t = 10_000ms:
+        // Cycle 1: 0s..20s (slot 1 -> 3 -> 2 -> 1), 6 inputs inside [0, 20], 2 Liberations.
+        // Cycle 2: 20s..46s (slot 1 -> 2 -> 1 with a quickswap at 23s..25s ignored), 5 inputs inside [20, 46], 1 Liberation.
+        let samples = vec![
+            sample(10_000, Some(100.0), Some(1), None, 0.95),
+            sample(30_000, Some(65.0), Some(1), None, 0.95),
+            sample(60_000, Some(20.0), Some(1), None, 0.95),
+        ];
+        let inputs = vec![
+            // Cycle 1 inputs [0.0s, 20.0s] (absolute 10_000..=30_000)
+            InputEvent {
+                timestamp_ms: 11_000,
+                action: CombatAction::Skill,
+            },
+            InputEvent {
+                timestamp_ms: 13_000,
+                action: CombatAction::Liberation,
+            },
+            InputEvent {
+                timestamp_ms: 17_000,
+                action: CombatAction::Swap(3),
+            },
+            InputEvent {
+                timestamp_ms: 22_000,
+                action: CombatAction::Liberation,
+            },
+            InputEvent {
+                timestamp_ms: 24_000,
+                action: CombatAction::Swap(2),
+            },
+            InputEvent {
+                timestamp_ms: 30_000, // boundary t=20.0s (counts in [0, 20] AND [20, 46])
+                action: CombatAction::Swap(1),
+            },
+            // Cycle 2 inputs (20.0s..=46.0s -> absolute 30_000..=56_000)
+            InputEvent {
+                timestamp_ms: 33_000, // quickswap at 23s -> 25s (< 8s from 20s)
+                action: CombatAction::Swap(2),
+            },
+            InputEvent {
+                timestamp_ms: 35_000,
+                action: CombatAction::Swap(1),
+            },
+            InputEvent {
+                timestamp_ms: 42_000,
+                action: CombatAction::Swap(2),
+            },
+            InputEvent {
+                timestamp_ms: 48_000,
+                action: CombatAction::Liberation,
+            },
+            InputEvent {
+                timestamp_ms: 56_000, // t=46.0s
+                action: CombatAction::Swap(1),
+            },
+            // Trailing input after cycle 2
+            InputEvent {
+                timestamp_ms: 58_000,
+                action: CombatAction::BasicAttack,
+            },
+        ];
+
+        let report = analyze_combat_run(&RunAnalysisInput {
+            mode: EndgameMode::Toa,
+            floor_name: "Rotation Breakdown Test".to_string(),
+            total_boss_hp: Some(3_000_000.0),
+            three_star_time_limit_secs: Some(120),
+            theoretical_team_dps: Some(40_000.0),
+            target_rotation_secs: 25.0,
+            member_names: default_members(),
+            samples,
+            inputs,
+            whiwa_target_s_score: None,
+        })
+        .expect("rotation breakdown analysis");
+
+        assert_eq!(report.rotation_cycles.len(), 2);
+
+        let c1 = &report.rotation_cycles[0];
+        assert_eq!(c1.cycle_index, 1);
+        assert!((c1.start_secs - 0.0).abs() < 1e-6);
+        assert!((c1.end_secs - 20.0).abs() < 1e-6);
+        assert!((c1.duration_secs - 20.0).abs() < 1e-6);
+        assert_eq!(c1.slots_visited, vec![1, 3, 2]);
+        assert_eq!(c1.input_count, 6);
+        assert_eq!(c1.liberation_count, 2);
+
+        let c2 = &report.rotation_cycles[1];
+        assert_eq!(c2.cycle_index, 2);
+        assert!((c2.start_secs - 20.0).abs() < 1e-6);
+        assert!((c2.end_secs - 46.0).abs() < 1e-6);
+        assert!((c2.duration_secs - 26.0).abs() < 1e-6);
+        assert_eq!(c2.slots_visited, vec![1, 2]);
+        assert_eq!(c2.input_count, 6); // includes boundary Swap(1) at 20.0s + 5 inputs in (20..=46]
+        assert_eq!(c2.liberation_count, 1);
+
+        assert!((report.measured_avg_rotation_secs.expect("avg rot") - 23.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn concerto_summary_distinguishes_outro_ready_swaps_from_early_swaps_and_supports_visual_fallback(
+    ) {
+        // Explicit Swap inputs:
+        // Swap 1 at t=10_000 (slot 2): prior sample at 9_500 has 95.0% Concerto -> Outro ready!
+        //   (sample at 10_000 already shows incoming slot 2 with 15.0% -> must use 9_500!)
+        // Swap 2 at t=18_000 (slot 3): prior sample at 17_200 has 60.0% Concerto -> early swap!
+        // Swap 3 at t=26_000 (slot 1): prior sample at 25_000 has 90.0% Concerto -> Outro ready (exact threshold)!
+        // Swap 4 at t=35_000 (slot 2): latest prior sample is at 30_000 (> 1500ms stale) -> NOT counted!
+        let samples = vec![
+            sample(0, Some(100.0), Some(1), Some(20.0), 0.95),
+            sample(9_500, Some(90.0), Some(1), Some(95.0), 0.95),
+            sample(10_000, Some(89.0), Some(2), Some(15.0), 0.95),
+            sample(17_200, Some(80.0), Some(2), Some(60.0), 0.95),
+            sample(18_000, Some(79.0), Some(3), Some(10.0), 0.95),
+            sample(25_000, Some(70.0), Some(3), Some(90.0), 0.95),
+            sample(26_000, Some(69.0), Some(1), Some(5.0), 0.95),
+            sample(30_000, Some(65.0), Some(1), Some(98.5), 0.95),
+            sample(36_000, Some(60.0), Some(2), None, 0.95),
+        ];
+        let inputs = vec![
+            InputEvent {
+                timestamp_ms: 10_000,
+                action: CombatAction::Swap(2),
+            },
+            InputEvent {
+                timestamp_ms: 18_000,
+                action: CombatAction::Swap(3),
+            },
+            InputEvent {
+                timestamp_ms: 26_000,
+                action: CombatAction::Swap(1),
+            },
+            InputEvent {
+                timestamp_ms: 35_000,
+                action: CombatAction::Swap(2),
+            },
+        ];
+
+        let report = analyze_combat_run(&RunAnalysisInput {
+            mode: EndgameMode::Toa,
+            floor_name: "Concerto Discipline Test".to_string(),
+            total_boss_hp: Some(2_000_000.0),
+            three_star_time_limit_secs: Some(120),
+            theoretical_team_dps: Some(35_000.0),
+            target_rotation_secs: 25.0,
+            member_names: default_members(),
+            samples: samples.clone(),
+            inputs,
+            whiwa_target_s_score: None,
+        })
+        .expect("concerto analysis");
+
+        let concerto = report.concerto_summary.expect("concerto_summary present");
+        assert_eq!(concerto.total_swaps, 3);
+        assert_eq!(concerto.outro_ready_swaps, 2);
+        assert!((concerto.outro_efficiency_pct - (200.0 / 3.0)).abs() < 1e-6);
+        assert!((concerto.avg_concerto_at_swap_pct - ((95.0 + 60.0 + 90.0) / 3.0)).abs() < 1e-6);
+        assert!((concerto.peak_concerto_pct - 98.5).abs() < 1e-6);
+
+        // Visual-only fallback (no Swap inputs): detects 3 transitions at 10s, 18s, 26s identically.
+        let visual_report = analyze_combat_run(&RunAnalysisInput {
+            mode: EndgameMode::Toa,
+            floor_name: "Concerto Visual Fallback".to_string(),
+            total_boss_hp: Some(2_000_000.0),
+            three_star_time_limit_secs: Some(120),
+            theoretical_team_dps: Some(35_000.0),
+            target_rotation_secs: 25.0,
+            member_names: default_members(),
+            samples,
+            inputs: vec![],
+            whiwa_target_s_score: None,
+        })
+        .expect("visual concerto analysis");
+        let visual_concerto = visual_report
+            .concerto_summary
+            .expect("visual concerto summary");
+        assert_eq!(visual_concerto.total_swaps, 3);
+        assert_eq!(visual_concerto.outro_ready_swaps, 2);
+
+        // When no sample carries finite concerto_pct, concerto_summary is None.
+        let no_concerto_report = analyze_combat_run(&RunAnalysisInput {
+            mode: EndgameMode::Toa,
+            floor_name: "No Concerto".to_string(),
+            total_boss_hp: Some(2_000_000.0),
+            three_star_time_limit_secs: Some(120),
+            theoretical_team_dps: Some(35_000.0),
+            target_rotation_secs: 25.0,
+            member_names: default_members(),
+            samples: vec![
+                sample(0, Some(100.0), Some(1), None, 0.95),
+                sample(10_000, Some(85.0), Some(2), Some(f64::NAN), 0.95),
+            ],
+            inputs: vec![],
+            whiwa_target_s_score: None,
+        })
+        .expect("no concerto analysis");
+        assert!(no_concerto_report.concerto_summary.is_none());
     }
 }

@@ -127,16 +127,36 @@ export function formatRunReportMarkdown(report: RunDiagnosticReport): string {
     "| Métrique | Valeur |",
     "| --- | --- |",
     `| Durée | ${formatMdNumber(report.duration_secs, 1)}s |`,
-    `| PV Boss restants | ${formatMdNumber(report.boss_hp_remaining_pct, 1)}% |`,
-    `| DPS moyen observé | ${formatMdNumber(report.observed_dps, 0)} |`,
-    `| DPS théorique équipe | ${formatMdNumber(report.theoretical_team_dps, 0)} |`,
-    `| DPS requis 3★ | ${formatMdNumber(report.required_dps, 0)} |`,
-    `| Efficacité d'exécution | ${
-      report.execution_efficiency_pct !== null && Number.isFinite(report.execution_efficiency_pct)
-        ? `${report.execution_efficiency_pct.toFixed(1)}%`
-        : "--"
-    } |`,
-    `| Pace Delta (avance / retard) | ${formatSignedSeconds(report.pace_delta_secs)} |`,
+  );
+
+  const isWhiwa = report.mode === "WhiWa";
+  if (isWhiwa && report.whiwa_summary) {
+    const w = report.whiwa_summary;
+    lines.push(
+      `| Grade WhiWa | ${w.grade} |`,
+      `| Score WhiWa | ${formatMdNumber(w.final_score, 0)} pts |`,
+      `| Rythme WhiWa | ${formatMdNumber(w.points_per_sec, 1)} pts/s (${formatMdNumber(w.points_per_sec * 60, 0)} pts/min) |`,
+      `| Score projeté WhiWa | ${formatMdNumber(w.projected_score, 0)} pts |`,
+    );
+  }
+
+  const includeBossDpsRows = !isWhiwa || report.timeline.length > 0;
+  if (includeBossDpsRows) {
+    lines.push(
+      `| PV Boss restants | ${formatMdNumber(report.boss_hp_remaining_pct, 1)}% |`,
+      `| DPS moyen observé | ${formatMdNumber(report.observed_dps, 0)} |`,
+      `| DPS théorique équipe | ${formatMdNumber(report.theoretical_team_dps, 0)} |`,
+      `| DPS requis 3★ | ${formatMdNumber(report.required_dps, 0)} |`,
+      `| Efficacité d'exécution | ${
+        report.execution_efficiency_pct !== null && Number.isFinite(report.execution_efficiency_pct)
+          ? `${report.execution_efficiency_pct.toFixed(1)}%`
+          : "--"
+      } |`,
+      `| Pace Delta (avance / retard) | ${formatSignedSeconds(report.pace_delta_secs)} |`,
+    );
+  }
+
+  lines.push(
     `| Rotation moyenne / cible | ${
       report.measured_avg_rotation_secs !== null &&
       Number.isFinite(report.measured_avg_rotation_secs)
@@ -148,6 +168,13 @@ export function formatRunReportMarkdown(report: RunDiagnosticReport): string {
     `| Inputs capturés | ${report.total_inputs} |`,
   );
 
+  if (report.concerto_summary) {
+    const c = report.concerto_summary;
+    lines.push(
+      `| Efficacité Outro (Concerto ≥ 90 %) | ${c.outro_ready_swaps}/${c.total_swaps} swaps (${formatMdNumber(c.outro_efficiency_pct, 0)}%) · moy. ${formatMdNumber(c.avg_concerto_at_swap_pct, 0)}% · pic ${formatMdNumber(c.peak_concerto_pct, 0)}% |`,
+    );
+  }
+
   if (report.whiwa_summary) {
     const w = report.whiwa_summary;
     lines.push(
@@ -157,7 +184,7 @@ export function formatRunReportMarkdown(report: RunDiagnosticReport): string {
       `- **Grade :** ${w.grade}`,
       `- **Score final :** ${formatMdNumber(w.final_score, 0)} pts`,
       `- **Paliers S / SS / SSS :** ${formatMdNumber(w.target_s_score, 0)} / ${formatMdNumber(w.target_ss_score, 0)} / ${formatMdNumber(w.target_sss_score, 0)}`,
-      `- **Rythme :** ${formatMdNumber(w.points_per_sec, 1)} pts/s`,
+      `- **Rythme :** ${formatMdNumber(w.points_per_sec, 1)} pts/s (${formatMdNumber(w.points_per_sec * 60, 0)} pts/min)`,
       `- **Score projeté :** ${formatMdNumber(w.projected_score, 0)} pts`,
     );
   }
@@ -188,6 +215,25 @@ export function formatRunReportMarkdown(report: RunDiagnosticReport): string {
     for (const share of report.field_shares) {
       lines.push(
         `| Slot ${share.slot} | ${sanitizeMarkdownCell(share.member_name)} | ${formatMdNumber(share.total_secs, 1)}s | ${formatMdNumber(share.share_pct, 1)}% |`,
+      );
+    }
+  }
+
+  if (report.rotation_cycles && report.rotation_cycles.length > 0) {
+    lines.push(
+      "",
+      "## Détail par rotation",
+      "",
+      "| Rotation | Fenêtre | Durée | Slots | Inputs | Libérations |",
+      "| --- | --- | --- | --- | --- | --- |",
+    );
+    for (const cycle of report.rotation_cycles) {
+      const slots =
+        cycle.slots_visited.length > 0
+          ? cycle.slots_visited.map((slot) => `P${slot}`).join(" → ")
+          : "--";
+      lines.push(
+        `| #${cycle.cycle_index} | ${formatMdNumber(cycle.start_secs, 1)}s → ${formatMdNumber(cycle.end_secs, 1)}s | ${formatMdNumber(cycle.duration_secs, 1)}s | ${slots} | ${cycle.input_count} | ${cycle.liberation_count} |`,
       );
     }
   }

@@ -252,6 +252,9 @@ fn parse_stored_diagnostic_report(
                     whiwa_summary: None,
                     input_summary: InputActionSummary::default(),
                     note: record.note.clone(),
+                    whiwa_timeline: Vec::new(),
+                    rotation_cycles: Vec::new(),
+                    concerto_summary: None,
                 });
             }
         }

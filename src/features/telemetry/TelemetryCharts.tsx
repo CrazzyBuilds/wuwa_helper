@@ -6,6 +6,7 @@ import type {
   RunDiagnosticReport,
   SlotFieldShare,
   WhiwaScoreSummary,
+  WhiwaTimelinePoint,
 } from "../../shared/ipc";
 import { formatNumber, formatSignedPercent } from "../../shared/wuwaHelpers";
 import {
@@ -263,6 +264,254 @@ export function TelemetryTimelineChart({
             DPS Théorique
           </span>
         )}
+      </div>
+    </div>
+  );
+}
+
+export interface WhiwaScoreTimelineChartProps {
+  timeline: ReadonlyArray<WhiwaTimelinePoint>;
+  targetSScore?: number | null;
+  targetSsScore?: number | null;
+  targetSssScore?: number | null;
+}
+
+export function WhiwaScoreTimelineChart({
+  timeline,
+  targetSScore = null,
+  targetSsScore = null,
+  targetSssScore = null,
+}: WhiwaScoreTimelineChartProps) {
+  const chartTitleId = useId();
+  const gradientId = useId();
+
+  if (timeline.length === 0) {
+    return (
+      <p className="empty-state" data-testid="whiwa-score-timeline-empty">
+        Aucun point de score WhiWa enregistré pour tracer la courbe d'évolution.
+      </p>
+    );
+  }
+
+  const width = 680;
+  const height = 220;
+  const padLeft = 58;
+  const padRight = 24;
+  const padTop = 20;
+  const padBottom = 34;
+  const plotW = width - padLeft - padRight;
+  const plotH = height - padTop - padBottom;
+
+  const safePoints = timeline.map((pt) => ({
+    elapsed_secs: Number.isFinite(pt.elapsed_secs) ? Math.max(0, pt.elapsed_secs) : 0,
+    score: Number.isFinite(pt.score) ? Math.max(0, pt.score) : 0,
+    rolling_points_per_sec: Number.isFinite(pt.rolling_points_per_sec)
+      ? Math.max(0, pt.rolling_points_per_sec)
+      : 0,
+  }));
+
+  const maxTime = Math.max(1, ...safePoints.map((pt) => pt.elapsed_secs));
+  const maxObservedScore = Math.max(0, ...safePoints.map((pt) => pt.score));
+  const peakRollingPace = Math.max(0, ...safePoints.map((pt) => pt.rolling_points_per_sec));
+
+  const validTargetS =
+    targetSScore !== null && Number.isFinite(targetSScore) && targetSScore > 0
+      ? targetSScore
+      : null;
+  const validTargetSs =
+    targetSsScore !== null && Number.isFinite(targetSsScore) && targetSsScore > 0
+      ? targetSsScore
+      : null;
+  const validTargetSss =
+    targetSssScore !== null && Number.isFinite(targetSssScore) && targetSssScore > 0
+      ? targetSssScore
+      : null;
+
+  const rawMaxScore = Math.max(100, maxObservedScore, validTargetS ?? 0);
+  const step = rawMaxScore >= 2000 ? 500 : rawMaxScore >= 500 ? 100 : 50;
+  const maxScore = Math.ceil((rawMaxScore * 1.12) / step) * step;
+
+  const xForTime = (t: number) => padLeft + (Math.max(0, Math.min(maxTime, t)) / maxTime) * plotW;
+  const yForScore = (score: number) =>
+    padTop + plotH - (Math.max(0, Math.min(maxScore, score)) / maxScore) * plotH;
+
+  const coords = safePoints.map((pt) => ({
+    pt,
+    x: xForTime(pt.elapsed_secs),
+    y: yForScore(pt.score),
+  }));
+
+  const linePoints = coords.map((c) => `${c.x.toFixed(1)},${c.y.toFixed(1)}`).join(" ");
+  const baselineY = (padTop + plotH).toFixed(1);
+  const areaPoints =
+    coords.length === 1
+      ? `${padLeft.toFixed(1)},${baselineY} ${coords[0].x.toFixed(1)},${coords[0].y.toFixed(1)} ${coords[0].x.toFixed(1)},${baselineY}`
+      : `${coords[0].x.toFixed(1)},${baselineY} ${linePoints} ${coords[coords.length - 1].x.toFixed(1)},${baselineY}`;
+
+  const gridRatios = [0, 0.25, 0.5, 0.75, 1];
+  const targetSY = validTargetS !== null ? yForScore(validTargetS) : null;
+  const targetSsY =
+    validTargetSs !== null && validTargetSs <= maxScore ? yForScore(validTargetSs) : null;
+  const targetSssY =
+    validTargetSss !== null && validTargetSss <= maxScore ? yForScore(validTargetSss) : null;
+
+  return (
+    <div className="telemetry-chart-wrapper">
+      <svg
+        viewBox={`0 0 ${width} ${height}`}
+        className="telemetry-chart-svg"
+        role="img"
+        aria-labelledby={chartTitleId}
+        data-testid="whiwa-score-timeline-chart"
+      >
+        <title id={chartTitleId}>
+          Évolution temporelle du score WhiWa cumulé et objectifs de grade
+        </title>
+        <defs>
+          <linearGradient id={gradientId} x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stopColor="#fbbf24" stopOpacity="0.28" />
+            <stop offset="100%" stopColor="#fbbf24" stopOpacity="0.02" />
+          </linearGradient>
+        </defs>
+
+        {gridRatios.map((ratio) => {
+          const y = padTop + plotH * (1 - ratio);
+          const value = Math.round(maxScore * ratio);
+          const label = value >= 1000 ? `${(value / 1000).toFixed(1)}k` : String(value);
+          return (
+            <g key={`whiwa-grid-${ratio}`}>
+              <line
+                x1={padLeft}
+                y1={y}
+                x2={width - padRight}
+                y2={y}
+                stroke="rgba(148, 163, 184, 0.16)"
+                strokeWidth="1"
+              />
+              <text
+                x={padLeft - 8}
+                y={y + 4}
+                textAnchor="end"
+                className="telemetry-chart-axis-text"
+              >
+                {label}
+              </text>
+            </g>
+          );
+        })}
+
+        {targetSY !== null && validTargetS !== null && (
+          <g data-testid="whiwa-target-s-line">
+            <line
+              x1={padLeft}
+              y1={targetSY}
+              x2={width - padRight}
+              y2={targetSY}
+              stroke="#34d399"
+              strokeWidth="1.5"
+              strokeDasharray="6 4"
+            />
+            <text
+              x={width - padRight - 6}
+              y={Math.max(padTop + 11, targetSY - 4)}
+              textAnchor="end"
+              className="telemetry-chart-ref-text telemetry-chart-ref-text--theoretical"
+            >
+              Grade S ({formatNumber(validTargetS, 0)})
+            </text>
+          </g>
+        )}
+
+        {targetSsY !== null && validTargetSs !== null && (
+          <g>
+            <line
+              x1={padLeft}
+              y1={targetSsY}
+              x2={width - padRight}
+              y2={targetSsY}
+              stroke="#a78bfa"
+              strokeWidth="1.2"
+              strokeDasharray="4 4"
+            />
+            <text
+              x={padLeft + 6}
+              y={Math.max(padTop + 11, targetSsY - 4)}
+              className="telemetry-chart-ref-text telemetry-chart-ref-text--cadence"
+            >
+              Grade SS ({formatNumber(validTargetSs, 0)})
+            </text>
+          </g>
+        )}
+
+        {targetSssY !== null && validTargetSss !== null && (
+          <g>
+            <line
+              x1={padLeft}
+              y1={targetSssY}
+              x2={width - padRight}
+              y2={targetSssY}
+              stroke="#fde047"
+              strokeWidth="1.2"
+              strokeDasharray="3 4"
+            />
+            <text
+              x={padLeft + 6}
+              y={Math.max(padTop + 11, targetSssY - 4)}
+              className="telemetry-chart-ref-text telemetry-chart-ref-text--required"
+            >
+              Grade SSS ({formatNumber(validTargetSss, 0)})
+            </text>
+          </g>
+        )}
+
+        <polygon points={areaPoints} fill={`url(#${gradientId})`} />
+
+        <polyline
+          fill="none"
+          stroke="#fbbf24"
+          strokeWidth="2.4"
+          strokeLinejoin="round"
+          strokeLinecap="round"
+          points={linePoints}
+          data-testid="chart-whiwa-score-line"
+        />
+
+        <text x={padLeft} y={height - 10} textAnchor="start" className="telemetry-chart-axis-text">
+          0s
+        </text>
+        <text
+          x={padLeft + plotW / 2}
+          y={height - 10}
+          textAnchor="middle"
+          className="telemetry-chart-axis-text"
+        >
+          {(maxTime / 2).toFixed(0)}s
+        </text>
+        <text
+          x={width - padRight}
+          y={height - 10}
+          textAnchor="end"
+          className="telemetry-chart-axis-text"
+        >
+          {maxTime.toFixed(0)}s
+        </text>
+      </svg>
+
+      <div className="telemetry-chart-legend">
+        <span className="telemetry-legend-item">
+          <span className="telemetry-legend-swatch telemetry-swatch-required" />
+          Score WhiWa cumulé
+        </span>
+        {validTargetS !== null && (
+          <span className="telemetry-legend-item">
+            <span className="telemetry-legend-swatch telemetry-swatch-theoretical" />
+            Cible Grade S ({formatNumber(validTargetS, 0)} pts)
+          </span>
+        )}
+        <span className="telemetry-legend-item" data-testid="whiwa-peak-pace-legend">
+          <span className="telemetry-legend-swatch telemetry-swatch-cadence" />
+          Pic cadence : {peakRollingPace.toFixed(1)} pts/s
+        </span>
       </div>
     </div>
   );
