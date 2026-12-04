@@ -8,6 +8,7 @@
 //!   zero memory reads).
 
 use std::marker::PhantomData;
+use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use windows::Graphics::Imaging::{BitmapPixelFormat, SoftwareBitmap};
@@ -15,7 +16,9 @@ use windows::Media::Ocr::OcrEngine as WinRtOcrEngine;
 use windows::Storage::Streams::DataWriter;
 use windows::Win32::Foundation::{CloseHandle, HANDLE, RPC_E_CHANGED_MODE, S_FALSE, S_OK};
 use windows::Win32::Security::{GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY};
-use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_MULTITHREADED};
+use windows::Win32::System::Com::{
+    CoIncrementMTAUsage, CoInitializeEx, CoUninitialize, COINIT_MULTITHREADED,
+};
 use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, VK_LBUTTON, VK_LSHIFT, VK_RBUTTON, VK_SPACE,
@@ -397,6 +400,26 @@ impl FrameSource for WindowsScreenCapturer {
 /// Calls `CoUninitialize` on drop **only** when `CoInitializeEx` returned `S_OK` or
 /// `S_FALSE` (matching Win32 apartment ref-counting rules). When the thread was already
 /// initialized in STA (`RPC_E_CHANGED_MODE`), the existing apartment is left untouched.
+/// Keeps the process-wide COM Multi-Threaded Apartment (MTA) alive for the lifetime of the process
+/// so WinRT agile objects (`Windows.Media.Ocr`) and their async threadpool workers never observe a
+/// premature `1 -> 0` MTA teardown when short-lived worker threads call `CoUninitialize`.
+fn ensure_process_mta() -> windows::core::Result<()> {
+    static PROCESS_MTA: OnceLock<Result<(), i32>> = OnceLock::new();
+    let res = PROCESS_MTA.get_or_init(|| {
+        // SAFETY: `CoIncrementMTAUsage` increments the process-wide COM MTA usage refcount once;
+        // intentionally retained until process exit so background WinRT callbacks remain valid.
+        unsafe { CoIncrementMTAUsage() }
+            .map(|_cookie| ())
+            .map_err(|err| err.code().0)
+    });
+    match *res {
+        Ok(()) => Ok(()),
+        Err(hr) => Err(windows::core::Error::from_hresult(windows::core::HRESULT(
+            hr,
+        ))),
+    }
+}
+
 struct ComGuard {
     should_uninitialize: bool,
     /// Prevent moving across threads so `CoUninitialize` always runs on the initializing thread.
@@ -405,6 +428,7 @@ struct ComGuard {
 
 impl ComGuard {
     fn init_mta() -> windows::core::Result<Self> {
+        ensure_process_mta()?;
         // SAFETY: `CoInitializeEx(None, COINIT_MULTITHREADED)` initializes COM MTA for the
         // calling thread and is paired with `CoUninitialize` in `Drop` when `S_OK` or `S_FALSE`.
         let hr = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
@@ -434,23 +458,27 @@ impl Drop for ComGuard {
 }
 
 /// Native Windows 10/11 OCR engine powered by `Windows.Media.Ocr.OcrEngine`.
-#[derive(Debug, Clone)]
-pub struct WindowsOcrEngine {
-    engine: WinRtOcrEngine,
-}
+///
+/// Intentionally stores no live WinRT COM interface across calls/threads: each recognition call
+/// creates and drops its WinRT objects strictly inside an active [`ComGuard`] scope backed by the
+/// process-wide MTA (`CoIncrementMTAUsage`), preventing cross-thread or post-`CoUninitialize`
+/// `STATUS_ACCESS_VIOLATION` faults.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct WindowsOcrEngine;
 
 impl WindowsOcrEngine {
-    /// Initializes the WinRT OCR engine using the user's installed profile languages.
+    /// Verifies that the WinRT OCR engine can be initialized with the user's profile languages.
     pub fn new() -> Result<Self, CaptureError> {
         let _com = ComGuard::init_mta().map_err(|err| {
             CaptureError::Unavailable(format!("COM MTA initialization failed: {err}"))
         })?;
-        let engine = WinRtOcrEngine::TryCreateFromUserProfileLanguages().map_err(|err| {
+        let probe = WinRtOcrEngine::TryCreateFromUserProfileLanguages().map_err(|err| {
             CaptureError::Unavailable(format!(
                 "Windows.Media.Ocr unavailable (ensure a Windows OCR language pack is installed): {err}"
             ))
         })?;
-        Ok(Self { engine })
+        drop(probe);
+        Ok(Self)
     }
 }
 
@@ -459,110 +487,119 @@ impl OcrEngine for WindowsOcrEngine {
         let _com = ComGuard::init_mta().map_err(|err| {
             CaptureError::OcrFailed(format!("COM MTA initialization failed: {err}"))
         })?;
-
-        let max_dim = WinRtOcrEngine::MaxImageDimension().ok();
-        if let Some(limit) = max_dim {
-            if frame.width() > limit || frame.height() > limit {
-                return Err(CaptureError::OcrFailed(format!(
-                    "frame {}x{} exceeds Windows OCR max dimension {limit}",
-                    frame.width(),
-                    frame.height()
-                )));
-            }
-        }
-
-        // Upscale 2x when both doubled dimensions stay within Windows OCR's maximum dimension,
-        // substantially improving recognition of thin game glyphs (`%`, decimal points, `HP`).
-        let upscaled = if max_dim.is_none_or(|limit| {
-            frame.width().checked_mul(2).is_some_and(|w| w <= limit)
-                && frame.height().checked_mul(2).is_some_and(|h| h <= limit)
-        }) {
-            upscale_rgba_2x(frame.width(), frame.height(), frame.rgba())
-        } else {
-            None
-        };
-
-        let (ocr_width, ocr_height, ocr_rgba): (u32, u32, &[u8]) = match upscaled.as_ref() {
-            Some((w, h, buf)) => (*w, *h, buf.as_slice()),
-            None => (frame.width(), frame.height(), frame.rgba()),
-        };
-
-        let width_i32 = i32::try_from(ocr_width).map_err(|_| CaptureError::InvalidFrame {
-            width: ocr_width,
-            height: ocr_height,
-        })?;
-        let height_i32 = i32::try_from(ocr_height).map_err(|_| CaptureError::InvalidFrame {
-            width: ocr_width,
-            height: ocr_height,
-        })?;
-
-        // Convert RGBA8 -> BGRA8 for Windows SoftwareBitmap::CreateCopyFromBuffer.
-        let mut bgra = Vec::with_capacity(ocr_rgba.len());
-        for px in ocr_rgba.as_chunks::<4>().0 {
-            bgra.push(px[2]);
-            bgra.push(px[1]);
-            bgra.push(px[0]);
-            bgra.push(px[3]);
-        }
-
-        if u32::try_from(bgra.len()).is_err() {
-            return Err(CaptureError::InvalidFrame {
-                width: ocr_width,
-                height: ocr_height,
-            });
-        }
-
-        let writer = DataWriter::new()
-            .map_err(|err| CaptureError::OcrFailed(format!("DataWriter::new failed: {err}")))?;
-        writer.WriteBytes(&bgra).map_err(|err| {
-            CaptureError::OcrFailed(format!("DataWriter::WriteBytes failed: {err}"))
-        })?;
-        let buffer = writer.DetachBuffer().map_err(|err| {
-            CaptureError::OcrFailed(format!("DataWriter::DetachBuffer failed: {err}"))
-        })?;
-
-        let bitmap = SoftwareBitmap::CreateCopyFromBuffer(
-            &buffer,
-            BitmapPixelFormat::Bgra8,
-            width_i32,
-            height_i32,
-        )
-        .map_err(|err| {
-            CaptureError::OcrFailed(format!(
-                "SoftwareBitmap::CreateCopyFromBuffer failed: {err}"
-            ))
-        })?;
-
-        let operation = self.engine.RecognizeAsync(&bitmap).map_err(|err| {
-            CaptureError::OcrFailed(format!("OcrEngine::RecognizeAsync failed: {err}"))
-        })?;
-        let result = operation.join().map_err(|err| {
-            CaptureError::OcrFailed(format!("OCR recognition operation failed: {err}"))
-        })?;
-
-        let lines = result
-            .Lines()
-            .map_err(|err| CaptureError::OcrFailed(format!("OcrResult::Lines failed: {err}")))?;
-
-        let mut words = Vec::new();
-        for line in lines {
-            let line_words = line
-                .Words()
-                .map_err(|err| CaptureError::OcrFailed(format!("OcrLine::Words failed: {err}")))?;
-            for word in line_words {
-                let rect = word.BoundingRect().map_err(|err| {
-                    CaptureError::OcrFailed(format!("OcrWord::BoundingRect failed: {err}"))
-                })?;
-                let text = word
-                    .Text()
-                    .map_err(|err| CaptureError::OcrFailed(format!("OcrWord::Text failed: {err}")))?
-                    .to_string_lossy();
-                words.push((rect.X, rect.Y + rect.Height * 0.5, rect.Height, text));
-            }
-        }
-
-        Ok(group_ocr_words_into_rows(&words))
+        read_text_with_active_com(frame)
     }
+}
+
+fn read_text_with_active_com(frame: &Frame) -> Result<String, CaptureError> {
+    let engine = WinRtOcrEngine::TryCreateFromUserProfileLanguages().map_err(|err| {
+        CaptureError::Unavailable(format!(
+            "Windows.Media.Ocr unavailable (ensure a Windows OCR language pack is installed): {err}"
+        ))
+    })?;
+
+    let max_dim = WinRtOcrEngine::MaxImageDimension().ok();
+    if let Some(limit) = max_dim {
+        if frame.width() > limit || frame.height() > limit {
+            return Err(CaptureError::OcrFailed(format!(
+                "frame {}x{} exceeds Windows OCR max dimension {limit}",
+                frame.width(),
+                frame.height()
+            )));
+        }
+    }
+
+    // Upscale 2x when both doubled dimensions stay within Windows OCR's maximum dimension,
+    // substantially improving recognition of thin game glyphs (`%`, decimal points, `HP`).
+    let upscaled = if max_dim.is_none_or(|limit| {
+        frame.width().checked_mul(2).is_some_and(|w| w <= limit)
+            && frame.height().checked_mul(2).is_some_and(|h| h <= limit)
+    }) {
+        upscale_rgba_2x(frame.width(), frame.height(), frame.rgba())
+    } else {
+        None
+    };
+
+    let (ocr_width, ocr_height, ocr_rgba): (u32, u32, &[u8]) = match upscaled.as_ref() {
+        Some((w, h, buf)) => (*w, *h, buf.as_slice()),
+        None => (frame.width(), frame.height(), frame.rgba()),
+    };
+
+    let width_i32 = i32::try_from(ocr_width).map_err(|_| CaptureError::InvalidFrame {
+        width: ocr_width,
+        height: ocr_height,
+    })?;
+    let height_i32 = i32::try_from(ocr_height).map_err(|_| CaptureError::InvalidFrame {
+        width: ocr_width,
+        height: ocr_height,
+    })?;
+
+    // Convert RGBA8 -> BGRA8 for Windows SoftwareBitmap::CreateCopyFromBuffer.
+    let mut bgra = Vec::with_capacity(ocr_rgba.len());
+    for px in ocr_rgba.as_chunks::<4>().0 {
+        bgra.push(px[2]);
+        bgra.push(px[1]);
+        bgra.push(px[0]);
+        bgra.push(px[3]);
+    }
+
+    if u32::try_from(bgra.len()).is_err() {
+        return Err(CaptureError::InvalidFrame {
+            width: ocr_width,
+            height: ocr_height,
+        });
+    }
+
+    let writer = DataWriter::new()
+        .map_err(|err| CaptureError::OcrFailed(format!("DataWriter::new failed: {err}")))?;
+    writer
+        .WriteBytes(&bgra)
+        .map_err(|err| CaptureError::OcrFailed(format!("DataWriter::WriteBytes failed: {err}")))?;
+    let buffer = writer.DetachBuffer().map_err(|err| {
+        CaptureError::OcrFailed(format!("DataWriter::DetachBuffer failed: {err}"))
+    })?;
+
+    let bitmap = SoftwareBitmap::CreateCopyFromBuffer(
+        &buffer,
+        BitmapPixelFormat::Bgra8,
+        width_i32,
+        height_i32,
+    )
+    .map_err(|err| {
+        CaptureError::OcrFailed(format!(
+            "SoftwareBitmap::CreateCopyFromBuffer failed: {err}"
+        ))
+    })?;
+
+    let operation = engine.RecognizeAsync(&bitmap).map_err(|err| {
+        CaptureError::OcrFailed(format!("OcrEngine::RecognizeAsync failed: {err}"))
+    })?;
+    let result = operation.join().map_err(|err| {
+        CaptureError::OcrFailed(format!("OCR recognition operation failed: {err}"))
+    })?;
+
+    let lines = result
+        .Lines()
+        .map_err(|err| CaptureError::OcrFailed(format!("OcrResult::Lines failed: {err}")))?;
+
+    let mut words = Vec::new();
+    for line in lines {
+        let line_words = line
+            .Words()
+            .map_err(|err| CaptureError::OcrFailed(format!("OcrLine::Words failed: {err}")))?;
+        for word in line_words {
+            let rect = word.BoundingRect().map_err(|err| {
+                CaptureError::OcrFailed(format!("OcrWord::BoundingRect failed: {err}"))
+            })?;
+            let text = word
+                .Text()
+                .map_err(|err| CaptureError::OcrFailed(format!("OcrWord::Text failed: {err}")))?
+                .to_string_lossy();
+            words.push((rect.X, rect.Y + rect.Height * 0.5, rect.Height, text));
+        }
+    }
+
+    Ok(group_ocr_words_into_rows(&words))
 }
 
 /// Builds the 10-key combat polling table for `layout`.
