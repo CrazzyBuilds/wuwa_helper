@@ -9,6 +9,7 @@ import type {
   EchoCaptureDiagnosticsResult,
   KeyboardLayout,
   LiveOverlaySnapshot,
+  OfflineImageDiagnosticResult,
   OverlaySettings,
   PlatformCapabilities,
   RosterCaptureDiagnosticsResult,
@@ -2440,5 +2441,157 @@ describe("TelemetryPage", () => {
     expect(within(cyclesSection).getByText("24.5s → 54.2s")).toBeInTheDocument();
     expect(within(cyclesSection).getByText("29.7s")).toHaveClass("rotation-duration-slow");
     expect(within(cyclesSection).getByText("P1 → P3 → P2")).toBeInTheDocument();
+  });
+
+  it("tests an offline screenshot via diagnose-image-file-input, shows offline badge + Forte pill, and includes Forte in copied Markdown", async () => {
+    const user = userEvent.setup();
+    const writeTextMock = vi.fn<(text: string) => Promise<void>>().mockResolvedValue(undefined);
+    const originalClipboard = navigator.clipboard;
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText: writeTextMock },
+      configurable: true,
+    });
+
+    try {
+      const offlineResult: OfflineImageDiagnosticResult = {
+        ocr_available: true,
+        capture: {
+          capture_target: "offline-image",
+          hud_profile: "16:9",
+          frame_width: 1920,
+          frame_height: 1080,
+          mean_brightness: 74.5,
+          is_likely_black_frame: false,
+          raw_timer_ocr: null,
+          parsed_timer_secs: null,
+          pause_modal_visible: false,
+          timer_crop_png_base64: "data:image/png;base64,OFFLINE_TIMER_RAW",
+          timer_bw_png_base64: "data:image/png;base64,OFFLINE_TIMER_BW",
+          whiwa_score_bw_png_base64: "data:image/png;base64,OFFLINE_WHIWA_BW",
+          boss_hp_pct: null,
+          active_slot: null,
+          concerto_pct: null,
+          resonance_chain_sequence: null,
+          forte_detection: {
+            skill_levels: [10, 10, 10, 10, 10],
+            bonus_nodes_unlocked: 10,
+            bonus_node_flags: [true, true, true, true, true, true, true, true, true, true],
+          },
+        },
+        echo: {
+          capture_target: "offline-image",
+          hud_profile: "16:9",
+          frame_width: 1920,
+          frame_height: 1080,
+          mean_brightness: 74.5,
+          is_likely_black_frame: false,
+          echo_roi: { x: 0.68, y: 0.1, w: 0.31, h: 0.8 },
+          echo_crop_png_base64: "data:image/png;base64,OFFLINE_ECHO_RAW",
+          echo_preprocessed_png_base64: "data:image/png;base64,OFFLINE_ECHO_BW",
+          raw_ocr_text: null,
+          parsed_card: null,
+        },
+        roster: {
+          capture_target: "offline-image",
+          hud_profile: "16:9",
+          frame_width: 1920,
+          frame_height: 1080,
+          mean_luma: 74.5,
+          looks_black: false,
+          resonator_roi: { x: 0.095, y: 0.115, w: 0.215, h: 0.49 },
+          raw_crop_png_base64: "data:image/png;base64,OFFLINE_ROSTER_RAW",
+          preprocessed_png_base64: "data:image/png;base64,OFFLINE_ROSTER_BW",
+          raw_ocr_text: "Phrolova Forte",
+          parsed: {
+            source_screen: "resonator_forte",
+            resonator_id: "phrolova",
+            resonator_name: "Phrolova",
+            resonator_level: 90,
+            sequence: null,
+            weapon_id: null,
+            weapon_name: null,
+            weapon_level: null,
+            weapon_rank: null,
+            forte_levels: [10, 10, 10, 10, 10],
+            forte_bonus_nodes_unlocked: 10,
+            warnings: [],
+          },
+        },
+      };
+
+      const liveCaptureNoForte: CaptureDiagnosticsResult = {
+        ...offlineResult.capture,
+        capture_target: "auto",
+        forte_detection: null,
+      };
+
+      const mockDiagnoseImage = vi
+        .fn<(imageBase64: string) => Promise<OfflineImageDiagnosticResult>>()
+        .mockResolvedValue(offlineResult);
+      const mockLiveCapture = vi
+        .fn<() => Promise<CaptureDiagnosticsResult>>()
+        .mockResolvedValue(liveCaptureNoForte);
+
+      render(
+        <TelemetryPage
+          catalog={SAMPLE_CATALOG}
+          initialSubTab="settings"
+          onGetCaptureCapabilities={vi.fn().mockResolvedValue(WINDOWS_CAPABILITIES)}
+          onListCombatRuns={vi.fn().mockResolvedValue([])}
+          onListTeams={vi.fn().mockResolvedValue([])}
+          onDiagnoseImageBase64={mockDiagnoseImage}
+          onTestCaptureDiagnostics={mockLiveCapture}
+          onTestEchoCaptureDiagnostics={vi.fn().mockRejectedValue({ code: "NA", message: "na" })}
+          onTestRosterCaptureDiagnostics={vi.fn().mockRejectedValue({ code: "NA", message: "na" })}
+        />,
+      );
+
+      const panel = await screen.findByTestId("capture-settings-panel");
+      expect(within(panel).getByTestId("diagnose-image-btn")).toHaveTextContent(
+        "Tester sur une image",
+      );
+
+      const fileInput = within(panel).getByTestId("diagnose-image-file-input") as HTMLInputElement;
+      const sampleJpg = new File([new Uint8Array([0xff, 0xd8, 0xff, 0xe0])], "phrolova_forte.jpg", {
+        type: "image/jpeg",
+      });
+      await user.upload(fileInput, sampleJpg);
+
+      await waitFor(() => {
+        expect(mockDiagnoseImage).toHaveBeenCalledTimes(1);
+      });
+      expect(mockDiagnoseImage.mock.calls[0][0]).toMatch(/^data:image\/jpeg;base64,/);
+
+      const offlineBadge = await within(panel).findByTestId("diag-offline-image-badge");
+      expect(offlineBadge).toHaveTextContent("Test hors-jeu sur image : phrolova_forte.jpg");
+
+      const strip = within(panel).getByTestId("capture-health-strip");
+      const fortePill = within(strip).getByTestId("diag-forte");
+      expect(fortePill).toHaveTextContent("Forte");
+      expect(fortePill).toHaveTextContent("10/10/10/10/10 · 10/10 nœuds");
+      expect(fortePill).toHaveClass("capture-health-pill--ok");
+
+      const copyBtn = within(panel).getByTestId("copy-all-in-one-diag-btn");
+      await user.click(copyBtn);
+
+      await waitFor(() => {
+        expect(writeTextMock).toHaveBeenCalledTimes(1);
+      });
+      const copiedMarkdown = writeTextMock.mock.calls[0][0];
+      expect(copiedMarkdown).toContain("- **Forte :** 10/10/10/10/10 · 10/10 nœuds");
+
+      // Running live All-in-One clears the offline image badge and falls back to neutral Forte pill
+      await user.click(within(panel).getByTestId("run-all-capture-diagnostics-btn"));
+      await waitFor(() => {
+        expect(within(panel).queryByTestId("diag-offline-image-badge")).not.toBeInTheDocument();
+      });
+      expect(within(strip).getByTestId("diag-forte")).toHaveTextContent("Hors écran");
+      expect(within(strip).getByTestId("diag-forte")).toHaveClass("capture-health-pill--neutral");
+    } finally {
+      Object.defineProperty(navigator, "clipboard", {
+        value: originalClipboard,
+        configurable: true,
+      });
+    }
   });
 });

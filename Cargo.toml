@@ -4,6 +4,7 @@ members = [
     "crates/wuwa-domain",
     "crates/wuwa-data",
     "crates/wuwa-capture",
+    "crates/wuwa-bench",
     "src-tauri",
 ]
 

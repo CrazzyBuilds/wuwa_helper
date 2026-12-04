@@ -1,0 +1,17 @@
+[package]
+name = "wuwa-bench"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Offline CLI CV/OCR regression bench and video-frame replay tool for WuWa Helper"
+
+[dependencies]
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
+serde.workspace = true
+serde_json.workspace = true
+wuwa-capture = { path = "../wuwa-capture" }
+wuwa-data = { path = "../wuwa-data" }
+wuwa-domain = { path = "../wuwa-domain" }
+
+[lints]
+workspace = true

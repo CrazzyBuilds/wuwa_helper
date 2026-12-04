@@ -1,5 +1,5 @@
 import { listen } from "@tauri-apps/api/event";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { type ChangeEvent, useCallback, useEffect, useRef, useState } from "react";
 import type { NotifyToastFn } from "../../shared/DashboardToastStack";
 import {
   type CaptureDiagnosticsResult,
@@ -19,6 +19,7 @@ import {
   type KeyboardLayout,
   type LiveOverlaySnapshot,
   type NormalizedRect,
+  type OfflineImageDiagnosticResult,
   type OverlayHudMode,
   type OverlaySettings,
   type PlatformCapabilities,
@@ -36,6 +37,7 @@ import {
   type TelemetryStatusChangedPayload,
   type ToaFloorDefinition,
   deleteCombatRun,
+  diagnoseImageBase64,
   getCaptureCapabilities,
   getCaptureSettings,
   getCombatRunReport,
@@ -89,6 +91,7 @@ export interface TelemetryPageProps {
   onTestCaptureDiagnostics?: () => Promise<CaptureDiagnosticsResult>;
   onTestEchoCaptureDiagnostics?: () => Promise<EchoCaptureDiagnosticsResult>;
   onTestRosterCaptureDiagnostics?: () => Promise<RosterCaptureDiagnosticsResult>;
+  onDiagnoseImageBase64?: (imageBase64: string) => Promise<OfflineImageDiagnosticResult>;
   onGetOverlaySettings?: () => Promise<OverlaySettings>;
   onUpdateOverlaySettings?: (settings: OverlaySettings) => Promise<OverlaySettings>;
   onHotkeysChanged?: (hotkeys: HotkeyConfig) => void;
@@ -336,8 +339,13 @@ export function buildAllInOneDiagnosticsMarkdown(
       `- **Concerto :** ${concerto}`,
       `- **Slot actif :** ${activeSlot}`,
       `- **Chaîne de résonance (S0–S6) :** ${resonanceChain}`,
-      `- **Menu Pause visible :** ${captureDiag.pause_modal_visible ? "Oui" : "Non"}`,
     );
+    if (captureDiag.forte_detection) {
+      lines.push(
+        `- **Forte :** ${captureDiag.forte_detection.skill_levels.join("/")} · ${captureDiag.forte_detection.bonus_nodes_unlocked}/10 nœuds`,
+      );
+    }
+    lines.push(`- **Menu Pause visible :** ${captureDiag.pause_modal_visible ? "Oui" : "Non"}`);
   } else {
     lines.push("_Diagnostic Combat HUD non disponible._");
   }
@@ -536,6 +544,23 @@ function triggerTextFileDownload(filename: string, content: string, mimeType: st
   return true;
 }
 
+function readFileAsDataUrl(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === "string" && reader.result.length > 0) {
+        resolve(reader.result);
+      } else {
+        reject(new Error("Impossible de lire le fichier image sélectionné."));
+      }
+    };
+    reader.onerror = () => {
+      reject(new Error("Impossible de lire le fichier image sélectionné."));
+    };
+    reader.readAsDataURL(file);
+  });
+}
+
 export function TelemetryPage({
   catalog = null,
   activeTeamPreset = null,
@@ -549,6 +574,7 @@ export function TelemetryPage({
   onTestCaptureDiagnostics = testCaptureDiagnostics,
   onTestEchoCaptureDiagnostics = testEchoCaptureDiagnostics,
   onTestRosterCaptureDiagnostics = testRosterCaptureDiagnostics,
+  onDiagnoseImageBase64 = diagnoseImageBase64,
   onGetOverlaySettings = getOverlaySettings,
   onUpdateOverlaySettings = updateOverlaySettings,
   onHotkeysChanged,
@@ -620,6 +646,8 @@ export function TelemetryPage({
   const [settingsError, setSettingsError] = useState<IpcError | null>(null);
   const [isTestingCapture, setIsTestingCapture] = useState<boolean>(false);
   const [isRunningAllDiag, setIsRunningAllDiag] = useState<boolean>(false);
+  const [isDiagnosingImage, setIsDiagnosingImage] = useState<boolean>(false);
+  const [offlineImageLabel, setOfflineImageLabel] = useState<string | null>(null);
   const [captureDiag, setCaptureDiag] = useState<CaptureDiagnosticsResult | null>(null);
   const [echoCaptureDiag, setEchoCaptureDiag] = useState<EchoCaptureDiagnosticsResult | null>(null);
   const [rosterCaptureDiag, setRosterCaptureDiag] = useState<RosterCaptureDiagnosticsResult | null>(
@@ -631,6 +659,7 @@ export function TelemetryPage({
   const [copyDiagStatus, setCopyDiagStatus] = useState<"idle" | "copied">("idle");
   const [copyDiagError, setCopyDiagError] = useState<string | null>(null);
   const copyDiagTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const diagnoseImageInputRef = useRef<HTMLInputElement | null>(null);
 
   // Overlay HUD appearance settings
   const [overlaySettingsForm, setOverlaySettingsForm] =
@@ -1320,6 +1349,7 @@ export function TelemetryPage({
     try {
       const diag = await onTestCaptureDiagnostics();
       setCaptureDiag(diag);
+      setOfflineImageLabel(null);
     } catch (err) {
       setCaptureDiagError(parseIpcError(err));
     } finally {
@@ -1329,6 +1359,7 @@ export function TelemetryPage({
 
   const handleRunAllCaptureDiagnostics = async () => {
     setCaptureDiagError(null);
+    setOfflineImageLabel(null);
     setIsRunningAllDiag(true);
     setActiveSubTab("settings");
 
@@ -1367,6 +1398,7 @@ export function TelemetryPage({
       setCaptureDiag(nextCaptureDiag);
       setEchoCaptureDiag(nextEchoDiag);
       setRosterCaptureDiag(nextRosterDiag);
+      setOfflineImageLabel(null);
       setHasRunAllDiag(true);
       setAllDiagDrawerOpen(true);
     } else if (firstError) {
@@ -1374,6 +1406,35 @@ export function TelemetryPage({
     }
 
     setIsRunningAllDiag(false);
+  };
+
+  const handleDiagnoseImageFileChange = async (event: ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (!file) {
+      return;
+    }
+
+    setCaptureDiagError(null);
+    setCopyDiagStatus("idle");
+    setCopyDiagError(null);
+    setIsDiagnosingImage(true);
+    setActiveSubTab("settings");
+
+    try {
+      const dataUrl = await readFileAsDataUrl(file);
+      const result = await onDiagnoseImageBase64(dataUrl);
+      setCaptureDiag(result.capture);
+      setEchoCaptureDiag(result.echo);
+      setRosterCaptureDiag(result.roster);
+      setOfflineImageLabel(file.name);
+      setHasRunAllDiag(true);
+      setAllDiagDrawerOpen(true);
+    } catch (err) {
+      setCaptureDiagError(parseIpcError(err));
+    } finally {
+      setIsDiagnosingImage(false);
+    }
   };
 
   const handleCopyAllInOneDiagnostics = async () => {
@@ -1724,6 +1785,14 @@ export function TelemetryPage({
         ? { tone: "ok", text: `S${resonanceChainSequence}` }
         : { tone: "neutral", text: "Hors écran" };
 
+    const forteDetection = captureDiag?.forte_detection;
+    const fortePill: { tone: "ok" | "neutral"; text: string } = forteDetection
+      ? {
+          tone: "ok",
+          text: `${forteDetection.skill_levels.join("/")} · ${forteDetection.bonus_nodes_unlocked}/10 nœuds`,
+        }
+      : { tone: "neutral", text: "Hors écran" };
+
     return {
       screen: screenPill,
       timer: timerPill,
@@ -1733,6 +1802,7 @@ export function TelemetryPage({
       concerto: concertoPill,
       activeSlot: activeSlotPill,
       resonanceChain: resonanceChainPill,
+      forte: fortePill,
     };
   })();
 
@@ -3057,10 +3127,27 @@ export function TelemetryPage({
                       className="btn btn-primary btn-sm"
                       data-testid="run-all-capture-diagnostics-btn"
                       onClick={() => void handleRunAllCaptureDiagnostics()}
-                      disabled={isRunningAllDiag || isTestingCapture}
+                      disabled={isRunningAllDiag || isTestingCapture || isDiagnosingImage}
                     >
                       {isRunningAllDiag ? "Diagnostic en cours..." : "Diagnostic Tout-en-Un"}
                     </button>
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      data-testid="diagnose-image-btn"
+                      onClick={() => diagnoseImageInputRef.current?.click()}
+                      disabled={isDiagnosingImage || isRunningAllDiag || isTestingCapture}
+                    >
+                      {isDiagnosingImage ? "Analyse de l'image..." : "Tester sur une image"}
+                    </button>
+                    <input
+                      ref={diagnoseImageInputRef}
+                      type="file"
+                      accept="image/png,image/jpeg,image/webp"
+                      data-testid="diagnose-image-file-input"
+                      style={{ display: "none" }}
+                      onChange={(e) => void handleDiagnoseImageFileChange(e)}
+                    />
                     {hasAnyCaptureDiag && (
                       <button
                         type="button"
@@ -3088,6 +3175,13 @@ export function TelemetryPage({
 
                 {hasAnyCaptureDiag && (
                   <>
+                    {offlineImageLabel && (
+                      <div className="badge-row">
+                        <span className="badge-sonata" data-testid="diag-offline-image-badge">
+                          Test hors-jeu sur image : {offlineImageLabel}
+                        </span>
+                      </div>
+                    )}
                     <div className="capture-health-strip" data-testid="capture-health-strip">
                       <div
                         className={`capture-health-pill capture-health-pill--${captureHealthPills.screen.tone}`}
@@ -3166,6 +3260,16 @@ export function TelemetryPage({
                         <span className="capture-health-pill-label">Chaîne S0–S6</span>
                         <strong className="capture-health-pill-value">
                           {captureHealthPills.resonanceChain.text}
+                        </strong>
+                      </div>
+
+                      <div
+                        className={`capture-health-pill capture-health-pill--${captureHealthPills.forte.tone}`}
+                        data-testid="diag-forte"
+                      >
+                        <span className="capture-health-pill-label">Forte</span>
+                        <strong className="capture-health-pill-value">
+                          {captureHealthPills.forte.text}
                         </strong>
                       </div>
                     </div>

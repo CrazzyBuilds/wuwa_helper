@@ -5338,3 +5338,227 @@ fn lot21_post_run_report_parity_whiwa_timeline_rotations_concerto_and_legacy_rou
     assert_eq!(whiwa_concerto.outro_ready_swaps, 1);
     assert!((whiwa_concerto.outro_efficiency_pct - 50.0).abs() < 1e-6);
 }
+
+#[test]
+fn diagnose_image_base64_and_bytes_run_full_cv_forte_echo_and_roster_pipeline() {
+    use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
+    use base64::Engine as _;
+    use image::codecs::png::PngEncoder;
+    use image::{ExtendedColorType, ImageEncoder};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let state = test_state();
+    let profile = HudCalibrationProfile::default_16_9();
+
+    let encode_frame_png = |frame: &Frame| -> Vec<u8> {
+        let mut buf = Vec::new();
+        PngEncoder::new(&mut buf)
+            .write_image(
+                frame.rgba(),
+                frame.width(),
+                frame.height(),
+                ExtendedColorType::Rgba8,
+            )
+            .expect("encode frame as png");
+        buf
+    };
+
+    // 1. Combat HUD PNG bytes with active OCR stub (dispatches timer, Echo panel, and Roster panel).
+    let combat_frame = SyntheticHudBuilder::new(640, 360, profile.clone())
+        .boss_hp_pct(68.0)
+        .active_slot(2)
+        .build()
+        .expect("combat frame");
+    let combat_png = encode_frame_png(&combat_frame);
+
+    let combat_ocr = StubOcrEngine::with_fn(|crop| {
+        // Timer ROI is wider than tall (~115x75 padded), Echo/Roster panels are taller than wide.
+        if crop.width() > crop.height() {
+            Ok("02:40".to_string())
+        } else if crop.width() > 170 {
+            // Echo panel crop (w=0.31*640 ≈ 198 + padding)
+            Ok(concat!(
+                "Jué\n",
+                "COST 4\n",
+                "Celestial Light\n",
+                "Crit. Rate 22.0%\n",
+                "Crit. DMG 15.0%\n",
+                "Crit. Rate 8.1%\n",
+                "ATK 8.6%\n",
+                "Energy Regen 9.2%\n",
+                "Resonance Skill DMG Bonus 8.6%\n",
+            )
+            .to_string())
+        } else {
+            // Resonator panel crop (w=0.215*640 ≈ 138 + padding)
+            Ok("Jinhsi\nLv.90/90\nATK 2240\nCrit. Rate 72.5%\nCrit. DMG 268.0%".to_string())
+        }
+    });
+
+    let full_diag = diagnose_image_bytes_with_ocr(&state, &combat_png, &combat_ocr, true)
+        .expect("diagnose combat png with OCR");
+    assert!(full_diag.ocr_available);
+    assert_eq!(full_diag.capture.frame_width, 640);
+    assert_eq!(full_diag.capture.frame_height, 360);
+    assert!(full_diag
+        .capture
+        .boss_hp_pct
+        .is_some_and(|hp| (hp - 68.0).abs() <= 3.0));
+    assert_eq!(full_diag.capture.active_slot, Some(2));
+    assert_eq!(full_diag.capture.parsed_timer_secs, Some(160.0));
+    assert_eq!(full_diag.capture.forte_detection, None);
+    assert!(full_diag
+        .capture
+        .timer_crop_png_base64
+        .starts_with("data:image/png;base64,"));
+    assert!(full_diag
+        .echo
+        .echo_crop_png_base64
+        .starts_with("data:image/png;base64,"));
+    let parsed_card = full_diag
+        .echo
+        .parsed_card
+        .as_ref()
+        .expect("echo card parsed");
+    assert_eq!(parsed_card.echoes.len(), 1);
+    assert_eq!(parsed_card.echoes[0].substats.len(), 5);
+    let parsed_roster = full_diag.roster.parsed.as_ref().expect("roster parsed");
+    assert_eq!(parsed_roster.resonator_id.as_deref(), Some("jinhsi"));
+    assert_eq!(parsed_roster.resonator_level, Some(90));
+
+    // 2. Synthetic 16:9 Forte screen PNG tests both OCR-enabled levels and CV-only bonus node fallback.
+    let width = 1280u32;
+    let height = 720u32;
+    let mut forte_rgba = vec![0u8; (width as usize) * (height as usize) * 4];
+    for px in forte_rgba.as_chunks_mut::<4>().0 {
+        *px = [32, 40, 52, 255];
+    }
+    let paint_rect = |buf: &mut [u8], roi: NormalizedRect, color: [u8; 4]| {
+        let (x0, y0, w, h) = roi.to_pixel_bounds(width, height).expect("roi bounds");
+        for py in y0..(y0 + h) {
+            let row_base = py as usize * width as usize;
+            for px in x0..(x0 + w) {
+                let idx = (row_base + px as usize) * 4;
+                buf[idx..idx + 4].copy_from_slice(&color);
+            }
+        }
+    };
+    // Active 4th sidebar Forte tab (gold).
+    paint_rect(
+        &mut forte_rgba,
+        NormalizedRect {
+            x: 0.028,
+            y: 0.545,
+            w: 0.020,
+            h: 0.040,
+        },
+        [242, 218, 138, 255],
+    );
+    // 10 Forte upper bonus nodes: unlock 7 of 10.
+    let forte_centers: [(f64, f64); 10] = [
+        (0.244, 0.579),
+        (0.244, 0.371),
+        (0.360, 0.456),
+        (0.360, 0.250),
+        (0.502, 0.415),
+        (0.502, 0.207),
+        (0.644, 0.456),
+        (0.644, 0.250),
+        (0.757, 0.579),
+        (0.757, 0.371),
+    ];
+    let unlocked_flags = [
+        true, true, true, false, true, true, true, false, true, false,
+    ];
+    let rx = 0.0115 * f64::from(width);
+    let ry = 0.020 * f64::from(height);
+    for (idx, &(nx, ny)) in forte_centers.iter().enumerate() {
+        let color = if unlocked_flags[idx] {
+            [232, 236, 240, 255]
+        } else {
+            [72, 78, 88, 255]
+        };
+        let cx = nx * f64::from(width);
+        let cy = ny * f64::from(height);
+        let x0 = ((cx - rx).floor().max(0.0) as u32).min(width - 1);
+        let x1 = ((cx + rx).ceil().max(0.0) as u32).min(width - 1);
+        let y0 = ((cy - ry).floor().max(0.0) as u32).min(height - 1);
+        let y1 = ((cy + ry).ceil().max(0.0) as u32).min(height - 1);
+        for py in y0..=y1 {
+            let row_base = py as usize * width as usize;
+            for px in x0..=x1 {
+                let off = (row_base + px as usize) * 4;
+                forte_rgba[off..off + 4].copy_from_slice(&color);
+            }
+        }
+    }
+    let forte_frame = Frame::try_new(0, width, height, forte_rgba).expect("forte frame");
+    let forte_png = encode_frame_png(&forte_frame);
+
+    let forte_skill_counter = AtomicUsize::new(0);
+    let forte_levels_text = ["Lv.8", "Lv.10", "Lv.10", "Lv.9", "Lv.6"];
+    let forte_ocr = StubOcrEngine::with_fn(move |crop| {
+        // Preprocessed Forte skill crops at 1280x720 are 168x70 (w=0.100) or 174x70 (w=0.105).
+        if (165..=178).contains(&crop.width()) && (68..=72).contains(&crop.height()) {
+            let i = forte_skill_counter.fetch_add(1, Ordering::Relaxed);
+            Ok(forte_levels_text.get(i).copied().unwrap_or("").to_string())
+        } else {
+            Ok(String::new())
+        }
+    });
+
+    let forte_diag_ocr = diagnose_image_bytes_with_ocr(&state, &forte_png, &forte_ocr, true)
+        .expect("diagnose forte png with OCR");
+    let forte_with_ocr = forte_diag_ocr
+        .capture
+        .forte_detection
+        .expect("forte_detection populated with OCR");
+    assert_eq!(forte_with_ocr.bonus_nodes_unlocked, 7);
+    assert_eq!(forte_with_ocr.bonus_node_flags, unlocked_flags);
+    assert_eq!(forte_with_ocr.skill_levels, [8, 10, 10, 9, 6]);
+
+    // CV-only fallback (ocr_available = false) still populates Forte bonus nodes without OCR.
+    let empty_ocr = StubOcrEngine::fixed("");
+    let forte_diag_cv = diagnose_image_bytes_with_ocr(&state, &forte_png, &empty_ocr, false)
+        .expect("diagnose forte png CV-only");
+    assert!(!forte_diag_cv.ocr_available);
+    let forte_cv = forte_diag_cv
+        .capture
+        .forte_detection
+        .expect("forte_detection populated in CV-only fallback");
+    assert_eq!(forte_cv.bonus_nodes_unlocked, 7);
+    assert_eq!(forte_cv.bonus_node_flags, unlocked_flags);
+    assert_eq!(forte_cv.skill_levels, [1, 1, 1, 1, 1]);
+    assert!(forte_diag_cv.echo.parsed_card.is_none());
+    assert!(forte_diag_cv.roster.parsed.is_none());
+
+    // 3. Base64 wrapper strips data URL prefix, executes cleanly, and rejects invalid/oversized inputs.
+    let data_url = format!(
+        "data:image/png;base64,{}",
+        BASE64_STANDARD.encode(&combat_png)
+    );
+    let b64_diag = diagnose_image_base64_impl(&state, &data_url)
+        .expect("diagnose_image_base64_impl succeeds on data URL");
+    assert_eq!(b64_diag.capture.frame_width, 640);
+    assert!(b64_diag
+        .capture
+        .boss_hp_pct
+        .is_some_and(|hp| (hp - 68.0).abs() <= 3.0));
+    assert_eq!(b64_diag.capture.active_slot, Some(2));
+
+    let empty_err = diagnose_image_base64_impl(&state, "   ").expect_err("empty base64 fails");
+    assert_eq!(empty_err.code, "INVALID_BASE64");
+
+    let bad_b64_err =
+        diagnose_image_base64_impl(&state, "!!!not-base64!!!").expect_err("bad base64 fails");
+    assert_eq!(bad_b64_err.code, "INVALID_BASE64");
+
+    let bad_img_err = diagnose_image_base64_impl(&state, &BASE64_STANDARD.encode(b"not an image"))
+        .expect_err("non-image bytes fail");
+    assert_eq!(bad_img_err.code, "INVALID_IMAGE");
+
+    let oversized = "A".repeat(23 * 1024 * 1024);
+    let too_large_err =
+        diagnose_image_base64_impl(&state, &oversized).expect_err("oversized payload fails");
+    assert_eq!(too_large_err.code, "IMAGE_TOO_LARGE");
+}

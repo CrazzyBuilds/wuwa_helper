@@ -5379,6 +5379,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "wuwa-bench"
+version = "0.1.0"
+dependencies = [
+ "image",
+ "serde",
+ "serde_json",
+ "wuwa-capture",
+ "wuwa-data",
+ "wuwa-domain",
+]
+
+[[package]]
 name = "wuwa-capture"
 version = "0.1.0"
 dependencies = [

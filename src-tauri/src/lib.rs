@@ -216,6 +216,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             commands::get_capture_settings,
             commands::update_capture_settings,
             commands::test_capture_diagnostics,
+            commands::diagnose_image_base64,
             commands::test_echo_capture_diagnostics,
             commands::get_keyboard_layout,
             commands::set_keyboard_layout,

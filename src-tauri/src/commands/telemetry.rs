@@ -5,21 +5,25 @@ use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
+use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, State};
 use wuwa_capture::platform::{
     default_frame_source_for_target, default_input_source_for_layout, default_ocr_engine,
 };
 use wuwa_capture::ports::{CaptureError, Frame, FrameSource, OcrEngine};
-use wuwa_capture::replay::{StubOcrEngine, SyntheticHudBuilder};
+use wuwa_capture::replay::{MemoryFrameSource, StubOcrEngine, SyntheticHudBuilder};
 use wuwa_capture::roi::{
-    crop_roi_rgba, detect_active_slot, detect_pause_modal, detect_resonance_chain_sequence,
-    extract_telemetry_sample, extract_telemetry_sample_for_mode, extract_whiwa_score_with_debug,
-    measure_boss_hp_pct, measure_concerto_pct, parse_timer_text,
-    preprocess_whiwa_soft_timer_for_ocr, threshold_bright_text_to_bw_padded,
-    threshold_hud_timer_to_bw_padded, threshold_whiwa_cyan_timer_to_bw_padded,
-    threshold_whiwa_score_to_bw_padded, HudCalibrationProfile, NormalizedRect,
+    crop_roi_rgba, detect_active_slot, detect_forte_bonus_nodes, detect_pause_modal,
+    detect_resonance_chain_sequence, extract_forte_screen_with_ocr, extract_telemetry_sample,
+    extract_telemetry_sample_for_mode, extract_whiwa_score_with_debug, measure_boss_hp_pct,
+    measure_concerto_pct, parse_timer_text, preprocess_whiwa_soft_timer_for_ocr,
+    threshold_bright_text_to_bw_padded, threshold_hud_timer_to_bw_padded,
+    threshold_whiwa_cyan_timer_to_bw_padded, threshold_whiwa_score_to_bw_padded,
+    ForteScreenDetection, HudCalibrationProfile, NormalizedRect,
 };
+use wuwa_data::import::refine_parsed_echoes_with_dataset;
 use wuwa_data::storage::CombatRunRecord;
 use wuwa_domain::telemetry::{
     analyze_combat_run, AutoRunController, AutoRunPhase, AutoRunTransition, CombatAction,
@@ -28,6 +32,8 @@ use wuwa_domain::telemetry::{
     RunAnalysisInput, RunDiagnosticReport,
 };
 
+use super::echoes::{test_echo_capture_diagnostics_with_sources, EchoCaptureDiagnosticsResult};
+use super::roster::{test_roster_capture_diagnostics_with_sources, RosterCaptureDiagnosticsResult};
 use super::{
     compute_frame_mean_brightness, encode_rgba_to_png_data_url, DashboardCaptureExclusionGuard,
     DEFAULT_TARGET_ROTATION_SECS,
@@ -40,6 +46,8 @@ static RUN_ID_COUNTER: AtomicU64 = AtomicU64::new(1);
 const LIVE_INPUT_POLL_INTERVAL: Duration = Duration::from_millis(20);
 const LIVE_FRAME_POLL_EVERY_TICKS: u32 = 5;
 const MAX_COMBAT_RUN_NOTE_CHARS: usize = 280;
+const MAX_DIAGNOSTIC_IMAGE_BYTES: usize = 16 * 1024 * 1024;
+const MAX_DIAGNOSTIC_IMAGE_BASE64_CHARS: usize = (MAX_DIAGNOSTIC_IMAGE_BYTES / 3 + 2) * 4;
 
 /// Event payload emitted on `"telemetry://status-changed"` when live telemetry starts or stops.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -141,6 +149,22 @@ pub struct CaptureDiagnosticsResult {
     /// Detected Resonance Chain sequence (`0..=6`) when capturing the Character Resonance Chain screen.
     #[serde(default)]
     pub resonance_chain_sequence: Option<u8>,
+    /// Detected 16:9 Character Forte screen skill levels and unlocked bonus nodes, if on the Forte screen.
+    #[serde(default)]
+    pub forte_detection: Option<ForteScreenDetection>,
+}
+
+/// Complete offline diagnostic bundle produced from a single user-supplied screenshot (`.png`/`.jpg`/`.webp`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct OfflineImageDiagnosticResult {
+    /// Combat HUD & CV diagnostics (Timer, WhiWa Score, Boss HP, Concerto, Slot, S0–S6, Forte, previews).
+    pub capture: CaptureDiagnosticsResult,
+    /// Echo details panel crop, preprocessed preview, raw OCR, and parsed Echoes.
+    pub echo: EchoCaptureDiagnosticsResult,
+    /// Character Menu Resonator / Weapon / S0–S6 / Forte diagnostics.
+    pub roster: RosterCaptureDiagnosticsResult,
+    /// Whether native OS OCR was active (`true` on Windows, `false` on CV-only Linux fallback).
+    pub ocr_available: bool,
 }
 
 /// Pure implementation for listing persisted combat run records newest-first.
@@ -1348,6 +1372,16 @@ pub fn test_capture_diagnostics_with_sources(
     let (active_slot, _) = detect_active_slot(&frame, &profile);
     let (concerto_pct, _) = measure_concerto_pct(&frame, profile.concerto_gauge);
     let resonance_chain_sequence = detect_resonance_chain_sequence(&frame);
+    let forte_detection = match ocr {
+        Some(engine) => extract_forte_screen_with_ocr(&frame, engine),
+        None => detect_forte_bonus_nodes(&frame).map(|(bonus_nodes_unlocked, bonus_node_flags)| {
+            ForteScreenDetection {
+                skill_levels: [1; 5],
+                bonus_nodes_unlocked,
+                bonus_node_flags,
+            }
+        }),
+    };
 
     Ok(CaptureDiagnosticsResult {
         capture_target: settings.capture_target.clone(),
@@ -1371,6 +1405,7 @@ pub fn test_capture_diagnostics_with_sources(
         active_slot,
         concerto_pct,
         resonance_chain_sequence,
+        forte_detection,
     })
 }
 
@@ -1393,4 +1428,138 @@ pub fn test_capture_diagnostics(
 ) -> Result<CaptureDiagnosticsResult, IpcError> {
     let _capture_guard = DashboardCaptureExclusionGuard::acquire(&app, state.inner());
     test_capture_diagnostics_impl(state.inner())
+}
+
+fn decode_base64_image_bytes(image_base64: &str) -> Result<Vec<u8>, IpcError> {
+    let trimmed = image_base64.trim();
+    let raw_payload = if let Some(comma_idx) = trimmed.find(',') {
+        if trimmed[..comma_idx].starts_with("data:") {
+            &trimmed[comma_idx + 1..]
+        } else {
+            trimmed
+        }
+    } else {
+        trimmed
+    };
+
+    let cleaned: String = raw_payload
+        .chars()
+        .filter(|ch| !ch.is_whitespace())
+        .collect();
+    if cleaned.is_empty() {
+        return Err(IpcError::new(
+            "INVALID_BASE64",
+            "image_base64 payload must not be empty",
+        ));
+    }
+    if cleaned.len() > MAX_DIAGNOSTIC_IMAGE_BASE64_CHARS {
+        return Err(IpcError::new(
+            "IMAGE_TOO_LARGE",
+            format!(
+                "image payload exceeds maximum allowed size of {} MiB",
+                MAX_DIAGNOSTIC_IMAGE_BYTES / (1024 * 1024)
+            ),
+        ));
+    }
+
+    let bytes = BASE64_STANDARD.decode(&cleaned).map_err(|err| {
+        IpcError::new(
+            "INVALID_BASE64",
+            format!("failed to decode base64 image payload: {err}"),
+        )
+    })?;
+    if bytes.len() > MAX_DIAGNOSTIC_IMAGE_BYTES {
+        return Err(IpcError::new(
+            "IMAGE_TOO_LARGE",
+            format!(
+                "decoded image exceeds maximum allowed size of {} MiB",
+                MAX_DIAGNOSTIC_IMAGE_BYTES / (1024 * 1024)
+            ),
+        ));
+    }
+    Ok(bytes)
+}
+
+/// Pure testable offline screenshot diagnostic pipeline decoding PNG/JPEG/WebP image bytes and
+/// running the exact live Capture, Echo, and Roster diagnostic helpers against single-frame
+/// [`MemoryFrameSource`] clones.
+pub fn diagnose_image_bytes_with_ocr(
+    state: &AppState,
+    image_bytes: &[u8],
+    ocr: &dyn OcrEngine,
+    ocr_available: bool,
+) -> Result<OfflineImageDiagnosticResult, IpcError> {
+    if image_bytes.len() > MAX_DIAGNOSTIC_IMAGE_BYTES {
+        return Err(IpcError::new(
+            "IMAGE_TOO_LARGE",
+            format!(
+                "image buffer exceeds maximum allowed size of {} MiB",
+                MAX_DIAGNOSTIC_IMAGE_BYTES / (1024 * 1024)
+            ),
+        ));
+    }
+
+    let decoded = image::load_from_memory(image_bytes).map_err(|err| {
+        IpcError::new(
+            "INVALID_IMAGE",
+            format!("unable to decode PNG/JPEG/WebP image buffer: {err}"),
+        )
+    })?;
+    let rgba = decoded.to_rgba8();
+    let (width, height) = rgba.dimensions();
+    let frame = Frame::try_new(0, width, height, rgba.into_raw())?;
+
+    let settings = state.load_capture_settings().unwrap_or_default();
+    let ocr_opt = ocr_available.then_some(ocr);
+
+    let mut capture_source = MemoryFrameSource::new([frame.clone()]);
+    let capture = test_capture_diagnostics_with_sources(&mut capture_source, ocr_opt, &settings)?;
+
+    let mut echo_source = MemoryFrameSource::new([frame.clone()]);
+    let mut echo =
+        test_echo_capture_diagnostics_with_sources(&mut echo_source, ocr_opt, &settings)?;
+    if let Some(ref mut card) = echo.parsed_card {
+        refine_parsed_echoes_with_dataset(card, state.dataset());
+    }
+
+    let mut roster_source = MemoryFrameSource::new([frame]);
+    let roster = test_roster_capture_diagnostics_with_sources(
+        &mut roster_source,
+        ocr_opt,
+        &settings,
+        state.dataset(),
+    )?;
+
+    Ok(OfflineImageDiagnosticResult {
+        capture,
+        echo,
+        roster,
+        ocr_available,
+    })
+}
+
+/// Pure implementation of [`diagnose_image_base64`] using the platform OCR engine when available
+/// or falling back cleanly to CV-only diagnostics (`ocr_available = false`).
+pub fn diagnose_image_base64_impl(
+    state: &AppState,
+    image_base64: &str,
+) -> Result<OfflineImageDiagnosticResult, IpcError> {
+    let bytes = decode_base64_image_bytes(image_base64)?;
+    match default_ocr_engine() {
+        Ok(engine) => diagnose_image_bytes_with_ocr(state, &bytes, engine.as_ref(), true),
+        Err(_) => {
+            let stub = StubOcrEngine::fixed("");
+            diagnose_image_bytes_with_ocr(state, &bytes, &stub, false)
+        }
+    }
+}
+
+/// Tauri command running complete offline Capture, Echo, and Roster diagnostics on a user-supplied
+/// base64-encoded PNG/JPEG/WebP screenshot (optional `data:image/...;base64,` prefix).
+#[tauri::command(rename_all = "snake_case")]
+pub fn diagnose_image_base64(
+    state: State<'_, AppState>,
+    image_base64: String,
+) -> Result<OfflineImageDiagnosticResult, IpcError> {
+    diagnose_image_base64_impl(state.inner(), &image_base64)
 }

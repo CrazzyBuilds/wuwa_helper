@@ -967,6 +967,12 @@ export interface CaptureSettings {
   roi_overrides?: RoiOverrides;
 }
 
+export interface ForteScreenDetection {
+  skill_levels: [number, number, number, number, number];
+  bonus_nodes_unlocked: number;
+  bonus_node_flags: boolean[];
+}
+
 export interface CaptureDiagnosticsResult {
   capture_target: string;
   hud_profile: string;
@@ -989,6 +995,7 @@ export interface CaptureDiagnosticsResult {
   active_slot?: number | null;
   concerto_pct?: number | null;
   resonance_chain_sequence?: number | null;
+  forte_detection?: ForteScreenDetection | null;
 }
 
 export interface EchoCaptureDiagnosticsResult {
@@ -1057,6 +1064,13 @@ export interface RosterCaptureDiagnosticsResult {
   preprocessed_png_base64: string;
   raw_ocr_text: string | null;
   parsed: ScannedRosterItem | null;
+}
+
+export interface OfflineImageDiagnosticResult {
+  capture: CaptureDiagnosticsResult;
+  echo: EchoCaptureDiagnosticsResult;
+  roster: RosterCaptureDiagnosticsResult;
+  ocr_available: boolean;
 }
 
 export interface ImportCommunityRosterSummary {
@@ -1601,6 +1615,17 @@ export function testRosterCaptureDiagnostics(
   return invokeCommand<RosterCaptureDiagnosticsResult>(
     "test_roster_capture_diagnostics",
     undefined,
+    invoker,
+  );
+}
+
+export async function diagnoseImageBase64(
+  imageBase64: string,
+  invoker?: CommandInvoker,
+): Promise<OfflineImageDiagnosticResult> {
+  return invokeCommand<OfflineImageDiagnosticResult>(
+    "diagnose_image_base64",
+    { image_base64: imageBase64 },
     invoker,
   );
 }

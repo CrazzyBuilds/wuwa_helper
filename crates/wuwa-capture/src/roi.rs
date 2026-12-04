@@ -703,7 +703,8 @@ pub fn compose_temporal_min_frame(frames: &[&Frame]) -> Result<Frame, CaptureErr
 /// padded by `24` white pixels on every side when it matches either:
 /// - neutral bright white (`r >= 180 && g >= 185 && b >= 180 && (max - min) <= 35 && b <= r + 15`),
 ///   which preserves `"Total Points:"` while stripping pale-blue/lavender water splash VFX, OR
-/// - WuWa bright gold (`r >= 185 && g >= 150 && r >= b + 30 && g >= b + 18`).
+/// - WuWa bright gold (`r >= 205 && g >= 175 && r >= b + 30 && g >= b + 18`), trimming the warm
+///   outer glow halo around italic digits so `1` stays distinct from `7`.
 pub fn threshold_whiwa_score_to_bw_padded(
     width: u32,
     height: u32,
@@ -755,7 +756,7 @@ pub fn threshold_whiwa_score_to_bw_padded(
                 && (max_ch - min_ch) <= 35
                 && b <= r.saturating_add(15);
             let is_wuwa_gold =
-                r >= 185 && g >= 150 && r >= b.saturating_add(30) && g >= b.saturating_add(18);
+                r >= 205 && g >= 175 && r >= b.saturating_add(30) && g >= b.saturating_add(18);
             if is_bright_white || is_wuwa_gold {
                 let dst_idx = (dst_row + x) * 4;
                 out[dst_idx] = 0;
