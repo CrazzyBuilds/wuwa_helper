@@ -14,6 +14,7 @@ import {
   type RosterCaptureDiagnosticsResult,
   type RosterScanResult,
   type RotationSummary,
+  type RuntimeStatus,
   SCANNER_ROSTER_DETECTED_EVENT,
   type SavedResonatorBuild,
   type SavedStageBuffPreset,
@@ -34,6 +35,7 @@ import {
   equipTeamEchoLoadouts,
   evaluateTeamRotation,
   getCaptureSettings,
+  getRuntimeStatus,
   getToaVigorPlan,
   importCommunityRosterJson,
   isTauriRuntime,
@@ -57,6 +59,7 @@ import {
   type TelemetryTeamPreset,
   buildRotationStepsForResonator,
   decimalToPct,
+  filterWeaponsForResonator,
   formatNumber,
   formatPercentFromDecimal,
   formatSequenceSummary,
@@ -99,6 +102,7 @@ export interface TeamsRosterPageProps {
   onTestRosterCaptureDiagnostics?: () => Promise<RosterCaptureDiagnosticsResult>;
   onStartWatchAndScanRoster?: () => Promise<boolean>;
   onStopWatchAndScanRoster?: () => Promise<boolean>;
+  onGetRuntimeStatus?: () => Promise<RuntimeStatus>;
   onImportCommunityRosterJson?: (rawJson: string) => Promise<ImportCommunityRosterSummary>;
   onGetCaptureSettings?: () => Promise<CaptureSettings>;
   onUpdateCaptureSettings?: (settings: CaptureSettings) => Promise<CaptureSettings>;
@@ -269,15 +273,54 @@ function slugifyTeamName(name: string): string {
 
 function extractFloorBuffDefaults(floor: ToaFloorDefinition | null | undefined) {
   const buffs = floor?.stage_buffs;
-  const skillOrLib = Math.max(buffs?.skill_dmg_bonus ?? 0, buffs?.liberation_dmg_bonus ?? 0);
   return {
     atkPct: decimalToPct(buffs?.atk_pct),
     elemPct: decimalToPct(buffs?.elemental_dmg_bonus),
-    skillLibPct: decimalToPct(skillOrLib),
+    basicPct: decimalToPct(buffs?.basic_dmg_bonus),
+    heavyPct: decimalToPct(buffs?.heavy_dmg_bonus),
+    skillPct: decimalToPct(buffs?.skill_dmg_bonus),
+    libPct: decimalToPct(buffs?.liberation_dmg_bonus),
     ampPct: decimalToPct(buffs?.amplification_bonus),
     defIgnorePct: decimalToPct(buffs?.def_ignore),
     resShredPct: decimalToPct(buffs?.res_shred),
   };
+}
+
+function filterOutroBuffsForTarget(
+  source: ResonatorDefinition,
+  target: ResonatorDefinition,
+): Partial<ActiveBuffs> | null {
+  if (!source.outro_buffs) {
+    return null;
+  }
+  if (source.element === target.element) {
+    return source.outro_buffs;
+  }
+
+  const filtered: Partial<ActiveBuffs> = { ...source.outro_buffs };
+  // Elemental Amp (e.g. Zhezhi +20% Glacio Amp) only applies to matching-element targets.
+  filtered.elemental_amp = 0;
+
+  const noteLower = (source.outro_buff_note ?? "").toLowerCase();
+  const sourceElemLower = source.element.toLowerCase();
+  const mentionsSourceElement = noteLower.includes(sourceElemLower);
+  const mentionsAllDmg = noteLower.includes("all-dmg") || noteLower.includes("all dmg");
+
+  if (mentionsSourceElement && !mentionsAllDmg) {
+    filtered.elemental_dmg_bonus = 0;
+    if (noteLower.includes(`${sourceElemLower} res`)) {
+      filtered.res_shred = 0;
+    }
+    if (
+      noteLower.includes(`${sourceElemLower} amp`) ||
+      noteLower.includes(`${sourceElemLower} erosion`) ||
+      noteLower.includes("frazzle")
+    ) {
+      filtered.amplification_bonus = 0;
+    }
+  }
+
+  return filtered;
 }
 
 export function TeamsRosterPage({
@@ -307,6 +350,7 @@ export function TeamsRosterPage({
   onTestRosterCaptureDiagnostics = testRosterCaptureDiagnostics,
   onStartWatchAndScanRoster = startWatchAndScanRoster,
   onStopWatchAndScanRoster = stopWatchAndScanRoster,
+  onGetRuntimeStatus = getRuntimeStatus,
   onImportCommunityRosterJson = importCommunityRosterJson,
   onGetCaptureSettings = getCaptureSettings,
   onUpdateCaptureSettings = updateCaptureSettings,
@@ -342,7 +386,9 @@ export function TeamsRosterPage({
   const [buildResonatorId, setBuildResonatorId] = useState<string>(() => resonators[0]?.id ?? "");
   const [buildLevel, setBuildLevel] = useState<string>("90");
   const [buildSequence, setBuildSequence] = useState<number>(0);
-  const [buildWeaponId, setBuildWeaponId] = useState<string>(() => weapons[0]?.id ?? "");
+  const [buildWeaponId, setBuildWeaponId] = useState<string>(
+    () => filterWeaponsForResonator(weapons, resonators[0])[0]?.id ?? "",
+  );
   const [buildWeaponRank, setBuildWeaponRank] = useState<number>(1);
   const [buildWeaponLevel, setBuildWeaponLevel] = useState<string>("90");
   const [buildForteLevels, setBuildForteLevels] = useState<
@@ -350,6 +396,8 @@ export function TeamsRosterPage({
   >(() => [...DEFAULT_FORTE_LEVELS]);
   const [buildForteBonusNodes, setBuildForteBonusNodes] = useState<number>(0);
   const [isSavingBuild, setIsSavingBuild] = useState(false);
+  const [deletingBuildId, setDeletingBuildId] = useState<string | null>(null);
+  const [confirmDeleteBuildId, setConfirmDeleteBuildId] = useState<string | null>(null);
   const [buildStatus, setBuildStatus] = useState<string | null>(null);
   const [buildError, setBuildError] = useState<IpcError | null>(null);
   const [liveRosterDetectedCount, setLiveRosterDetectedCount] = useState(0);
@@ -368,6 +416,8 @@ export function TeamsRosterPage({
   const [applyTeammateOutros, setApplyTeammateOutros] = useState<boolean>(true);
   const [applyLoadoutPassives, setApplyLoadoutPassives] = useState<boolean>(true);
   const [isSavingTeam, setIsSavingTeam] = useState(false);
+  const [deletingTeamId, setDeletingTeamId] = useState<string | null>(null);
+  const [confirmDeleteTeamId, setConfirmDeleteTeamId] = useState<string | null>(null);
   const [teamStatus, setTeamStatus] = useState<string | null>(null);
   const [teamError, setTeamError] = useState<IpcError | null>(null);
 
@@ -376,7 +426,10 @@ export function TeamsRosterPage({
   const initialBuffs = extractFloorBuffDefaults(toaFloors[0]);
   const [buffAtkPct, setBuffAtkPct] = useState<string>(String(initialBuffs.atkPct));
   const [buffElemPct, setBuffElemPct] = useState<string>(String(initialBuffs.elemPct));
-  const [buffSkillLibPct, setBuffSkillLibPct] = useState<string>(String(initialBuffs.skillLibPct));
+  const [buffBasicPct, setBuffBasicPct] = useState<string>(String(initialBuffs.basicPct));
+  const [buffHeavyPct, setBuffHeavyPct] = useState<string>(String(initialBuffs.heavyPct));
+  const [buffSkillPct, setBuffSkillPct] = useState<string>(String(initialBuffs.skillPct));
+  const [buffLibPct, setBuffLibPct] = useState<string>(String(initialBuffs.libPct));
   const [buffAmpPct, setBuffAmpPct] = useState<string>(String(initialBuffs.ampPct));
   const [buffDefIgnorePct, setBuffDefIgnorePct] = useState<string>(
     String(initialBuffs.defIgnorePct),
@@ -411,6 +464,14 @@ export function TeamsRosterPage({
     [resonators],
   );
   const weaponById = useMemo(() => new Map(weapons.map((w) => [w.id, w])), [weapons]);
+  const selectedBuildResonator = useMemo(
+    () => resonatorById.get(buildResonatorId) ?? null,
+    [buildResonatorId, resonatorById],
+  );
+  const compatibleBuildWeapons = useMemo(
+    () => filterWeaponsForResonator(weapons, selectedBuildResonator),
+    [selectedBuildResonator, weapons],
+  );
   const buildByResonatorId = useMemo(
     () => new Map(builds.map((b) => [b.resonator_id, b])),
     [builds],
@@ -451,7 +512,10 @@ export function TeamsRosterPage({
     const defaults = extractFloorBuffDefaults(floor);
     setBuffAtkPct(String(defaults.atkPct));
     setBuffElemPct(String(defaults.elemPct));
-    setBuffSkillLibPct(String(defaults.skillLibPct));
+    setBuffBasicPct(String(defaults.basicPct));
+    setBuffHeavyPct(String(defaults.heavyPct));
+    setBuffSkillPct(String(defaults.skillPct));
+    setBuffLibPct(String(defaults.libPct));
     setBuffAmpPct(String(defaults.ampPct));
     setBuffDefIgnorePct(String(defaults.defIgnorePct));
     setBuffResShredPct(String(defaults.resShredPct));
@@ -465,13 +529,12 @@ export function TeamsRosterPage({
     if (!matched) {
       return;
     }
-    const skillOrLib = Math.max(
-      matched.buffs.skill_dmg_bonus ?? 0,
-      matched.buffs.liberation_dmg_bonus ?? 0,
-    );
     setBuffAtkPct(String(decimalToPct(matched.buffs.atk_pct)));
     setBuffElemPct(String(decimalToPct(matched.buffs.elemental_dmg_bonus)));
-    setBuffSkillLibPct(String(decimalToPct(skillOrLib)));
+    setBuffBasicPct(String(decimalToPct(matched.buffs.basic_dmg_bonus)));
+    setBuffHeavyPct(String(decimalToPct(matched.buffs.heavy_dmg_bonus)));
+    setBuffSkillPct(String(decimalToPct(matched.buffs.skill_dmg_bonus)));
+    setBuffLibPct(String(decimalToPct(matched.buffs.liberation_dmg_bonus)));
     setBuffAmpPct(String(decimalToPct(matched.buffs.amplification_bonus)));
     setBuffDefIgnorePct(String(decimalToPct(matched.buffs.def_ignore)));
     setBuffResShredPct(String(decimalToPct(matched.buffs.res_shred)));
@@ -497,7 +560,6 @@ export function TeamsRosterPage({
       const parsed = Number(raw);
       return Number.isFinite(parsed) && parsed >= 0 ? parsed / 100 : 0;
     };
-    const skillLib = parseBuff(buffSkillLibPct);
     const presetId = `preset-${presetModeInput.toLowerCase()}-${slugifyTeamName(trimmedName)}`;
     const preset: SavedStageBuffPreset = {
       id: presetId,
@@ -508,8 +570,10 @@ export function TeamsRosterPage({
       buffs: mergeActiveBuffs({
         atk_pct: parseBuff(buffAtkPct),
         elemental_dmg_bonus: parseBuff(buffElemPct),
-        skill_dmg_bonus: skillLib,
-        liberation_dmg_bonus: skillLib,
+        basic_dmg_bonus: parseBuff(buffBasicPct),
+        heavy_dmg_bonus: parseBuff(buffHeavyPct),
+        skill_dmg_bonus: parseBuff(buffSkillPct),
+        liberation_dmg_bonus: parseBuff(buffLibPct),
         amplification_bonus: parseBuff(buffAmpPct),
         def_ignore: parseBuff(buffDefIgnorePct),
         res_shred: parseBuff(buffResShredPct),
@@ -695,10 +759,20 @@ export function TeamsRosterPage({
   }, [buildResonatorId, resonators]);
 
   useEffect(() => {
-    if (!buildWeaponId && weapons.length > 0) {
-      setBuildWeaponId(weapons[0].id);
+    if (compatibleBuildWeapons.length === 0) {
+      return;
     }
-  }, [buildWeaponId, weapons]);
+    if (!buildWeaponId) {
+      setBuildWeaponId(compatibleBuildWeapons[0].id);
+      return;
+    }
+    if (
+      selectedBuildResonator?.weapon_type &&
+      !compatibleBuildWeapons.some((weapon) => weapon.id === buildWeaponId)
+    ) {
+      setBuildWeaponId(compatibleBuildWeapons[0].id);
+    }
+  }, [buildWeaponId, compatibleBuildWeapons, selectedBuildResonator?.weapon_type]);
 
   useEffect(() => {
     if (!selectedFloorId && toaFloors.length > 0) {
@@ -827,6 +901,7 @@ export function TeamsRosterPage({
   };
 
   const handleDeleteBuild = async (build: SavedResonatorBuild) => {
+    setDeletingBuildId(build.id);
     setBuildError(null);
     setBuildStatus(null);
     try {
@@ -841,6 +916,9 @@ export function TeamsRosterPage({
       });
     } catch (err) {
       setBuildError(parseIpcError(err));
+    } finally {
+      setDeletingBuildId(null);
+      setConfirmDeleteBuildId(null);
     }
   };
 
@@ -924,6 +1002,7 @@ export function TeamsRosterPage({
   };
 
   const handleDeleteTeam = async (team: SavedTeam) => {
+    setDeletingTeamId(team.id);
     setTeamError(null);
     setTeamStatus(null);
     try {
@@ -940,6 +1019,9 @@ export function TeamsRosterPage({
       });
     } catch (err) {
       setTeamError(parseIpcError(err));
+    } finally {
+      setDeletingTeamId(null);
+      setConfirmDeleteTeamId(null);
     }
   };
 
@@ -954,7 +1036,8 @@ export function TeamsRosterPage({
         }
       }
     }
-    const fallbackDef = weapons[0];
+    const compatible = filterWeaponsForResonator(weapons, resonatorById.get(resonatorId));
+    const fallbackDef = compatible[0];
     if (fallbackDef) {
       return getWeaponStatsForRank(fallbackDef, 1) ?? FALLBACK_WEAPON_STATS;
     }
@@ -1023,12 +1106,13 @@ export function TeamsRosterPage({
       return Number.isFinite(parsed) && parsed >= 0 ? parsed / 100 : 0;
     };
 
-    const skillLibBonus = parseBuff(buffSkillLibPct);
     const editableStepBuffs: Partial<ActiveBuffs> = {
       atk_pct: parseBuff(buffAtkPct),
       elemental_dmg_bonus: parseBuff(buffElemPct),
-      skill_dmg_bonus: skillLibBonus,
-      liberation_dmg_bonus: skillLibBonus,
+      basic_dmg_bonus: parseBuff(buffBasicPct),
+      heavy_dmg_bonus: parseBuff(buffHeavyPct),
+      skill_dmg_bonus: parseBuff(buffSkillPct),
+      liberation_dmg_bonus: parseBuff(buffLibPct),
       amplification_bonus: parseBuff(buffAmpPct),
       def_ignore: parseBuff(buffDefIgnorePct),
       res_shred: parseBuff(buffResShredPct),
@@ -1049,17 +1133,44 @@ export function TeamsRosterPage({
       };
     });
 
-    const teammateOutroBuffs = applyTeammateOutros
-      ? chosenMembers.slice(1).map(({ res }) => res.outro_buffs)
-      : [];
-    const slot1StepBuffs = mergeActiveBuffs(editableStepBuffs, ...teammateOutroBuffs);
-
-    const steps = chosenMembers.flatMap(({ res }, index) =>
-      buildRotationStepsForResonator(res, index === 0 ? slot1StepBuffs : editableStepBuffs),
-    );
-
     const leadElement = chosenMembers[0].res.element;
     const baseResistance = selectedFloor ? (selectedFloor.resistances[leadElement] ?? 0.1) : 0.1;
+
+    const steps = chosenMembers.flatMap(({ res: target }, targetIdx) => {
+      const appliedOutros: Array<Partial<ActiveBuffs> | null> = [];
+      if (applyTeammateOutros) {
+        chosenMembers.forEach(({ res: source }, srcIdx) => {
+          if (srcIdx === targetIdx) {
+            return;
+          }
+          // Teamwide Outros (e.g. Shorekeeper, Verina) buff every teammate;
+          // swap-cancel Outros apply along the standard Slot 3 -> Slot 2 -> Slot 1 chain.
+          const appliesToTarget = Boolean(source.outro_is_teamwide) || srcIdx === targetIdx + 1;
+          if (!appliesToTarget) {
+            return;
+          }
+          appliedOutros.push(filterOutroBuffsForTarget(source, target));
+        });
+      }
+
+      // Compute enemy elemental RES per member using their own element rather than Slot 1's element.
+      // Because wuwa-domain calculates total_res = enemy.base_resistance - step_buffs.res_shred,
+      // adjusting step res_shred by (baseResistance - memberResistance) yields exact per-member RES.
+      const memberResistance = selectedFloor
+        ? (selectedFloor.resistances[target.element] ?? 0.1)
+        : 0.1;
+      const memberResAdjustment: Partial<ActiveBuffs> | null =
+        Math.abs(baseResistance - memberResistance) > 1e-9
+          ? { res_shred: baseResistance - memberResistance }
+          : null;
+
+      const memberStepBuffs = mergeActiveBuffs(
+        editableStepBuffs,
+        ...appliedOutros,
+        memberResAdjustment,
+      );
+      return buildRotationStepsForResonator(target, memberStepBuffs);
+    });
 
     // DEF Ignore and RES Shred are passed via step_buffs (additive in wuwa-domain),
     // so keep enemy.def_ignore and enemy.resistance_shred at 0 to avoid double-counting.
@@ -1325,21 +1436,50 @@ export function TeamsRosterPage({
                       </div>
 
                       <div className="roster-card-actions">
-                        <button
-                          type="button"
-                          className="btn btn-sm"
-                          onClick={() => handleEditBuild(build)}
-                        >
-                          Modifier
-                        </button>
-                        <button
-                          type="button"
-                          className="btn btn-sm btn-danger"
-                          aria-label={`Supprimer le build ${resonatorName}`}
-                          onClick={() => void handleDeleteBuild(build)}
-                        >
-                          Supprimer
-                        </button>
+                        {confirmDeleteBuildId === build.id ? (
+                          <div
+                            className="echo-delete-confirm"
+                            data-testid={`confirm-delete-build-${build.resonator_id}`}
+                          >
+                            <button
+                              type="button"
+                              className="btn btn-sm btn-danger"
+                              aria-label={`Confirmer la suppression du build ${resonatorName}`}
+                              onClick={() => void handleDeleteBuild(build)}
+                              disabled={deletingBuildId === build.id}
+                            >
+                              {deletingBuildId === build.id ? "Suppression..." : "Confirmer"}
+                            </button>
+                            <button
+                              type="button"
+                              className="btn btn-sm"
+                              aria-label={`Annuler la suppression du build ${resonatorName}`}
+                              onClick={() => setConfirmDeleteBuildId(null)}
+                              disabled={deletingBuildId === build.id}
+                            >
+                              Annuler
+                            </button>
+                          </div>
+                        ) : (
+                          <>
+                            <button
+                              type="button"
+                              className="btn btn-sm"
+                              onClick={() => handleEditBuild(build)}
+                            >
+                              Modifier
+                            </button>
+                            <button
+                              type="button"
+                              className="btn btn-sm btn-danger"
+                              aria-label={`Supprimer le build ${resonatorName}`}
+                              onClick={() => setConfirmDeleteBuildId(build.id)}
+                              disabled={deletingBuildId === build.id}
+                            >
+                              Supprimer
+                            </button>
+                          </>
+                        )}
                       </div>
                     </article>
                   );
@@ -1413,7 +1553,7 @@ export function TeamsRosterPage({
                         onChange={(e) => setBuildWeaponId(e.target.value)}
                       >
                         <option value="">Aucune arme assignée</option>
-                        {weapons.map((weapon) => (
+                        {compatibleBuildWeapons.map((weapon) => (
                           <option key={weapon.id} value={weapon.id}>
                             {weapon.name} ({weapon.weapon_type})
                           </option>
@@ -1532,6 +1672,7 @@ export function TeamsRosterPage({
             onTestRosterCaptureDiagnostics={onTestRosterCaptureDiagnostics}
             onStartWatchAndScanRoster={onStartWatchAndScanRoster}
             onStopWatchAndScanRoster={onStopWatchAndScanRoster}
+            onGetRuntimeStatus={onGetRuntimeStatus}
             onImportCommunityRosterJson={onImportCommunityRosterJson}
             onGetCaptureSettings={onGetCaptureSettings}
             onUpdateCaptureSettings={onUpdateCaptureSettings}
@@ -1846,29 +1987,58 @@ export function TeamsRosterPage({
                           </div>
                         </div>
                         <div className="roster-card-actions">
-                          <button
-                            type="button"
-                            className="btn btn-sm"
-                            onClick={() => loadTeamIntoForm(team)}
-                          >
-                            Charger
-                          </button>
-                          <button
-                            type="button"
-                            className="btn btn-sm btn-primary"
-                            onClick={() => void handleSimulateSavedTeam(team)}
-                            disabled={isSimulating}
-                          >
-                            Simuler DPS d'équipe
-                          </button>
-                          <button
-                            type="button"
-                            className="btn btn-sm btn-danger"
-                            aria-label={`Supprimer l'équipe ${team.name}`}
-                            onClick={() => void handleDeleteTeam(team)}
-                          >
-                            Supprimer
-                          </button>
+                          {confirmDeleteTeamId === team.id ? (
+                            <div
+                              className="echo-delete-confirm"
+                              data-testid={`confirm-delete-team-${team.id}`}
+                            >
+                              <button
+                                type="button"
+                                className="btn btn-sm btn-danger"
+                                aria-label={`Confirmer la suppression de l'équipe ${team.name}`}
+                                onClick={() => void handleDeleteTeam(team)}
+                                disabled={deletingTeamId === team.id}
+                              >
+                                {deletingTeamId === team.id ? "Suppression..." : "Confirmer"}
+                              </button>
+                              <button
+                                type="button"
+                                className="btn btn-sm"
+                                aria-label={`Annuler la suppression de l'équipe ${team.name}`}
+                                onClick={() => setConfirmDeleteTeamId(null)}
+                                disabled={deletingTeamId === team.id}
+                              >
+                                Annuler
+                              </button>
+                            </div>
+                          ) : (
+                            <>
+                              <button
+                                type="button"
+                                className="btn btn-sm"
+                                onClick={() => loadTeamIntoForm(team)}
+                              >
+                                Charger
+                              </button>
+                              <button
+                                type="button"
+                                className="btn btn-sm btn-primary"
+                                onClick={() => void handleSimulateSavedTeam(team)}
+                                disabled={isSimulating}
+                              >
+                                Simuler DPS d'équipe
+                              </button>
+                              <button
+                                type="button"
+                                className="btn btn-sm btn-danger"
+                                aria-label={`Supprimer l'équipe ${team.name}`}
+                                onClick={() => setConfirmDeleteTeamId(team.id)}
+                                disabled={deletingTeamId === team.id}
+                              >
+                                Supprimer
+                              </button>
+                            </>
+                          )}
                         </div>
                       </article>
                     );
@@ -2040,14 +2210,50 @@ export function TeamsRosterPage({
                 </div>
 
                 <div className="field">
-                  <label htmlFor="roster-buff-skill-lib">Skill/Lib DMG %</label>
+                  <label htmlFor="roster-buff-basic">Basic DMG %</label>
                   <input
-                    id="roster-buff-skill-lib"
+                    id="roster-buff-basic"
                     type="number"
                     step="1"
                     min="0"
-                    value={buffSkillLibPct}
-                    onChange={(e) => setBuffSkillLibPct(e.target.value)}
+                    value={buffBasicPct}
+                    onChange={(e) => setBuffBasicPct(e.target.value)}
+                  />
+                </div>
+
+                <div className="field">
+                  <label htmlFor="roster-buff-heavy">Heavy DMG %</label>
+                  <input
+                    id="roster-buff-heavy"
+                    type="number"
+                    step="1"
+                    min="0"
+                    value={buffHeavyPct}
+                    onChange={(e) => setBuffHeavyPct(e.target.value)}
+                  />
+                </div>
+
+                <div className="field">
+                  <label htmlFor="roster-buff-skill">Skill DMG %</label>
+                  <input
+                    id="roster-buff-skill"
+                    type="number"
+                    step="1"
+                    min="0"
+                    value={buffSkillPct}
+                    onChange={(e) => setBuffSkillPct(e.target.value)}
+                  />
+                </div>
+
+                <div className="field">
+                  <label htmlFor="roster-buff-lib">Liberation DMG %</label>
+                  <input
+                    id="roster-buff-lib"
+                    type="number"
+                    step="1"
+                    min="0"
+                    value={buffLibPct}
+                    onChange={(e) => setBuffLibPct(e.target.value)}
                   />
                 </div>
 

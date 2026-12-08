@@ -56,6 +56,13 @@
     "element_bonus": null
   },
   {
+    "id": "lingering_tunes",
+    "name": "Lingering Tunes",
+    "two_piece_effect": "ATK +10%.",
+    "five_piece_effect": "While on the field, ATK increases by 5% every 1.5s, stacking up to 4 times. Outro Skill DMG increases by 60%.",
+    "element_bonus": null
+  },
+  {
     "id": "eternal_radiance",
     "name": "Eternal Radiance",
     "two_piece_effect": "Spectro DMG +10%.",

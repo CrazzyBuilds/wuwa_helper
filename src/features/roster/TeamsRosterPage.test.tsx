@@ -318,7 +318,18 @@ describe("TeamsRosterPage", () => {
     await user.click(within(card).getByRole("button", { name: "Modifier" }));
     expect(screen.getByLabelText("Niv. arme")).toHaveValue(80);
 
+    // Delete build requires inline 2-step confirmation (cancel first, then confirm)
     await user.click(within(card).getByRole("button", { name: "Supprimer le build Phrolova" }));
+    expect(mockDeleteBuild).not.toHaveBeenCalled();
+    await user.click(
+      within(card).getByRole("button", { name: "Annuler la suppression du build Phrolova" }),
+    );
+    expect(mockDeleteBuild).not.toHaveBeenCalled();
+
+    await user.click(within(card).getByRole("button", { name: "Supprimer le build Phrolova" }));
+    await user.click(
+      within(card).getByRole("button", { name: "Confirmer la suppression du build Phrolova" }),
+    );
 
     await waitFor(() => {
       expect(mockDeleteBuild).toHaveBeenCalledWith("build-phrolova");
@@ -437,10 +448,13 @@ describe("TeamsRosterPage", () => {
       />,
     );
 
-    // Stage buffs pre-filled from Hazard Tower F4
+    // Stage buffs pre-filled from Hazard Tower F4 with distinct Basic/Heavy/Skill/Liberation fields
     expect(screen.getByLabelText("ATK %")).toHaveValue(15);
     expect(screen.getByLabelText("Elemental DMG %")).toHaveValue(20);
-    expect(screen.getByLabelText("Skill/Lib DMG %")).toHaveValue(25);
+    expect(screen.getByLabelText("Basic DMG %")).toHaveValue(0);
+    expect(screen.getByLabelText("Heavy DMG %")).toHaveValue(0);
+    expect(screen.getByLabelText("Skill DMG %")).toHaveValue(25);
+    expect(screen.getByLabelText("Liberation DMG %")).toHaveValue(0);
     expect(screen.getByLabelText("Amplification %")).toHaveValue(10);
     expect(screen.getByLabelText("DEF Ignore %")).toHaveValue(10);
     expect(screen.getByLabelText("RES Shred %")).toHaveValue(5);
@@ -560,6 +574,7 @@ describe("TeamsRosterPage", () => {
         },
         {
           ...SAMPLE_CATALOG.resonators[2],
+          outro_is_teamwide: true,
           outro_buff_note: "+12.5% CR / +25% CD / +15% All-DMG Amp",
           outro_buffs: {
             atk_pct: 0,
@@ -637,9 +652,10 @@ describe("TeamsRosterPage", () => {
     expect(slot1Steps[0].step_buffs.crit_dmg).toBeCloseTo(0.25);
     expect(slot1Steps[0].step_buffs.amplification_bonus).toBeCloseTo(0.25);
 
-    // Slot 2 only gets ToA stage buffs (not teammate Outros)
+    // Slot 2 gets ToA stage buffs + Shorekeeper's teamwide Outro (+0.125 CR, +0.25 CD, +0.15 amp), NOT its own Outro
     expect(slot2Steps[0].step_buffs.elemental_dmg_bonus).toBeCloseTo(0.2);
-    expect(slot2Steps[0].step_buffs.crit_rate).toBeCloseTo(0);
+    expect(slot2Steps[0].step_buffs.crit_rate).toBeCloseTo(0.125);
+    expect(slot2Steps[0].step_buffs.amplification_bonus).toBeCloseTo(0.25);
 
     // Uncheck Outro toggle and re-simulate -> Slot 1 only gets stage buffs
     await user.click(outroCheckbox);
@@ -847,7 +863,10 @@ describe("TeamsRosterPage", () => {
 
     expect(screen.getByLabelText("ATK %")).toHaveValue(25);
     expect(screen.getByLabelText("Elemental DMG %")).toHaveValue(35);
-    expect(screen.getByLabelText("Skill/Lib DMG %")).toHaveValue(20);
+    expect(screen.getByLabelText("Basic DMG %")).toHaveValue(0);
+    expect(screen.getByLabelText("Heavy DMG %")).toHaveValue(0);
+    expect(screen.getByLabelText("Skill DMG %")).toHaveValue(20);
+    expect(screen.getByLabelText("Liberation DMG %")).toHaveValue(20);
     expect(screen.getByLabelText("Amplification %")).toHaveValue(15);
     expect(screen.getByLabelText("DEF Ignore %")).toHaveValue(10);
     expect(screen.getByLabelText("RES Shred %")).toHaveValue(12);
@@ -2111,5 +2130,358 @@ describe("TeamsRosterPage", () => {
     expect(await screen.findByTestId("build-forte-badge-cantarella")).toHaveTextContent(
       "Forte 8/10/10/9/7 · 10/10 nœuds",
     );
+  });
+
+  it("filters weapon dropdown by resonator.weapon_type, respects element-compatible Outros & per-member RES, preserves Basic/Heavy/Skill/Lib buffs, and uses 2-step team delete", async () => {
+    const user = userEvent.setup();
+    let storedTeams: SavedTeam[] = [
+      {
+        id: "team-jinhsi-zhezhi",
+        name: "Jinhsi Zhezhi",
+        member_ids: ["jinhsi", "zhezhi", "shorekeeper"],
+        target_rotation_secs: 25,
+        updated_at: "2026-12-08T10:00:00Z",
+      },
+    ];
+
+    const customCatalog: StaticCatalogResponse = {
+      ...SAMPLE_CATALOG,
+      resonators: [
+        {
+          id: "jinhsi",
+          name: "Jinhsi",
+          element: "Spectro",
+          rarity: 5,
+          weapon_type: "Broadblade",
+          base_stats_lvl90: {
+            id: "jinhsi",
+            name: "Jinhsi",
+            element: "Spectro",
+            level: 90,
+            base_atk: 412.5,
+            base_hp: 10825,
+            base_def: 1258,
+            base_crit_rate: 0.05,
+            base_crit_dmg: 1.5,
+            base_energy_regen: 1.0,
+          },
+          skill_multipliers: { incarnation_epiphany_skill: 12.0 },
+        },
+        {
+          id: "zhezhi",
+          name: "Zhezhi",
+          element: "Glacio",
+          rarity: 5,
+          weapon_type: "Rectifier",
+          base_stats_lvl90: {
+            id: "zhezhi",
+            name: "Zhezhi",
+            element: "Glacio",
+            level: 90,
+            base_atk: 375,
+            base_hp: 12250,
+            base_def: 1197,
+            base_crit_rate: 0.05,
+            base_crit_dmg: 1.5,
+            base_energy_regen: 1.0,
+          },
+          skill_multipliers: { manifestation_skill: 3.3 },
+          outro_is_teamwide: false,
+          outro_buff_note: "+20% Glacio / +25% Skill Amp",
+          outro_buffs: {
+            atk_pct: 0,
+            flat_atk: 0,
+            hp_pct: 0,
+            flat_hp: 0,
+            def_pct: 0,
+            flat_def: 0,
+            crit_rate: 0,
+            crit_dmg: 0,
+            energy_regen: 0,
+            elemental_dmg_bonus: 0,
+            basic_dmg_bonus: 0,
+            heavy_dmg_bonus: 0,
+            skill_dmg_bonus: 0,
+            liberation_dmg_bonus: 0,
+            amplification_bonus: 0,
+            elemental_amp: 0.2,
+            skill_amp: 0.25,
+            def_ignore: 0,
+            res_shred: 0,
+          },
+        },
+        {
+          ...SAMPLE_CATALOG.resonators[2],
+          weapon_type: "Rectifier",
+          outro_is_teamwide: true,
+          outro_buff_note: "+12.5% CR / +15% All-DMG Amp",
+          outro_buffs: {
+            atk_pct: 0,
+            flat_atk: 0,
+            hp_pct: 0,
+            flat_hp: 0,
+            def_pct: 0,
+            flat_def: 0,
+            crit_rate: 0.125,
+            crit_dmg: 0,
+            energy_regen: 0,
+            elemental_dmg_bonus: 0,
+            basic_dmg_bonus: 0,
+            heavy_dmg_bonus: 0,
+            skill_dmg_bonus: 0,
+            liberation_dmg_bonus: 0,
+            amplification_bonus: 0.15,
+            def_ignore: 0,
+            res_shred: 0,
+          },
+        },
+      ],
+      weapons: [
+        ...SAMPLE_CATALOG.weapons,
+        {
+          id: "ages_of_harvest",
+          name: "Ages of Harvest",
+          weapon_type: "Broadblade",
+          rarity: 5,
+          ranks: [
+            {
+              rank: 1,
+              stats: {
+                id: "ages_of_harvest",
+                name: "Ages of Harvest",
+                base_atk: 587.5,
+                atk_pct: 0,
+                crit_rate: 0.243,
+                crit_dmg: 0,
+                energy_regen: 0,
+                dmg_bonus: 0.12,
+              },
+            },
+          ],
+        },
+      ],
+      toa_floors: [
+        {
+          id: "mixed-res-floor",
+          cycle_id: "2026-12",
+          tower: "Hazard Tower",
+          floor: 1,
+          boss_name: "Mixed RES Boss",
+          enemy_level: 100,
+          total_hp: 2500000,
+          three_star_time_limit_secs: 120,
+          resistances: { Spectro: 0.1, Glacio: 0.4 },
+          stage_buffs: {
+            atk_pct: 0,
+            flat_atk: 0,
+            hp_pct: 0,
+            flat_hp: 0,
+            def_pct: 0,
+            flat_def: 0,
+            crit_rate: 0,
+            crit_dmg: 0,
+            energy_regen: 0,
+            elemental_dmg_bonus: 0,
+            basic_dmg_bonus: 0.15,
+            heavy_dmg_bonus: 0.2,
+            skill_dmg_bonus: 0.25,
+            liberation_dmg_bonus: 0.3,
+            amplification_bonus: 0,
+            def_ignore: 0,
+            res_shred: 0.05,
+          },
+        },
+      ],
+    };
+
+    const mockEvaluate = vi
+      .fn<(input: TeamRotationInput) => Promise<RotationSummary>>()
+      .mockResolvedValue({
+        rotation_name: "Jinhsi Zhezhi",
+        duration_secs: 25,
+        total_damage: 1000000,
+        team_dps: 40000,
+        member_contributions: [],
+        step_breakdown: [],
+        er_alerts: [],
+        clearability: null,
+      });
+    const mockDeleteTeam = vi
+      .fn<(id: string) => Promise<boolean>>()
+      .mockImplementation(async (id) => {
+        storedTeams = storedTeams.filter((t) => t.id !== id);
+        return true;
+      });
+    const mockRuntimeStatus = vi.fn().mockResolvedValue({
+      telemetry_running: false,
+      active_watch_scanner: "roster",
+      latest_overlay_snapshot: null,
+    });
+
+    render(
+      <TeamsRosterPage
+        catalog={customCatalog}
+        echoes={[]}
+        onListResonatorBuilds={vi.fn().mockResolvedValue([])}
+        onListTeams={vi.fn().mockImplementation(async () => [...storedTeams])}
+        onDeleteTeam={mockDeleteTeam}
+        onEvaluateTeamRotation={mockEvaluate}
+        onGetRuntimeStatus={mockRuntimeStatus}
+      />,
+    );
+
+    // Weapon dropdown in Build form filters strictly to Broadblade for Jinhsi
+    const weaponSelect = screen.getByLabelText("Arme") as HTMLSelectElement;
+    const jinhsiWeaponValues = Array.from(weaponSelect.options).map((o) => o.value);
+    expect(jinhsiWeaponValues).toEqual(["", "ages_of_harvest"]);
+    expect(weaponSelect.value).toBe("ages_of_harvest");
+
+    // RosterScannerSection hydrates active Watch & Scan state from getRuntimeStatus
+    expect(await screen.findByTestId("roster-watch-active-badge")).toHaveTextContent(
+      "Watch & Scan actif",
+    );
+
+    // Switch to Teams tab
+    await user.click(screen.getByTestId("roster-subtab-teams"));
+    expect(screen.getByLabelText("Basic DMG %")).toHaveValue(15);
+    expect(screen.getByLabelText("Heavy DMG %")).toHaveValue(20);
+    expect(screen.getByLabelText("Skill DMG %")).toHaveValue(25);
+    expect(screen.getByLabelText("Liberation DMG %")).toHaveValue(30);
+
+    await user.click(screen.getByRole("button", { name: "Simuler DPS de l'Équipe" }));
+    await waitFor(() => {
+      expect(mockEvaluate).toHaveBeenCalledTimes(1);
+    });
+
+    const simInput = mockEvaluate.mock.calls[0][0];
+    const jinhsiStep = simInput.steps.find((s) => s.resonator_id === "jinhsi");
+    const zhezhiStep = simInput.steps.find((s) => s.resonator_id === "zhezhi");
+    expect(jinhsiStep).toBeDefined();
+    expect(zhezhiStep).toBeDefined();
+
+    // Distinct stage buffs preserved without collapsing
+    expect(jinhsiStep?.step_buffs.basic_dmg_bonus).toBeCloseTo(0.15);
+    expect(jinhsiStep?.step_buffs.heavy_dmg_bonus).toBeCloseTo(0.2);
+    expect(jinhsiStep?.step_buffs.skill_dmg_bonus).toBeCloseTo(0.25);
+    expect(jinhsiStep?.step_buffs.liberation_dmg_bonus).toBeCloseTo(0.3);
+
+    // Glacio Zhezhi's elemental_amp (0.2) MUST NOT apply to Spectro Jinhsi, while skill_amp (0.25) DOES apply
+    expect(jinhsiStep?.step_buffs.elemental_amp ?? 0).toBeCloseTo(0);
+    expect(jinhsiStep?.step_buffs.skill_amp).toBeCloseTo(0.25);
+
+    // Per-member elemental RES: Jinhsi (Spectro 0.1) keeps 0.05 shred; Zhezhi (Glacio 0.4) gets 0.05 + (0.1 - 0.4) = -0.25
+    expect(jinhsiStep?.step_buffs.res_shred).toBeCloseTo(0.05);
+    expect(zhezhiStep?.step_buffs.res_shred).toBeCloseTo(-0.25);
+
+    // 2-step confirm/cancel on saved team delete
+    const teamCard = await screen.findByTestId("team-card-team-jinhsi-zhezhi");
+    await user.click(
+      within(teamCard).getByRole("button", { name: "Supprimer l'équipe Jinhsi Zhezhi" }),
+    );
+    expect(mockDeleteTeam).not.toHaveBeenCalled();
+    await user.click(
+      within(teamCard).getByRole("button", {
+        name: "Annuler la suppression de l'équipe Jinhsi Zhezhi",
+      }),
+    );
+    expect(mockDeleteTeam).not.toHaveBeenCalled();
+    await user.click(
+      within(teamCard).getByRole("button", { name: "Supprimer l'équipe Jinhsi Zhezhi" }),
+    );
+    await user.click(
+      within(teamCard).getByRole("button", {
+        name: "Confirmer la suppression de l'équipe Jinhsi Zhezhi",
+      }),
+    );
+    await waitFor(() => {
+      expect(mockDeleteTeam).toHaveBeenCalledWith("team-jinhsi-zhezhi");
+    });
+  });
+
+  it("supports picking 1-3 individual Resonators (solo/duo) in ToaVigorPlannerSection and rolls back state if saveToaVigorPlan fails", async () => {
+    const user = userEvent.setup();
+    let persistedPlan: ToaVigorPlan = { include_extended_hazard: false, assignments: [] };
+    const buildResponse = (plan: ToaVigorPlan): ToaVigorPlanResponse => ({
+      plan,
+      evaluation: {
+        slots: [
+          {
+            slot_id: "resonant_f1",
+            wing: "Resonant",
+            floor: 1,
+            label: "Resonant Tower — Floor 1",
+            vigor_cost: 1,
+            max_crests: 3,
+            resistant_elements: [],
+          },
+        ],
+        resonator_usage: plan.assignments.flatMap((a) =>
+          a.resonator_ids.map((id) => ({
+            resonator_id: id,
+            vigor_used: 1,
+            vigor_remaining: 9,
+            over_budget: false,
+            assigned_slots: [a.slot_id],
+          })),
+        ),
+        over_budget_resonators: [],
+        resistance_conflicts: [],
+        total_expected_crests: plan.assignments.length * 3,
+        max_possible_crests: 3,
+        is_valid: true,
+      },
+    });
+
+    const mockGetPlan = vi.fn().mockImplementation(async () => buildResponse(persistedPlan));
+    const mockSavePlan = vi
+      .fn<(plan: ToaVigorPlan) => Promise<ToaVigorPlanResponse>>()
+      .mockImplementationOnce(async (plan) => {
+        persistedPlan = plan;
+        return buildResponse(plan);
+      })
+      .mockRejectedValueOnce({ code: "DB_ERROR", message: "disk full" });
+
+    render(
+      <TeamsRosterPage
+        initialSubTab="toa"
+        catalog={SAMPLE_CATALOG}
+        echoes={[]}
+        onListResonatorBuilds={vi.fn().mockResolvedValue([])}
+        onListTeams={vi.fn().mockResolvedValue([])}
+        onGetToaVigorPlan={mockGetPlan}
+        onSaveToaVigorPlan={mockSavePlan}
+      />,
+    );
+
+    const planner = await screen.findByTestId("toa-vigor-planner-section");
+    const addSelect = await within(planner).findByTestId("toa-slot-add-resonator-resonant_f1");
+
+    // Pick 1 Resonator (Solo F1 clear!)
+    await user.selectOptions(addSelect, "phrolova");
+    await waitFor(() => {
+      expect(mockSavePlan).toHaveBeenCalledWith(
+        expect.objectContaining({
+          assignments: [
+            expect.objectContaining({
+              slot_id: "resonant_f1",
+              team_id: null,
+              resonator_ids: ["phrolova"],
+            }),
+          ],
+        }),
+      );
+    });
+    expect(within(planner).getByTestId("toa-slot-member-resonant_f1-phrolova")).toBeInTheDocument();
+
+    // Try adding a 2nd Resonator when saveToaVigorPlan fails -> rolls back to solo Phrolova and shows error
+    await user.selectOptions(
+      within(planner).getByTestId("toa-slot-add-resonator-resonant_f1"),
+      "cantarella",
+    );
+    expect(await within(planner).findByTestId("toa-vigor-error")).toHaveTextContent("disk full");
+    expect(
+      within(planner).queryByTestId("toa-slot-member-resonant_f1-cantarella"),
+    ).not.toBeInTheDocument();
+    expect(within(planner).getByTestId("toa-slot-member-resonant_f1-phrolova")).toBeInTheDocument();
   });
 });

@@ -3,21 +3,25 @@ import {
   type Echo,
   type EchoCost,
   type IpcError,
+  type ResonatorDefinition,
   type SonataSetDefinition,
+  type StaticCatalogResponse,
   type SubstatKind,
   type SubstatRoll,
   parseIpcError,
 } from "../../shared/ipc";
 import {
   ALL_SUBSTATS,
-  KNOWN_ECHO_CATALOG,
   type KnownEchoCatalogEntry,
-  MAIN_STAT_OPTIONS,
   SUBSTAT_LABELS,
   SUBSTAT_ROLL_OPTIONS,
   formatEchoCost,
+  getDefaultMainStatPct,
+  getEchoCatalogSuggestions,
+  getLegalMainStatOptionsForCost,
   inferSonataElement,
   isFlatSubstat,
+  isMainStatLegalForCost,
   mainStatKeyFromKind,
   mainStatKindFromKey,
 } from "../../shared/wuwaHelpers";
@@ -104,6 +108,8 @@ function defaultMainStatForCost(cost: EchoCost): { key: string; pct: string } {
 
 export interface EchoManualFormProps {
   sonataOptions: ReadonlyArray<SonataSetDefinition>;
+  resonatorOptions?: ReadonlyArray<ResonatorDefinition>;
+  catalog?: StaticCatalogResponse | null;
   editingEcho: Echo | null;
   isModal?: boolean;
   incompleteQueuePosition?: number;
@@ -118,6 +124,8 @@ export interface EchoManualFormProps {
 
 export function EchoManualForm({
   sonataOptions,
+  resonatorOptions,
+  catalog = null,
   editingEcho,
   isModal = false,
   incompleteQueuePosition,
@@ -137,37 +145,62 @@ export function EchoManualForm({
   const prevEditingEchoRef = useRef<Echo | null>(null);
   const comboContainerRef = useRef<HTMLDivElement | null>(null);
 
+  const resolvedResonators = useMemo(
+    () => resonatorOptions ?? catalog?.resonators ?? [],
+    [catalog?.resonators, resonatorOptions],
+  );
+
+  const echoSuggestionsSource = useMemo(() => getEchoCatalogSuggestions(catalog), [catalog]);
+
   useEffect(() => {
     if (editingEcho) {
       setManualError(null);
+      const rawMainStatKey = mainStatKeyFromKind(editingEcho.main_stat_kind);
+      const isLegal = isMainStatLegalForCost(editingEcho.cost, rawMainStatKey);
+      const fallbackDefaults = defaultMainStatForCost(editingEcho.cost);
+      const rawLocked = editingEcho.locked_by_resonator?.trim() ?? "";
+      const matchedResonator = rawLocked
+        ? resolvedResonators.find(
+            (res) =>
+              res.id.toLowerCase() === rawLocked.toLowerCase() ||
+              res.name.toLowerCase() === rawLocked.toLowerCase(),
+          )
+        : undefined;
       setManualForm({
         id: editingEcho.id,
         name: editingEcho.name,
         cost: editingEcho.cost,
         sonataSet: editingEcho.sonata_set,
-        mainStatKey: mainStatKeyFromKind(editingEcho.main_stat_kind),
-        mainStatPct: (editingEcho.main_stat_value * 100).toFixed(1),
+        mainStatKey: isLegal ? rawMainStatKey : fallbackDefaults.key,
+        mainStatPct: isLegal
+          ? (editingEcho.main_stat_value * 100).toFixed(1)
+          : fallbackDefaults.pct,
         substatSlots: buildSubstatSlotsFromEcho(editingEcho.substats),
-        lockedByResonator: editingEcho.locked_by_resonator ?? "",
+        lockedByResonator: matchedResonator ? matchedResonator.id : rawLocked,
       });
     } else if (prevEditingEchoRef.current !== null) {
       setManualError(null);
       setManualForm(createDefaultManualForm());
     }
     prevEditingEchoRef.current = editingEcho;
-  }, [editingEcho]);
+  }, [editingEcho, resolvedResonators]);
 
   const editingEchoId = editingEcho?.id ?? null;
   const editingEchoOriginalName = editingEcho?.name ?? null;
 
+  const legalMainStatOptions = useMemo(
+    () => getLegalMainStatOptionsForCost(manualForm.cost),
+    [manualForm.cost],
+  );
+
   const filteredEchoSuggestions = useMemo(() => {
     const query = manualForm.name.trim().toLowerCase();
     if (!query) {
-      return KNOWN_ECHO_CATALOG.slice(0, 12);
+      return echoSuggestionsSource.slice(0, 12);
     }
     const prefixMatches: KnownEchoCatalogEntry[] = [];
     const substringMatches: KnownEchoCatalogEntry[] = [];
-    for (const entry of KNOWN_ECHO_CATALOG) {
+    for (const entry of echoSuggestionsSource) {
       const lower = entry.name.toLowerCase();
       if (lower.startsWith(query)) {
         prefixMatches.push(entry);
@@ -176,7 +209,7 @@ export function EchoManualForm({
       }
     }
     return [...prefixMatches, ...substringMatches].slice(0, 12);
-  }, [manualForm.name]);
+  }, [echoSuggestionsSource, manualForm.name]);
 
   const showEchoSuggestions = isComboOpen && filteredEchoSuggestions.length > 0;
 
@@ -276,12 +309,14 @@ export function EchoManualForm({
   };
 
   const handleManualMainStatChange = (key: string) => {
-    const matched = MAIN_STAT_OPTIONS.find((opt) => opt.value === key);
-    setManualForm((prev) => ({
-      ...prev,
-      mainStatKey: key,
-      mainStatPct: matched ? matched.defaultPct.toFixed(1) : prev.mainStatPct,
-    }));
+    setManualForm((prev) => {
+      const defaultPct = getDefaultMainStatPct(prev.cost, key);
+      return {
+        ...prev,
+        mainStatKey: key,
+        mainStatPct: defaultPct !== undefined ? defaultPct.toFixed(1) : prev.mainStatPct,
+      };
+    });
   };
 
   const handleUpdateSubstatSlot = (index: number, patch: Partial<SubstatSlotInput>) => {
@@ -332,6 +367,13 @@ export function EchoManualForm({
       setManualError({
         code: "INVALID_INPUT",
         message: "Veuillez sélectionner ou saisir un Set Sonata.",
+      });
+      return;
+    }
+    if (!isMainStatLegalForCost(manualForm.cost, manualForm.mainStatKey)) {
+      setManualError({
+        code: "INVALID_INPUT",
+        message: `La stat principale sélectionnée n'est pas valide pour un Écho ${formatEchoCost(manualForm.cost)}.`,
       });
       return;
     }
@@ -435,6 +477,10 @@ export function EchoManualForm({
     sonataOptions.length > 0 &&
     manualForm.sonataSet.trim() !== "" &&
     !sonataOptions.some((set) => set.name === manualForm.sonataSet);
+
+  const hasLegacyLockedResonator =
+    manualForm.lockedByResonator.trim() !== "" &&
+    !resolvedResonators.some((res) => res.id === manualForm.lockedByResonator);
 
   const formBody = (
     <>
@@ -618,7 +664,7 @@ export function EchoManualForm({
               value={manualForm.mainStatKey}
               onChange={(e) => handleManualMainStatChange(e.target.value)}
             >
-              {MAIN_STAT_OPTIONS.map((option) => (
+              {legalMainStatOptions.map((option) => (
                 <option key={option.value} value={option.value}>
                   {option.label}
                 </option>
@@ -639,15 +685,25 @@ export function EchoManualForm({
 
           <div className="field field-span-2">
             <label htmlFor="manual-echo-lock">Verrouillé sur Résonateur (optionnel)</label>
-            <input
+            <select
               id="manual-echo-lock"
-              type="text"
-              placeholder="ex. jinhsi"
               value={manualForm.lockedByResonator}
               onChange={(e) =>
                 setManualForm((prev) => ({ ...prev, lockedByResonator: e.target.value }))
               }
-            />
+            >
+              <option value="">Non équipé</option>
+              {hasLegacyLockedResonator && (
+                <option value={manualForm.lockedByResonator}>
+                  {manualForm.lockedByResonator} (actuel)
+                </option>
+              )}
+              {resolvedResonators.map((res) => (
+                <option key={res.id} value={res.id}>
+                  {res.name} ({res.element})
+                </option>
+              ))}
+            </select>
           </div>
         </div>
 

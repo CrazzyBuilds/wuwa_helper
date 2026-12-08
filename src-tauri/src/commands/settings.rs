@@ -19,8 +19,8 @@ use wuwa_domain::toa::ToaVigorPlan;
 use super::roster::{normalize_toa_vigor_plan, validate_and_normalize_stage_buff_preset};
 use crate::error::IpcError;
 use crate::state::{
-    AppState, CaptureSettings, HotkeyConfig, OverlaySettings, RoiOverrides, SavedStageBuffPreset,
-    SETTINGS_OVERLAY_CHANGED_EVENT,
+    AppState, CaptureSettings, HotkeyConfig, OverlaySettings, RoiOverrides, RuntimeStatus,
+    SavedStageBuffPreset, SETTINGS_OVERLAY_CHANGED_EVENT,
 };
 
 /// Schema version tag for full profile backup & restore JSON files.
@@ -213,6 +213,21 @@ pub fn get_capture_capabilities_impl() -> PlatformCapabilities {
 #[tauri::command]
 pub fn get_capture_capabilities() -> PlatformCapabilities {
     get_capture_capabilities_impl()
+}
+
+/// Pure implementation returning the current live telemetry & Watch & Scan runtime status.
+pub fn get_runtime_status_impl(state: &AppState) -> Result<RuntimeStatus, IpcError> {
+    Ok(RuntimeStatus {
+        telemetry_running: state.is_telemetry_running()?,
+        active_watch_scanner: state.active_watch_scanner()?,
+        latest_overlay_snapshot: state.latest_overlay_snapshot()?,
+    })
+}
+
+/// Tauri command wrapper returning the current live runtime status for frontend hydration.
+#[tauri::command]
+pub fn get_runtime_status(state: State<'_, AppState>) -> Result<RuntimeStatus, IpcError> {
+    get_runtime_status_impl(state.inner())
 }
 
 /// Pure implementation enumerating available screen capture targets (monitors and windows).
@@ -732,18 +747,19 @@ fn import_full_profile_json_core(
     }
 
     if !normalized_stage_buffs.is_empty() {
-        let mut merged_stage_buffs = state.load_custom_stage_buffs()?;
-        for preset in &normalized_stage_buffs {
-            if let Some(existing) = merged_stage_buffs
-                .iter_mut()
-                .find(|item| item.id == preset.id)
-            {
-                *existing = preset.clone();
-            } else {
-                merged_stage_buffs.push(preset.clone());
+        state.modify_custom_stage_buffs(|merged_stage_buffs| {
+            for preset in &normalized_stage_buffs {
+                if let Some(existing) = merged_stage_buffs
+                    .iter_mut()
+                    .find(|item| item.id == preset.id)
+                {
+                    *existing = preset.clone();
+                } else {
+                    merged_stage_buffs.push(preset.clone());
+                }
             }
-        }
-        state.save_custom_stage_buffs(&merged_stage_buffs)?;
+            (true, ())
+        })?;
     }
 
     state.save_keyboard_layout(backup.keyboard_layout)?;

@@ -26,6 +26,7 @@ import {
   type RoiOverrides,
   type RosterCaptureDiagnosticsResult,
   type RunDiagnosticReport,
+  type RuntimeStatus,
   SETTINGS_HOTKEYS_CHANGED_EVENT,
   SETTINGS_OVERLAY_CHANGED_EVENT,
   type SavedTeam,
@@ -43,6 +44,7 @@ import {
   getCombatRunReport,
   getKeyboardLayout,
   getOverlaySettings,
+  getRuntimeStatus,
   isTauriRuntime,
   listCaptureTargets,
   listCombatRuns,
@@ -108,6 +110,7 @@ export interface TelemetryPageProps {
   ) => Promise<RunDiagnosticReport>;
   onStartLiveTelemetry?: (request: StartLiveTelemetryRequest) => Promise<boolean>;
   onStopLiveTelemetry?: () => Promise<RunDiagnosticReport | null>;
+  onGetRuntimeStatus?: () => Promise<RuntimeStatus>;
   onRunsChanged?: (runs: CombatRunRecord[]) => void;
   onNotify?: NotifyToastFn;
 }
@@ -588,6 +591,7 @@ export function TelemetryPage({
   onRunDemoTelemetrySimulation = runDemoTelemetrySimulation,
   onStartLiveTelemetry = startLiveTelemetry,
   onStopLiveTelemetry = stopLiveTelemetry,
+  onGetRuntimeStatus = getRuntimeStatus,
   onRunsChanged,
   onNotify,
 }: TelemetryPageProps) {
@@ -678,7 +682,7 @@ export function TelemetryPage({
   const [report, setReport] = useState<RunDiagnosticReport | null>(initialReport);
   const [exportStatus, setExportStatus] = useState<string | null>(null);
   const [historyExportStatus, setHistoryExportStatus] = useState<string | null>(null);
-  const [activeRunId, setActiveRunId] = useState<string | null>(null);
+  const [activeRunId, setActiveRunId] = useState<string | null>(initialReport?.run_id ?? null);
   const [runNoteDraft, setRunNoteDraft] = useState<string>(initialReport?.note ?? "");
   const [isSavingNote, setIsSavingNote] = useState<boolean>(false);
   const [noteStatus, setNoteStatus] = useState<string | null>(null);
@@ -688,6 +692,8 @@ export function TelemetryPage({
   const [openingRunId, setOpeningRunId] = useState<string | null>(null);
   const [exportingRunId, setExportingRunId] = useState<string | null>(null);
   const [deletingRunId, setDeletingRunId] = useState<string | null>(null);
+  const [confirmDeleteRunId, setConfirmDeleteRunId] = useState<string | null>(null);
+  const [runsLimit, setRunsLimit] = useState<number>(20);
   const [scrollToReportNonce, setScrollToReportNonce] = useState<number>(0);
   const [combatRuns, setCombatRuns] = useState<CombatRunRecord[]>([]);
   const [isLoadingRuns, setIsLoadingRuns] = useState<boolean>(false);
@@ -743,22 +749,36 @@ export function TelemetryPage({
     setMember3(activeTeamPreset.memberNames[2]);
   }, [activeTeamPreset, toaFloors]);
 
-  const refreshRuns = useCallback(async () => {
-    setIsLoadingRuns(true);
-    setRunsError(null);
-    try {
-      const items = await onListCombatRuns(20);
-      setCombatRuns(items);
-      onRunsChanged?.(items);
-    } catch (err) {
-      const parsed = parseIpcError(err);
-      if (parsed.code !== "TAURI_UNAVAILABLE") {
-        setRunsError(parsed);
+  const refreshRuns = useCallback(
+    async (limitOverride?: number) => {
+      const effectiveLimit = limitOverride ?? runsLimit;
+      setIsLoadingRuns(true);
+      setRunsError(null);
+      try {
+        const items = await onListCombatRuns(effectiveLimit);
+        setCombatRuns(items);
+        onRunsChanged?.(items);
+      } catch (err) {
+        const parsed = parseIpcError(err);
+        if (parsed.code !== "TAURI_UNAVAILABLE") {
+          setRunsError(parsed);
+        }
+      } finally {
+        setIsLoadingRuns(false);
       }
-    } finally {
-      setIsLoadingRuns(false);
+    },
+    [onListCombatRuns, onRunsChanged, runsLimit],
+  );
+
+  const nextRunsLimit = runsLimit < 50 ? 50 : runsLimit < 100 ? 100 : null;
+
+  const handleLoadMoreRuns = async () => {
+    if (nextRunsLimit === null) {
+      return;
     }
-  }, [onListCombatRuns, onRunsChanged]);
+    setRunsLimit(nextRunsLimit);
+    await refreshRuns(nextRunsLimit);
+  };
 
   const loadRunReportCached = useCallback(
     async (id: string): Promise<RunDiagnosticReport> => {
@@ -921,6 +941,7 @@ export function TelemetryPage({
       setRunsError(parseIpcError(err));
     } finally {
       setDeletingRunId(null);
+      setConfirmDeleteRunId(null);
     }
   };
 
@@ -1021,6 +1042,20 @@ export function TelemetryPage({
         // Non-blocking outside desktop runtime.
       });
 
+    onGetRuntimeStatus()
+      .then((status) => {
+        if (!active) {
+          return;
+        }
+        setIsLiveRunning(Boolean(status.telemetry_running));
+        if (initialLiveSnapshot === null && status.latest_overlay_snapshot) {
+          setLiveSnapshot(status.latest_overlay_snapshot);
+        }
+      })
+      .catch(() => {
+        // Keep idle default if runtime status cannot be queried.
+      });
+
     void refreshCaptureTargets();
     void refreshRuns();
 
@@ -1028,10 +1063,12 @@ export function TelemetryPage({
       active = false;
     };
   }, [
+    initialLiveSnapshot,
     onGetCaptureCapabilities,
     onGetCaptureSettings,
     onGetKeyboardLayout,
     onGetOverlaySettings,
+    onGetRuntimeStatus,
     onListTeams,
     refreshCaptureTargets,
     refreshRuns,
@@ -1120,7 +1157,10 @@ export function TelemetryPage({
     void listen<RunDiagnosticReport>(TELEMETRY_RUN_COMPLETED_EVENT, (event) => {
       if (!cancelled) {
         setReport(event.payload);
-        setActiveRunId(null);
+        setActiveRunId(event.payload.run_id ?? null);
+        setRunNoteDraft(event.payload.note ?? "");
+        setNoteStatus(null);
+        setNoteError(null);
         setActiveSubTab("report");
         setStatusMessage(
           `Run terminé (${event.payload.floor_name}) : rapport post-run mis à jour.`,
@@ -1494,6 +1534,7 @@ export function TelemetryPage({
   };
 
   const handleSelectOverlayHudMode = async (nextMode: OverlayHudMode) => {
+    const previousSettings = overlaySettingsForm;
     const nextSettings: OverlaySettings = {
       ...overlaySettingsForm,
       hud_mode: nextMode,
@@ -1515,6 +1556,7 @@ export function TelemetryPage({
         detail: modeLabel,
       });
     } catch (err) {
+      setOverlaySettingsForm(previousSettings);
       setOverlaySettingsError(parseIpcError(err));
     } finally {
       setIsSavingOverlaySettings(false);
@@ -1534,7 +1576,10 @@ export function TelemetryPage({
         effectiveTheoretical,
       );
       setReport(result);
-      setActiveRunId(null);
+      setActiveRunId(result.run_id ?? null);
+      setRunNoteDraft(result.note ?? "");
+      setNoteStatus(null);
+      setNoteError(null);
       setActiveSubTab("report");
       setStatusMessage(
         `Simulation Démo ToA terminée (${result.floor_name}) : rapport Build vs Skill généré et enregistré dans SQLite.`,
@@ -1556,15 +1601,43 @@ export function TelemetryPage({
     setActionError(null);
     setStatusMessage(null);
 
-    const bossHp = Number(bossHpInput);
-    const timeLimit = Number(timeLimitInput);
-    const theoreticalDps = Number(theoreticalDpsInput);
+    const bossHpTrimmed = bossHpInput.trim();
+    const timeLimitTrimmed = timeLimitInput.trim();
+    const theoreticalDpsTrimmed = theoreticalDpsInput.trim();
+
+    const bossHp = bossHpTrimmed === "" ? null : Number(bossHpTrimmed);
+    const timeLimit = timeLimitTrimmed === "" ? null : Number(timeLimitTrimmed);
+    const theoreticalDps = theoreticalDpsTrimmed === "" ? null : Number(theoreticalDpsTrimmed);
     const targetRotation = Number(targetRotationInput);
 
     if (!Number.isFinite(targetRotation) || targetRotation <= 0) {
       setActionError({
         code: "INVALID_INPUT",
         message: "La durée de rotation cible doit être un nombre strictement positif.",
+      });
+      return;
+    }
+
+    if (mode === "Toa" && bossHp !== null && (!Number.isFinite(bossHp) || bossHp <= 0)) {
+      setActionError({
+        code: "INVALID_INPUT",
+        message: "Les PV totaux du boss doivent être un nombre strictement positif.",
+      });
+      return;
+    }
+
+    if (timeLimit !== null && (!Number.isFinite(timeLimit) || timeLimit <= 0)) {
+      setActionError({
+        code: "INVALID_INPUT",
+        message: "La limite de temps 3★ (s) doit être un nombre strictement positif.",
+      });
+      return;
+    }
+
+    if (theoreticalDps !== null && (!Number.isFinite(theoreticalDps) || theoreticalDps <= 0)) {
+      setActionError({
+        code: "INVALID_INPUT",
+        message: "Le DPS théorique de l'équipe doit être un nombre strictement positif.",
       });
       return;
     }
@@ -1587,11 +1660,9 @@ export function TelemetryPage({
             ? `${matchedFloor.tower} F${matchedFloor.floor} (${matchedFloor.boss_name})`
             : null,
       team_id: selectedTeamId || null,
-      total_boss_hp: mode === "Toa" && Number.isFinite(bossHp) && bossHp > 0 ? bossHp : null,
-      three_star_time_limit_secs:
-        Number.isFinite(timeLimit) && timeLimit > 0 ? timeLimit : mode === "WhiWa" ? 120 : null,
-      theoretical_team_dps:
-        Number.isFinite(theoreticalDps) && theoreticalDps > 0 ? theoreticalDps : null,
+      total_boss_hp: mode === "Toa" ? bossHp : null,
+      three_star_time_limit_secs: timeLimit ?? (mode === "WhiWa" ? 120 : null),
+      theoretical_team_dps: theoreticalDps,
       target_rotation_secs: targetRotation,
       member_names: [
         member1.trim() || "Slot 1",
@@ -1633,7 +1704,10 @@ export function TelemetryPage({
       setLiveSnapshot(null);
       if (diagnostic) {
         setReport(diagnostic);
-        setActiveRunId(null);
+        setActiveRunId(diagnostic.run_id ?? null);
+        setRunNoteDraft(diagnostic.note ?? "");
+        setNoteStatus(null);
+        setNoteError(null);
         setActiveSubTab("report");
         setStatusMessage("Capture arrêtée : rapport post-run Build vs Skill généré.");
         onNotify?.({
@@ -3055,21 +3129,60 @@ export function TelemetryPage({
                             >
                               .csv
                             </button>
-                            <button
-                              type="button"
-                              className="btn btn-sm btn-danger"
-                              aria-label={`Supprimer le run ${run.id}`}
-                              onClick={() => void handleDeleteRun(run)}
-                              disabled={isBusyRow}
-                            >
-                              {deletingRunId === run.id ? "..." : "Supprimer"}
-                            </button>
+                            {confirmDeleteRunId === run.id ? (
+                              <span
+                                className="echo-delete-confirm"
+                                data-testid={`confirm-delete-run-${run.id}`}
+                              >
+                                <button
+                                  type="button"
+                                  className="btn btn-sm btn-danger"
+                                  aria-label={`Confirmer la suppression du run ${run.id}`}
+                                  onClick={() => void handleDeleteRun(run)}
+                                  disabled={isBusyRow}
+                                >
+                                  {deletingRunId === run.id ? "..." : "Confirmer"}
+                                </button>
+                                <button
+                                  type="button"
+                                  className="btn btn-sm"
+                                  aria-label={`Annuler la suppression du run ${run.id}`}
+                                  onClick={() => setConfirmDeleteRunId(null)}
+                                  disabled={isBusyRow}
+                                >
+                                  Annuler
+                                </button>
+                              </span>
+                            ) : (
+                              <button
+                                type="button"
+                                className="btn btn-sm btn-danger"
+                                aria-label={`Supprimer le run ${run.id}`}
+                                onClick={() => setConfirmDeleteRunId(run.id)}
+                                disabled={isBusyRow}
+                              >
+                                {deletingRunId === run.id ? "..." : "Supprimer"}
+                              </button>
+                            )}
                           </td>
                         </tr>
                       );
                     })}
                   </tbody>
                 </table>
+                {nextRunsLimit !== null && combatRuns.length >= runsLimit && (
+                  <div className="form-footer" data-testid="runs-pagination-footer">
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      data-testid="load-more-runs-btn"
+                      onClick={() => void handleLoadMoreRuns()}
+                      disabled={isLoadingRuns}
+                    >
+                      {isLoadingRuns ? "Chargement..." : `Charger plus (jusqu'à ${nextRunsLimit})`}
+                    </button>
+                  </div>
+                )}
               </div>
             )}
 

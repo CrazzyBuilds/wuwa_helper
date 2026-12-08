@@ -44,6 +44,7 @@ import {
   getKeyboardLayout,
   getOverlaySettings,
   getOverlayState,
+  getRuntimeStatus,
   getStaticCatalog,
   getToaVigorPlan,
   importCommunityRosterJson,
@@ -806,5 +807,38 @@ describe("Phase 2 typed Tauri IPC client helpers", () => {
         args: { run_id: "run-99", note: "Food buff + 24s rot" },
       },
     ]);
+  });
+
+  it("dispatches Lot 25B getRuntimeStatus with exact command name and falls back safely on error or non-Tauri runtime", async () => {
+    const calls: Array<{ cmd: string; args?: Record<string, unknown> }> = [];
+    const invoker: CommandInvoker = async <T>(cmd: string, args?: Record<string, unknown>) => {
+      calls.push({ cmd, args });
+      return {
+        telemetry_running: true,
+        active_watch_scanner: "echoes",
+        latest_overlay_snapshot: null,
+      } as T;
+    };
+
+    const status = await getRuntimeStatus(invoker);
+    expect(status).toEqual({
+      telemetry_running: true,
+      active_watch_scanner: "echoes",
+      latest_overlay_snapshot: null,
+    });
+    expect(calls).toEqual([{ cmd: "get_runtime_status", args: undefined }]);
+
+    const failingInvoker: CommandInvoker = vi.fn().mockRejectedValue(new Error("unavailable"));
+    await expect(getRuntimeStatus(failingInvoker)).resolves.toEqual({
+      telemetry_running: false,
+      active_watch_scanner: null,
+      latest_overlay_snapshot: null,
+    });
+
+    await expect(getRuntimeStatus()).resolves.toEqual({
+      telemetry_running: false,
+      active_watch_scanner: null,
+      latest_overlay_snapshot: null,
+    });
   });
 });

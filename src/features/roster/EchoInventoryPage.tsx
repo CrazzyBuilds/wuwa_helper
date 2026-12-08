@@ -20,13 +20,17 @@ import {
   type ImportEchoesSummary,
   type IpcError,
   type ParsedDiscordCard,
+  type RuntimeStatus,
   SCANNER_ECHO_DETECTED_EVENT,
   SCANNER_ECHO_TOAST_EVENT,
+  SCANNER_STATUS_CHANGED_EVENT,
+  type ScannerStatusChangedPayload,
   type StaticCatalogResponse,
   type SubstatRoll,
   deleteEcho,
   exportFullProfileJson,
   exportInventoryJson,
+  getRuntimeStatus,
   importEchoesJson,
   importFullProfileJson,
   isTauriRuntime,
@@ -79,6 +83,7 @@ export interface EchoInventoryPageProps {
   onScanScreenEchoOnce?: () => Promise<ParsedDiscordCard>;
   onStartWatchAndScanEchoes?: () => Promise<boolean>;
   onStopWatchAndScanEchoes?: () => Promise<boolean>;
+  onGetRuntimeStatus?: () => Promise<RuntimeStatus>;
   onTestEchoCaptureDiagnostics?: () => Promise<EchoCaptureDiagnosticsResult>;
   onOpenRosterScanner?: () => void;
   onEchoesChanged?: (echoes: Echo[]) => void;
@@ -326,6 +331,7 @@ export function EchoInventoryPage({
   onScanScreenEchoOnce = scanScreenEchoOnce,
   onStartWatchAndScanEchoes = startWatchAndScanEchoes,
   onStopWatchAndScanEchoes = stopWatchAndScanEchoes,
+  onGetRuntimeStatus = getRuntimeStatus,
   onTestEchoCaptureDiagnostics = testEchoCaptureDiagnostics,
   onOpenRosterScanner,
   onEchoesChanged,
@@ -505,6 +511,22 @@ export function EchoInventoryPage({
   }, [refreshEchoes]);
 
   useEffect(() => {
+    let cancelled = false;
+    onGetRuntimeStatus()
+      .then((status) => {
+        if (!cancelled) {
+          setIsWatchScanning(status.active_watch_scanner === "echoes");
+        }
+      })
+      .catch(() => {
+        // Keep idle default if runtime status query fails.
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [onGetRuntimeStatus]);
+
+  useEffect(() => {
     if (!isTauriRuntime()) {
       return;
     }
@@ -512,6 +534,7 @@ export function EchoInventoryPage({
     let cancelled = false;
     let unlistenDetected: (() => void) | null = null;
     let unlistenToast: (() => void) | null = null;
+    let unlistenScannerStatus: (() => void) | null = null;
 
     void listen<ParsedDiscordCard>(SCANNER_ECHO_DETECTED_EVENT, (event) => {
       if (cancelled) {
@@ -557,10 +580,28 @@ export function EchoInventoryPage({
         // Ignore event subscription errors outside Tauri runtime.
       });
 
+    void listen<ScannerStatusChangedPayload>(SCANNER_STATUS_CHANGED_EVENT, (event) => {
+      if (cancelled) {
+        return;
+      }
+      setIsWatchScanning(Boolean(event.payload.active) && event.payload.kind === "echoes");
+    })
+      .then((unlisten) => {
+        if (cancelled) {
+          unlisten();
+        } else {
+          unlistenScannerStatus = unlisten;
+        }
+      })
+      .catch(() => {
+        // Ignore event subscription errors outside Tauri runtime.
+      });
+
     return () => {
       cancelled = true;
       unlistenDetected?.();
       unlistenToast?.();
+      unlistenScannerStatus?.();
     };
   }, [ingestScannedCard, refreshEchoes]);
 
@@ -967,16 +1008,19 @@ export function EchoInventoryPage({
     try {
       if (!isWatchScanning) {
         const started = await onStartWatchAndScanEchoes();
-        setIsWatchScanning(true);
         if (started) {
+          setIsWatchScanning(true);
           setWatchScanStats({ saved: 0, duplicates: 0 });
           setStatusMessage(
             "Watch & Scan Passif activé : parcourez vos Échos en jeu, les nouveaux seront enregistrés et dédupliqués automatiquement.",
           );
         } else {
-          setStatusMessage(
-            "Watch & Scan passif déjà actif en arrière-plan — cliquez sur « Arrêter Watch & Scan Passif » pour l'interrompre.",
-          );
+          setIsWatchScanning(false);
+          setOcrError({
+            code: "SCANNER_BUSY",
+            message:
+              "Un autre Watch & Scan passif ou une capture de télémétrie live est déjà actif. Arrêtez-le d'abord.",
+          });
         }
       } else {
         await onStopWatchAndScanEchoes();
@@ -2493,6 +2537,7 @@ export function EchoInventoryPage({
         >
           <EchoTriageSection
             echoes={echoes}
+            resonatorCount={catalog?.resonators.length}
             defaultExpanded={true}
             onTriageEchoInventory={onTriageEchoInventory}
             onDeleteEcho={onDeleteEcho}
@@ -2521,6 +2566,7 @@ export function EchoInventoryPage({
           >
             <EchoManualForm
               sonataOptions={sonataOptions}
+              catalog={catalog}
               editingEcho={editingEcho}
               isModal
               incompleteQueuePosition={incompleteQueueMeta?.position}

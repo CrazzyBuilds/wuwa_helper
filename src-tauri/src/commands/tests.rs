@@ -1117,14 +1117,23 @@ fn live_telemetry_processor_auto_mode_drives_continuous_recording_reset_and_anti
     assert!(proc.samples.is_empty());
     assert!(proc.inputs.is_empty());
 
-    // Timer decrements -> Started & ACTIVE!
+    // Timer decrements across 2 consecutive -1.0 s/s frames -> Started & ACTIVE!
+    let f1a = SyntheticHudBuilder::new(640, 360, profile.clone())
+        .timestamp_ms(1_500)
+        .boss_hp_pct(100.0)
+        .active_slot(1)
+        .build()
+        .expect("f1a");
+    let s1a = proc.ingest_frame(&f1a, &profile, Some(&StubOcrEngine::fixed("04:59:50")));
+    assert_eq!(s1a.snapshot.status, "WAITING");
+
     let f1 = SyntheticHudBuilder::new(640, 360, profile.clone())
         .timestamp_ms(2_000)
         .boss_hp_pct(100.0)
         .active_slot(1)
         .build()
         .expect("f1");
-    let s1 = proc.ingest_frame(&f1, &profile, Some(&StubOcrEngine::fixed("04:59:50")));
+    let s1 = proc.ingest_frame(&f1, &profile, Some(&StubOcrEngine::fixed("04:59:00")));
     assert_eq!(s1.snapshot.status, "ACTIVE");
     assert_eq!(proc.samples.len(), 1);
 
@@ -1135,7 +1144,7 @@ fn live_telemetry_processor_auto_mode_drives_continuous_recording_reset_and_anti
         .active_slot(1)
         .build()
         .expect("f2");
-    let s2 = proc.ingest_frame(&f2, &profile, Some(&StubOcrEngine::fixed("04:54:50")));
+    let s2 = proc.ingest_frame(&f2, &profile, Some(&StubOcrEngine::fixed("04:54:00")));
     assert_eq!(s2.snapshot.status, "ACTIVE");
     assert!((s2.snapshot.elapsed_secs - 5.0).abs() < 1e-6);
 
@@ -1147,7 +1156,7 @@ fn live_telemetry_processor_auto_mode_drives_continuous_recording_reset_and_anti
         .fill_rect(profile.pause_modal, [245, 245, 245, 255])
         .build()
         .expect("f_modal");
-    let s_modal = proc.ingest_frame(&f_modal, &profile, Some(&StubOcrEngine::fixed("04:53:50")));
+    let s_modal = proc.ingest_frame(&f_modal, &profile, Some(&StubOcrEngine::fixed("04:53:00")));
     assert_eq!(s_modal.snapshot.status, "ACTIVE");
     assert!((s_modal.snapshot.elapsed_secs - 6.0).abs() < 1e-6);
 
@@ -1164,14 +1173,28 @@ fn live_telemetry_processor_auto_mode_drives_continuous_recording_reset_and_anti
         .active_slot(1)
         .build()
         .expect("f_after");
-    let s_after = proc.ingest_frame(&f_after, &profile, Some(&StubOcrEngine::fixed("04:43:50")));
+    let s_after = proc.ingest_frame(&f_after, &profile, Some(&StubOcrEngine::fixed("04:43:00")));
     assert_eq!(s_after.snapshot.status, "ACTIVE");
     assert!((s_after.snapshot.elapsed_secs - 16.0).abs() < 1e-6);
     assert_eq!(s_after.snapshot.last_action.as_deref(), Some("Echo"));
 
-    // Reset detected when timer jumps back up 04:43:50 -> 05:00:00 -> emits previous attempt & WAITING!
+    // Reset confirmed across 3 consecutive upward frames (04:43:00 -> 05:00:00) -> emits previous attempt & WAITING!
+    for reset_ts in [20_000u64, 20_200] {
+        let f_spike = SyntheticHudBuilder::new(640, 360, profile.clone())
+            .timestamp_ms(reset_ts)
+            .boss_hp_pct(100.0)
+            .active_slot(1)
+            .build()
+            .expect("f_spike");
+        let s_spike =
+            proc.ingest_frame(&f_spike, &profile, Some(&StubOcrEngine::fixed("05:00:00")));
+        assert!(
+            s_spike.completed_attempt.is_none(),
+            "unconfirmed 1-2 frame upward reset spike must not terminate run early"
+        );
+    }
     let f_reset = SyntheticHudBuilder::new(640, 360, profile.clone())
-        .timestamp_ms(20_000)
+        .timestamp_ms(20_400)
         .boss_hp_pct(100.0)
         .active_slot(1)
         .build()
@@ -1180,8 +1203,8 @@ fn live_telemetry_processor_auto_mode_drives_continuous_recording_reset_and_anti
     assert_eq!(s_reset.snapshot.status, "WAITING");
     let (prev_samples, prev_inputs) = s_reset
         .completed_attempt
-        .expect("previous attempt must be emitted on reset");
-    assert_eq!(prev_samples.len(), 4);
+        .expect("previous attempt must be emitted on confirmed reset");
+    assert_eq!(prev_samples.len(), 6);
     assert_eq!(prev_inputs.len(), 1);
     assert!(proc.samples.is_empty());
 }
@@ -2559,10 +2582,23 @@ fn test_capture_diagnostics_reports_resolution_brightness_black_frame_and_png_pr
     use wuwa_capture::replay::MemoryFrameSource;
 
     let profile = HudCalibrationProfile::default_16_9();
+    let custom_timer_roi = NormalizedRect {
+        x: 0.42,
+        y: 0.09,
+        w: 0.15,
+        h: 0.07,
+    };
+    let timer_glyph_rect = NormalizedRect {
+        x: custom_timer_roi.x + custom_timer_roi.w * 0.35,
+        y: custom_timer_roi.y + custom_timer_roi.h * 0.35,
+        w: custom_timer_roi.w * 0.25,
+        h: custom_timer_roi.h * 0.25,
+    };
     let bright_frame = SyntheticHudBuilder::new(640, 360, profile.clone())
         .timestamp_ms(1_500)
         .background([60, 70, 90, 255])
         .boss_hp_pct(80.0)
+        .fill_rect(timer_glyph_rect, [245, 245, 245, 255])
         .build()
         .expect("bright frame");
     let black_frame =
@@ -2570,13 +2606,6 @@ fn test_capture_diagnostics_reports_resolution_brightness_black_frame_and_png_pr
 
     let mut source = MemoryFrameSource::new([bright_frame, black_frame]);
     let ocr = StubOcrEngine::fixed("04:52:03");
-
-    let custom_timer_roi = NormalizedRect {
-        x: 0.42,
-        y: 0.09,
-        w: 0.15,
-        h: 0.07,
-    };
     let settings_ok = CaptureSettings {
         capture_target: "auto".to_string(),
         hud_profile: "16:9".to_string(),
@@ -3832,19 +3861,32 @@ fn test_capture_diagnostics_includes_whiwa_score_previews_and_hardened_ocr() {
     use wuwa_capture::replay::MemoryFrameSource;
 
     let profile = HudCalibrationProfile::default_16_9();
-    let frame = SyntheticHudBuilder::new(1280, 720, profile.clone())
-        .timestamp_ms(5_000)
-        .background([55, 65, 85, 255])
-        .build()
-        .expect("synthetic frame");
-    let mut source = MemoryFrameSource::new([frame]);
-
     let custom_whiwa_roi = NormalizedRect {
         x: 0.02,
         y: 0.22,
         w: 0.14,
         h: 0.10,
     };
+    let timer_glyph_rect = NormalizedRect {
+        x: profile.stage_timer.x + profile.stage_timer.w * 0.35,
+        y: profile.stage_timer.y + profile.stage_timer.h * 0.35,
+        w: profile.stage_timer.w * 0.25,
+        h: profile.stage_timer.h * 0.25,
+    };
+    let whiwa_glyph_rect = NormalizedRect {
+        x: custom_whiwa_roi.x + custom_whiwa_roi.w * 0.35,
+        y: custom_whiwa_roi.y + custom_whiwa_roi.h * 0.35,
+        w: custom_whiwa_roi.w * 0.25,
+        h: custom_whiwa_roi.h * 0.25,
+    };
+    let frame = SyntheticHudBuilder::new(1280, 720, profile.clone())
+        .timestamp_ms(5_000)
+        .background([55, 65, 85, 255])
+        .fill_rect(timer_glyph_rect, [245, 245, 245, 255])
+        .fill_rect(whiwa_glyph_rect, [245, 245, 245, 255])
+        .build()
+        .expect("synthetic frame");
+    let mut source = MemoryFrameSource::new([frame]);
     let (_, _, timer_w, timer_h) = profile
         .stage_timer
         .to_pixel_bounds(1280, 720)
@@ -4594,14 +4636,21 @@ fn smart_scan_burst_prefers_temporal_min_composite_over_particle_corrupted_lates
 
     let state = test_state();
     let profile = HudCalibrationProfile::default_16_9();
-    let (echo_x, echo_y, _, _) = profile
+    let (echo_x, echo_y, echo_w, echo_h) = profile
         .echo_details_panel
         .to_pixel_bounds(640, 360)
         .expect("echo panel bounds");
 
-    // 3 frames: frames 0 & 1 have a clean dark Echo panel [24, 28, 36]; frame 2 (latest) is
-    // blasted by a bright 3D particle [250, 240, 220] across the panel.
+    // 3 frames: frames 0 & 1 have a clean dark Echo panel [24, 28, 36]; frame 2 (latest) has a
+    // localized bright 3D particle [250, 240, 220] across the center of the panel (~4% of area,
+    // keeping inter-frame ROI change < 0.08 so the stability gate accepts temporal-min).
     // Temporal minimum erases the particle cleanly, keeping dark pixels [24, 28, 36].
+    let particle_rect = NormalizedRect {
+        x: profile.echo_details_panel.x + profile.echo_details_panel.w * 0.40,
+        y: profile.echo_details_panel.y + profile.echo_details_panel.h * 0.40,
+        w: profile.echo_details_panel.w * 0.20,
+        h: profile.echo_details_panel.h * 0.20,
+    };
     let clean_f0 = SyntheticHudBuilder::new(640, 360, profile.clone())
         .timestamp_ms(1_000)
         .background([24, 28, 36, 255])
@@ -4615,12 +4664,14 @@ fn smart_scan_burst_prefers_temporal_min_composite_over_particle_corrupted_lates
     let particle_f2 = SyntheticHudBuilder::new(640, 360, profile.clone())
         .timestamp_ms(1_110)
         .background([24, 28, 36, 255])
-        .fill_rect(profile.echo_details_panel, [250, 240, 220, 255])
+        .fill_rect(particle_rect, [250, 240, 220, 255])
         .build()
         .expect("particle f2");
 
-    // Verify our test pixel inside the Echo panel differs between latest and temporal-min.
-    let probe_idx = ((echo_y as usize * 640) + echo_x as usize) * 4;
+    // Verify our test pixel at the center of the Echo panel differs between latest and temporal-min.
+    let center_x = echo_x as usize + echo_w as usize / 2;
+    let center_y = echo_y as usize + echo_h as usize / 2;
+    let probe_idx = (center_y * 640 + center_x) * 4;
     assert_eq!(particle_f2.rgba()[probe_idx], 250);
     assert_eq!(clean_f0.rgba()[probe_idx], 24);
 
@@ -4728,6 +4779,19 @@ fn live_telemetry_processor_blocks_whiwa_in_toa_and_guards_whiwa_vfx_timer_gaps(
         whiwa_target_s_score: Some(2_250),
     });
 
+    let timer_glyph_rect = NormalizedRect {
+        x: profile.stage_timer.x + profile.stage_timer.w * 0.35,
+        y: profile.stage_timer.y + profile.stage_timer.h * 0.35,
+        w: profile.stage_timer.w * 0.25,
+        h: profile.stage_timer.h * 0.25,
+    };
+    let whiwa_glyph_rect = NormalizedRect {
+        x: profile.whiwa_score.x + profile.whiwa_score.w * 0.35,
+        y: profile.whiwa_score.y + profile.whiwa_score.h * 0.35,
+        w: profile.whiwa_score.w * 0.25,
+        h: profile.whiwa_score.h * 0.25,
+    };
+
     let start_ocr_1 = StubOcrEngine::with_fn(move |crop| {
         if crop.width() == timer_w + 48 && crop.height() == timer_h + 48 {
             Ok("02:00:00".to_string())
@@ -4742,6 +4806,13 @@ fn live_telemetry_processor_blocks_whiwa_in_toa_and_guards_whiwa_vfx_timer_gaps(
             Ok("Total Points: 50".to_string())
         }
     });
+    let start_ocr_3 = StubOcrEngine::with_fn(move |crop| {
+        if crop.width() == timer_w + 48 && crop.height() == timer_h + 48 {
+            Ok("01:59:60".to_string())
+        } else {
+            Ok("Total Points: 100".to_string())
+        }
+    });
     let vfx_hidden_timer_ocr = StubOcrEngine::with_fn(move |crop| {
         let is_timer = (crop.width() == timer_w + 48 && crop.height() == timer_h + 48)
             || (crop.width() == timer_w && crop.height() == timer_h);
@@ -4754,20 +4825,32 @@ fn live_telemetry_processor_blocks_whiwa_in_toa_and_guards_whiwa_vfx_timer_gaps(
 
     let f0 = SyntheticHudBuilder::new(1280, 720, profile.clone())
         .timestamp_ms(0)
+        .fill_rect(timer_glyph_rect, [245, 245, 245, 255])
+        .fill_rect(whiwa_glyph_rect, [245, 245, 245, 255])
         .build()
         .expect("f0");
     let f1 = SyntheticHudBuilder::new(1280, 720, profile.clone())
         .timestamp_ms(200)
+        .fill_rect(timer_glyph_rect, [245, 245, 245, 255])
+        .fill_rect(whiwa_glyph_rect, [245, 245, 245, 255])
         .build()
         .expect("f1");
+    let f2 = SyntheticHudBuilder::new(1280, 720, profile.clone())
+        .timestamp_ms(400)
+        .fill_rect(timer_glyph_rect, [245, 245, 245, 255])
+        .fill_rect(whiwa_glyph_rect, [245, 245, 245, 255])
+        .build()
+        .expect("f2");
     let _ = whiwa_proc.ingest_frame(&f0, &profile, Some(&start_ocr_1));
-    let s_start = whiwa_proc.ingest_frame(&f1, &profile, Some(&start_ocr_2));
+    let _ = whiwa_proc.ingest_frame(&f1, &profile, Some(&start_ocr_2));
+    let s_start = whiwa_proc.ingest_frame(&f2, &profile, Some(&start_ocr_3));
     assert_eq!(s_start.snapshot.status, "ACTIVE");
-    assert_eq!(s_start.snapshot.whiwa_score, Some(50));
+    assert_eq!(s_start.snapshot.whiwa_score, Some(100));
 
     for tick in 1..=12u64 {
         let fx = SyntheticHudBuilder::new(1280, 720, profile.clone())
-            .timestamp_ms(200 + tick * 500)
+            .timestamp_ms(400 + tick * 500)
+            .fill_rect(whiwa_glyph_rect, [245, 245, 245, 255])
             .build()
             .expect("fx");
         let step = whiwa_proc.ingest_frame(&fx, &profile, Some(&vfx_hidden_timer_ocr));
@@ -5561,4 +5644,572 @@ fn diagnose_image_base64_and_bytes_run_full_cv_forte_echo_and_roster_pipeline() 
     let too_large_err =
         diagnose_image_base64_impl(&state, &oversized).expect_err("oversized payload fails");
     assert_eq!(too_large_err.code, "IMAGE_TOO_LARGE");
+}
+
+#[test]
+fn runtime_status_roundtrips_worker_state_overlay_snapshot_and_resonator_ttl() {
+    use std::time::{Duration, Instant};
+
+    let state = test_state();
+
+    let initial = get_runtime_status_impl(&state).expect("initial runtime status");
+    assert!(!initial.telemetry_running);
+    assert_eq!(initial.active_watch_scanner, None);
+    assert_eq!(initial.latest_overlay_snapshot, None);
+
+    let telemetry_stop = state
+        .try_reserve_telemetry_stop()
+        .expect("reserve telemetry")
+        .expect("telemetry slot free");
+    let scanner_stop = state
+        .try_reserve_scanner_stop_for("echoes")
+        .expect("reserve scanner")
+        .expect("scanner slot free");
+
+    let snap = wuwa_domain::telemetry::LiveOverlaySnapshot {
+        status: "ACTIVE".to_string(),
+        elapsed_secs: 12.5,
+        boss_hp_pct: Some(72.0),
+        active_slot: 2,
+        rolling_dps: 45_000.0,
+        cumulative_dps: 42_000.0,
+        pace_delta_secs: Some(3.2),
+        current_rotation_secs: 10.0,
+        outro_buff_remaining_secs: 8.5,
+        confidence: 0.95,
+        input_count: 24,
+        last_action: Some("Skill".to_string()),
+        whiwa_score: None,
+        timer_remaining_secs: Some(107.5),
+        raw_timer_ocr: Some("01:47:50".to_string()),
+        concerto_pct: Some(85.0),
+        mode: Some(EndgameMode::Toa),
+    };
+    state
+        .set_latest_overlay_snapshot(Some(snap.clone()))
+        .expect("store overlay snapshot");
+
+    let active = get_runtime_status_impl(&state).expect("active runtime status");
+    assert!(active.telemetry_running);
+    assert_eq!(active.active_watch_scanner.as_deref(), Some("echoes"));
+    assert_eq!(active.latest_overlay_snapshot, Some(snap));
+
+    state.release_telemetry_stop(&telemetry_stop);
+    state.release_scanner_stop(&scanner_stop);
+
+    let cleared = get_runtime_status_impl(&state).expect("cleared runtime status");
+    assert!(!cleared.telemetry_running);
+    assert_eq!(cleared.active_watch_scanner, None);
+
+    // Verify 60s TTL on `last_scanned_resonator_id`.
+    state
+        .set_last_scanned_resonator_id(Some("phrolova".to_string()))
+        .expect("set fresh last_scanned_resonator_id");
+    assert_eq!(
+        state
+            .last_scanned_resonator_id()
+            .expect("read fresh resonator")
+            .as_deref(),
+        Some("phrolova")
+    );
+    let expired_instant = Instant::now()
+        .checked_sub(Duration::from_secs(65))
+        .expect("past instant");
+    state
+        .set_last_scanned_resonator_id_at(Some("phrolova".to_string()), expired_instant)
+        .expect("set expired resonator");
+    assert_eq!(
+        state
+            .last_scanned_resonator_id()
+            .expect("expired resonator returns None"),
+        None
+    );
+}
+
+#[test]
+fn merge_scanned_roster_enforces_weapon_compatibility_on_direct_id_and_ignores_unequipped_backpack_weapons(
+) {
+    let state = test_state();
+
+    // Seed Jinhsi (Broadblade) with Ages of Harvest and Phrolova (Rectifier) as last scanned.
+    let jinhsi_seed = SavedResonatorBuild {
+        id: "build-jinhsi".to_string(),
+        resonator_id: "jinhsi".to_string(),
+        level: 90,
+        sequence_node: 1,
+        weapon_id: Some("ages_of_harvest".to_string()),
+        weapon_level: 90,
+        weapon_rank: 1,
+        forte_levels: [8, 10, 10, 10, 6],
+        forte_bonus_nodes_unlocked: 10,
+        updated_at: String::new(),
+    };
+    upsert_resonator_build_impl(&state, &jinhsi_seed).expect("seed jinhsi");
+
+    let phrolova_overview = wuwa_data::import::parse_roster_screen_ocr(
+        "Phrolova\nLv. 90/90\nSequence 0",
+        state.dataset(),
+    )
+    .expect("parse phrolova overview");
+    let _ = merge_scanned_roster_into_build(&state, &phrolova_overview, None)
+        .expect("merge phrolova")
+        .expect("saved phrolova");
+
+    // 1. Direct resonator_id = Some("jinhsi") (Broadblade) + incompatible Rectifier weapon
+    //    ("lethean_elegy") on a Backpack weapon screen MUST be rejected without mutating Jinhsi.
+    let bogus_direct_weapon = wuwa_data::import::ScannedRosterItem {
+        source_screen: "backpack_weapon".to_string(),
+        resonator_id: Some("jinhsi".to_string()),
+        resonator_name: Some("Jinhsi".to_string()),
+        resonator_level: None,
+        sequence: None,
+        weapon_id: Some("lethean_elegy".to_string()),
+        weapon_name: Some("Lethean Elegy".to_string()),
+        weapon_level: Some(90),
+        weapon_rank: Some(5),
+        forte_levels: None,
+        forte_bonus_nodes_unlocked: None,
+        overview_stats: None,
+        warnings: Vec::new(),
+        raw_ocr_text: None,
+    };
+    let rejected = merge_scanned_roster_into_build(&state, &bogus_direct_weapon, None)
+        .expect("incompatible direct weapon should not error");
+    assert_eq!(rejected, None);
+
+    // 2. Unequipped Backpack Weapon screen (`source_screen == "backpack_weapon"`, `resonator_id == None`)
+    //    MUST NOT fall back to `last_scanned_resonator_id` ("phrolova") even though Rectifier is compatible!
+    let unequipped_backpack_rectifier = wuwa_data::import::ScannedRosterItem {
+        source_screen: "backpack_weapon".to_string(),
+        resonator_id: None,
+        resonator_name: None,
+        resonator_level: None,
+        sequence: None,
+        weapon_id: Some("lethean_elegy".to_string()),
+        weapon_name: Some("Lethean Elegy".to_string()),
+        weapon_level: Some(80),
+        weapon_rank: Some(3),
+        forte_levels: None,
+        forte_bonus_nodes_unlocked: None,
+        overview_stats: None,
+        warnings: Vec::new(),
+        raw_ocr_text: None,
+    };
+    let ignored_backpack =
+        merge_scanned_roster_into_build(&state, &unequipped_backpack_rectifier, Some("phrolova"))
+            .expect("unequipped backpack weapon should return Ok(None)");
+    assert_eq!(ignored_backpack, None);
+
+    let builds = list_resonator_builds_impl(&state).expect("list builds");
+    let jinhsi = builds
+        .iter()
+        .find(|b| b.resonator_id == "jinhsi")
+        .expect("jinhsi intact");
+    assert_eq!(jinhsi.weapon_id.as_deref(), Some("ages_of_harvest"));
+    assert_eq!(jinhsi.weapon_rank, 1);
+
+    let phrolova = builds
+        .iter()
+        .find(|b| b.resonator_id == "phrolova")
+        .expect("phrolova intact");
+    assert_ne!(
+        phrolova.weapon_id.as_deref(),
+        Some("lethean_elegy"),
+        "unequipped backpack weapon must not overwrite last_scanned_resonator_id"
+    );
+}
+
+#[test]
+fn forte_partial_ocr_mask_preserves_previously_saved_lv10_skills() {
+    let state = test_state();
+
+    let seeded = SavedResonatorBuild {
+        id: "build-jinhsi".to_string(),
+        resonator_id: "jinhsi".to_string(),
+        level: 90,
+        sequence_node: 2,
+        weapon_id: Some("ages_of_harvest".to_string()),
+        weapon_level: 90,
+        weapon_rank: 1,
+        forte_levels: [6, 10, 10, 10, 6],
+        forte_bonus_nodes_unlocked: 10,
+        updated_at: String::new(),
+    };
+    upsert_resonator_build_impl(&state, &seeded).expect("seed jinhsi lv10 forte");
+    state
+        .set_last_scanned_resonator_id(Some("jinhsi".to_string()))
+        .expect("set last scanned jinhsi");
+
+    // Simulate a partial Forte scan where slots 1 and 2 failed OCR (defaulted to 1, mask = false)
+    // while slot 0 upgraded to Lv.8 and slot 4 upgraded to Lv.7 (mask = true).
+    let partial_forte = wuwa_data::import::ScannedRosterItem {
+        source_screen: "resonator_forte".to_string(),
+        resonator_id: None,
+        resonator_name: None,
+        resonator_level: None,
+        sequence: None,
+        weapon_id: None,
+        weapon_name: None,
+        weapon_level: None,
+        weapon_rank: None,
+        forte_levels: Some([8, 1, 1, 10, 7]),
+        forte_bonus_nodes_unlocked: Some(10),
+        overview_stats: None,
+        warnings: Vec::new(),
+        raw_ocr_text: None,
+    };
+
+    let merged = merge_scanned_roster_into_build_with_mask(
+        &state,
+        &partial_forte,
+        None,
+        Some([true, false, false, true, true]),
+    )
+    .expect("merge partial forte")
+    .expect("updated jinhsi build");
+
+    assert_eq!(
+        merged.forte_levels,
+        [8, 10, 10, 10, 7],
+        "unreadable slots (mask=false) must preserve previously saved Lv.10 skills"
+    );
+}
+
+#[test]
+fn persisted_combat_run_reports_populate_run_id_on_demo_and_retrieval() {
+    let state = test_state();
+
+    let demo_report = run_demo_telemetry_simulation_impl(&state, None, None)
+        .expect("demo telemetry simulation succeeds");
+    let saved_id = demo_report
+        .run_id
+        .clone()
+        .expect("demo report must carry persisted run_id");
+    assert!(saved_id.starts_with("demo-"));
+
+    let reloaded = get_combat_run_report_impl(&state, &saved_id)
+        .expect("get_combat_run_report succeeds for demo run");
+    assert_eq!(reloaded.run_id.as_deref(), Some(saved_id.as_str()));
+
+    let runs = list_combat_runs_impl(&state, 10).expect("list combat runs");
+    assert_eq!(runs.len(), 1);
+    assert_eq!(runs[0].id, saved_id);
+}
+
+#[test]
+fn smart_scan_rejects_black_frames_without_ocr_and_passes_weapon_screens_to_roster() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use wuwa_capture::replay::MemoryFrameSource;
+
+    let state = test_state();
+    let profile = HudCalibrationProfile::default_16_9();
+
+    // 1. Black frame (luminance 0.0 < 3.0) rejects immediately with 0 OCR calls!
+    let ocr_calls = Arc::new(AtomicUsize::new(0));
+    let ocr_calls_clone = Arc::clone(&ocr_calls);
+    let counting_ocr = StubOcrEngine::with_fn(move |_| {
+        ocr_calls_clone.fetch_add(1, Ordering::SeqCst);
+        Ok(String::new())
+    });
+    let black_frame =
+        Frame::try_new(1_000, 1280, 720, vec![0u8; 1280 * 720 * 4]).expect("black frame");
+    let mut black_source = MemoryFrameSource::new([black_frame]);
+
+    let black_outcome = smart_scan_burst_with_sources(
+        &state,
+        &mut black_source,
+        &counting_ocr,
+        &profile,
+        3,
+        std::time::Duration::ZERO,
+    )
+    .expect("black frame smart scan returns outcome");
+    match black_outcome {
+        SmartScanOutcome::NothingDetected { toast } => {
+            assert_eq!(toast.status, "error");
+            assert!(
+                toast.title.contains("noir") || toast.detail.contains("noire"),
+                "expected clear black-frame toast, got: {toast:?}"
+            );
+        }
+        other => panic!("expected NothingDetected for black frame, got {other:?}"),
+    }
+    assert_eq!(
+        ocr_calls.load(Ordering::SeqCst),
+        0,
+        "black frame must short-circuit before running any OCR calls"
+    );
+
+    // 2. Equipped Backpack Weapon screen passes cleanly through Echo step into Roster weapon merge!
+    let (_, _, echo_w, echo_h) = profile
+        .echo_details_panel
+        .to_pixel_bounds(1280, 720)
+        .expect("echo bounds");
+    let menu_frame = SyntheticHudBuilder::new(1280, 720, profile.clone())
+        .timestamp_ms(2_000)
+        .background([28, 32, 42, 255])
+        .build()
+        .expect("weapon screen frame");
+    let weapon_ocr = StubOcrEngine::with_fn(move |crop| {
+        let is_right_panel = (crop.width() == echo_w && crop.height() == echo_h)
+            || (crop.width() == echo_w + 32 && crop.height() == echo_h + 32);
+        if is_right_panel {
+            Ok(
+                "Ages of Harvest\nLv. 90/90\nRank. 2\nEquipped by Jinhsi\nCrit. Rate 24.3%"
+                    .to_string(),
+            )
+        } else {
+            Ok(String::new())
+        }
+    });
+    let mut weapon_source = MemoryFrameSource::new([menu_frame]);
+    let weapon_outcome = smart_scan_burst_with_sources(
+        &state,
+        &mut weapon_source,
+        &weapon_ocr,
+        &profile,
+        1,
+        std::time::Duration::ZERO,
+    )
+    .expect("weapon smart scan");
+    match weapon_outcome {
+        SmartScanOutcome::Roster { result, toast } => {
+            assert!(result.updated);
+            let build = result.saved_build.expect("saved jinhsi weapon build");
+            assert_eq!(build.resonator_id, "jinhsi");
+            assert_eq!(build.weapon_id.as_deref(), Some("ages_of_harvest"));
+            assert_eq!(build.weapon_rank, 2);
+            assert_eq!(toast.status, "saved");
+        }
+        other => panic!("expected SmartScanOutcome::Roster for weapon screen, got {other:?}"),
+    }
+}
+
+#[test]
+fn optimize_echoes_dps_honors_saved_forte_weapon_level_and_sequence_build_scaling() {
+    let state = test_state();
+
+    // Seed a valid 5-piece Spectro Frazzle / Celestial Light loadout for Jinhsi in SQLite.
+    let echoes = vec![
+        Echo {
+            id: "jinhsi-e1".to_string(),
+            name: "Jué".to_string(),
+            cost: EchoCost::Cost4,
+            sonata_set: "Celestial Light".to_string(),
+            main_stat_kind: MainStatKind::CritRate,
+            main_stat_value: 0.22,
+            substats: vec![
+                SubstatRoll {
+                    kind: SubstatKind::CritRate,
+                    value: 0.081,
+                },
+                SubstatRoll {
+                    kind: SubstatKind::CritDmg,
+                    value: 0.162,
+                },
+                SubstatRoll {
+                    kind: SubstatKind::AtkPct,
+                    value: 0.086,
+                },
+                SubstatRoll {
+                    kind: SubstatKind::SkillDmgPct,
+                    value: 0.086,
+                },
+                SubstatRoll {
+                    kind: SubstatKind::EnergyRegen,
+                    value: 0.092,
+                },
+            ],
+            locked_by_resonator: None,
+        },
+        Echo {
+            id: "jinhsi-e2".to_string(),
+            name: "Mourning Aix".to_string(),
+            cost: EchoCost::Cost3,
+            sonata_set: "Celestial Light".to_string(),
+            main_stat_kind: MainStatKind::ElementalDmg(Element::Spectro),
+            main_stat_value: 0.30,
+            substats: vec![
+                SubstatRoll {
+                    kind: SubstatKind::CritRate,
+                    value: 0.075,
+                },
+                SubstatRoll {
+                    kind: SubstatKind::CritDmg,
+                    value: 0.150,
+                },
+                SubstatRoll {
+                    kind: SubstatKind::AtkPct,
+                    value: 0.079,
+                },
+                SubstatRoll {
+                    kind: SubstatKind::SkillDmgPct,
+                    value: 0.079,
+                },
+                SubstatRoll {
+                    kind: SubstatKind::FlatAtk,
+                    value: 40.0,
+                },
+            ],
+            locked_by_resonator: None,
+        },
+        Echo {
+            id: "jinhsi-e3".to_string(),
+            name: "Lightcrusher".to_string(),
+            cost: EchoCost::Cost3,
+            sonata_set: "Celestial Light".to_string(),
+            main_stat_kind: MainStatKind::ElementalDmg(Element::Spectro),
+            main_stat_value: 0.30,
+            substats: vec![
+                SubstatRoll {
+                    kind: SubstatKind::CritRate,
+                    value: 0.075,
+                },
+                SubstatRoll {
+                    kind: SubstatKind::CritDmg,
+                    value: 0.150,
+                },
+                SubstatRoll {
+                    kind: SubstatKind::AtkPct,
+                    value: 0.079,
+                },
+                SubstatRoll {
+                    kind: SubstatKind::EnergyRegen,
+                    value: 0.084,
+                },
+                SubstatRoll {
+                    kind: SubstatKind::FlatAtk,
+                    value: 40.0,
+                },
+            ],
+            locked_by_resonator: None,
+        },
+        Echo {
+            id: "jinhsi-e4".to_string(),
+            name: "Spectro Prism".to_string(),
+            cost: EchoCost::Cost1,
+            sonata_set: "Celestial Light".to_string(),
+            main_stat_kind: MainStatKind::AtkPct,
+            main_stat_value: 0.18,
+            substats: vec![
+                SubstatRoll {
+                    kind: SubstatKind::CritRate,
+                    value: 0.075,
+                },
+                SubstatRoll {
+                    kind: SubstatKind::CritDmg,
+                    value: 0.150,
+                },
+                SubstatRoll {
+                    kind: SubstatKind::AtkPct,
+                    value: 0.079,
+                },
+                SubstatRoll {
+                    kind: SubstatKind::SkillDmgPct,
+                    value: 0.079,
+                },
+                SubstatRoll {
+                    kind: SubstatKind::FlatAtk,
+                    value: 30.0,
+                },
+            ],
+            locked_by_resonator: None,
+        },
+        Echo {
+            id: "jinhsi-e5".to_string(),
+            name: "Zig Zag".to_string(),
+            cost: EchoCost::Cost1,
+            sonata_set: "Celestial Light".to_string(),
+            main_stat_kind: MainStatKind::AtkPct,
+            main_stat_value: 0.18,
+            substats: vec![
+                SubstatRoll {
+                    kind: SubstatKind::CritRate,
+                    value: 0.075,
+                },
+                SubstatRoll {
+                    kind: SubstatKind::CritDmg,
+                    value: 0.150,
+                },
+                SubstatRoll {
+                    kind: SubstatKind::AtkPct,
+                    value: 0.079,
+                },
+                SubstatRoll {
+                    kind: SubstatKind::SkillDmgPct,
+                    value: 0.079,
+                },
+                SubstatRoll {
+                    kind: SubstatKind::FlatAtk,
+                    value: 30.0,
+                },
+            ],
+            locked_by_resonator: None,
+        },
+    ];
+    for echo in &echoes {
+        upsert_echo_impl(&state, echo).expect("seed echo");
+    }
+
+    let request = OptimizeEchoesDpsRequest {
+        resonator_id: "jinhsi".to_string(),
+        weapon_id: "ages_of_harvest".to_string(),
+        weapon_rank: 1,
+        constraints: OptimizerConstraints {
+            max_cost: 12,
+            max_slots: 5,
+            required_sonata: Some(("Celestial Light".to_string(), 5)),
+            min_energy_regen_bonus: 0.0,
+            top_n: 1,
+            project_unmaxed_to_25: false,
+            ..OptimizerConstraints::default()
+        },
+        active_buffs: ActiveBuffs::default(),
+        apply_loadout_passives: true,
+        top_n: 1,
+    };
+
+    // Low-investment saved build: Lv.70 / Weapon Lv.70 / S0 / Forte Lv.1 / 0 bonus nodes.
+    let low_build = SavedResonatorBuild {
+        id: "build-jinhsi".to_string(),
+        resonator_id: "jinhsi".to_string(),
+        level: 70,
+        sequence_node: 0,
+        weapon_id: Some("ages_of_harvest".to_string()),
+        weapon_level: 70,
+        weapon_rank: 1,
+        forte_levels: [1, 1, 1, 1, 1],
+        forte_bonus_nodes_unlocked: 0,
+        updated_at: String::new(),
+    };
+    upsert_resonator_build_impl(&state, &low_build).expect("save low build");
+    let low_res = optimize_echoes_dps_impl(&state, &request).expect("low build dps opt");
+
+    // High-investment saved build: Lv.90 / Weapon Lv.90 / S2 / Forte Lv.10 / 10 bonus nodes.
+    let high_build = SavedResonatorBuild {
+        id: "build-jinhsi".to_string(),
+        resonator_id: "jinhsi".to_string(),
+        level: 90,
+        sequence_node: 2,
+        weapon_id: Some("ages_of_harvest".to_string()),
+        weapon_level: 90,
+        weapon_rank: 1,
+        forte_levels: [10, 10, 10, 10, 10],
+        forte_bonus_nodes_unlocked: 10,
+        updated_at: String::new(),
+    };
+    upsert_resonator_build_impl(&state, &high_build).expect("save high build");
+    let high_res = optimize_echoes_dps_impl(&state, &request).expect("high build dps opt");
+
+    assert!(
+        high_res.loadouts[0].expected_damage > low_res.loadouts[0].expected_damage * 2.0,
+        "Lv90/W90/S2/Forte10/10-nodes expected_damage ({}) must significantly exceed Lv70/W70/S0/Forte1/0-nodes ({})",
+        high_res.loadouts[0].expected_damage,
+        low_res.loadouts[0].expected_damage,
+    );
+    assert!(
+        high_res.loadouts[0].aggregated_stats.atk
+            > low_res.loadouts[0].aggregated_stats.atk + 200.0,
+        "Lv90 + W90 + 10 Forte nodes must raise atk over Lv70 + W70 + 0 nodes"
+    );
 }

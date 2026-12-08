@@ -2,22 +2,30 @@ import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { type MouseEvent, useEffect, useRef, useState } from "react";
 import {
+  type CaptureSettings,
+  DEFAULT_HOTKEY_CONFIG,
   DEFAULT_OVERLAY_SETTINGS,
   type EchoScanToastPayload,
+  type HotkeyConfig,
   type LiveOverlaySnapshot,
   OVERLAY_LOCK_CHANGED_EVENT,
   type OverlayHudMode,
   type OverlayLockChangedPayload,
   type OverlaySettings,
   type OverlayStateResponse,
+  type RuntimeStatus,
   SCANNER_ECHO_TOAST_EVENT,
   SCANNER_STATUS_CHANGED_EVENT,
+  SETTINGS_HOTKEYS_CHANGED_EVENT,
   SETTINGS_OVERLAY_CHANGED_EVENT,
   type ScannerStatusChangedPayload,
   TELEMETRY_OVERLAY_TICK_EVENT,
+  getCaptureSettings,
   getOverlaySettings,
   getOverlayState,
+  getRuntimeStatus,
   isTauriRuntime,
+  parseIpcError,
   saveOverlayPosition,
   updateOverlaySettings,
 } from "../../shared/ipc";
@@ -45,12 +53,15 @@ export interface OverlayHudProps {
   initialSnapshot?: LiveOverlaySnapshot | null;
   initialLocked?: boolean;
   initialOverlaySettings?: OverlaySettings;
+  initialHotkeys?: HotkeyConfig;
   initialScanToast?: EchoScanToastPayload | null;
   initialWatchScanActive?: boolean;
   initialWatchScanKind?: string;
   onGetOverlayState?: () => Promise<OverlayStateResponse>;
   onGetOverlaySettings?: () => Promise<OverlaySettings>;
   onUpdateOverlaySettings?: (settings: OverlaySettings) => Promise<OverlaySettings>;
+  onGetCaptureSettings?: () => Promise<CaptureSettings>;
+  onGetRuntimeStatus?: () => Promise<RuntimeStatus>;
   onSavePosition?: (x: number, y: number) => Promise<void>;
   getWindowPosition?: () => Promise<{ x: number; y: number }>;
 }
@@ -66,17 +77,28 @@ function getEffectiveModeLabel(mode: EffectiveOverlayHudMode): string {
   }
 }
 
-function getWhiwaLiveGrade(score: number): { label: string; className: string } {
-  if (score >= 3250) {
+function getWhiwaLiveGrade(
+  score: number,
+  targetSScore?: number | null,
+): { label: string; className: string } {
+  const targetS =
+    typeof targetSScore === "number" && Number.isFinite(targetSScore) && targetSScore > 0
+      ? targetSScore
+      : 2250;
+  const targetSS = targetS + 500;
+  const targetSSS = targetS + 1000;
+  const targetA = targetS * 0.67;
+
+  if (score >= targetSSS) {
     return { label: "SSS", className: "whiwa-grade--sss" };
   }
-  if (score >= 2750) {
+  if (score >= targetSS) {
     return { label: "SS", className: "whiwa-grade--ss" };
   }
-  if (score >= 2250) {
+  if (score >= targetS) {
     return { label: "S", className: "whiwa-grade--s" };
   }
-  if (score >= 1500) {
+  if (score >= targetA) {
     return { label: "A", className: "whiwa-grade--a" };
   }
   return { label: "En cours", className: "whiwa-grade--b" };
@@ -169,12 +191,15 @@ export function OverlayHud({
   initialSnapshot = null,
   initialLocked,
   initialOverlaySettings,
+  initialHotkeys,
   initialScanToast = null,
   initialWatchScanActive = false,
   initialWatchScanKind = "idle",
   onGetOverlayState = getOverlayState,
   onGetOverlaySettings = getOverlaySettings,
   onUpdateOverlaySettings = updateOverlaySettings,
+  onGetCaptureSettings = getCaptureSettings,
+  onGetRuntimeStatus = getRuntimeStatus,
   onSavePosition = saveOverlayPosition,
   getWindowPosition,
 }: OverlayHudProps) {
@@ -183,6 +208,8 @@ export function OverlayHud({
   const [overlaySettings, setOverlaySettings] = useState<OverlaySettings>(
     initialOverlaySettings ?? DEFAULT_OVERLAY_SETTINGS,
   );
+  const [hotkeys, setHotkeys] = useState<HotkeyConfig>(initialHotkeys ?? DEFAULT_HOTKEY_CONFIG);
+  const [hudModeError, setHudModeError] = useState<string | null>(null);
   const [scanToast, setScanToast] = useState<EchoScanToastPayload | null>(initialScanToast);
   const [watchScanActive, setWatchScanActive] = useState<boolean>(initialWatchScanActive);
   const [watchScanKind, setWatchScanKind] = useState<string>(initialWatchScanKind);
@@ -301,6 +328,64 @@ export function OverlayHud({
   }, [initialOverlaySettings, onGetOverlaySettings]);
 
   useEffect(() => {
+    if (initialHotkeys !== undefined) {
+      setHotkeys(initialHotkeys);
+    }
+  }, [initialHotkeys]);
+
+  useEffect(() => {
+    if (initialHotkeys !== undefined) {
+      return;
+    }
+    if (!isTauriRuntime() && onGetCaptureSettings === getCaptureSettings) {
+      return;
+    }
+
+    let cancelled = false;
+    onGetCaptureSettings()
+      .then((loaded) => {
+        if (!cancelled && loaded?.hotkeys) {
+          setHotkeys(loaded.hotkeys);
+        }
+      })
+      .catch(() => {
+        // Keep default hotkeys if query fails.
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [initialHotkeys, onGetCaptureSettings]);
+
+  useEffect(() => {
+    if (!isTauriRuntime() && onGetRuntimeStatus === getRuntimeStatus) {
+      return;
+    }
+
+    let cancelled = false;
+    onGetRuntimeStatus()
+      .then((status) => {
+        if (cancelled) {
+          return;
+        }
+        if (initialSnapshot === null && status.latest_overlay_snapshot) {
+          setSnapshot(status.latest_overlay_snapshot);
+        }
+        if (!initialWatchScanActive && status.active_watch_scanner) {
+          setWatchScanActive(true);
+          setWatchScanKind(status.active_watch_scanner);
+        }
+      })
+      .catch(() => {
+        // Ignore runtime status hydration failures cleanly.
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [initialSnapshot, initialWatchScanActive, onGetRuntimeStatus]);
+
+  useEffect(() => {
     if (!isTauriRuntime()) {
       return;
     }
@@ -309,6 +394,7 @@ export function OverlayHud({
     let unlistenTick: (() => void) | null = null;
     let unlistenLock: (() => void) | null = null;
     let unlistenSettings: (() => void) | null = null;
+    let unlistenHotkeys: (() => void) | null = null;
     let unlistenScanToast: (() => void) | null = null;
     let unlistenScannerStatus: (() => void) | null = null;
 
@@ -405,11 +491,28 @@ export function OverlayHud({
         // Ignore event subscription errors outside full Tauri runtime.
       });
 
+    void listen<HotkeyConfig>(SETTINGS_HOTKEYS_CHANGED_EVENT, (event) => {
+      if (!cancelled && event.payload) {
+        setHotkeys(event.payload);
+      }
+    })
+      .then((unlisten) => {
+        if (cancelled) {
+          unlisten();
+        } else {
+          unlistenHotkeys = unlisten;
+        }
+      })
+      .catch(() => {
+        // Ignore event subscription errors outside full Tauri runtime.
+      });
+
     return () => {
       cancelled = true;
       unlistenTick?.();
       unlistenLock?.();
       unlistenSettings?.();
+      unlistenHotkeys?.();
       unlistenScanToast?.();
       unlistenScannerStatus?.();
     };
@@ -506,10 +609,12 @@ export function OverlayHud({
   };
 
   const handleSelectHudMode = (nextMode: OverlayHudMode) => {
+    const previousSettings = overlaySettings;
     const nextSettings: OverlaySettings = {
       ...overlaySettings,
       hud_mode: nextMode,
     };
+    setHudModeError(null);
     setOverlaySettings(nextSettings);
     void onUpdateOverlaySettings(nextSettings)
       .then((saved) => {
@@ -517,8 +622,10 @@ export function OverlayHud({
           setOverlaySettings(saved);
         }
       })
-      .catch(() => {
-        // Keep optimistic local hud_mode if persistence fails outside desktop runtime.
+      .catch((err) => {
+        setOverlaySettings(previousSettings);
+        const parsed = parseIpcError(err);
+        setHudModeError(`Impossible de changer le mode HUD : ${parsed.message}`);
       });
   };
 
@@ -568,7 +675,7 @@ export function OverlayHud({
   })();
 
   const whiwaScoreValue = whiwaScore ?? 0;
-  const whiwaGrade = getWhiwaLiveGrade(whiwaScoreValue);
+  const whiwaGrade = getWhiwaLiveGrade(whiwaScoreValue, snapshot?.whiwa_target_s_score);
   const whiwaPtsPerMin =
     snapshot && Number.isFinite(snapshot.elapsed_secs) && snapshot.elapsed_secs >= 5
       ? Math.round((whiwaScoreValue / snapshot.elapsed_secs) * 60)
@@ -590,10 +697,12 @@ export function OverlayHud({
         : 1,
     ),
   );
+  const lockHotkeyLabel = hotkeys.toggle_overlay_lock?.trim() || "F9";
+  const scanHotkeyLabel = hotkeys.scan_echo?.trim() || "F10";
   const isMinimal = overlaySettings.minimal === true;
   const hasBossHp = bossHpPct !== null && Number.isFinite(bossHpPct);
   const minimalBossHpPct = hasBossHp ? Math.round(clampPct(bossHpPct)) : null;
-  const minimalScanLabel = scanToast?.title ?? lastScanSummary?.title ?? "F10 prêt";
+  const minimalScanLabel = scanToast?.title ?? lastScanSummary?.title ?? `${scanHotkeyLabel} prêt`;
 
   const renderScanToast = () =>
     scanToast ? (
@@ -706,7 +815,7 @@ export function OverlayHud({
         {!locked && (
           <>
             <div className="overlay-drag-banner" data-testid="overlay-drag-banner">
-              Déplaçable — glisser puis F9 pour verrouiller
+              Déplaçable — glisser puis {lockHotkeyLabel} pour verrouiller
             </div>
             <div
               className="overlay-mode-switcher"
@@ -733,6 +842,11 @@ export function OverlayHud({
                 );
               })}
             </div>
+            {hudModeError && (
+              <div className="error-banner" role="alert" data-testid="overlay-mode-error">
+                <span>{hudModeError}</span>
+              </div>
+            )}
           </>
         )}
 
@@ -983,8 +1097,8 @@ export function OverlayHud({
                 </div>
                 <div className="overlay-scan-hint" data-testid="overlay-scan-hint">
                   {watchScanActive
-                    ? `Watch & Scan actif (${watchScanKind === "roster" ? "Persos & Armes" : "Échos"}) · F10 disponible`
-                    : "F10 : Scan universel (Écho / Perso / Arme / S0–S6)"}
+                    ? `Watch & Scan actif (${watchScanKind === "roster" ? "Persos & Armes" : "Échos"}) · ${scanHotkeyLabel} disponible`
+                    : `${scanHotkeyLabel} : Scan universel (Écho / Perso / Arme / S0–S6)`}
                 </div>
                 {scanToast ? (
                   renderScanToast()
@@ -995,7 +1109,7 @@ export function OverlayHud({
                 ) : (
                   <div className="overlay-scan-waiting" data-testid="overlay-scan-waiting">
                     Prêt — ouvrez un Écho, Perso, Arme ou Chaîne de résonance en jeu, puis appuyez
-                    sur F10.
+                    sur {scanHotkeyLabel}.
                   </div>
                 )}
               </div>

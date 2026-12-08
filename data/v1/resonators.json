@@ -4,17 +4,18 @@
     "name": "Jinhsi",
     "element": "Spectro",
     "rarity": 5,
+    "weapon_type": "Broadblade",
     "base_stats_lvl90": {
       "id": "jinhsi",
       "name": "Jinhsi",
       "element": "Spectro",
       "level": 90,
       "base_atk": 412.5,
-      "base_hp": 10825.0,
-      "base_def": 1258.0,
+      "base_hp": 10825,
+      "base_def": 1258,
       "base_crit_rate": 0.05,
       "base_crit_dmg": 1.5,
-      "base_energy_regen": 1.0
+      "base_energy_regen": 1
     },
     "skill_multipliers": {
       "incarnation_epiphany_base": 3.4809,
@@ -25,7 +26,7 @@
     "scaling_stat": "Atk",
     "primary_damage_kind": "Skill",
     "role": "Main DPS",
-    "recommended_er_pct": 120.0,
+    "recommended_er_pct": 120,
     "recommended_layout": "4-3-3-1-1",
     "recommended_sonata_id": "celestial_light",
     "recommended_sonata_pieces": 5,
@@ -58,17 +59,18 @@
     "name": "Camellya",
     "element": "Havoc",
     "rarity": 5,
+    "weapon_type": "Sword",
     "base_stats_lvl90": {
       "id": "camellya",
       "name": "Camellya",
       "element": "Havoc",
       "level": 90,
-      "base_atk": 450.0,
-      "base_hp": 10325.0,
-      "base_def": 1161.0,
+      "base_atk": 450,
+      "base_hp": 10325,
+      "base_def": 1161,
       "base_crit_rate": 0.05,
       "base_crit_dmg": 1.5,
-      "base_energy_regen": 1.0
+      "base_energy_regen": 1
     },
     "skill_multipliers": {
       "blazing_waltz": 4.9255,
@@ -79,7 +81,7 @@
     "scaling_stat": "Atk",
     "primary_damage_kind": "Basic",
     "role": "Main DPS",
-    "recommended_er_pct": 120.0,
+    "recommended_er_pct": 120,
     "recommended_layout": "4-3-3-1-1",
     "recommended_sonata_id": "sun_sinking_eclipse",
     "recommended_sonata_pieces": 5,
@@ -111,6 +113,7 @@
     "name": "Shorekeeper",
     "element": "Spectro",
     "rarity": 5,
+    "weapon_type": "Rectifier",
     "base_stats_lvl90": {
       "id": "shorekeeper",
       "name": "Shorekeeper",
@@ -118,10 +121,10 @@
       "level": 90,
       "base_atk": 287.5,
       "base_hp": 16712.5,
-      "base_def": 1100.0,
+      "base_def": 1100,
       "base_crit_rate": 0.05,
       "base_crit_dmg": 1.5,
-      "base_energy_regen": 1.0
+      "base_energy_regen": 1
     },
     "skill_multipliers": {
       "chaos_theory_skill": 1.3515,
@@ -138,7 +141,7 @@
     "scaling_stat": "Hp",
     "primary_damage_kind": "Intro",
     "role": "Support",
-    "recommended_er_pct": 250.0,
+    "recommended_er_pct": 250,
     "recommended_layout": "4-3-3-1-1",
     "recommended_sonata_id": "rejuvenating_glow",
     "recommended_sonata_pieces": 5,
@@ -172,17 +175,18 @@
     "name": "Sanhua",
     "element": "Glacio",
     "rarity": 4,
+    "weapon_type": "Sword",
     "base_stats_lvl90": {
       "id": "sanhua",
       "name": "Sanhua",
       "element": "Glacio",
       "level": 90,
-      "base_atk": 275.0,
+      "base_atk": 275,
       "base_hp": 10062.5,
-      "base_def": 939.0,
+      "base_def": 939,
       "base_crit_rate": 0.05,
       "base_crit_dmg": 1.5,
-      "base_energy_regen": 1.0
+      "base_energy_regen": 1
     },
     "skill_multipliers": {
       "detonate_heavy": 2.3712,
@@ -192,12 +196,12 @@
     },
     "outro_buff_note": "+38% Basic Amp",
     "outro_buffs": {
-      "basic_dmg_bonus": 0.38
+      "basic_amp": 0.38
     },
     "scaling_stat": "Atk",
     "primary_damage_kind": "Liberation",
     "role": "Sub-DPS",
-    "recommended_er_pct": 130.0,
+    "recommended_er_pct": 130,
     "recommended_layout": "4-3-3-1-1",
     "recommended_sonata_id": "moonlit_clouds",
     "recommended_sonata_pieces": 5,
@@ -229,17 +233,18 @@
     "name": "Carlotta",
     "element": "Glacio",
     "rarity": 5,
+    "weapon_type": "Pistols",
     "base_stats_lvl90": {
       "id": "carlotta",
       "name": "Carlotta",
       "element": "Glacio",
       "level": 90,
       "base_atk": 462.5,
-      "base_hp": 12450.0,
-      "base_def": 1197.0,
+      "base_hp": 12450,
+      "base_def": 1197,
       "base_crit_rate": 0.05,
       "base_crit_dmg": 1.5,
-      "base_energy_regen": 1.0
+      "base_energy_regen": 1
     },
     "skill_multipliers": {
       "art_of_violence_skill": 3.412,
@@ -250,7 +255,7 @@
     "scaling_stat": "Atk",
     "primary_damage_kind": "Skill",
     "role": "Main DPS",
-    "recommended_er_pct": 120.0,
+    "recommended_er_pct": 120,
     "recommended_layout": "4-3-3-1-1",
     "recommended_sonata_id": "frosty_resolve",
     "recommended_sonata_pieces": 5,
@@ -283,6 +288,7 @@
     "name": "Changli",
     "element": "Fusion",
     "rarity": 5,
+    "weapon_type": "Sword",
     "base_stats_lvl90": {
       "id": "changli",
       "name": "Changli",
@@ -290,10 +296,10 @@
       "level": 90,
       "base_atk": 462.5,
       "base_hp": 10387.5,
-      "base_def": 1099.0,
+      "base_def": 1099,
       "base_crit_rate": 0.05,
       "base_crit_dmg": 1.5,
-      "base_energy_regen": 1.0
+      "base_energy_regen": 1
     },
     "skill_multipliers": {
       "flaming_sacrifice_heavy": 6.7254,
@@ -303,13 +309,13 @@
     },
     "outro_buff_note": "+20% Fusion / +25% Liberation Amp",
     "outro_buffs": {
-      "elemental_dmg_bonus": 0.2,
-      "liberation_dmg_bonus": 0.25
+      "elemental_amp": 0.2,
+      "liberation_amp": 0.25
     },
     "scaling_stat": "Atk",
     "primary_damage_kind": "Skill",
     "role": "Sub-DPS",
-    "recommended_er_pct": 125.0,
+    "recommended_er_pct": 125,
     "recommended_layout": "4-3-3-1-1",
     "recommended_sonata_id": "molten_rift",
     "recommended_sonata_pieces": 5,
@@ -341,6 +347,7 @@
     "name": "Jiyan",
     "element": "Aero",
     "rarity": 5,
+    "weapon_type": "Broadblade",
     "base_stats_lvl90": {
       "id": "jiyan",
       "name": "Jiyan",
@@ -348,10 +355,10 @@
       "level": 90,
       "base_atk": 437.5,
       "base_hp": 10487.5,
-      "base_def": 1185.0,
+      "base_def": 1185,
       "base_crit_rate": 0.05,
       "base_crit_dmg": 1.5,
-      "base_energy_regen": 1.0
+      "base_energy_regen": 1
     },
     "skill_multipliers": {
       "emerald_storm_finale": 7.648,
@@ -362,7 +369,7 @@
     "scaling_stat": "Atk",
     "primary_damage_kind": "Heavy",
     "role": "Main DPS",
-    "recommended_er_pct": 130.0,
+    "recommended_er_pct": 130,
     "recommended_layout": "4-3-3-1-1",
     "recommended_sonata_id": "sierra_gale",
     "recommended_sonata_pieces": 5,
@@ -397,17 +404,18 @@
     "name": "Xiangli Yao",
     "element": "Electro",
     "rarity": 5,
+    "weapon_type": "Gauntlets",
     "base_stats_lvl90": {
       "id": "xiangli_yao",
       "name": "Xiangli Yao",
       "element": "Electro",
       "level": 90,
-      "base_atk": 425.0,
-      "base_hp": 10625.0,
-      "base_def": 1222.0,
+      "base_atk": 425,
+      "base_hp": 10625,
+      "base_def": 1222,
       "base_crit_rate": 0.05,
       "base_crit_dmg": 1.5,
-      "base_energy_regen": 1.0
+      "base_energy_regen": 1
     },
     "skill_multipliers": {
       "cogitation_model_liberation": 14.664,
@@ -418,7 +426,7 @@
     "scaling_stat": "Atk",
     "primary_damage_kind": "Liberation",
     "role": "Main DPS",
-    "recommended_er_pct": 125.0,
+    "recommended_er_pct": 125,
     "recommended_layout": "4-3-3-1-1",
     "recommended_sonata_id": "void_thunder",
     "recommended_sonata_pieces": 5,
@@ -450,17 +458,18 @@
     "name": "Yinlin",
     "element": "Electro",
     "rarity": 5,
+    "weapon_type": "Rectifier",
     "base_stats_lvl90": {
       "id": "yinlin",
       "name": "Yinlin",
       "element": "Electro",
       "level": 90,
-      "base_atk": 400.0,
-      "base_hp": 11000.0,
-      "base_def": 1283.0,
+      "base_atk": 400,
+      "base_hp": 11000,
+      "base_def": 1283,
       "base_crit_rate": 0.05,
       "base_crit_dmg": 1.5,
-      "base_energy_regen": 1.0
+      "base_energy_regen": 1
     },
     "skill_multipliers": {
       "chameleon_cipher_heavy": 3.576,
@@ -470,13 +479,13 @@
     },
     "outro_buff_note": "+20% Electro / +25% Liberation Amp",
     "outro_buffs": {
-      "elemental_dmg_bonus": 0.2,
-      "liberation_dmg_bonus": 0.25
+      "elemental_amp": 0.2,
+      "liberation_amp": 0.25
     },
     "scaling_stat": "Atk",
     "primary_damage_kind": "Coordinated",
     "role": "Sub-DPS",
-    "recommended_er_pct": 130.0,
+    "recommended_er_pct": 130,
     "recommended_layout": "4-3-3-1-1",
     "recommended_sonata_id": "empyrean_anthem",
     "recommended_sonata_pieces": 5,
@@ -510,17 +519,18 @@
     "name": "Zhezhi",
     "element": "Glacio",
     "rarity": 5,
+    "weapon_type": "Rectifier",
     "base_stats_lvl90": {
       "id": "zhezhi",
       "name": "Zhezhi",
       "element": "Glacio",
       "level": 90,
-      "base_atk": 375.0,
-      "base_hp": 12250.0,
-      "base_def": 1197.0,
+      "base_atk": 375,
+      "base_hp": 12250,
+      "base_def": 1197,
       "base_crit_rate": 0.05,
       "base_crit_dmg": 1.5,
-      "base_energy_regen": 1.0
+      "base_energy_regen": 1
     },
     "skill_multipliers": {
       "inklit_spirit_coordinated": 0.654,
@@ -530,13 +540,13 @@
     },
     "outro_buff_note": "+20% Glacio / +25% Skill Amp",
     "outro_buffs": {
-      "elemental_dmg_bonus": 0.2,
-      "skill_dmg_bonus": 0.25
+      "elemental_amp": 0.2,
+      "skill_amp": 0.25
     },
     "scaling_stat": "Atk",
     "primary_damage_kind": "Basic",
     "role": "Sub-DPS",
-    "recommended_er_pct": 130.0,
+    "recommended_er_pct": 130,
     "recommended_layout": "4-3-3-1-1",
     "recommended_sonata_id": "empyrean_anthem",
     "recommended_sonata_pieces": 5,
@@ -569,6 +579,7 @@
     "name": "Verina",
     "element": "Spectro",
     "rarity": 5,
+    "weapon_type": "Rectifier",
     "base_stats_lvl90": {
       "id": "verina",
       "name": "Verina",
@@ -576,10 +587,10 @@
       "level": 90,
       "base_atk": 337.5,
       "base_hp": 14237.5,
-      "base_def": 1100.0,
+      "base_def": 1100,
       "base_crit_rate": 0.05,
       "base_crit_dmg": 1.5,
-      "base_energy_regen": 1.0
+      "base_energy_regen": 1
     },
     "skill_multipliers": {
       "arbor_flourish_liberation": 1.988,
@@ -595,7 +606,7 @@
     "scaling_stat": "Atk",
     "primary_damage_kind": "Liberation",
     "role": "Support",
-    "recommended_er_pct": 200.0,
+    "recommended_er_pct": 200,
     "recommended_layout": "4-3-3-1-1",
     "recommended_sonata_id": "rejuvenating_glow",
     "recommended_sonata_pieces": 5,
@@ -627,17 +638,18 @@
     "name": "Mortefi",
     "element": "Fusion",
     "rarity": 4,
+    "weapon_type": "Pistols",
     "base_stats_lvl90": {
       "id": "mortefi",
       "name": "Mortefi",
       "element": "Fusion",
       "level": 90,
-      "base_atk": 250.0,
-      "base_hp": 10025.0,
-      "base_def": 1136.0,
+      "base_atk": 250,
+      "base_hp": 10025,
+      "base_def": 1136,
       "base_crit_rate": 0.05,
       "base_crit_dmg": 1.5,
-      "base_energy_regen": 1.0
+      "base_energy_regen": 1
     },
     "skill_multipliers": {
       "fury_fugue_enhanced_skill": 4.925,
@@ -647,12 +659,12 @@
     },
     "outro_buff_note": "+38% Heavy Amp",
     "outro_buffs": {
-      "heavy_dmg_bonus": 0.38
+      "heavy_amp": 0.38
     },
     "scaling_stat": "Atk",
     "primary_damage_kind": "Liberation",
     "role": "Sub-DPS",
-    "recommended_er_pct": 140.0,
+    "recommended_er_pct": 140,
     "recommended_layout": "4-3-3-1-1",
     "recommended_sonata_id": "empyrean_anthem",
     "recommended_sonata_pieces": 5,
@@ -684,17 +696,18 @@
     "name": "Phoebe",
     "element": "Spectro",
     "rarity": 5,
+    "weapon_type": "Rectifier",
     "base_stats_lvl90": {
       "id": "phoebe",
       "name": "Phoebe",
       "element": "Spectro",
       "level": 90,
       "base_atk": 412.5,
-      "base_hp": 10825.0,
-      "base_def": 1258.0,
+      "base_hp": 10825,
+      "base_def": 1258,
       "base_crit_rate": 0.05,
       "base_crit_dmg": 1.5,
-      "base_energy_regen": 1.0
+      "base_energy_regen": 1
     },
     "skill_multipliers": {
       "absolution_litany_heavy": 6.384,
@@ -710,7 +723,7 @@
     "scaling_stat": "Atk",
     "primary_damage_kind": "Heavy",
     "role": "Main DPS",
-    "recommended_er_pct": 120.0,
+    "recommended_er_pct": 120,
     "recommended_layout": "4-3-3-1-1",
     "recommended_sonata_id": "eternal_radiance",
     "recommended_sonata_pieces": 5,
@@ -744,17 +757,18 @@
     "name": "Encore",
     "element": "Fusion",
     "rarity": 5,
+    "weapon_type": "Rectifier",
     "base_stats_lvl90": {
       "id": "encore",
       "name": "Encore",
       "element": "Fusion",
       "level": 90,
-      "base_atk": 425.0,
+      "base_atk": 425,
       "base_hp": 10512.5,
-      "base_def": 1246.0,
+      "base_def": 1246,
       "base_crit_rate": 0.05,
       "base_crit_dmg": 1.5,
-      "base_energy_regen": 1.0
+      "base_energy_regen": 1
     },
     "skill_multipliers": {
       "cloudy_frenzy_heavy": 5.348,
@@ -765,7 +779,7 @@
     "scaling_stat": "Atk",
     "primary_damage_kind": "Basic",
     "role": "Main DPS",
-    "recommended_er_pct": 125.0,
+    "recommended_er_pct": 125,
     "recommended_layout": "4-3-3-1-1",
     "recommended_sonata_id": "molten_rift",
     "recommended_sonata_pieces": 5,
@@ -798,17 +812,18 @@
     "name": "Phrolova",
     "element": "Havoc",
     "rarity": 5,
+    "weapon_type": "Rectifier",
     "base_stats_lvl90": {
       "id": "phrolova",
       "name": "Phrolova",
       "element": "Havoc",
       "level": 90,
       "base_atk": 437.5,
-      "base_hp": 10775.0,
-      "base_def": 1136.0,
+      "base_hp": 10775,
+      "base_def": 1136,
       "base_crit_rate": 0.05,
       "base_crit_dmg": 1.5,
-      "base_energy_regen": 1.0
+      "base_energy_regen": 1
     },
     "skill_multipliers": {
       "hecate_enhanced_echo": 5.94,
@@ -818,13 +833,13 @@
     },
     "outro_buff_note": "+20% Havoc / +25% Heavy Amp",
     "outro_buffs": {
-      "elemental_dmg_bonus": 0.2,
-      "heavy_dmg_bonus": 0.25
+      "elemental_amp": 0.2,
+      "heavy_amp": 0.25
     },
     "scaling_stat": "Atk",
     "primary_damage_kind": "Skill",
     "role": "Main DPS",
-    "recommended_er_pct": 100.0,
+    "recommended_er_pct": 100,
     "recommended_layout": "4-3-3-1-1",
     "recommended_sonata_id": "dream_of_the_lost",
     "recommended_secondary_sonata_id": "sun_sinking_eclipse",
@@ -858,17 +873,18 @@
     "name": "Rover (Havoc)",
     "element": "Havoc",
     "rarity": 5,
+    "weapon_type": "Sword",
     "base_stats_lvl90": {
       "id": "rover_havoc",
       "name": "Rover (Havoc)",
       "element": "Havoc",
       "level": 90,
       "base_atk": 412.5,
-      "base_hp": 10825.0,
-      "base_def": 1258.0,
+      "base_hp": 10825,
+      "base_def": 1258,
       "base_crit_rate": 0.05,
       "base_crit_dmg": 1.5,
-      "base_energy_regen": 1.0
+      "base_energy_regen": 1
     },
     "skill_multipliers": {
       "dark_surge_basic_chain": 5.124,
@@ -879,7 +895,7 @@
     "scaling_stat": "Atk",
     "primary_damage_kind": "Liberation",
     "role": "Main DPS",
-    "recommended_er_pct": 120.0,
+    "recommended_er_pct": 120,
     "recommended_layout": "4-3-3-1-1",
     "recommended_sonata_id": "sun_sinking_eclipse",
     "recommended_sonata_pieces": 5,
@@ -911,17 +927,18 @@
     "name": "Rover (Spectro)",
     "element": "Spectro",
     "rarity": 5,
+    "weapon_type": "Sword",
     "base_stats_lvl90": {
       "id": "rover_spectro",
       "name": "Rover (Spectro)",
       "element": "Spectro",
       "level": 90,
-      "base_atk": 375.0,
-      "base_hp": 11400.0,
-      "base_def": 1368.0,
+      "base_atk": 375,
+      "base_hp": 11400,
+      "base_def": 1368,
       "base_crit_rate": 0.05,
       "base_crit_dmg": 1.5,
-      "base_energy_regen": 1.0
+      "base_energy_regen": 1
     },
     "skill_multipliers": {
       "echoing_orchestra_liberation": 9.452,
@@ -936,7 +953,7 @@
     "scaling_stat": "Atk",
     "primary_damage_kind": "Skill",
     "role": "Sub-DPS",
-    "recommended_er_pct": 130.0,
+    "recommended_er_pct": 130,
     "recommended_layout": "4-3-3-1-1",
     "recommended_sonata_id": "eternal_radiance",
     "recommended_sonata_pieces": 5,
@@ -969,17 +986,18 @@
     "name": "Brant",
     "element": "Fusion",
     "rarity": 5,
+    "weapon_type": "Sword",
     "base_stats_lvl90": {
       "id": "brant",
       "name": "Brant",
       "element": "Fusion",
       "level": 90,
       "base_atk": 387.5,
-      "base_hp": 11675.0,
-      "base_def": 1307.0,
+      "base_hp": 11675,
+      "base_def": 1307,
       "base_crit_rate": 0.05,
       "base_crit_dmg": 1.5,
-      "base_energy_regen": 1.0
+      "base_energy_regen": 1
     },
     "skill_multipliers": {
       "anchorage_skill": 3.842,
@@ -989,13 +1007,13 @@
     },
     "outro_buff_note": "+20% Fusion / +25% Skill Amp",
     "outro_buffs": {
-      "elemental_dmg_bonus": 0.2,
-      "skill_dmg_bonus": 0.25
+      "elemental_amp": 0.2,
+      "skill_amp": 0.25
     },
     "scaling_stat": "Atk",
     "primary_damage_kind": "Basic",
     "role": "Sub-DPS",
-    "recommended_er_pct": 260.0,
+    "recommended_er_pct": 260,
     "recommended_layout": "4-3-3-1-1",
     "recommended_sonata_id": "tidebreaking_courage",
     "recommended_sonata_pieces": 5,
@@ -1028,17 +1046,18 @@
     "name": "Cantarella",
     "element": "Havoc",
     "rarity": 5,
+    "weapon_type": "Rectifier",
     "base_stats_lvl90": {
       "id": "cantarella",
       "name": "Cantarella",
       "element": "Havoc",
       "level": 90,
-      "base_atk": 400.0,
-      "base_hp": 11600.0,
-      "base_def": 1099.0,
+      "base_atk": 400,
+      "base_hp": 11600,
+      "base_def": 1099,
       "base_crit_rate": 0.05,
       "base_crit_dmg": 1.5,
-      "base_energy_regen": 1.0
+      "base_energy_regen": 1
     },
     "skill_multipliers": {
       "beneath_the_sea_liberation": 9.624,
@@ -1048,13 +1067,13 @@
     },
     "outro_buff_note": "+20% Havoc / +25% Skill Amp",
     "outro_buffs": {
-      "elemental_dmg_bonus": 0.2,
-      "skill_dmg_bonus": 0.25
+      "elemental_amp": 0.2,
+      "skill_amp": 0.25
     },
     "scaling_stat": "Atk",
     "primary_damage_kind": "Basic",
     "role": "Sub-DPS",
-    "recommended_er_pct": 130.0,
+    "recommended_er_pct": 130,
     "recommended_layout": "4-3-3-1-1",
     "recommended_sonata_id": "midnight_veil",
     "recommended_sonata_pieces": 5,
@@ -1087,17 +1106,18 @@
     "name": "Roccia",
     "element": "Havoc",
     "rarity": 5,
+    "weapon_type": "Gauntlets",
     "base_stats_lvl90": {
       "id": "roccia",
       "name": "Roccia",
       "element": "Havoc",
       "level": 90,
-      "base_atk": 375.0,
-      "base_hp": 12250.0,
-      "base_def": 1197.0,
+      "base_atk": 375,
+      "base_hp": 12250,
+      "base_def": 1197,
       "base_crit_rate": 0.05,
       "base_crit_dmg": 1.5,
-      "base_energy_regen": 1.0
+      "base_energy_regen": 1
     },
     "skill_multipliers": {
       "acrobatic_trick_skill": 3.264,
@@ -1107,13 +1127,13 @@
     },
     "outro_buff_note": "+20% Havoc / +25% Basic Amp",
     "outro_buffs": {
-      "elemental_dmg_bonus": 0.2,
-      "basic_dmg_bonus": 0.25
+      "elemental_amp": 0.2,
+      "basic_amp": 0.25
     },
     "scaling_stat": "Atk",
     "primary_damage_kind": "Heavy",
     "role": "Sub-DPS",
-    "recommended_er_pct": 125.0,
+    "recommended_er_pct": 125,
     "recommended_layout": "4-3-3-1-1",
     "recommended_sonata_id": "midnight_veil",
     "recommended_sonata_pieces": 5,
@@ -1148,17 +1168,18 @@
     "name": "Zani",
     "element": "Spectro",
     "rarity": 5,
+    "weapon_type": "Gauntlets",
     "base_stats_lvl90": {
       "id": "zani",
       "name": "Zani",
       "element": "Spectro",
       "level": 90,
       "base_atk": 437.5,
-      "base_hp": 10775.0,
-      "base_def": 1136.0,
+      "base_hp": 10775,
+      "base_def": 1136,
       "base_crit_rate": 0.05,
       "base_crit_dmg": 1.5,
-      "base_energy_regen": 1.0
+      "base_energy_regen": 1
     },
     "skill_multipliers": {
       "heavy_slash_nightfall": 12.648,
@@ -1169,7 +1190,7 @@
     "scaling_stat": "Atk",
     "primary_damage_kind": "Heavy",
     "role": "Main DPS",
-    "recommended_er_pct": 120.0,
+    "recommended_er_pct": 120,
     "recommended_layout": "4-3-3-1-1",
     "recommended_sonata_id": "eternal_radiance",
     "recommended_sonata_pieces": 5,
@@ -1203,17 +1224,18 @@
     "name": "Ciaccona",
     "element": "Aero",
     "rarity": 5,
+    "weapon_type": "Pistols",
     "base_stats_lvl90": {
       "id": "ciaccona",
       "name": "Ciaccona",
       "element": "Aero",
       "level": 90,
-      "base_atk": 375.0,
+      "base_atk": 375,
       "base_hp": 12237.5,
-      "base_def": 1197.0,
+      "base_def": 1197,
       "base_crit_rate": 0.05,
       "base_crit_dmg": 1.5,
-      "base_energy_regen": 1.0
+      "base_energy_regen": 1
     },
     "skill_multipliers": {
       "harmonic_allegro_skill": 3.428,
@@ -1229,7 +1251,7 @@
     "scaling_stat": "Atk",
     "primary_damage_kind": "Liberation",
     "role": "Sub-DPS",
-    "recommended_er_pct": 130.0,
+    "recommended_er_pct": 130,
     "recommended_layout": "4-3-3-1-1",
     "recommended_sonata_id": "gusts_of_welkin",
     "recommended_sonata_pieces": 5,
@@ -1262,17 +1284,18 @@
     "name": "Cartethyia",
     "element": "Aero",
     "rarity": 5,
+    "weapon_type": "Sword",
     "base_stats_lvl90": {
       "id": "cartethyia",
       "name": "Cartethyia",
       "element": "Aero",
       "level": 90,
       "base_atk": 312.5,
-      "base_hp": 14800.0,
-      "base_def": 611.0,
+      "base_hp": 14800,
+      "base_def": 611,
       "base_crit_rate": 0.05,
       "base_crit_dmg": 1.5,
-      "base_energy_regen": 1.0
+      "base_energy_regen": 1
     },
     "skill_multipliers": {
       "blade_of_howling_squall_liberation": 14.82,
@@ -1283,7 +1306,7 @@
     "scaling_stat": "Hp",
     "primary_damage_kind": "Basic",
     "role": "Main DPS",
-    "recommended_er_pct": 120.0,
+    "recommended_er_pct": 120,
     "recommended_layout": "4-4-1-1-1",
     "recommended_sonata_id": "windward_pilgrimage",
     "recommended_sonata_pieces": 5,
@@ -1317,17 +1340,18 @@
     "name": "Calcharo",
     "element": "Electro",
     "rarity": 5,
+    "weapon_type": "Broadblade",
     "base_stats_lvl90": {
       "id": "calcharo",
       "name": "Calcharo",
       "element": "Electro",
       "level": 90,
       "base_atk": 437.5,
-      "base_hp": 10500.0,
-      "base_def": 1185.0,
+      "base_hp": 10500,
+      "base_def": 1185,
       "base_crit_rate": 0.05,
       "base_crit_dmg": 1.5,
-      "base_energy_regen": 1.0
+      "base_energy_regen": 1
     },
     "skill_multipliers": {
       "death_messenger_heavy": 6.482,
@@ -1338,7 +1362,7 @@
     "scaling_stat": "Atk",
     "primary_damage_kind": "Liberation",
     "role": "Main DPS",
-    "recommended_er_pct": 125.0,
+    "recommended_er_pct": 125,
     "recommended_layout": "4-3-3-1-1",
     "recommended_sonata_id": "void_thunder",
     "recommended_sonata_pieces": 5,
@@ -1371,6 +1395,7 @@
     "name": "Lupa",
     "element": "Fusion",
     "rarity": 5,
+    "weapon_type": "Broadblade",
     "base_stats_lvl90": {
       "id": "lupa",
       "name": "Lupa",
@@ -1378,10 +1403,10 @@
       "level": 90,
       "base_atk": 387.5,
       "base_hp": 11912.5,
-      "base_def": 1185.0,
+      "base_def": 1185,
       "base_crit_rate": 0.05,
       "base_crit_dmg": 1.5,
-      "base_energy_regen": 1.0
+      "base_energy_regen": 1
     },
     "skill_multipliers": {
       "dance_with_the_wolf_liberation": 10.48,
@@ -1391,13 +1416,13 @@
     },
     "outro_buff_note": "+20% Fusion / +25% Basic Amp",
     "outro_buffs": {
-      "elemental_dmg_bonus": 0.2,
-      "basic_dmg_bonus": 0.25
+      "elemental_amp": 0.2,
+      "basic_amp": 0.25
     },
     "scaling_stat": "Atk",
     "primary_damage_kind": "Liberation",
     "role": "Sub-DPS",
-    "recommended_er_pct": 130.0,
+    "recommended_er_pct": 130,
     "recommended_layout": "4-3-3-1-1",
     "recommended_sonata_id": "flaming_clawprint",
     "recommended_sonata_pieces": 5,
@@ -1430,17 +1455,18 @@
     "name": "Augusta",
     "element": "Electro",
     "rarity": 5,
+    "weapon_type": "Broadblade",
     "base_stats_lvl90": {
       "id": "augusta",
       "name": "Augusta",
       "element": "Electro",
       "level": 90,
       "base_atk": 462.5,
-      "base_hp": 10300.0,
-      "base_def": 1112.0,
+      "base_hp": 10300,
+      "base_def": 1112,
       "base_crit_rate": 0.05,
       "base_crit_dmg": 1.5,
-      "base_energy_regen": 1.0
+      "base_energy_regen": 1
     },
     "skill_multipliers": {
       "oath_of_the_sun_liberation": 13.64,
@@ -1451,7 +1477,7 @@
     "scaling_stat": "Atk",
     "primary_damage_kind": "Heavy",
     "role": "Main DPS",
-    "recommended_er_pct": 120.0,
+    "recommended_er_pct": 120,
     "recommended_layout": "4-3-3-1-1",
     "recommended_sonata_id": "crown_of_valor",
     "recommended_secondary_sonata_id": "void_thunder",
@@ -1485,17 +1511,18 @@
     "name": "Iuno",
     "element": "Aero",
     "rarity": 5,
+    "weapon_type": "Gauntlets",
     "base_stats_lvl90": {
       "id": "iuno",
       "name": "Iuno",
       "element": "Aero",
       "level": 90,
-      "base_atk": 400.0,
-      "base_hp": 11650.0,
-      "base_def": 1173.0,
+      "base_atk": 400,
+      "base_hp": 11650,
+      "base_def": 1173,
       "base_crit_rate": 0.05,
       "base_crit_dmg": 1.5,
-      "base_energy_regen": 1.0
+      "base_energy_regen": 1
     },
     "skill_multipliers": {
       "crescent_tide_skill": 3.62,
@@ -1505,13 +1532,13 @@
     },
     "outro_buff_note": "+25% Heavy Amp / +15% All-DMG Amp",
     "outro_buffs": {
-      "heavy_dmg_bonus": 0.25,
+      "heavy_amp": 0.25,
       "amplification_bonus": 0.15
     },
     "scaling_stat": "Atk",
     "primary_damage_kind": "Liberation",
     "role": "Sub-DPS",
-    "recommended_er_pct": 135.0,
+    "recommended_er_pct": 135,
     "recommended_layout": "4-3-3-1-1",
     "recommended_sonata_id": "crown_of_valor",
     "recommended_secondary_sonata_id": "sierra_gale",
@@ -1545,17 +1572,18 @@
     "name": "Galbrena",
     "element": "Fusion",
     "rarity": 5,
+    "weapon_type": "Pistols",
     "base_stats_lvl90": {
       "id": "galbrena",
       "name": "Galbrena",
       "element": "Fusion",
       "level": 90,
       "base_atk": 462.5,
-      "base_hp": 10425.0,
-      "base_def": 1136.0,
+      "base_hp": 10425,
+      "base_def": 1136,
       "base_crit_rate": 0.05,
       "base_crit_dmg": 1.5,
-      "base_energy_regen": 1.0
+      "base_energy_regen": 1
     },
     "skill_multipliers": {
       "ashen_requiem_liberation": 12.96,
@@ -1566,7 +1594,7 @@
     "scaling_stat": "Atk",
     "primary_damage_kind": "Heavy",
     "role": "Main DPS",
-    "recommended_er_pct": 115.0,
+    "recommended_er_pct": 115,
     "recommended_layout": "4-3-3-1-1",
     "recommended_sonata_id": "flamewings_shadow",
     "recommended_secondary_sonata_id": "molten_rift",
@@ -1600,17 +1628,18 @@
     "name": "Qiuyuan",
     "element": "Aero",
     "rarity": 5,
+    "weapon_type": "Sword",
     "base_stats_lvl90": {
       "id": "qiuyuan",
       "name": "Qiuyuan",
       "element": "Aero",
       "level": 90,
       "base_atk": 387.5,
-      "base_hp": 11825.0,
-      "base_def": 1197.0,
+      "base_hp": 11825,
+      "base_def": 1197,
       "base_crit_rate": 0.05,
       "base_crit_dmg": 1.5,
-      "base_energy_regen": 1.0
+      "base_energy_regen": 1
     },
     "skill_multipliers": {
       "bamboo_gale_heavy": 6.14,
@@ -1621,12 +1650,13 @@
     "outro_buff_note": "+25% Crit DMG / +20% Echo/Skill Amp",
     "outro_buffs": {
       "crit_dmg": 0.25,
-      "skill_dmg_bonus": 0.2
+      "skill_amp": 0.2,
+      "echo_amp": 0.2
     },
     "scaling_stat": "Atk",
     "primary_damage_kind": "Heavy",
     "role": "Sub-DPS",
-    "recommended_er_pct": 130.0,
+    "recommended_er_pct": 130,
     "recommended_layout": "4-3-3-1-1",
     "recommended_sonata_id": "law_of_harmony",
     "recommended_secondary_sonata_id": "sierra_gale",
@@ -1660,17 +1690,18 @@
     "name": "Chisa",
     "element": "Havoc",
     "rarity": 5,
+    "weapon_type": "Broadblade",
     "base_stats_lvl90": {
       "id": "chisa",
       "name": "Chisa",
       "element": "Havoc",
       "level": 90,
-      "base_atk": 400.0,
-      "base_hp": 11450.0,
-      "base_def": 1148.0,
+      "base_atk": 400,
+      "base_hp": 11450,
+      "base_def": 1148,
       "base_crit_rate": 0.05,
       "base_crit_dmg": 1.5,
-      "base_energy_regen": 1.0
+      "base_energy_regen": 1
     },
     "skill_multipliers": {
       "crimson_shears_skill": 3.92,
@@ -1681,12 +1712,12 @@
     "outro_buff_note": "-12% DEF Ignore / +20% Havoc Amp",
     "outro_buffs": {
       "def_ignore": 0.12,
-      "elemental_dmg_bonus": 0.2
+      "elemental_amp": 0.2
     },
     "scaling_stat": "Atk",
     "primary_damage_kind": "Liberation",
     "role": "Sub-DPS",
-    "recommended_er_pct": 130.0,
+    "recommended_er_pct": 130,
     "recommended_layout": "4-3-3-1-1",
     "recommended_sonata_id": "thread_of_severed_fate",
     "recommended_secondary_sonata_id": "sun_sinking_eclipse",
@@ -1720,17 +1751,18 @@
     "name": "Rover (Aero)",
     "element": "Aero",
     "rarity": 5,
+    "weapon_type": "Sword",
     "base_stats_lvl90": {
       "id": "rover_aero",
       "name": "Rover (Aero)",
       "element": "Aero",
       "level": 90,
       "base_atk": 437.5,
-      "base_hp": 10775.0,
-      "base_def": 1136.0,
+      "base_hp": 10775,
+      "base_def": 1136,
       "base_crit_rate": 0.05,
       "base_crit_dmg": 1.5,
-      "base_energy_regen": 1.0
+      "base_energy_regen": 1
     },
     "skill_multipliers": {
       "awakening_gale_skill": 4.12,
@@ -1745,7 +1777,7 @@
     "scaling_stat": "Atk",
     "primary_damage_kind": "Skill",
     "role": "Support",
-    "recommended_er_pct": 150.0,
+    "recommended_er_pct": 150,
     "recommended_layout": "4-3-3-1-1",
     "recommended_sonata_id": "gusts_of_welkin",
     "recommended_sonata_pieces": 5,
@@ -1777,17 +1809,18 @@
     "name": "Mornye",
     "element": "Fusion",
     "rarity": 5,
+    "weapon_type": "Broadblade",
     "base_stats_lvl90": {
       "id": "mornye",
       "name": "Mornye",
       "element": "Fusion",
       "level": 90,
       "base_atk": 287.5,
-      "base_hp": 13250.0,
-      "base_def": 1588.0,
+      "base_hp": 13250,
+      "base_def": 1588,
       "base_crit_rate": 0.05,
       "base_crit_dmg": 1.5,
-      "base_energy_regen": 1.0
+      "base_energy_regen": 1
     },
     "skill_multipliers": {
       "astral_calibration_skill": 2.84,
@@ -1803,7 +1836,7 @@
     "scaling_stat": "Def",
     "primary_damage_kind": "Liberation",
     "role": "Support",
-    "recommended_er_pct": 240.0,
+    "recommended_er_pct": 240,
     "recommended_layout": "4-3-3-1-1",
     "recommended_sonata_id": "halo_of_starry_radiance",
     "recommended_sonata_pieces": 5,
@@ -1837,17 +1870,18 @@
     "name": "Lynae",
     "element": "Spectro",
     "rarity": 5,
+    "weapon_type": "Pistols",
     "base_stats_lvl90": {
       "id": "lynae",
       "name": "Lynae",
       "element": "Spectro",
       "level": 90,
       "base_atk": 387.5,
-      "base_hp": 11750.0,
-      "base_def": 1185.0,
+      "base_hp": 11750,
+      "base_def": 1185,
       "base_crit_rate": 0.05,
       "base_crit_dmg": 1.5,
-      "base_energy_regen": 1.0
+      "base_energy_regen": 1
     },
     "skill_multipliers": {
       "chromatic_burst_basic": 5.64,
@@ -1863,7 +1897,7 @@
     "scaling_stat": "Atk",
     "primary_damage_kind": "Basic",
     "role": "Sub-DPS",
-    "recommended_er_pct": 135.0,
+    "recommended_er_pct": 135,
     "recommended_layout": "4-3-3-1-1",
     "recommended_sonata_id": "pact_of_neonlight_leap",
     "recommended_sonata_pieces": 5,
@@ -1896,17 +1930,18 @@
     "name": "Aemeath",
     "element": "Fusion",
     "rarity": 5,
+    "weapon_type": "Sword",
     "base_stats_lvl90": {
       "id": "aemeath",
       "name": "Aemeath",
       "element": "Fusion",
       "level": 90,
       "base_atk": 462.5,
-      "base_hp": 10450.0,
-      "base_def": 1124.0,
+      "base_hp": 10450,
+      "base_def": 1124,
       "base_crit_rate": 0.05,
       "base_crit_dmg": 1.5,
-      "base_energy_regen": 1.0
+      "base_energy_regen": 1
     },
     "skill_multipliers": {
       "ignition_cascade_skill": 4.46,
@@ -1917,7 +1952,7 @@
     "scaling_stat": "Atk",
     "primary_damage_kind": "Liberation",
     "role": "Main DPS",
-    "recommended_er_pct": 125.0,
+    "recommended_er_pct": 125,
     "recommended_layout": "4-3-3-1-1",
     "recommended_sonata_id": "flaming_clawprint",
     "recommended_sonata_pieces": 5,
@@ -1950,17 +1985,18 @@
     "name": "Luuk Herssen",
     "element": "Spectro",
     "rarity": 5,
+    "weapon_type": "Gauntlets",
     "base_stats_lvl90": {
       "id": "luuk_herssen",
       "name": "Luuk Herssen",
       "element": "Spectro",
       "level": 90,
-      "base_atk": 450.0,
-      "base_hp": 10825.0,
-      "base_def": 1173.0,
+      "base_atk": 450,
+      "base_hp": 10825,
+      "base_def": 1173,
       "base_crit_rate": 0.05,
       "base_crit_dmg": 1.5,
-      "base_energy_regen": 1.0
+      "base_energy_regen": 1
     },
     "skill_multipliers": {
       "daybreak_flurry_basic": 7.45,
@@ -1971,7 +2007,7 @@
     "scaling_stat": "Atk",
     "primary_damage_kind": "Basic",
     "role": "Main DPS",
-    "recommended_er_pct": 120.0,
+    "recommended_er_pct": 120,
     "recommended_layout": "4-3-3-1-1",
     "recommended_sonata_id": "rite_of_gilded_revelation",
     "recommended_sonata_pieces": 5,
@@ -2004,6 +2040,7 @@
     "name": "Danjin",
     "element": "Havoc",
     "rarity": 4,
+    "weapon_type": "Sword",
     "base_stats_lvl90": {
       "id": "danjin",
       "name": "Danjin",
@@ -2011,10 +2048,10 @@
       "level": 90,
       "base_atk": 262.5,
       "base_hp": 9437.5,
-      "base_def": 1149.0,
+      "base_def": 1149,
       "base_crit_rate": 0.05,
       "base_crit_dmg": 1.5,
-      "base_energy_regen": 1.0
+      "base_energy_regen": 1
     },
     "skill_multipliers": {
       "chaoscleave_heavy": 6.84,
@@ -2024,12 +2061,12 @@
     },
     "outro_buff_note": "+23% Havoc Amp",
     "outro_buffs": {
-      "elemental_dmg_bonus": 0.23
+      "elemental_amp": 0.23
     },
     "scaling_stat": "Atk",
     "primary_damage_kind": "Heavy",
     "role": "Sub-DPS",
-    "recommended_er_pct": 115.0,
+    "recommended_er_pct": 115,
     "recommended_layout": "4-3-3-1-1",
     "recommended_sonata_id": "sun_sinking_eclipse",
     "recommended_sonata_pieces": 5,
@@ -2065,6 +2102,7 @@
     "name": "Baizhi",
     "element": "Glacio",
     "rarity": 4,
+    "weapon_type": "Rectifier",
     "base_stats_lvl90": {
       "id": "baizhi",
       "name": "Baizhi",
@@ -2072,10 +2110,10 @@
       "level": 90,
       "base_atk": 212.5,
       "base_hp": 12812.5,
-      "base_def": 1002.0,
+      "base_def": 1002,
       "base_crit_rate": 0.05,
       "base_crit_dmg": 1.5,
-      "base_energy_regen": 1.0
+      "base_energy_regen": 1
     },
     "skill_multipliers": {
       "emergency_plan_skill": 1.85,
@@ -2090,7 +2128,7 @@
     "scaling_stat": "Hp",
     "primary_damage_kind": "Liberation",
     "role": "Support",
-    "recommended_er_pct": 210.0,
+    "recommended_er_pct": 210,
     "recommended_layout": "4-3-3-1-1",
     "recommended_sonata_id": "rejuvenating_glow",
     "recommended_sonata_pieces": 5,
@@ -2122,6 +2160,7 @@
     "name": "Jianxin",
     "element": "Aero",
     "rarity": 5,
+    "weapon_type": "Gauntlets",
     "base_stats_lvl90": {
       "id": "jianxin",
       "name": "Jianxin",
@@ -2129,10 +2168,10 @@
       "level": 90,
       "base_atk": 337.5,
       "base_hp": 14112.5,
-      "base_def": 1124.0,
+      "base_def": 1124,
       "base_crit_rate": 0.05,
       "base_crit_dmg": 1.5,
-      "base_energy_regen": 1.0
+      "base_energy_regen": 1
     },
     "skill_multipliers": {
       "calming_air_skill": 4.18,
@@ -2142,12 +2181,12 @@
     },
     "outro_buff_note": "+38% Liberation Amp",
     "outro_buffs": {
-      "liberation_dmg_bonus": 0.38
+      "liberation_amp": 0.38
     },
     "scaling_stat": "Atk",
     "primary_damage_kind": "Heavy",
     "role": "Sub-DPS",
-    "recommended_er_pct": 145.0,
+    "recommended_er_pct": 145,
     "recommended_layout": "4-3-3-1-1",
     "recommended_sonata_id": "moonlit_clouds",
     "recommended_sonata_pieces": 5,
@@ -2175,17 +2214,18 @@
     "name": "Yangyang",
     "element": "Aero",
     "rarity": 4,
+    "weapon_type": "Sword",
     "base_stats_lvl90": {
       "id": "yangyang",
       "name": "Yangyang",
       "element": "Aero",
       "level": 90,
-      "base_atk": 250.0,
-      "base_hp": 10200.0,
-      "base_def": 1100.0,
+      "base_atk": 250,
+      "base_hp": 10200,
+      "base_def": 1100,
       "base_crit_rate": 0.05,
       "base_crit_dmg": 1.5,
-      "base_energy_regen": 1.0
+      "base_energy_regen": 1
     },
     "skill_multipliers": {
       "feather_release_heavy": 4.25,
@@ -2200,7 +2240,7 @@
     "scaling_stat": "Atk",
     "primary_damage_kind": "Liberation",
     "role": "Sub-DPS",
-    "recommended_er_pct": 140.0,
+    "recommended_er_pct": 140,
     "recommended_layout": "4-3-3-1-1",
     "recommended_sonata_id": "moonlit_clouds",
     "recommended_sonata_pieces": 5,
@@ -2232,17 +2272,18 @@
     "name": "Chixia",
     "element": "Fusion",
     "rarity": 4,
+    "weapon_type": "Pistols",
     "base_stats_lvl90": {
       "id": "chixia",
       "name": "Chixia",
       "element": "Fusion",
       "level": 90,
-      "base_atk": 300.0,
+      "base_atk": 300,
       "base_hp": 9087.5,
-      "base_def": 953.0,
+      "base_def": 953,
       "base_crit_rate": 0.05,
       "base_crit_dmg": 1.5,
-      "base_energy_regen": 1.0
+      "base_energy_regen": 1
     },
     "skill_multipliers": {
       "blazing_flames_liberation": 11.48,
@@ -2253,7 +2294,7 @@
     "scaling_stat": "Atk",
     "primary_damage_kind": "Skill",
     "role": "Main DPS",
-    "recommended_er_pct": 125.0,
+    "recommended_er_pct": 125,
     "recommended_layout": "4-3-3-1-1",
     "recommended_sonata_id": "molten_rift",
     "recommended_sonata_pieces": 5,
@@ -2285,17 +2326,18 @@
     "name": "Taoqi",
     "element": "Havoc",
     "rarity": 4,
+    "weapon_type": "Broadblade",
     "base_stats_lvl90": {
       "id": "taoqi",
       "name": "Taoqi",
       "element": "Havoc",
       "level": 90,
-      "base_atk": 225.0,
-      "base_hp": 8950.0,
-      "base_def": 1564.0,
+      "base_atk": 225,
+      "base_hp": 8950,
+      "base_def": 1564,
       "base_crit_rate": 0.05,
       "base_crit_dmg": 1.5,
-      "base_energy_regen": 1.0
+      "base_energy_regen": 1
     },
     "skill_multipliers": {
       "fortified_defense_skill": 3.64,
@@ -2305,12 +2347,12 @@
     },
     "outro_buff_note": "+38% Skill Amp",
     "outro_buffs": {
-      "skill_dmg_bonus": 0.38
+      "skill_amp": 0.38
     },
     "scaling_stat": "Def",
     "primary_damage_kind": "Skill",
     "role": "Support",
-    "recommended_er_pct": 160.0,
+    "recommended_er_pct": 160,
     "recommended_layout": "4-3-3-1-1",
     "recommended_sonata_id": "moonlit_clouds",
     "recommended_sonata_pieces": 5,
@@ -2344,17 +2386,18 @@
     "name": "Yuanwu",
     "element": "Electro",
     "rarity": 4,
+    "weapon_type": "Gauntlets",
     "base_stats_lvl90": {
       "id": "yuanwu",
       "name": "Yuanwu",
       "element": "Electro",
       "level": 90,
-      "base_atk": 225.0,
-      "base_hp": 10525.0,
-      "base_def": 1637.0,
+      "base_atk": 225,
+      "base_hp": 10525,
+      "base_def": 1637,
       "base_crit_rate": 0.05,
       "base_crit_dmg": 1.5,
-      "base_energy_regen": 1.0
+      "base_energy_regen": 1
     },
     "skill_multipliers": {
       "blazing_might_liberation": 7.48,
@@ -2365,7 +2408,7 @@
     "scaling_stat": "Def",
     "primary_damage_kind": "Skill",
     "role": "Sub-DPS",
-    "recommended_er_pct": 130.0,
+    "recommended_er_pct": 130,
     "recommended_layout": "4-3-3-1-1",
     "recommended_sonata_id": "rejuvenating_glow",
     "recommended_sonata_pieces": 5,
@@ -2393,6 +2436,7 @@
     "name": "Lingyang",
     "element": "Glacio",
     "rarity": 5,
+    "weapon_type": "Gauntlets",
     "base_stats_lvl90": {
       "id": "lingyang",
       "name": "Lingyang",
@@ -2400,10 +2444,10 @@
       "level": 90,
       "base_atk": 437.5,
       "base_hp": 10387.5,
-      "base_def": 1210.0,
+      "base_def": 1210,
       "base_crit_rate": 0.05,
       "base_crit_dmg": 1.5,
-      "base_energy_regen": 1.0
+      "base_energy_regen": 1
     },
     "skill_multipliers": {
       "ancient_arts_skill": 3.92,
@@ -2414,7 +2458,7 @@
     "scaling_stat": "Atk",
     "primary_damage_kind": "Basic",
     "role": "Main DPS",
-    "recommended_er_pct": 125.0,
+    "recommended_er_pct": 125,
     "recommended_layout": "4-3-3-1-1",
     "recommended_sonata_id": "freezing_frost",
     "recommended_sonata_pieces": 5,

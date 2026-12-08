@@ -28,6 +28,58 @@ pub use settings::*;
 pub use telemetry::*;
 
 pub(super) const DEFAULT_TARGET_ROTATION_SECS: f64 = 25.0;
+pub(super) const MAX_IMAGE_BYTES: usize = 16 * 1024 * 1024;
+const MAX_IMAGE_BASE64_CHARS: usize = (MAX_IMAGE_BYTES / 3 + 2) * 4;
+
+pub(super) fn decode_base64_image_bytes(image_base64: &str) -> Result<Vec<u8>, IpcError> {
+    let trimmed = image_base64.trim();
+    let raw_payload = if let Some(comma_idx) = trimmed.find(',') {
+        if trimmed[..comma_idx].starts_with("data:") {
+            &trimmed[comma_idx + 1..]
+        } else {
+            trimmed
+        }
+    } else {
+        trimmed
+    };
+
+    let cleaned: String = raw_payload
+        .chars()
+        .filter(|ch| !ch.is_whitespace())
+        .collect();
+    if cleaned.is_empty() {
+        return Err(IpcError::new(
+            "INVALID_BASE64",
+            "image_base64 payload must not be empty",
+        ));
+    }
+    if cleaned.len() > MAX_IMAGE_BASE64_CHARS {
+        return Err(IpcError::new(
+            "IMAGE_TOO_LARGE",
+            format!(
+                "image payload exceeds maximum allowed size of {} MiB",
+                MAX_IMAGE_BYTES / (1024 * 1024)
+            ),
+        ));
+    }
+
+    let bytes = BASE64_STANDARD.decode(&cleaned).map_err(|err| {
+        IpcError::new(
+            "INVALID_BASE64",
+            format!("failed to decode base64 image payload: {err}"),
+        )
+    })?;
+    if bytes.len() > MAX_IMAGE_BYTES {
+        return Err(IpcError::new(
+            "IMAGE_TOO_LARGE",
+            format!(
+                "decoded image exceeds maximum allowed size of {} MiB",
+                MAX_IMAGE_BYTES / (1024 * 1024)
+            ),
+        ));
+    }
+    Ok(bytes)
+}
 
 #[cfg(target_os = "windows")]
 const DWM_CAPTURE_EXCLUSION_SETTLE: std::time::Duration = std::time::Duration::from_millis(35);

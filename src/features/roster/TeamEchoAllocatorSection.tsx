@@ -15,6 +15,7 @@ import {
   parseIpcError,
 } from "../../shared/ipc";
 import {
+  filterWeaponsForResonator,
   formatEchoCost,
   formatMainStatKind,
   formatNumber,
@@ -139,7 +140,8 @@ export function TeamEchoAllocatorSection({
         };
       }
     }
-    const fallbackWeapon = weapons[0];
+    const compatibleWeapons = filterWeaponsForResonator(weapons, resonatorById.get(resonatorId));
+    const fallbackWeapon = compatibleWeapons[0];
     if (fallbackWeapon) {
       return {
         weaponId: fallbackWeapon.id,

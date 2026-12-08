@@ -5,11 +5,13 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
-use wuwa_domain::echo::{Echo, EchoCost, MainStatKind, SubstatKind, SubstatRoll};
+use wuwa_domain::echo::{
+    legal_main_stat_range_for_cost, Echo, EchoCost, MainStatKind, SubstatKind, SubstatRoll,
+};
 use wuwa_domain::model::Element;
 
 use crate::error::DataError;
-use crate::static_data::StaticDataset;
+use crate::static_data::{EchoSpeciesDefinition, StaticDataset, WeaponType};
 use crate::storage::SavedResonatorBuild;
 
 /// Current native snapshot JSON schema version.
@@ -322,10 +324,10 @@ pub fn parse_discord_card_ocr(raw_text: &str) -> Result<ParsedDiscordCard, DataE
     };
 
     let lines = pre_join_ocr_lines(raw_text);
+    let reject_implicit_weapon_screen = looks_like_weapon_screen_without_echoes(&lines);
     let mut current_block: Option<DiscordEchoDraft> = None;
     let mut block_counter: usize = 0;
-    let mut pending_echo_name: Option<String> = None;
-    let mut resonator_name_from_fallback = false;
+    let mut pending_name_candidates: Vec<(String, bool)> = Vec::new();
 
     for raw_line in &lines {
         let line = raw_line.trim();
@@ -338,17 +340,10 @@ pub fn parse_discord_card_ocr(raw_text: &str) -> Result<ParsedDiscordCard, DataE
                 finalize_discord_echo_draft(draft, &mut card);
             }
             if header.name.is_empty() {
-                if let Some(recovered_name) = pending_echo_name.take() {
-                    if resonator_name_from_fallback
-                        && card.resonator_name.as_deref() == Some(recovered_name.as_str())
-                    {
-                        card.resonator_name = None;
-                    }
-                    header.name = recovered_name;
-                }
+                header.name = take_recovered_echo_name(&mut pending_name_candidates, &mut card);
+            } else {
+                pending_name_candidates.clear();
             }
-            pending_echo_name = None;
-            resonator_name_from_fallback = false;
 
             block_counter += 1;
             current_block = Some(DiscordEchoDraft {
@@ -368,11 +363,7 @@ pub fn parse_discord_card_ocr(raw_text: &str) -> Result<ParsedDiscordCard, DataE
         }
 
         if current_block.is_none() && is_truncated_cost_header(line) {
-            let recovered_name = take_recovered_echo_name(
-                &mut pending_echo_name,
-                &mut resonator_name_from_fallback,
-                &mut card,
-            );
+            let recovered_name = take_recovered_echo_name(&mut pending_name_candidates, &mut card);
             block_counter += 1;
             current_block = Some(DiscordEchoDraft {
                 block_index: block_counter,
@@ -390,12 +381,11 @@ pub fn parse_discord_card_ocr(raw_text: &str) -> Result<ParsedDiscordCard, DataE
             continue;
         }
 
-        if current_block.is_none() && looks_like_main_stat_line(line) {
-            let recovered_name = take_recovered_echo_name(
-                &mut pending_echo_name,
-                &mut resonator_name_from_fallback,
-                &mut card,
-            );
+        if current_block.is_none()
+            && !reject_implicit_weapon_screen
+            && looks_like_main_stat_line(line)
+        {
+            let recovered_name = take_recovered_echo_name(&mut pending_name_candidates, &mut card);
             block_counter += 1;
             current_block = Some(DiscordEchoDraft {
                 block_index: block_counter,
@@ -420,15 +410,16 @@ pub fn parse_discord_card_ocr(raw_text: &str) -> Result<ParsedDiscordCard, DataE
             }
             match process_discord_header_line(line, &mut card) {
                 HeaderLineOutcome::Metadata => {
-                    pending_echo_name = None;
+                    // Metadata like weapon rank / level / resonator prefix clears stale fallback
+                    // candidates unless it's just a noise line.
+                    pending_name_candidates.clear();
                 }
                 HeaderLineOutcome::StandaloneCandidate {
                     name,
                     populated_resonator_fallback,
                 } => {
-                    pending_echo_name = Some(name);
-                    if populated_resonator_fallback {
-                        resonator_name_from_fallback = true;
+                    if !is_echo_title_noise(&name) {
+                        pending_name_candidates.push((name, populated_resonator_fallback));
                     }
                 }
             }
@@ -1056,17 +1047,15 @@ fn parse_main_stat_label(label: &str) -> Result<MainStatKind, String> {
     Err(format!("unknown main stat label '{label}'"))
 }
 
-/// Returns `true` if a leading token looks like OCR stat-icon noise (e.g. `(.`, `W`, `N`, `3%`,
-/// `W%`, `%`, `9`, `:`, `+`, `[`, `‘`) rather than a normal English/French word.
+/// Returns `true` if a leading token looks like short OCR icon noise (`<= 3` chars)
+/// or contains non-alphabetic OCR/UI punctuation noise (e.g. `(.`, `W`, `N`, `3%`, `W%`,
+/// `;quer`, `définitb.tement`). Pure alphabetic prose words of 4+ chars return `false`.
 fn is_ocr_icon_noise_token(token: &str) -> bool {
     let char_count = token.chars().count();
     if char_count == 0 {
         return false;
     }
-    if char_count <= 2 {
-        return true;
-    }
-    char_count <= 4 && !token.chars().all(char::is_alphabetic)
+    char_count <= 3 || !token.chars().all(char::is_alphabetic)
 }
 
 /// Strips a single leading icon-noise character attached directly to `HP`, `ATK`, or `DEF`
@@ -1087,9 +1076,12 @@ fn strip_attached_single_char_icon_prefix(token: &str) -> Option<&str> {
     }
 }
 
-/// Scans forward across up to 3 leading OCR icon noise tokens (e.g. `(. `, `W `, `N `, `3% `,
-/// `W% `, `% `, `9 `, `: + `, `[ + `) and returns the first remaining suffix that matches a
-/// known main stat or substat label.
+/// Scans forward across at most 2 leading short/non-alphabetic OCR icon noise tokens (e.g.
+/// `(. `, `W `, `N `, `3% `, `: + `, `;quer définitb.tement `) and returns the first remaining
+/// suffix that matches a known main stat or substat label.
+///
+/// Never strips multi-word English/French prose sentences such as
+/// `"Summon a Phantom that increases Crit. Rate 10%"`.
 fn strip_noise_prefix_to_stat_label(label: &str, for_main_stat: bool) -> Option<&str> {
     let trimmed = label.trim();
     if trimmed.is_empty() {
@@ -1132,8 +1124,8 @@ fn strip_noise_prefix_to_stat_label(label: &str, for_main_stat: bool) -> Option<
         }
     }
 
-    // Try dropping 1..=3 leading noise tokens separated by whitespace.
-    let max_drop = spans.len().saturating_sub(1).min(3);
+    // Try dropping at most 2 leading short (`<= 3` chars) or non-alphabetic icon-noise tokens.
+    let max_drop = spans.len().saturating_sub(1).min(2);
     for drop_count in 1..=max_drop {
         let all_noise = spans[..drop_count]
             .iter()
@@ -1171,32 +1163,6 @@ fn strip_noise_prefix_to_stat_label(label: &str, for_main_stat: bool) -> Option<
                             return Some(rest);
                         }
                     }
-                }
-            }
-        }
-    }
-
-    // Fallback for leaked UI/window text prefixes (e.g., `;quer définitb.tement Havoc DMG Bonus`):
-    // strip arbitrary leading prefix tokens when the remaining suffix is a multi-word stat label
-    // OR every dropped prefix token contains non-alphabetic OCR/UI punctuation noise.
-    for drop_count in 1..spans.len() {
-        let suffix_start = spans[drop_count].0;
-        let suffix = trimmed[suffix_start..].trim_start();
-        if suffix.is_empty() {
-            continue;
-        }
-        let suffix_words = spans.len() - drop_count;
-        let all_prefix_noisy = spans[..drop_count].iter().all(|&(s, e)| {
-            let tok = &trimmed[s..e];
-            is_ocr_icon_noise_token(tok) || !tok.chars().all(char::is_alphabetic)
-        });
-        if suffix_words >= 2 || all_prefix_noisy {
-            if matches_suffix(suffix) {
-                return Some(suffix);
-            }
-            if let Some(rest) = strip_attached_single_char_icon_prefix(suffix) {
-                if matches_suffix(rest) {
-                    return Some(rest);
                 }
             }
         }
@@ -1280,7 +1246,11 @@ fn parse_substat_from_label_direct(
             SubstatKind::FlatAtk
         }
         "atk" | "atq" | "attack" | "attaque" => {
-            if is_pct_value {
+            let looks_dropped_pct = (6.0..=12.5).contains(&raw_number)
+                || (raw_number > 1.0
+                    && raw_number < 20.0
+                    && (raw_number - raw_number.round()).abs() > 1e-6);
+            if is_pct_value || looks_dropped_pct {
                 SubstatKind::AtkPct
             } else {
                 SubstatKind::FlatAtk
@@ -1289,7 +1259,11 @@ fn parse_substat_from_label_direct(
         "hppct" | "hppercent" | "hppercentage" | "pvpct" | "healthpct" => SubstatKind::HpPct,
         "flathp" | "hpflat" | "flatpv" | "pvflat" | "pvfixe" | "hpfixe" => SubstatKind::FlatHp,
         "hp" | "pv" | "health" | "vie" | "iip" => {
-            if is_pct_value {
+            let looks_dropped_pct = (6.0..=12.5).contains(&raw_number)
+                || (raw_number > 1.0
+                    && raw_number < 20.0
+                    && (raw_number - raw_number.round()).abs() > 1e-6);
+            if is_pct_value || looks_dropped_pct {
                 SubstatKind::HpPct
             } else {
                 SubstatKind::FlatHp
@@ -1298,7 +1272,11 @@ fn parse_substat_from_label_direct(
         "defpct" | "defpercent" | "defpercentage" | "defensepct" => SubstatKind::DefPct,
         "flatdef" | "defflat" | "deffixe" | "defensefixe" => SubstatKind::FlatDef,
         "def" | "defense" => {
-            if is_pct_value {
+            let looks_dropped_pct = (7.5..=15.5).contains(&raw_number)
+                || (raw_number > 1.0
+                    && raw_number < 20.0
+                    && (raw_number - raw_number.round()).abs() > 1e-6);
+            if is_pct_value || looks_dropped_pct {
                 SubstatKind::DefPct
             } else {
                 SubstatKind::FlatDef
@@ -1427,7 +1405,7 @@ pub fn levenshtein_distance(a: &str, b: &str) -> usize {
     prev[b_len]
 }
 
-/// Built-in canonical list of all 24 official Wuthering Waves (1.0–3.0) Echo Sonata set names.
+/// Built-in canonical list of all 25 official Wuthering Waves (1.0–3.0) Echo Sonata set names.
 pub const KNOWN_SONATA_SET_NAMES: &[&str] = &[
     "Celestial Light",
     "Freezing Frost",
@@ -1437,6 +1415,7 @@ pub const KNOWN_SONATA_SET_NAMES: &[&str] = &[
     "Sun-sinking Eclipse",
     "Moonlit Clouds",
     "Rejuvenating Glow",
+    "Lingering Tunes",
     "Eternal Radiance",
     "Frosty Resolve",
     "Empyrean Anthem",
@@ -1598,9 +1577,107 @@ pub fn canonicalize_known_echo_name(raw: &str) -> Option<String> {
     canonicalize_fuzzy_name(raw, KNOWN_MAIN_SLOT_ECHO_NAMES)
 }
 
+fn match_known_sonata_in_line(line: &str, known_sonatas: &[&str]) -> Option<String> {
+    let cleaned = strip_sonata_count_suffix(line);
+    if cleaned.is_empty() {
+        return None;
+    }
+    if let Some(matched) = canonicalize_sonata_set_name(&cleaned, known_sonatas) {
+        return Some(matched);
+    }
+
+    // Space-stripped containment fallback for short Sonata lines with surrounding icon/piece noise
+    // (e.g., `"@ Dreamofthelost (3/3)"`, `"2-Pc Dreamofthelost"`, `"dream_of_the_lost"`).
+    if cleaned.len() <= 55 {
+        let key = normalize_stat_key(&cleaned);
+        if key.len() >= 8 {
+            let mut best: Option<(&str, usize)> = None;
+            for &candidate in known_sonatas {
+                let cand_key = normalize_stat_key(candidate);
+                if cand_key.len() >= 10
+                    && key.contains(&cand_key)
+                    && best.is_none_or(|(_, prev_len)| cand_key.len() > prev_len)
+                {
+                    best = Some((candidate, cand_key.len()));
+                }
+            }
+            if let Some((name, _)) = best {
+                return Some(name.to_string());
+            }
+        }
+    }
+
+    None
+}
+
+fn match_echo_species_in_dataset<'a>(
+    raw: &str,
+    dataset: &'a StaticDataset,
+) -> Option<&'a EchoSpeciesDefinition> {
+    if dataset.echoes.is_empty() {
+        return None;
+    }
+    let raw_key = normalize_stat_key(raw);
+    if raw_key.is_empty() {
+        return None;
+    }
+
+    // Pass 1: exact normalized match on species name or ID.
+    for species in &dataset.echoes {
+        if normalize_stat_key(&species.name) == raw_key
+            || normalize_stat_key(&species.id) == raw_key
+        {
+            return Some(species);
+        }
+    }
+
+    // Pass 2: bounded Levenshtein fuzzy match across all species names in the dataset.
+    let species_names: Vec<&str> = dataset.echoes.iter().map(|s| s.name.as_str()).collect();
+    if let Some(canonical_name) = canonicalize_fuzzy_name(raw, &species_names) {
+        if let Some(species) = dataset
+            .echoes
+            .iter()
+            .find(|s| s.name.eq_ignore_ascii_case(&canonical_name))
+        {
+            return Some(species);
+        }
+    }
+
+    // Pass 3: substring match for longer Echo species names (>= 6 normalized chars),
+    // selecting the unique longest match (handles OCR prefixes/suffixes glued to Echo titles).
+    let mut best: Option<(&EchoSpeciesDefinition, usize)> = None;
+    let mut tied = false;
+    for species in &dataset.echoes {
+        let cand_key = normalize_stat_key(&species.name);
+        if cand_key.len() >= 6 && raw_key.contains(&cand_key) {
+            match best {
+                None => {
+                    best = Some((species, cand_key.len()));
+                    tied = false;
+                }
+                Some((_, best_len)) => {
+                    if cand_key.len() > best_len {
+                        best = Some((species, cand_key.len()));
+                        tied = false;
+                    } else if cand_key.len() == best_len {
+                        tied = true;
+                    }
+                }
+            }
+        }
+    }
+    if tied {
+        None
+    } else {
+        best.map(|(species, _)| species)
+    }
+}
+
 /// Refines parsed Echoes on a [`ParsedDiscordCard`] against a live [`StaticDataset`],
 /// dynamically canonicalizing Sonata set names against `dataset.sonata_sets` (plus built-in
-/// fallbacks) and fuzzy-correcting known 4-cost / 3-cost Main-Slot Echo names.
+/// fallbacks), matching Echo species against `dataset.echoes` (canonicalizing names,
+/// cross-checking costs, and recovering single-Sonata species), and canonicalizing
+/// `locked_by_resonator` to lowercase Resonator IDs.
 pub fn refine_parsed_echoes_with_dataset(card: &mut ParsedDiscordCard, dataset: &StaticDataset) {
     let mut known_sonatas: Vec<&str> = dataset
         .sonata_sets
@@ -1616,16 +1693,84 @@ pub fn refine_parsed_echoes_with_dataset(card: &mut ParsedDiscordCard, dataset: 
         }
     }
 
+    let res_candidates = build_resonator_candidates(dataset);
+    let single_echo_panel = card.echoes.len() == 1;
+    let raw_ocr_lines: Vec<&str> = card
+        .raw_ocr_text
+        .as_deref()
+        .map(|raw| {
+            raw.lines()
+                .map(str::trim)
+                .filter(|l| !l.is_empty())
+                .collect()
+        })
+        .unwrap_or_default();
+
     for echo in &mut card.echoes {
+        // 1. Canonicalize Echo species against `dataset.echoes` (fallback to built-in list).
+        let matched_species = match_echo_species_in_dataset(&echo.name, dataset);
+        if let Some(species) = matched_species {
+            echo.name = species.name.clone();
+            if let Some(canonical_cost) = species.echo_cost() {
+                if echo.cost != canonical_cost
+                    && legal_main_stat_range_for_cost(canonical_cost, echo.main_stat_kind)
+                        .is_some_and(|(min, max)| {
+                            echo.main_stat_value >= min - 1e-9 && echo.main_stat_value <= max + 1e-9
+                        })
+                {
+                    echo.cost = canonical_cost;
+                }
+            }
+        } else if let Some(canonical_name) = canonicalize_known_echo_name(&echo.name) {
+            echo.name = canonical_name;
+        }
+
+        // 2. Canonicalize / recover Sonata set against `dataset.sonata_sets` (and IDs).
         if !echo.sonata_set.eq_ignore_ascii_case("unknown") {
-            if let Some(canonical_sonata) =
-                canonicalize_sonata_set_name(&echo.sonata_set, &known_sonatas)
+            let sonata_key = normalize_stat_key(&echo.sonata_set);
+            if let Some(by_id) = dataset
+                .sonata_sets
+                .iter()
+                .find(|s| normalize_stat_key(&s.id) == sonata_key)
+            {
+                echo.sonata_set = by_id.name.clone();
+            } else if let Some(canonical_sonata) =
+                match_known_sonata_in_line(&echo.sonata_set, &known_sonatas)
             {
                 echo.sonata_set = canonical_sonata;
             }
         }
-        if let Some(canonical_name) = canonicalize_known_echo_name(&echo.name) {
-            echo.name = canonical_name;
+
+        // Whole-panel Sonata fallback when single-Echo OCR missed the `Sonata Effect` header.
+        if echo.sonata_set.eq_ignore_ascii_case("unknown") && single_echo_panel {
+            for line in &raw_ocr_lines {
+                if line.len() <= 55 {
+                    if let Some(found) = match_known_sonata_in_line(line, &known_sonatas) {
+                        echo.sonata_set = found;
+                        break;
+                    }
+                }
+            }
+        }
+
+        // Single-Sonata species recovery when Sonata is still Unknown.
+        if echo.sonata_set.eq_ignore_ascii_case("unknown") {
+            if let Some(species) = matched_species {
+                if species.sonata_set_ids.len() == 1 {
+                    if let Some(set) = dataset.sonata_set(&species.sonata_set_ids[0]) {
+                        echo.sonata_set = set.name.clone();
+                    }
+                }
+            }
+        }
+
+        // 3. Canonicalize `locked_by_resonator` to canonical lowercase Resonator ID.
+        if let Some(ref raw_owner) = echo.locked_by_resonator {
+            if let Some(canonical_id) =
+                match_resonator_in_dataset(raw_owner, &res_candidates, dataset)
+            {
+                echo.locked_by_resonator = Some(canonical_id.to_string());
+            }
         }
     }
 }
@@ -1813,23 +1958,207 @@ fn is_bare_stat_label_line(line: &str) -> bool {
         || strip_noise_prefix_to_stat_label(stripped, false).is_some()
 }
 
+fn has_weapon_class_token(line: &str) -> bool {
+    let words = tokenize_roster_words(line);
+    words.iter().any(|w| {
+        matches!(
+            w.as_str(),
+            "rectifier"
+                | "broadblade"
+                | "sword"
+                | "pistols"
+                | "gauntlets"
+                | "rectificateur"
+                | "epee"
+                | "pistolets"
+                | "gantelets"
+        )
+    })
+}
+
+fn has_ascension_level_cap_token(line: &str) -> bool {
+    let bytes = line.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i].is_ascii_digit() && (i == 0 || !bytes[i - 1].is_ascii_alphanumeric()) {
+            let num_start = i;
+            while i < bytes.len() && bytes[i].is_ascii_digit() {
+                i += 1;
+            }
+            let num_str = &line[num_start..i];
+            let mut j = i;
+            while j < bytes.len() && bytes[j] == b' ' {
+                j += 1;
+            }
+            if j < bytes.len() && bytes[j] == b'/' {
+                j += 1;
+                while j < bytes.len() && bytes[j] == b' ' {
+                    j += 1;
+                }
+                let cap_start = j;
+                while j < bytes.len() && bytes[j].is_ascii_digit() {
+                    j += 1;
+                }
+                let cap_str = &line[cap_start..j];
+                let trailing_ok = j == bytes.len() || !bytes[j].is_ascii_alphanumeric();
+                if trailing_ok && !cap_str.is_empty() {
+                    if let (Ok(lvl), Ok(cap)) = (num_str.parse::<u8>(), cap_str.parse::<u8>()) {
+                        if (1..=90).contains(&lvl)
+                            && VALID_WUWA_LEVEL_CAPS.contains(&cap)
+                            && lvl <= cap
+                        {
+                            return true;
+                        }
+                    }
+                }
+            }
+        } else {
+            i += 1;
+        }
+    }
+    false
+}
+
+/// Returns `true` when the OCR text looks like a Weapon details screen (contains weapon markers
+/// like `Syntonize`, `Rank 1..5`, a weapon class name, or `Lv. 90/90`) and contains ZERO explicit
+/// Echo markers (`COST 1/3/4`, `COS`, `Sonata Effect`, `Echo Skill`).
+fn looks_like_weapon_screen_without_echoes(lines: &[String]) -> bool {
+    let mut has_weapon_marker = false;
+    let mut has_explicit_echo_marker = false;
+
+    for raw_line in lines {
+        let line = raw_line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let stripped = strip_bullet_prefix(line);
+        let stripped_no_colon = stripped.trim_end_matches(':').trim();
+        let section_key = normalize_stat_key(stripped_no_colon);
+
+        if find_echo_cost_tag(line).is_some()
+            || is_truncated_cost_header(line)
+            || stripped_no_colon.eq_ignore_ascii_case("sonata effect")
+            || stripped_no_colon.eq_ignore_ascii_case("sonata effects")
+            || stripped_no_colon.eq_ignore_ascii_case("effet sonata")
+            || stripped_no_colon.eq_ignore_ascii_case("effets sonata")
+            || strip_prefix_ci(
+                stripped,
+                &[
+                    "sonata set:",
+                    "sonata:",
+                    "set:",
+                    "ensemble:",
+                    "effet sonata:",
+                ],
+            )
+            .is_some()
+            || extract_inline_sonata_with_count(stripped).is_some()
+            || section_key == "echoskill"
+            || (section_key.len().abs_diff(9) <= 2
+                && levenshtein_distance(&section_key, "echoskill") <= 2)
+            || stripped_no_colon.eq_ignore_ascii_case("compétence d'écho")
+            || stripped_no_colon.eq_ignore_ascii_case("competence d'echo")
+        {
+            has_explicit_echo_marker = true;
+            break;
+        }
+
+        let lower = line.to_ascii_lowercase();
+        if lower.contains("syntoniz")
+            || lower.contains("syntonisation")
+            || has_weapon_class_token(line)
+            || extract_weapon_rank_from_line(line).is_some()
+            || has_ascension_level_cap_token(line)
+        {
+            has_weapon_marker = true;
+        }
+    }
+
+    has_weapon_marker && !has_explicit_echo_marker
+}
+
+/// Returns `true` when `text` looks like OCR button-icon noise (e.g. `"2 8"`, `"We @6"`,
+/// `"me @6"`, `"v Ty"`, `"W C"`, `"@ 6"`) rather than a genuine Echo title.
+fn is_echo_title_noise(text: &str) -> bool {
+    let trimmed = text.trim();
+    if trimmed.is_empty() || is_ui_noise_line(trimmed) {
+        return true;
+    }
+
+    let total_alpha = trimmed.chars().filter(|c| c.is_alphabetic()).count();
+    if total_alpha < 3 {
+        return true;
+    }
+
+    // Every real WuWa Echo name has at least one token with >= 3 alphabetic characters
+    // (e.g., `Jué`, `Zig Zag`, `Excarat`, `Reminiscence: Fenrico`).
+    let max_word_alpha = trimmed
+        .split_whitespace()
+        .map(|tok| tok.chars().filter(|c| c.is_alphabetic()).count())
+        .max()
+        .unwrap_or(0);
+    if max_word_alpha < 3 {
+        return true;
+    }
+
+    // Reject fragments polluted with button/icon glyphs (`@`, `©`, `®`, `♥`, etc.) when short.
+    let has_icon_glyph = trimmed
+        .chars()
+        .any(|c| is_sonata_icon_noise_char(c) || matches!(c, '♥' | '♡' | '🔒' | '#'));
+    has_icon_glyph && total_alpha < 5
+}
+
+fn title_cleanliness_score(candidate: &str) -> (u8, usize) {
+    let known = u8::from(canonicalize_known_echo_name(candidate).is_some());
+    let has_junk = candidate.chars().any(|c| {
+        c.is_ascii_digit()
+            || is_sonata_icon_noise_char(c)
+            || matches!(c, '@' | '#' | '$' | '%' | '[' | ']' | '{' | '}' | '♥' | '♡')
+    });
+    let clean_tier = if known == 1 {
+        2
+    } else if !has_junk {
+        1
+    } else {
+        0
+    };
+    let alpha_count = candidate.chars().filter(|c| c.is_alphabetic()).count();
+    (clean_tier, alpha_count)
+}
+
 fn take_recovered_echo_name(
-    pending_echo_name: &mut Option<String>,
-    resonator_name_from_fallback: &mut bool,
+    pending_name_candidates: &mut Vec<(String, bool)>,
     card: &mut ParsedDiscordCard,
 ) -> String {
-    let name = if let Some(recovered_name) = pending_echo_name.take() {
-        if *resonator_name_from_fallback
-            && card.resonator_name.as_deref() == Some(recovered_name.as_str())
-        {
-            card.resonator_name = None;
+    if pending_name_candidates.is_empty() {
+        return String::new();
+    }
+
+    // Prefer a known Echo species match first, then cleanest alphabetical title, breaking ties
+    // by recency (closest line above `COST N`).
+    let mut best_idx = pending_name_candidates.len() - 1;
+    let mut best_score = title_cleanliness_score(&pending_name_candidates[best_idx].0);
+
+    for (idx, (cand, _)) in pending_name_candidates.iter().enumerate() {
+        let score = title_cleanliness_score(cand);
+        // Prefer strictly higher tier (known > clean > noisy), and on same tier prefer latest
+        // (iterating forward with `>=` on tier picks the latest candidate in the highest tier).
+        if score.0 > best_score.0 || (score.0 == best_score.0 && idx >= best_idx) {
+            best_score = score;
+            best_idx = idx;
         }
-        recovered_name
-    } else {
-        String::new()
-    };
-    *resonator_name_from_fallback = false;
-    name
+    }
+
+    let (recovered_name, populated_resonator_fallback) = pending_name_candidates.remove(best_idx);
+    pending_name_candidates.clear();
+
+    if populated_resonator_fallback
+        && card.resonator_name.as_deref() == Some(recovered_name.as_str())
+    {
+        card.resonator_name = None;
+    }
+
+    recovered_name
 }
 
 fn is_truncated_cost_header(line: &str) -> bool {
@@ -1968,22 +2297,34 @@ fn strip_trailing_echo_icons(text: &str) -> &str {
 }
 
 fn strip_trailing_enhancement_badge(text: &str) -> &str {
-    let without_trailing_icons = strip_trailing_echo_icons(text);
-    let without_level =
-        if let Some((head, tail)) = without_trailing_icons.rsplit_once(char::is_whitespace) {
+    let mut current = strip_trailing_echo_icons(text);
+    loop {
+        let before = current;
+        current = strip_trailing_echo_icons(current);
+
+        // Strip trailing `(R)` / `(r)` trademark/OCR artifact.
+        if let Some(head) = current
+            .strip_suffix("(R)")
+            .or_else(|| current.strip_suffix("(r)"))
+        {
+            current = head.trim_end();
+        }
+
+        // Strip trailing `+0..+25` enhancement badge.
+        if let Some((head, tail)) = current.rsplit_once(char::is_whitespace) {
             if let Some(digits) = tail.strip_prefix('+') {
                 if (1..=2).contains(&digits.len()) && digits.bytes().all(|b| b.is_ascii_digit()) {
-                    head.trim_end()
-                } else {
-                    without_trailing_icons
+                    current = head.trim_end();
                 }
-            } else {
-                without_trailing_icons
             }
-        } else {
-            without_trailing_icons
-        };
-    strip_trailing_echo_icons(without_level)
+        }
+
+        current = strip_trailing_echo_icons(current);
+        if current.len() == before.len() {
+            break;
+        }
+    }
+    current
 }
 
 fn is_ui_noise_line(line: &str) -> bool {
@@ -2261,7 +2602,7 @@ fn parse_discord_echo_header(line: &str) -> Option<DiscordEchoHeader> {
     remaining = strip_echo_index_prefix(&remaining);
     let without_badge = strip_trailing_enhancement_badge(&remaining);
     let cleaned = clean_header_fragment(without_badge);
-    let (name, sonata_set) = if cleaned.is_empty() || is_ui_noise_line(&cleaned) {
+    let (name, sonata_set) = if cleaned.is_empty() || is_echo_title_noise(&cleaned) {
         (String::new(), None)
     } else {
         split_echo_name_and_sonata(&cleaned)
@@ -2720,19 +3061,52 @@ fn process_discord_echo_line(line: &str, draft: &mut DiscordEchoDraft, warnings:
         return;
     }
 
-    // Next non-empty line after a `Sonata Effect` header carries the Sonata set name (e.g., `Dream of the Lost (3/3)`)
+    // Next non-empty line after a `Sonata Effect` header carries the Sonata set name (e.g., `Dream of the Lost (3/3)`).
+    // Skip noise/piece-description lines instead of blindly consuming them as the Sonata name.
     if draft.expecting_sonata_name {
-        let cleaned = strip_sonata_count_suffix(stripped);
-        if !cleaned.is_empty() {
-            draft.sonata_set = Some(cleaned);
+        if let Some(matched) = match_known_sonata_in_line(stripped, KNOWN_SONATA_SET_NAMES) {
+            draft.sonata_set = Some(matched);
+            draft.expecting_sonata_name = false;
+            return;
         }
-        draft.expecting_sonata_name = false;
+        let cleaned = strip_sonata_count_suffix(stripped);
+        let lower_clean = cleaned.to_ascii_lowercase();
+        let is_piece_desc = lower_clean.starts_with("2-pc")
+            || lower_clean.starts_with("3-pc")
+            || lower_clean.starts_with("5-pc")
+            || lower_clean.starts_with("2pc")
+            || lower_clean.starts_with("3pc")
+            || lower_clean.starts_with("5pc")
+            || lower_clean.starts_with("2-piece")
+            || lower_clean.starts_with("3-piece")
+            || lower_clean.starts_with("5-piece")
+            || lower_clean.starts_with("2 piece")
+            || lower_clean.starts_with("3 piece")
+            || lower_clean.starts_with("5 piece");
+        let alpha_count = cleaned.chars().filter(|c| c.is_alphabetic()).count();
+        if !cleaned.is_empty()
+            && !is_piece_desc
+            && !is_echo_title_noise(&cleaned)
+            && alpha_count >= 4
+            && cleaned.len() <= 45
+            && !cleaned.contains('.')
+        {
+            draft.sonata_set = Some(cleaned);
+            draft.expecting_sonata_name = false;
+        }
         return;
     }
 
-    // Inline Sonata line with trailing piece count (e.g., `Dream of the Lost @ (3/3)`) when the
+    // Inline Sonata line with trailing piece count (e.g., `Dream of the Lost @ (3/3)`)
+    // or standalone known Sonata name (including space-stripped `Dreamofthelost`) when the
     // `Sonata Effect` header line was dropped by OCR.
     if draft.sonata_set.is_none() {
+        if let Some(matched) = match_known_sonata_in_line(stripped, KNOWN_SONATA_SET_NAMES) {
+            if stripped.len() <= 55 && !stripped.contains('.') {
+                draft.sonata_set = Some(matched);
+                return;
+            }
+        }
         if let Some(sonata) = extract_inline_sonata_with_count(stripped) {
             draft.sonata_set = Some(sonata);
             return;
@@ -2896,6 +3270,32 @@ fn process_discord_echo_line(line: &str, draft: &mut DiscordEchoDraft, warnings:
         match parse_substat_from_label(&label, number, had_percent) {
             Ok(mut roll) => {
                 let is_pct_label = had_percent || label.trim_end().ends_with('%');
+                // Hard secondary main stat invariant: FlatAtk > 60, FlatDef > 70, and FlatHp > 580
+                // can NEVER be tuned substats in WuWa, even if OCR placed a bullet/icon prefix in
+                // front of the line (`+ HP 2280`, `• ATK 150`, `* ATK 100`).
+                let exceeds_max_flat_substat = match roll.kind {
+                    SubstatKind::FlatAtk => roll.value > 60.0 + 1e-6,
+                    SubstatKind::FlatDef => roll.value > 70.0 + 1e-6,
+                    SubstatKind::FlatHp => roll.value > 580.0 + 1e-6,
+                    _ => false,
+                };
+                if exceeds_max_flat_substat {
+                    if !draft.skipped_secondary_main
+                        && matches!(roll.kind, SubstatKind::FlatAtk | SubstatKind::FlatHp)
+                    {
+                        if draft.cost.is_none() {
+                            if let Some(inferred_cost) = infer_cost_from_fixed_secondary_main_stat(
+                                roll.kind,
+                                roll.value,
+                                is_pct_label,
+                            ) {
+                                draft.cost = Some(inferred_cost);
+                            }
+                        }
+                        draft.skipped_secondary_main = true;
+                    }
+                    return;
+                }
                 if !explicit_sub
                     && !has_leading_substat_marker
                     && draft.substats.is_empty()
@@ -2920,6 +3320,12 @@ fn process_discord_echo_line(line: &str, draft: &mut DiscordEchoDraft, warnings:
                 }
                 if let Some(snapped) = roll.kind.snap_ocr_value(roll.value) {
                     roll.value = snapped;
+                } else if !is_flat_substat(roll.kind) {
+                    // Recover dropped decimal points in `< 10%` OCR substats (e.g. `ATK 79%` ->
+                    // `0.79 / 10.0 = 0.079`, `Crit. Rate 87%` -> `0.87 / 10.0 = 0.087`).
+                    if let Some(snapped) = roll.kind.snap_ocr_value(roll.value / 10.0) {
+                        roll.value = snapped;
+                    }
                 }
                 draft.substats.push(roll);
             }
@@ -3376,6 +3782,25 @@ const ROSTER_FUZZY_STOPWORDS: &[&str] = &[
     "character",
     "resonator",
     "resonators",
+    "lv",
+    "lvl",
+    "up",
+    "plus",
+    "pack",
+    "bag",
+    "item",
+    "items",
+    "sort",
+    "filter",
+    "close",
+    "cancel",
+    "confirm",
+    "remove",
+    "replace",
+    "discard",
+    "tune",
+    "unlock",
+    "outline",
 ];
 
 fn is_roster_fuzzy_stopword(key: &str) -> bool {
@@ -3410,15 +3835,16 @@ fn tokenize_roster_words(raw: &str) -> Vec<String> {
     words
 }
 
-/// Returns the canonical WuWa weapon type for a known Resonator ID, used when filling a
-/// compatible default weapon during community import or Overview-only scanning.
+/// Returns the canonical WuWa weapon type for a known Resonator ID, used as a fallback when
+/// a [`StaticDataset`] entry has `weapon_type: None`.
 #[must_use]
 fn resonator_canonical_weapon_type(resonator_id: &str) -> Option<&'static str> {
     match resonator_id {
-        "jinhsi" | "jiyan" | "calcharo" | "lupa" | "augusta" | "taoqi" | "mornye" | "aemeath"
-        | "chisa" => Some("Broadblade"),
+        "jinhsi" | "jiyan" | "calcharo" | "lupa" | "augusta" | "taoqi" | "mornye" | "chisa" => {
+            Some("Broadblade")
+        }
         "camellya" | "sanhua" | "changli" | "rover_havoc" | "rover_spectro" | "rover_aero"
-        | "brant" | "cartethyia" | "qiuyuan" | "danjin" | "yangyang" => Some("Sword"),
+        | "brant" | "cartethyia" | "qiuyuan" | "aemeath" | "danjin" | "yangyang" => Some("Sword"),
         "carlotta" | "mortefi" | "ciaccona" | "galbrena" | "chixia" | "lynae" => Some("Pistols"),
         "xiangli_yao" | "roccia" | "zani" | "iuno" | "jianxin" | "yuanwu" | "lingyang"
         | "luuk_herssen" => Some("Gauntlets"),
@@ -3428,14 +3854,26 @@ fn resonator_canonical_weapon_type(resonator_id: &str) -> Option<&'static str> {
     }
 }
 
+fn expected_weapon_type_for_resonator(
+    resonator_id: &str,
+    dataset: &StaticDataset,
+) -> Option<&'static str> {
+    dataset
+        .resonator(resonator_id)
+        .and_then(|res| res.weapon_type)
+        .map(WeaponType::as_str)
+        .or_else(|| resonator_canonical_weapon_type(resonator_id))
+}
+
 /// Picks a compatible default weapon ID from `dataset.weapons` matching the Resonator's canonical
-/// weapon type (falling back to the first weapon in the catalog if none matches).
+/// weapon type (reading `resonator.weapon_type` from `dataset` first, then falling back to the
+/// built-in table or the first weapon in the catalog).
 #[must_use]
 pub fn default_weapon_id_for_resonator(
     resonator_id: &str,
     dataset: &StaticDataset,
 ) -> Option<String> {
-    if let Some(weapon_type) = resonator_canonical_weapon_type(resonator_id) {
+    if let Some(weapon_type) = expected_weapon_type_for_resonator(resonator_id, dataset) {
         if let Some(found) = dataset
             .weapons
             .iter()
@@ -3447,15 +3885,16 @@ pub fn default_weapon_id_for_resonator(
     dataset.weapons.first().map(|w| w.id.clone())
 }
 
-/// Returns `true` if `weapon_id` matches the Resonator's canonical weapon type in `dataset`,
-/// falling back permissively to `true` when the Resonator or weapon is unknown.
+/// Returns `true` if `weapon_id` matches the Resonator's canonical weapon type in `dataset`
+/// (reading `resonator.weapon_type` from `dataset` first, falling back to the built-in mapping
+/// when `weapon_type` is `None`, and falling back permissively to `true` when unknown).
 #[must_use]
 pub fn resonator_weapon_type_compatible(
     resonator_id: &str,
     weapon_id: &str,
     dataset: &StaticDataset,
 ) -> bool {
-    let Some(expected_type) = resonator_canonical_weapon_type(resonator_id) else {
+    let Some(expected_type) = expected_weapon_type_for_resonator(resonator_id, dataset) else {
         return true;
     };
     let Some(weapon) = dataset.weapon(weapon_id) else {
@@ -3540,7 +3979,10 @@ fn score_line_against_candidate(
     let cand_len = cand.key.chars().count();
 
     // Tier 0: Exact normalized full-line match on display name or ID.
-    if line_key == cand.key || line_key == cand.id_key {
+    // For short 1-word names (`<= 4` chars, e.g. `Lupa`, `Zani`, `Iuno`), require a single word
+    // so two-token OCR noise like `"Lu pa"` never collapses into `"lupa"`.
+    let short_single_word_split = cand.word_count == 1 && cand_len <= 4 && line_words.len() > 1;
+    if !short_single_word_split && (line_key == cand.key || line_key == cand.id_key) {
         return Some(MatchScore {
             tier: 0,
             distance: 0,
@@ -3550,8 +3992,13 @@ fn score_line_against_candidate(
 
     // Tier 1: Contiguous word-window exact match (handles extra UI prefixes/suffixes on same line
     // and OCR space splits/merges like "Shore keeper" or "Agesof Harvest").
+    // Never merge 2 separate tokens to form a short 4-char name (e.g. `"lu pa"` -> `"Lupa"`).
     let min_w = cand.word_count.saturating_sub(1).max(1);
-    let max_w = (cand.word_count + 1).min(line_words.len());
+    let max_w = if cand.word_count == 1 && cand_len <= 4 {
+        1
+    } else {
+        (cand.word_count + 1).min(line_words.len())
+    };
     for w_len in min_w..=max_w {
         if w_len == 0 || w_len > line_words.len() {
             continue;
@@ -3578,8 +4025,10 @@ fn score_line_against_candidate(
         });
     }
 
-    // Tier 3: Tight fuzzy Levenshtein match (<= 1 for < 8 chars, <= 2 for >= 8 chars).
-    if cand_len < 4 {
+    // Tier 3: Tight fuzzy Levenshtein match (<= 1 for 5..=7 chars, <= 2 for >= 8 chars).
+    // Short 4-char names (`Lupa`, `Zani`, `Iuno`) require exact Tier 0/1 match so stray 4-letter
+    // OCR fragments or UI words (`Upgrade` -> `Upga` / `Lupa`) never falsely trigger them.
+    if cand_len < 5 || line_words.len() > 5 {
         return None;
     }
     let max_dist = if cand_len < 8 { 1 } else { 2 };
@@ -3953,6 +4402,60 @@ fn extract_sequence_from_line(line: &str) -> Option<u8> {
     None
 }
 
+/// Returns `true` for lines that cannot carry a standalone Resonator name header in WuWa UI
+/// (e.g., weapon passive prose, Echo lines, stat rows, or action buttons like `Upgrade`/`Equip`),
+/// preventing stray words inside descriptions from falsely matching a Resonator name.
+fn is_non_resonator_roster_line(line: &str) -> bool {
+    let trimmed = line.trim();
+    if trimmed.is_empty() || is_ui_noise_line(trimmed) {
+        return true;
+    }
+    let words = tokenize_roster_words(trimmed);
+    if words.is_empty() {
+        return true;
+    }
+    // Prose sentences (weapon passive / Echo skill text)
+    if words.len() >= 6 || (trimmed.contains('%') && words.len() >= 3) {
+        return true;
+    }
+    if trimmed.ends_with('.') && words.len() >= 4 {
+        return true;
+    }
+    // Explicit non-resonator UI prefixes (Echoes, Weapon metadata, action buttons)
+    let first = words[0].as_str();
+    matches!(
+        first,
+        "cost"
+            | "cout"
+            | "sonata"
+            | "echo"
+            | "echoes"
+            | "echos"
+            | "syntonize"
+            | "syntonization"
+            | "syntonisation"
+            | "rank"
+            | "rang"
+            | "level"
+            | "niveau"
+            | "lv"
+            | "lvl"
+            | "upgrade"
+            | "equip"
+            | "enhance"
+            | "discard"
+            | "remove"
+            | "replace"
+            | "switch"
+            | "tune"
+            | "broadblade"
+            | "sword"
+            | "pistols"
+            | "gauntlets"
+            | "rectifier"
+    )
+}
+
 /// Parses OCR text captured from a Wuthering Waves Character Menu (Overview or Weapon tab)
 /// or Backpack → Weapons detail panel against the loaded [`StaticDataset`].
 ///
@@ -4017,12 +4520,14 @@ pub fn parse_roster_screen_ocr(
                     );
                 }
             }
-        } else if let Some((id, name, score)) = match_best_candidate(line, &resonator_candidates) {
-            let should_replace = best_resonator
-                .as_ref()
-                .is_none_or(|(_, _, prev_score, _)| score.is_strictly_better_than(*prev_score));
-            if should_replace {
-                best_resonator = Some((id.to_string(), name.to_string(), score, line_idx));
+        } else if !is_non_resonator_roster_line(line) {
+            if let Some((id, name, score)) = match_best_candidate(line, &resonator_candidates) {
+                let should_replace = best_resonator
+                    .as_ref()
+                    .is_none_or(|(_, _, prev_score, _)| score.is_strictly_better_than(*prev_score));
+                if should_replace {
+                    best_resonator = Some((id.to_string(), name.to_string(), score, line_idx));
+                }
             }
         }
 
@@ -4887,6 +5392,15 @@ pub fn import_community_roster_json(
             source_format = "wuwa_helper_v1".to_string();
         }
         echoes = echo_result.imported;
+        for echo in &mut echoes {
+            if let Some(ref raw_owner) = echo.locked_by_resonator {
+                if let Some(canonical_id) =
+                    match_resonator_in_dataset(raw_owner, &res_candidates, dataset)
+                {
+                    echo.locked_by_resonator = Some(canonical_id.to_string());
+                }
+            }
+        }
         skipped_echoes = echo_result.skipped;
     }
 
@@ -7099,7 +7613,7 @@ Celestial Light
 Jue +0
 COST 4
 ATK 25
-Crit. Rate 3.6%
+Crit. Rate 4.4%
 Sonata Effect
 Celestial Light
 "#;
@@ -7111,7 +7625,164 @@ Celestial Light
         );
         assert_eq!(parsed_c4_0.echoes.len(), 1);
         assert_eq!(parsed_c4_0.echoes[0].main_stat_kind, MainStatKind::CritRate);
-        assert!((parsed_c4_0.echoes[0].main_stat_value - 0.036).abs() < 1e-9);
+        assert!((parsed_c4_0.echoes[0].main_stat_value - 0.044).abs() < 1e-9);
         assert!(parsed_c4_0.echoes[0].substats.is_empty());
+    }
+
+    #[test]
+    fn lot23a_fenrico_cost_button_noise_dropped_decimal_79_dreamofthelost_and_canonical_lock() {
+        let dataset = real_v1_dataset();
+        let ocr = r#"
+Reminiscence: Fenrico +25
+We @6
+COST 4 2 8
+Crit. Rate 22.0%
+• ATK 150
++ ATK 79%
++ Crit. Rate 87%
++ Crit. DMG 18.6%
++ Energy Regen 10.0%
++ DEF 50
+Sonata Effect
+3/3
+Dreamofthelost (3/3)
+Equipped by Phrolova
+"#;
+        let mut parsed = parse_discord_card_ocr(ocr).expect("parse noisy Fenrico");
+        assert!(parsed.warnings.is_empty(), "{:?}", parsed.warnings);
+        assert_eq!(parsed.echoes.len(), 1);
+
+        refine_parsed_echoes_with_dataset(&mut parsed, &dataset);
+        let echo = &parsed.echoes[0];
+        assert_eq!(echo.name, "Reminiscence: Fenrico");
+        assert_eq!(echo.cost, EchoCost::Cost4);
+        assert_eq!(echo.main_stat_kind, MainStatKind::CritRate);
+        assert!((echo.main_stat_value - 0.22).abs() < 1e-9);
+        assert_eq!(echo.sonata_set, "Dream of the Lost");
+        assert_eq!(echo.locked_by_resonator.as_deref(), Some("phrolova"));
+        assert_eq!(echo.substats.len(), 5);
+        assert_eq!(echo.substats[0].kind, SubstatKind::AtkPct);
+        assert!((echo.substats[0].value - 0.079).abs() < 1e-9);
+        assert_eq!(echo.substats[1].kind, SubstatKind::CritRate);
+        assert!((echo.substats[1].value - 0.087).abs() < 1e-9);
+        assert_eq!(echo.substats[2].kind, SubstatKind::CritDmg);
+        assert!((echo.substats[2].value - 0.186).abs() < 1e-9);
+        assert_eq!(echo.substats[3].kind, SubstatKind::EnergyRegen);
+        assert!((echo.substats[3].value - 0.100).abs() < 1e-9);
+        assert_eq!(echo.substats[4].kind, SubstatKind::FlatDef);
+        assert!((echo.substats[4].value - 50.0).abs() < 1e-9);
+
+        // Also check COST 3 We @6 and COST 1 me @6 + single-Sonata recovery
+        let tambourinist_ocr = r#"
+Nightmare: Tambourinist +25 (R)
+COST 3 We @6
+Havoc DMG Bonus 30.0%
+* ATK 100
++ Crit. Rate 8.1%
+"#;
+        let mut tamb = parse_discord_card_ocr(tambourinist_ocr).expect("parse Tambourinist");
+        assert_eq!(tamb.echoes.len(), 1);
+        assert_eq!(tamb.echoes[0].name, "Nightmare: Tambourinist");
+        assert_eq!(tamb.echoes[0].sonata_set, "Unknown");
+        refine_parsed_echoes_with_dataset(&mut tamb, &dataset);
+        assert_eq!(tamb.echoes[0].sonata_set, "Dream of the Lost");
+        assert_eq!(tamb.echoes[0].substats.len(), 1);
+    }
+
+    #[test]
+    fn lot23a_weapon_screen_rejected_by_echo_parser_and_never_matches_lupa() {
+        let dataset = real_v1_dataset();
+        let weapon_ocr = r#"
+Lethean Elegy
+Rectifier
+Lv. 90/90
+Syntonize Rank 1
+ATK 588
+Crit. Rate 24.3%
+Underworld's Requiem
+Increases ATK by 12%. Within 12s after dealing Echo Skill DMG, gain 32% Resonance Skill DMG Bonus and ignore 8% of the target's DEF.
+Upgrade
+Upa
+Lu pa
+Equip
+"#;
+        let echo_parsed =
+            parse_discord_card_ocr(weapon_ocr).expect("weapon screen should not error");
+        assert!(
+            echo_parsed.echoes.is_empty(),
+            "weapon screen must produce 0 echoes, got {:?}",
+            echo_parsed.echoes
+        );
+
+        let roster_parsed = parse_roster_screen_ocr(weapon_ocr, &dataset)
+            .expect("weapon screen should parse cleanly as roster weapon");
+        assert_eq!(roster_parsed.weapon_id.as_deref(), Some("lethean_elegy"));
+        assert_eq!(roster_parsed.weapon_level, Some(90));
+        assert_eq!(roster_parsed.weapon_rank, Some(1));
+        assert_eq!(
+            roster_parsed.resonator_id, None,
+            "unequipped weapon screen must NOT falsely match Lupa (got {:?})",
+            roster_parsed.resonator_id
+        );
+    }
+
+    #[test]
+    fn lot23a_dropped_percent_disambiguation_bulleted_flat_hp_2280_and_prose_guard() {
+        let ocr = r#"
+Excarat +25
+COST 1 me @6
+ATK 18.0%
++ HP 2280
++ ATK 8.6
++ HP 9.4
++ DEF 11.8
++ Flat ATK 40
+Summon a Phantom that increases Crit. Rate 10%
+Sonata Effect
+Sun-sinking Eclipse (2/5)
+"#;
+        let parsed = parse_discord_card_ocr(ocr).expect("parse Excarat");
+        assert_eq!(parsed.echoes.len(), 1);
+        let echo = &parsed.echoes[0];
+        assert_eq!(echo.name, "Excarat");
+        assert_eq!(echo.cost, EchoCost::Cost1);
+        assert_eq!(echo.main_stat_kind, MainStatKind::AtkPct);
+        assert!((echo.main_stat_value - 0.18).abs() < 1e-9);
+        // Must have exactly 4 substats: AtkPct(0.086), HpPct(0.094), DefPct(0.118), FlatAtk(40).
+        // `+ HP 2280` must be dropped as fixed secondary main stat, and prose sentence must NOT
+        // parse as CritRate(10%).
+        assert_eq!(echo.substats.len(), 4, "substats: {:?}", echo.substats);
+        assert_eq!(echo.substats[0].kind, SubstatKind::AtkPct);
+        assert!((echo.substats[0].value - 0.086).abs() < 1e-9);
+        assert_eq!(echo.substats[1].kind, SubstatKind::HpPct);
+        assert!((echo.substats[1].value - 0.094).abs() < 1e-9);
+        assert_eq!(echo.substats[2].kind, SubstatKind::DefPct);
+        assert!((echo.substats[2].value - 0.118).abs() < 1e-9);
+        assert_eq!(echo.substats[3].kind, SubstatKind::FlatAtk);
+        assert!((echo.substats[3].value - 40.0).abs() < 1e-9);
+
+        // Verify strip_noise_prefix_to_stat_label refuses English/French prose directly
+        assert!(strip_noise_prefix_to_stat_label(
+            "Summon a Phantom that increases Crit. Rate",
+            false
+        )
+        .is_none());
+        assert!(
+            strip_noise_prefix_to_stat_label("Invoque un écho qui augmente Taux Crit", false)
+                .is_none()
+        );
+
+        // Verify dataset-backed weapon_type compatibility (including Aemeath -> Sword)
+        let dataset = real_v1_dataset();
+        assert!(resonator_weapon_type_compatible(
+            "aemeath",
+            "everbright_polestar",
+            &dataset
+        ));
+        assert!(!resonator_weapon_type_compatible(
+            "aemeath",
+            "lethean_elegy",
+            &dataset
+        ));
     }
 }

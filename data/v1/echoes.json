@@ -1,0 +1,856 @@
+[
+  {
+    "id": "crownless",
+    "name": "Crownless",
+    "cost": 4,
+    "sonata_set_ids": ["sun_sinking_eclipse"]
+  },
+  {
+    "id": "dreamless",
+    "name": "Dreamless",
+    "cost": 4,
+    "sonata_set_ids": ["sun_sinking_eclipse"]
+  },
+  {
+    "id": "impermanence_heron",
+    "name": "Impermanence Heron",
+    "cost": 4,
+    "sonata_set_ids": ["moonlit_clouds"]
+  },
+  {
+    "id": "tempest_mephis",
+    "name": "Tempest Mephis",
+    "cost": 4,
+    "sonata_set_ids": ["void_thunder"]
+  },
+  {
+    "id": "thundering_mephis",
+    "name": "Thundering Mephis",
+    "cost": 4,
+    "sonata_set_ids": ["void_thunder"]
+  },
+  {
+    "id": "inferno_rider",
+    "name": "Inferno Rider",
+    "cost": 4,
+    "sonata_set_ids": ["molten_rift"]
+  },
+  {
+    "id": "feilian_beringal",
+    "name": "Feilian Beringal",
+    "cost": 4,
+    "sonata_set_ids": ["sierra_gale"]
+  },
+  {
+    "id": "mourning_aix",
+    "name": "Mourning Aix",
+    "cost": 4,
+    "sonata_set_ids": ["celestial_light"]
+  },
+  {
+    "id": "bell_borne_geochelone",
+    "name": "Bell-Borne Geochelone",
+    "cost": 4,
+    "sonata_set_ids": ["rejuvenating_glow", "moonlit_clouds"]
+  },
+  {
+    "id": "lampylumen_myriad",
+    "name": "Lampylumen Myriad",
+    "cost": 4,
+    "sonata_set_ids": ["freezing_frost"]
+  },
+  {
+    "id": "mech_abomination",
+    "name": "Mech Abomination",
+    "cost": 4,
+    "sonata_set_ids": ["lingering_tunes"]
+  },
+  {
+    "id": "jue",
+    "name": "Jué",
+    "cost": 4,
+    "sonata_set_ids": ["celestial_light"]
+  },
+  {
+    "id": "fallacy_of_no_return",
+    "name": "Fallacy of No Return",
+    "cost": 4,
+    "sonata_set_ids": ["rejuvenating_glow"]
+  },
+  {
+    "id": "hecate",
+    "name": "Hecate",
+    "cost": 4,
+    "sonata_set_ids": [
+      "empyrean_anthem",
+      "celestial_light",
+      "freezing_frost",
+      "molten_rift",
+      "void_thunder",
+      "sierra_gale",
+      "sun_sinking_eclipse"
+    ]
+  },
+  {
+    "id": "lorelei",
+    "name": "Lorelei",
+    "cost": 4,
+    "sonata_set_ids": ["midnight_veil"]
+  },
+  {
+    "id": "dragon_of_dirge",
+    "name": "Dragon of Dirge",
+    "cost": 4,
+    "sonata_set_ids": ["tidebreaking_courage"]
+  },
+  {
+    "id": "sentry_construct",
+    "name": "Sentry Construct",
+    "cost": 4,
+    "sonata_set_ids": ["frosty_resolve"]
+  },
+  {
+    "id": "nightmare_crownless",
+    "name": "Nightmare: Crownless",
+    "cost": 4,
+    "sonata_set_ids": ["sun_sinking_eclipse"]
+  },
+  {
+    "id": "nightmare_impermanence_heron",
+    "name": "Nightmare: Impermanence Heron",
+    "cost": 4,
+    "sonata_set_ids": ["midnight_veil"]
+  },
+  {
+    "id": "nightmare_tempest_mephis",
+    "name": "Nightmare: Tempest Mephis",
+    "cost": 4,
+    "sonata_set_ids": ["void_thunder", "empyrean_anthem"]
+  },
+  {
+    "id": "nightmare_thundering_mephis",
+    "name": "Nightmare: Thundering Mephis",
+    "cost": 4,
+    "sonata_set_ids": ["void_thunder"]
+  },
+  {
+    "id": "nightmare_inferno_rider",
+    "name": "Nightmare: Inferno Rider",
+    "cost": 4,
+    "sonata_set_ids": ["molten_rift"]
+  },
+  {
+    "id": "nightmare_feilian_beringal",
+    "name": "Nightmare: Feilian Beringal",
+    "cost": 4,
+    "sonata_set_ids": ["sierra_gale"]
+  },
+  {
+    "id": "nightmare_mourning_aix",
+    "name": "Nightmare: Mourning Aix",
+    "cost": 4,
+    "sonata_set_ids": ["eternal_radiance"]
+  },
+  {
+    "id": "nightmare_lampylumen_myriad",
+    "name": "Nightmare: Lampylumen Myriad",
+    "cost": 4,
+    "sonata_set_ids": ["freezing_frost", "empyrean_anthem"]
+  },
+  {
+    "id": "nightmare_hecate",
+    "name": "Nightmare: Hecate",
+    "cost": 4,
+    "sonata_set_ids": ["dream_of_the_lost"]
+  },
+  {
+    "id": "reminiscence_fleurdelys",
+    "name": "Reminiscence: Fleurdelys",
+    "cost": 4,
+    "sonata_set_ids": ["gusts_of_welkin", "windward_pilgrimage"]
+  },
+  {
+    "id": "kelpie",
+    "name": "Kelpie",
+    "cost": 4,
+    "sonata_set_ids": ["gusts_of_welkin", "windward_pilgrimage"]
+  },
+  {
+    "id": "nightmare_kelpie",
+    "name": "Nightmare: Kelpie",
+    "cost": 4,
+    "sonata_set_ids": ["gusts_of_welkin", "windward_pilgrimage"]
+  },
+  {
+    "id": "lioness_of_glory",
+    "name": "Lioness of Glory",
+    "cost": 4,
+    "sonata_set_ids": ["flaming_clawprint"]
+  },
+  {
+    "id": "reminiscence_fenrico",
+    "name": "Reminiscence: Fenrico",
+    "cost": 4,
+    "sonata_set_ids": ["dream_of_the_lost", "law_of_harmony"]
+  },
+  {
+    "id": "the_false_sovereign",
+    "name": "The False Sovereign",
+    "cost": 4,
+    "sonata_set_ids": ["crown_of_valor"]
+  },
+  {
+    "id": "lady_of_the_sea",
+    "name": "Lady of the Sea",
+    "cost": 4,
+    "sonata_set_ids": ["crown_of_valor"]
+  },
+  {
+    "id": "reminiscence_threnodian_leviathan",
+    "name": "Reminiscence: Threnodian - Leviathan",
+    "cost": 4,
+    "sonata_set_ids": ["flamewings_shadow", "thread_of_severed_fate"]
+  },
+  {
+    "id": "hyvatia",
+    "name": "Hyvatia",
+    "cost": 4,
+    "sonata_set_ids": ["pact_of_neonlight_leap", "halo_of_starry_radiance"]
+  },
+  {
+    "id": "reactor_husk",
+    "name": "Reactor Husk",
+    "cost": 4,
+    "sonata_set_ids": ["halo_of_starry_radiance", "rite_of_gilded_revelation"]
+  },
+  {
+    "id": "twin_nova_collapsar_blade",
+    "name": "Twin Nova: Collapsar Blade",
+    "cost": 4,
+    "sonata_set_ids": ["rite_of_gilded_revelation", "pact_of_neonlight_leap"]
+  },
+  {
+    "id": "twin_nova_nebulous_cannon",
+    "name": "Twin Nova: Nebulous Cannon",
+    "cost": 4,
+    "sonata_set_ids": ["rite_of_gilded_revelation", "halo_of_starry_radiance"]
+  },
+  {
+    "id": "tambourinist",
+    "name": "Tambourinist",
+    "cost": 3,
+    "sonata_set_ids": ["sun_sinking_eclipse", "freezing_frost"]
+  },
+  {
+    "id": "nightmare_tambourinist",
+    "name": "Nightmare: Tambourinist",
+    "cost": 3,
+    "sonata_set_ids": ["dream_of_the_lost"]
+  },
+  {
+    "id": "roseshroom",
+    "name": "Roseshroom",
+    "cost": 3,
+    "sonata_set_ids": ["freezing_frost", "sun_sinking_eclipse"]
+  },
+  {
+    "id": "flautist",
+    "name": "Flautist",
+    "cost": 3,
+    "sonata_set_ids": ["void_thunder", "lingering_tunes"]
+  },
+  {
+    "id": "autopuppet_scout",
+    "name": "Autopuppet Scout",
+    "cost": 3,
+    "sonata_set_ids": ["freezing_frost", "celestial_light"]
+  },
+  {
+    "id": "rocksteady_guardian",
+    "name": "Rocksteady Guardian",
+    "cost": 3,
+    "sonata_set_ids": ["celestial_light", "rejuvenating_glow"]
+  },
+  {
+    "id": "cyan_feathered_heron",
+    "name": "Cyan-Feathered Heron",
+    "cost": 3,
+    "sonata_set_ids": ["sierra_gale", "celestial_light"]
+  },
+  {
+    "id": "violet_feathered_heron",
+    "name": "Violet-Feathered Heron",
+    "cost": 3,
+    "sonata_set_ids": ["molten_rift", "void_thunder"]
+  },
+  {
+    "id": "chasm_guardian",
+    "name": "Chasm Guardian",
+    "cost": 3,
+    "sonata_set_ids": ["rejuvenating_glow", "lingering_tunes"]
+  },
+  {
+    "id": "stonewall_bracer",
+    "name": "Stonewall Bracer",
+    "cost": 3,
+    "sonata_set_ids": ["rejuvenating_glow", "moonlit_clouds"]
+  },
+  {
+    "id": "spearback",
+    "name": "Spearback",
+    "cost": 3,
+    "sonata_set_ids": ["moonlit_clouds", "lingering_tunes"]
+  },
+  {
+    "id": "hoochief",
+    "name": "Hoochief",
+    "cost": 3,
+    "sonata_set_ids": ["sierra_gale", "rejuvenating_glow"]
+  },
+  {
+    "id": "lightcrusher",
+    "name": "Lightcrusher",
+    "cost": 3,
+    "sonata_set_ids": ["celestial_light"]
+  },
+  {
+    "id": "lumiscale_construct",
+    "name": "Lumiscale Construct",
+    "cost": 3,
+    "sonata_set_ids": ["freezing_frost", "void_thunder"]
+  },
+  {
+    "id": "glacio_dreadmane",
+    "name": "Glacio Dreadmane",
+    "cost": 3,
+    "sonata_set_ids": ["freezing_frost", "moonlit_clouds"]
+  },
+  {
+    "id": "havoc_dreadmane",
+    "name": "Havoc Dreadmane",
+    "cost": 3,
+    "sonata_set_ids": ["molten_rift", "sun_sinking_eclipse"]
+  },
+  {
+    "id": "viridblaze_saurian",
+    "name": "Viridblaze Saurian",
+    "cost": 3,
+    "sonata_set_ids": ["molten_rift", "moonlit_clouds"]
+  },
+  {
+    "id": "geohide_saurian",
+    "name": "Geohide Saurian",
+    "cost": 3,
+    "sonata_set_ids": ["molten_rift", "sierra_gale"]
+  },
+  {
+    "id": "carapace",
+    "name": "Carapace",
+    "cost": 3,
+    "sonata_set_ids": ["sierra_gale", "moonlit_clouds"]
+  },
+  {
+    "id": "chop_chop",
+    "name": "Chop Chop",
+    "cost": 3,
+    "sonata_set_ids": ["tidebreaking_courage", "empyrean_anthem"]
+  },
+  {
+    "id": "cuddle_wuddle",
+    "name": "Cuddle Wuddle",
+    "cost": 3,
+    "sonata_set_ids": ["frosty_resolve", "midnight_veil"]
+  },
+  {
+    "id": "diurnus_knight",
+    "name": "Diurnus Knight",
+    "cost": 3,
+    "sonata_set_ids": ["eternal_radiance", "tidebreaking_courage"]
+  },
+  {
+    "id": "nocturnus_knight",
+    "name": "Nocturnus Knight",
+    "cost": 3,
+    "sonata_set_ids": ["midnight_veil", "empyrean_anthem"]
+  },
+  {
+    "id": "questless_knight",
+    "name": "Questless Knight",
+    "cost": 3,
+    "sonata_set_ids": ["frosty_resolve", "midnight_veil"]
+  },
+  {
+    "id": "vitreum_dancer",
+    "name": "Vitreum Dancer",
+    "cost": 3,
+    "sonata_set_ids": ["eternal_radiance", "empyrean_anthem"]
+  },
+  {
+    "id": "abyssal_patricius",
+    "name": "Abyssal Patricius",
+    "cost": 3,
+    "sonata_set_ids": ["frosty_resolve", "empyrean_anthem"]
+  },
+  {
+    "id": "abyssal_mercator",
+    "name": "Abyssal Mercator",
+    "cost": 3,
+    "sonata_set_ids": ["frosty_resolve", "eternal_radiance"]
+  },
+  {
+    "id": "abyssal_gladius",
+    "name": "Abyssal Gladius",
+    "cost": 3,
+    "sonata_set_ids": ["midnight_veil", "tidebreaking_courage"]
+  },
+  {
+    "id": "capitaneus",
+    "name": "Capitaneus",
+    "cost": 3,
+    "sonata_set_ids": ["eternal_radiance", "gusts_of_welkin", "windward_pilgrimage"]
+  },
+  {
+    "id": "corrosaurus",
+    "name": "Corrosaurus",
+    "cost": 3,
+    "sonata_set_ids": ["flaming_clawprint", "flamewings_shadow"]
+  },
+  {
+    "id": "kerasaur",
+    "name": "Kerasaur",
+    "cost": 3,
+    "sonata_set_ids": ["windward_pilgrimage", "flaming_clawprint"]
+  },
+  {
+    "id": "pilgrims_shell",
+    "name": "Pilgrim's Shell",
+    "cost": 3,
+    "sonata_set_ids": ["windward_pilgrimage", "flaming_clawprint"]
+  },
+  {
+    "id": "hurriclaw",
+    "name": "Hurriclaw",
+    "cost": 3,
+    "sonata_set_ids": ["gusts_of_welkin", "tidebreaking_courage"]
+  },
+  {
+    "id": "nightmare_viridblaze_saurian",
+    "name": "Nightmare: Viridblaze Saurian",
+    "cost": 3,
+    "sonata_set_ids": ["flamewings_shadow"]
+  },
+  {
+    "id": "nightmare_roseshroom",
+    "name": "Nightmare: Roseshroom",
+    "cost": 3,
+    "sonata_set_ids": ["thread_of_severed_fate"]
+  },
+  {
+    "id": "nightmare_violet_feathered_heron",
+    "name": "Nightmare: Violet-Feathered Heron",
+    "cost": 3,
+    "sonata_set_ids": ["crown_of_valor"]
+  },
+  {
+    "id": "nightmare_cyan_feathered_heron",
+    "name": "Nightmare: Cyan-Feathered Heron",
+    "cost": 3,
+    "sonata_set_ids": ["law_of_harmony"]
+  },
+  {
+    "id": "nightmare_glacio_dreadmane",
+    "name": "Nightmare: Glacio Dreadmane",
+    "cost": 3,
+    "sonata_set_ids": ["dream_of_the_lost"]
+  },
+  {
+    "id": "sagittario",
+    "name": "Sagittario",
+    "cost": 3,
+    "sonata_set_ids": ["pact_of_neonlight_leap", "rite_of_gilded_revelation"]
+  },
+  {
+    "id": "excarat",
+    "name": "Excarat",
+    "cost": 1,
+    "sonata_set_ids": ["freezing_frost", "sun_sinking_eclipse"]
+  },
+  {
+    "id": "havoc_warrior",
+    "name": "Havoc Warrior",
+    "cost": 1,
+    "sonata_set_ids": ["celestial_light", "sun_sinking_eclipse"]
+  },
+  {
+    "id": "nightmare_havoc_warrior",
+    "name": "Nightmare: Havoc Warrior",
+    "cost": 1,
+    "sonata_set_ids": ["dream_of_the_lost", "sun_sinking_eclipse"]
+  },
+  {
+    "id": "fusion_warrior",
+    "name": "Fusion Warrior",
+    "cost": 1,
+    "sonata_set_ids": ["molten_rift", "void_thunder", "sierra_gale"]
+  },
+  {
+    "id": "sabyr_boar",
+    "name": "Sabyr Boar",
+    "cost": 1,
+    "sonata_set_ids": ["freezing_frost", "sierra_gale", "moonlit_clouds"]
+  },
+  {
+    "id": "vanguard_junrock",
+    "name": "Vanguard Junrock",
+    "cost": 1,
+    "sonata_set_ids": ["void_thunder", "rejuvenating_glow", "lingering_tunes"]
+  },
+  {
+    "id": "fission_junrock",
+    "name": "Fission Junrock",
+    "cost": 1,
+    "sonata_set_ids": ["void_thunder", "rejuvenating_glow", "moonlit_clouds"]
+  },
+  {
+    "id": "fusion_dreadmane",
+    "name": "Fusion Dreadmane",
+    "cost": 1,
+    "sonata_set_ids": ["molten_rift", "rejuvenating_glow"]
+  },
+  {
+    "id": "snip_snap",
+    "name": "Snip Snap",
+    "cost": 1,
+    "sonata_set_ids": ["molten_rift", "rejuvenating_glow", "lingering_tunes"]
+  },
+  {
+    "id": "zig_zag",
+    "name": "Zig Zag",
+    "cost": 1,
+    "sonata_set_ids": ["celestial_light", "moonlit_clouds", "lingering_tunes"]
+  },
+  {
+    "id": "whiff_whaff",
+    "name": "Whiff Whaff",
+    "cost": 1,
+    "sonata_set_ids": ["sierra_gale", "rejuvenating_glow", "moonlit_clouds"]
+  },
+  {
+    "id": "tick_tack",
+    "name": "Tick Tack",
+    "cost": 1,
+    "sonata_set_ids": ["sun_sinking_eclipse", "rejuvenating_glow", "lingering_tunes"]
+  },
+  {
+    "id": "clang_bang",
+    "name": "Clang Bang",
+    "cost": 1,
+    "sonata_set_ids": ["freezing_frost", "celestial_light"]
+  },
+  {
+    "id": "dwarf_cassowary",
+    "name": "Dwarf Cassowary",
+    "cost": 1,
+    "sonata_set_ids": ["sierra_gale", "rejuvenating_glow"]
+  },
+  {
+    "id": "hoartoise",
+    "name": "Hoartoise",
+    "cost": 1,
+    "sonata_set_ids": ["freezing_frost", "celestial_light"]
+  },
+  {
+    "id": "cruisewing",
+    "name": "Cruisewing",
+    "cost": 1,
+    "sonata_set_ids": ["celestial_light", "rejuvenating_glow", "moonlit_clouds"]
+  },
+  {
+    "id": "diamondclaw",
+    "name": "Diamondclaw",
+    "cost": 1,
+    "sonata_set_ids": ["moonlit_clouds", "lingering_tunes"]
+  },
+  {
+    "id": "hooscamp",
+    "name": "Hooscamp",
+    "cost": 1,
+    "sonata_set_ids": ["sierra_gale", "lingering_tunes"]
+  },
+  {
+    "id": "traffic_illuminator",
+    "name": "Traffic Illuminator",
+    "cost": 1,
+    "sonata_set_ids": ["molten_rift", "void_thunder", "sierra_gale"]
+  },
+  {
+    "id": "chirpuff",
+    "name": "Chirpuff",
+    "cost": 1,
+    "sonata_set_ids": ["sierra_gale", "sun_sinking_eclipse"]
+  },
+  {
+    "id": "gulpuff",
+    "name": "Gulpuff",
+    "cost": 1,
+    "sonata_set_ids": ["freezing_frost", "celestial_light"]
+  },
+  {
+    "id": "young_geohide_saurian",
+    "name": "Young Geohide Saurian",
+    "cost": 1,
+    "sonata_set_ids": ["molten_rift", "sierra_gale"]
+  },
+  {
+    "id": "lava_larva",
+    "name": "Lava Larva",
+    "cost": 1,
+    "sonata_set_ids": ["molten_rift", "lingering_tunes"]
+  },
+  {
+    "id": "baby_viridblaze_saurian",
+    "name": "Baby Viridblaze Saurian",
+    "cost": 1,
+    "sonata_set_ids": ["molten_rift", "void_thunder", "lingering_tunes"]
+  },
+  {
+    "id": "electro_predator",
+    "name": "Electro Predator",
+    "cost": 1,
+    "sonata_set_ids": ["void_thunder", "molten_rift"]
+  },
+  {
+    "id": "glacio_predator",
+    "name": "Glacio Predator",
+    "cost": 1,
+    "sonata_set_ids": ["freezing_frost", "celestial_light"]
+  },
+  {
+    "id": "aero_predator",
+    "name": "Aero Predator",
+    "cost": 1,
+    "sonata_set_ids": ["void_thunder", "sierra_gale"]
+  },
+  {
+    "id": "aero_prism",
+    "name": "Aero Prism",
+    "cost": 1,
+    "sonata_set_ids": ["sierra_gale", "moonlit_clouds", "gusts_of_welkin"]
+  },
+  {
+    "id": "glacio_prism",
+    "name": "Glacio Prism",
+    "cost": 1,
+    "sonata_set_ids": ["freezing_frost", "sun_sinking_eclipse", "moonlit_clouds"]
+  },
+  {
+    "id": "havoc_prism",
+    "name": "Havoc Prism",
+    "cost": 1,
+    "sonata_set_ids": ["sun_sinking_eclipse", "void_thunder", "celestial_light"]
+  },
+  {
+    "id": "spectro_prism",
+    "name": "Spectro Prism",
+    "cost": 1,
+    "sonata_set_ids": ["celestial_light", "molten_rift", "void_thunder"]
+  },
+  {
+    "id": "fusion_prism",
+    "name": "Fusion Prism",
+    "cost": 1,
+    "sonata_set_ids": ["freezing_frost", "molten_rift", "lingering_tunes"]
+  },
+  {
+    "id": "fae_ignis",
+    "name": "Fae Ignis",
+    "cost": 1,
+    "sonata_set_ids": ["eternal_radiance", "midnight_veil"]
+  },
+  {
+    "id": "lottie_lost",
+    "name": "Lottie Lost",
+    "cost": 1,
+    "sonata_set_ids": ["frosty_resolve", "tidebreaking_courage"]
+  },
+  {
+    "id": "chest_mimic",
+    "name": "Chest Mimic",
+    "cost": 1,
+    "sonata_set_ids": [
+      "frosty_resolve",
+      "eternal_radiance",
+      "midnight_veil",
+      "empyrean_anthem",
+      "tidebreaking_courage"
+    ]
+  },
+  {
+    "id": "nimbus_wraith",
+    "name": "Nimbus Wraith",
+    "cost": 1,
+    "sonata_set_ids": ["eternal_radiance", "midnight_veil"]
+  },
+  {
+    "id": "galescourge_stalker",
+    "name": "Galescourge Stalker",
+    "cost": 1,
+    "sonata_set_ids": ["tidebreaking_courage", "empyrean_anthem"]
+  },
+  {
+    "id": "voltscourge_stalker",
+    "name": "Voltscourge Stalker",
+    "cost": 1,
+    "sonata_set_ids": ["empyrean_anthem", "midnight_veil"]
+  },
+  {
+    "id": "frostscourge_stalker",
+    "name": "Frostscourge Stalker",
+    "cost": 1,
+    "sonata_set_ids": ["frosty_resolve", "eternal_radiance"]
+  },
+  {
+    "id": "hocus_pocus",
+    "name": "Hocus Pocus",
+    "cost": 1,
+    "sonata_set_ids": ["frosty_resolve", "empyrean_anthem"]
+  },
+  {
+    "id": "diggy_duggy",
+    "name": "Diggy Duggy",
+    "cost": 1,
+    "sonata_set_ids": ["eternal_radiance", "tidebreaking_courage"]
+  },
+  {
+    "id": "golden_junrock",
+    "name": "Golden Junrock",
+    "cost": 1,
+    "sonata_set_ids": ["eternal_radiance", "frosty_resolve"]
+  },
+  {
+    "id": "chop_chop_headless",
+    "name": "Chop Chop: Headless",
+    "cost": 1,
+    "sonata_set_ids": ["tidebreaking_courage", "empyrean_anthem"]
+  },
+  {
+    "id": "chop_chop_leftless",
+    "name": "Chop Chop: Leftless",
+    "cost": 1,
+    "sonata_set_ids": ["tidebreaking_courage", "frosty_resolve"]
+  },
+  {
+    "id": "chop_chop_rightless",
+    "name": "Chop Chop: Rightless",
+    "cost": 1,
+    "sonata_set_ids": ["midnight_veil", "empyrean_anthem"]
+  },
+  {
+    "id": "aero_drake",
+    "name": "Aero Drake",
+    "cost": 1,
+    "sonata_set_ids": ["windward_pilgrimage", "gusts_of_welkin"]
+  },
+  {
+    "id": "electro_drake",
+    "name": "Electro Drake",
+    "cost": 1,
+    "sonata_set_ids": ["flaming_clawprint", "windward_pilgrimage"]
+  },
+  {
+    "id": "fusion_drake",
+    "name": "Fusion Drake",
+    "cost": 1,
+    "sonata_set_ids": ["flaming_clawprint", "flamewings_shadow"]
+  },
+  {
+    "id": "glacio_drake",
+    "name": "Glacio Drake",
+    "cost": 1,
+    "sonata_set_ids": ["windward_pilgrimage", "gusts_of_welkin"]
+  },
+  {
+    "id": "havoc_drake",
+    "name": "Havoc Drake",
+    "cost": 1,
+    "sonata_set_ids": ["dream_of_the_lost", "thread_of_severed_fate"]
+  },
+  {
+    "id": "spectro_drake",
+    "name": "Spectro Drake",
+    "cost": 1,
+    "sonata_set_ids": ["eternal_radiance", "law_of_harmony"]
+  },
+  {
+    "id": "calcified_junrock",
+    "name": "Calcified Junrock",
+    "cost": 1,
+    "sonata_set_ids": ["crown_of_valor", "law_of_harmony"]
+  },
+  {
+    "id": "nightmare_chirpuff",
+    "name": "Nightmare: Chirpuff",
+    "cost": 1,
+    "sonata_set_ids": ["dream_of_the_lost"]
+  },
+  {
+    "id": "nightmare_tick_tack",
+    "name": "Nightmare: Tick Tack",
+    "cost": 1,
+    "sonata_set_ids": ["dream_of_the_lost"]
+  },
+  {
+    "id": "nightmare_dwarf_cassowary",
+    "name": "Nightmare: Dwarf Cassowary",
+    "cost": 1,
+    "sonata_set_ids": ["law_of_harmony"]
+  },
+  {
+    "id": "nightmare_gulpuff",
+    "name": "Nightmare: Gulpuff",
+    "cost": 1,
+    "sonata_set_ids": ["crown_of_valor"]
+  },
+  {
+    "id": "nightmare_aero_predator",
+    "name": "Nightmare: Aero Predator",
+    "cost": 1,
+    "sonata_set_ids": ["crown_of_valor"]
+  },
+  {
+    "id": "nightmare_electro_predator",
+    "name": "Nightmare: Electro Predator",
+    "cost": 1,
+    "sonata_set_ids": ["crown_of_valor"]
+  },
+  {
+    "id": "nightmare_glacio_predator",
+    "name": "Nightmare: Glacio Predator",
+    "cost": 1,
+    "sonata_set_ids": ["law_of_harmony"]
+  },
+  {
+    "id": "nightmare_baby_viridblaze_saurian",
+    "name": "Nightmare: Baby Viridblaze Saurian",
+    "cost": 1,
+    "sonata_set_ids": ["flamewings_shadow"]
+  },
+  {
+    "id": "nightmare_zig_zag",
+    "name": "Nightmare: Zig Zag",
+    "cost": 1,
+    "sonata_set_ids": ["thread_of_severed_fate"]
+  },
+  {
+    "id": "chronosorter",
+    "name": "Chronosorter",
+    "cost": 1,
+    "sonata_set_ids": ["pact_of_neonlight_leap", "halo_of_starry_radiance"]
+  },
+  {
+    "id": "geospider_s4",
+    "name": "Geospider S4",
+    "cost": 1,
+    "sonata_set_ids": ["halo_of_starry_radiance", "rite_of_gilded_revelation"]
+  }
+]

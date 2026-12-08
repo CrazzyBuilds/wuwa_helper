@@ -248,6 +248,18 @@ impl Default for HudCalibrationProfile {
     }
 }
 
+/// Returns a 16:9 normalized ROI covering the Echo title/cost/set header on the Backpack screen
+/// while excluding the right-hand Echo portrait art (`x: 0.680, y: 0.100, w: 0.175, h: 0.180`).
+#[must_use]
+pub const fn echo_backpack_title_roi() -> NormalizedRect {
+    NormalizedRect {
+        x: 0.680,
+        y: 0.100,
+        w: 0.175,
+        h: 0.180,
+    }
+}
+
 /// Crops an RGBA8 sub-rectangle from `frame`, returning `(crop_width, crop_height, rgba_bytes)`.
 pub fn crop_roi_rgba(
     frame: &Frame,
@@ -770,11 +782,79 @@ pub fn threshold_whiwa_score_to_bw_padded(
     Frame::try_new(timestamp_ms, out_w_u32, out_h_u32, out)
 }
 
+/// Returns `true` when a black-on-white preprocessed OCR crop contains a plausible density of
+/// dark ink pixels (`r < 128`) in `[0.002, 0.65]`, rejecting blank white crops (`< 0.002`) and
+/// solid black blobs (`> 0.65`) before invoking expensive native OCR.
+///
+/// When the frame carries a standard `24px` pure-white padding border (`width > 48 && height > 48`
+/// and outer 24px margin pixels have `r >= 250`), ink density is measured strictly over the
+/// unpadded inner region `[24..w-24, 24..h-24]` so padding never masks a solid black inner crop.
+#[must_use]
+pub fn bw_crop_has_plausible_ink(frame: &Frame) -> bool {
+    let width = frame.width() as usize;
+    let height = frame.height() as usize;
+    if width == 0 || height == 0 {
+        return false;
+    }
+
+    let rgba = frame.rgba();
+    const PAD: usize = 24;
+    let has_white_pad = if width > PAD * 2 && height > PAD * 2 {
+        let mut all_white = true;
+        'pad_check: for y in 0..height {
+            let row_base = y * width;
+            if y < PAD || y >= height - PAD {
+                for x in 0..width {
+                    if rgba[(row_base + x) * 4] < 250 {
+                        all_white = false;
+                        break 'pad_check;
+                    }
+                }
+            } else {
+                for x in (0..PAD).chain((width - PAD)..width) {
+                    if rgba[(row_base + x) * 4] < 250 {
+                        all_white = false;
+                        break 'pad_check;
+                    }
+                }
+            }
+        }
+        all_white
+    } else {
+        false
+    };
+
+    let (x0, y0, x1, y1) = if has_white_pad {
+        (PAD, PAD, width - PAD, height - PAD)
+    } else {
+        (0, 0, width, height)
+    };
+
+    let total = (x1 - x0) * (y1 - y0);
+    if total == 0 {
+        return false;
+    }
+
+    let mut ink_pixels: usize = 0;
+    for y in y0..y1 {
+        let row_base = y * width;
+        for x in x0..x1 {
+            if rgba[(row_base + x) * 4] < 128 {
+                ink_pixels += 1;
+            }
+        }
+    }
+
+    let ratio = ink_pixels as f64 / total as f64;
+    (0.002..=0.65).contains(&ratio)
+}
+
 /// Classification of a single vertical slice inside the boss HP bar ROI.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum HpColumnKind {
     Filled,
     EmptyTrack,
+    DrainTrail,
     Other,
 }
 
@@ -797,14 +877,37 @@ const fn is_dark_track_pixel(r: u8, g: u8, b: u8) -> bool {
     r < 75 && g < 80 && b < 105 && approx_luma_x100 < 8_200
 }
 
+/// Returns `true` when an RGB pixel matches the bright white/cream damage-drain trail
+/// trailing immediately right of the filled boss HP bar during heavy hits.
+#[inline]
+const fn is_drain_trail_pixel(r: u8, g: u8, b: u8) -> bool {
+    let max_ch = if r >= g && r >= b {
+        r
+    } else if g >= b {
+        g
+    } else {
+        b
+    };
+    let min_ch = if r <= g && r <= b {
+        r
+    } else if g <= b {
+        g
+    } else {
+        b
+    };
+    let chroma = max_ch - min_ch;
+    let approx_luma_x100 = (r as u32) * 21 + (g as u32) * 72 + (b as u32) * 7;
+    approx_luma_x100 >= 19_500 && chroma <= 45
+}
+
 /// Measures the remaining boss HP percentage (`0.0..=100.0`) inside `roi`, returning
 /// `(Option<hp_pct>, confidence)`.
 ///
 /// Scans columns left-to-right across the vertical middle band of `roi`, distinguishing
-/// warm red/orange or yellow-shield HP fill from the dark empty track while tolerating
-/// 1–2 px spark gaps. Returns `(Some(0.0), confidence)` when a clear empty track
-/// (`>= 70%` dark columns) is present with zero filled columns, and `(None, low_confidence)`
-/// (`< 0.4`) on bright/uniform loading screens or unstructured noise.
+/// warm red/orange or yellow-shield HP fill from the dark empty track and bright white/cream
+/// damage-drain trail while tolerating 1–2 px spark gaps. Returns `(Some(0.0), confidence)`
+/// when a clear empty track (`>= 70%` dark columns) is present with zero filled columns, and
+/// `(None, low_confidence)` (`< 0.4`) on bright/uniform loading screens or unstructured noise.
 #[must_use]
 pub fn measure_boss_hp_pct(frame: &Frame, roi: NormalizedRect) -> (Option<f64>, f64) {
     let Ok((x0, y0, w, h)) = roi.to_pixel_bounds(frame.width(), frame.height()) else {
@@ -823,6 +926,7 @@ pub fn measure_boss_hp_pct(frame: &Frame, roi: NormalizedRect) -> (Option<f64>, 
     let mut columns = Vec::with_capacity(w_us);
     let mut filled_cols: usize = 0;
     let mut track_cols: usize = 0;
+    let mut drain_cols: usize = 0;
     let mut inside_luma_sum = 0.0f64;
     let mut inside_px_count: u64 = 0;
 
@@ -830,6 +934,7 @@ pub fn measure_boss_hp_pct(frame: &Frame, roi: NormalizedRect) -> (Option<f64>, 
         let px_x = x0 as usize + cx;
         let mut fill_px = 0usize;
         let mut track_px = 0usize;
+        let mut drain_px = 0usize;
 
         for py in band_y0..band_y1 {
             let idx = (py as usize * frame_w + px_x) * 4;
@@ -844,6 +949,8 @@ pub fn measure_boss_hp_pct(frame: &Frame, roi: NormalizedRect) -> (Option<f64>, 
                 fill_px += 1;
             } else if is_dark_track_pixel(r, g, b) {
                 track_px += 1;
+            } else if is_drain_trail_pixel(r, g, b) {
+                drain_px += 1;
             }
         }
 
@@ -853,6 +960,9 @@ pub fn measure_boss_hp_pct(frame: &Frame, roi: NormalizedRect) -> (Option<f64>, 
         } else if track_px >= col_threshold {
             track_cols += 1;
             HpColumnKind::EmptyTrack
+        } else if drain_px >= col_threshold {
+            drain_cols += 1;
+            HpColumnKind::DrainTrail
         } else {
             HpColumnKind::Other
         };
@@ -860,7 +970,12 @@ pub fn measure_boss_hp_pct(frame: &Frame, roi: NormalizedRect) -> (Option<f64>, 
     }
 
     let w_f = w_us as f64;
-    let valid_bar_ratio = (filled_cols + track_cols) as f64 / w_f;
+    let valid_bar_cols = if filled_cols > 0 {
+        filled_cols + track_cols + drain_cols
+    } else {
+        filled_cols + track_cols
+    };
+    let valid_bar_ratio = valid_bar_cols as f64 / w_f;
 
     if valid_bar_ratio < 0.65 {
         return (None, (valid_bar_ratio * 0.4).clamp(0.0, 0.35));
@@ -911,8 +1026,9 @@ pub fn measure_boss_hp_pct(frame: &Frame, roi: NormalizedRect) -> (Option<f64>, 
         return (None, (track_ratio * 0.30).clamp(0.0, 0.30));
     }
 
-    // Require the filled segment to anchor near the left edge of the HP bar.
-    let max_leading_skip = (w_us / 20).clamp(1, 2);
+    // Require the filled segment to anchor near the left edge of the HP bar (tolerating
+    // up to 2..=5 px borderless/DPI shift).
+    let max_leading_skip = (w_us / 40).clamp(2, 5);
     let first_filled = columns
         .iter()
         .take(max_leading_skip + 1)
@@ -922,10 +1038,11 @@ pub fn measure_boss_hp_pct(frame: &Frame, roi: NormalizedRect) -> (Option<f64>, 
         return (None, 0.25);
     };
 
-    // Bridge translucent white hit-flash / shield sheen crossing the filled bar (`Other` columns)
-    // and 1–2 px dark spark gaps (`EmptyTrack`), only terminating on >= 3 dark empty track columns
-    // or a large un-resumed `Other` gap.
-    let max_other_gap = (w_us / 5).max(8);
+    // Bridge translucent white hit-flash / shield sheen crossing the filled bar (`DrainTrail`/`Other`)
+    // up to ~10% bar width (blocking far-away warm VFX while still bridging real Dragon of Dirge
+    // hit-flash sheens) and 1–2 px dark spark gaps (`EmptyTrack`), terminating on >= 3 dark empty
+    // track columns or an un-resumed non-fill gap.
+    let max_other_gap = (w_us / 10).clamp(8, 58);
     let mut last_filled = start_col;
     let mut track_gap = 0usize;
     let mut other_gap = 0usize;
@@ -942,7 +1059,7 @@ pub fn measure_boss_hp_pct(frame: &Frame, roi: NormalizedRect) -> (Option<f64>, 
                     break;
                 }
             }
-            HpColumnKind::Other => {
+            HpColumnKind::DrainTrail | HpColumnKind::Other => {
                 other_gap += 1;
                 if other_gap > max_other_gap {
                     break;
@@ -967,7 +1084,7 @@ pub fn measure_boss_hp_pct(frame: &Frame, roi: NormalizedRect) -> (Option<f64>, 
     } else {
         let right_track_count = columns[filled_span..]
             .iter()
-            .filter(|&&k| k == HpColumnKind::EmptyTrack)
+            .filter(|&&k| matches!(k, HpColumnKind::EmptyTrack | HpColumnKind::DrainTrail))
             .count();
         right_track_count as f64 / right_span as f64
     };
@@ -1147,12 +1264,105 @@ pub fn detect_active_slot(frame: &Frame, profile: &HudCalibrationProfile) -> (Op
 
     if margin >= MIN_MARGIN && best_lum >= MIN_ACTIVE_LUMINANCE {
         let scaled = (margin - MIN_MARGIN) / (FULL_CONFIDENCE_MARGIN - MIN_MARGIN);
-        let confidence = (0.5 + scaled * 0.5).clamp(0.5, 1.0);
+        // Cap luminance-only fallback confidence to <= 0.65 so bright portraits on gamepad
+        // never falsely trigger visual swap debouncing (0.85 threshold).
+        let confidence = (0.50 + scaled * 0.15).clamp(0.50, 0.65);
         (Some(best_slot), confidence)
     } else {
         let low_confidence = ((margin / MIN_MARGIN) * 0.35).clamp(0.0, 0.35);
         (None, low_confidence)
     }
+}
+
+/// Detects the bright near-white 100% full-Concerto glow ring when white-hot bloom drops
+/// chroma below the standard elemental hue threshold.
+///
+/// Requires:
+/// - `>= 88%` of 72 angular sectors in the glow annulus (`0.68..=0.88 * R`) having bright
+///   high-luma pixels (`luma >= 205`),
+/// - bright center orb (`mean_luma >= 135`), and
+/// - significantly darker outer backdrop outside the ring (`outer_mean_luma <= 165` and
+///   `ring_mean_luma - outer_mean_luma >= 55`), rejecting white loading screens and bright menus.
+fn detect_concerto_full_glow(frame: &Frame, x0: u32, y0: u32, w: u32, h: u32) -> bool {
+    const SECTORS: usize = 72;
+    let frame_w = frame.width() as usize;
+    let rgba = frame.rgba();
+
+    let cx = f64::from(x0) + f64::from(w) * 0.5;
+    let cy = f64::from(y0) + f64::from(h) * 0.5;
+    let rad = f64::from(w.min(h)) * 0.5;
+
+    let mut bin_bright = [0u32; SECTORS];
+    let mut bin_total = [0u32; SECTORS];
+    let mut ring_luma_sum = 0.0f64;
+    let mut ring_count: u64 = 0;
+    let mut center_luma_sum = 0.0f64;
+    let mut center_count: u64 = 0;
+    let mut outer_luma_sum = 0.0f64;
+    let mut outer_count: u64 = 0;
+
+    let pad = 4u32;
+    let scan_x0 = x0.saturating_sub(pad);
+    let scan_y0 = y0.saturating_sub(pad);
+    let scan_x1 = (x0 + w).saturating_add(pad).min(frame.width());
+    let scan_y1 = (y0 + h).saturating_add(pad).min(frame.height());
+
+    for py in scan_y0..scan_y1 {
+        let row_base = py as usize * frame_w;
+        let dy = f64::from(py) + 0.5 - cy;
+        for px in scan_x0..scan_x1 {
+            let dx = f64::from(px) + 0.5 - cx;
+            let dist = dx.hypot(dy);
+            let idx = (row_base + px as usize) * 4;
+            let luma = 0.2126 * f64::from(rgba[idx])
+                + 0.7152 * f64::from(rgba[idx + 1])
+                + 0.0722 * f64::from(rgba[idx + 2]);
+
+            if dist <= 0.44 * rad {
+                center_luma_sum += luma;
+                center_count += 1;
+            } else if dist >= 0.68 * rad && dist <= 0.88 * rad {
+                let mut angle = (-dy).atan2(dx);
+                if angle < 0.0 {
+                    angle += std::f64::consts::TAU;
+                }
+                let bin = (((angle / std::f64::consts::TAU) * SECTORS as f64).floor() as usize)
+                    .min(SECTORS - 1);
+                bin_total[bin] += 1;
+                if luma >= 205.0 {
+                    bin_bright[bin] += 1;
+                }
+                ring_luma_sum += luma;
+                ring_count += 1;
+            } else if dist > 0.94 * rad {
+                outer_luma_sum += luma;
+                outer_count += 1;
+            }
+        }
+    }
+
+    if center_count == 0 || ring_count == 0 || outer_count == 0 {
+        return false;
+    }
+
+    let center_mean_luma = center_luma_sum / center_count as f64;
+    let ring_mean_luma = ring_luma_sum / ring_count as f64;
+    let outer_mean_luma = outer_luma_sum / outer_count as f64;
+    if center_mean_luma < 135.0
+        || outer_mean_luma > 165.0
+        || (ring_mean_luma - outer_mean_luma) < 55.0
+    {
+        return false;
+    }
+
+    let mut glowing_sectors = 0usize;
+    for k in 0..SECTORS {
+        if bin_total[k] > 0 && (f64::from(bin_bright[k]) / f64::from(bin_total[k])) >= 0.40 {
+            glowing_sectors += 1;
+        }
+    }
+
+    (glowing_sectors as f64 / SECTORS as f64) >= 0.88
 }
 
 /// Measures the active resonator's circular Concerto Energy gauge fill (`0.0..=100.0`) inside
@@ -1222,6 +1432,9 @@ pub fn measure_concerto_pct(frame: &Frame, roi: NormalizedRect) -> (Option<f64>,
     }
 
     if center_chromas.is_empty() || gap_count == 0 || icon_count == 0 {
+        if detect_concerto_full_glow(frame, x0, y0, w, h) {
+            return (Some(100.0), 0.90);
+        }
         return (None, 0.0);
     }
 
@@ -1237,6 +1450,9 @@ pub fn measure_concerto_pct(frame: &Frame, roi: NormalizedRect) -> (Option<f64>,
     let radial_contrast = center_peak_chroma - gap_mean_chroma;
 
     if icon_ratio < 0.15 || center_peak_chroma < 65.0 || radial_contrast < 35.0 {
+        if detect_concerto_full_glow(frame, x0, y0, w, h) {
+            return (Some(100.0), 0.90);
+        }
         let low_conf = (radial_contrast.max(0.0) / 35.0 * 0.30).clamp(0.0, 0.30);
         return (None, low_conf);
     }
@@ -1248,6 +1464,9 @@ pub fn measure_concerto_pct(frame: &Frame, roi: NormalizedRect) -> (Option<f64>,
     let iv = (ir - imean, ig - imean, ib - imean);
     let iv_norm = (iv.0 * iv.0 + iv.1 * iv.1 + iv.2 * iv.2).sqrt();
     if iv_norm < 1e-3 {
+        if detect_concerto_full_glow(frame, x0, y0, w, h) {
+            return (Some(100.0), 0.90);
+        }
         return (None, 0.0);
     }
 
@@ -1312,6 +1531,9 @@ pub fn measure_concerto_pct(frame: &Frame, roi: NormalizedRect) -> (Option<f64>,
     let dial_conf = (0.65 + (radial_contrast - 35.0) / 160.0).clamp(0.65, 0.95);
 
     let Some(start) = start_bin else {
+        if detect_concerto_full_glow(frame, x0, y0, w, h) {
+            return (Some(100.0), 0.90);
+        }
         // Empty Concerto gauge: tolerate up to 8 scattered background-bleed bins out of 72.
         if total_filled_bins <= 8 {
             return (Some(0.0), dial_conf);
@@ -1337,6 +1559,9 @@ pub fn measure_concerto_pct(frame: &Frame, roi: NormalizedRect) -> (Option<f64>,
     let arc_filled_count = is_filled[..arc_span].iter().filter(|&&f| f).count();
     let arc_density = arc_filled_count as f64 / arc_span as f64;
     if arc_density < 0.65 {
+        if detect_concerto_full_glow(frame, x0, y0, w, h) {
+            return (Some(100.0), 0.90);
+        }
         return (None, 0.25);
     }
 
@@ -1422,7 +1647,46 @@ pub fn detect_pause_modal(frame: &Frame, roi: NormalizedRect) -> bool {
         }
     }
 
-    (white_pixels as f64 / total_pixels as f64) >= 0.55
+    if (white_pixels as f64 / total_pixels as f64) < 0.55 {
+        return false;
+    }
+
+    // WuWa dims the outer arena behind the centered white pause/Leave confirmation modal,
+    // whereas a full-screen Liberation white flash or loading screen is bright everywhere.
+    let fw = frame.width();
+    let fh = frame.height();
+    let mut outer_luma_sum = 0.0f64;
+    let mut outer_count: u64 = 0;
+
+    let mut accumulate_strip = |sx0: u32, sy0: u32, sx1: u32, sy1: u32| {
+        if sx0 >= sx1 || sy0 >= sy1 {
+            return;
+        }
+        for py in sy0..sy1 {
+            let row_base = py as usize * frame_w;
+            for px in sx0..sx1 {
+                let idx = (row_base + px as usize) * 4;
+                outer_luma_sum += (0.2126 * f64::from(rgba[idx])
+                    + 0.7152 * f64::from(rgba[idx + 1])
+                    + 0.0722 * f64::from(rgba[idx + 2]))
+                    / 255.0;
+                outer_count += 1;
+            }
+        }
+    };
+
+    // Sample outer margin strips strictly outside the modal box.
+    accumulate_strip(0, 0, fw, y0 / 2);
+    accumulate_strip(0, ((y0 + h) + fh) / 2, fw, fh);
+    accumulate_strip(0, y0, x0 / 2, y0 + h);
+    accumulate_strip(((x0 + w) + fw) / 2, y0, fw, y0 + h);
+
+    if outer_count == 0 {
+        return false;
+    }
+
+    let outer_mean_luma = outer_luma_sum / outer_count as f64;
+    outer_mean_luma <= 0.62
 }
 
 /// Calibrated 16:9 normalized `(x, y)` centers of the 6 Resonance Chain sequence nodes
@@ -1588,6 +1852,11 @@ pub struct ForteScreenDetection {
     /// Skill levels (`1..=10`) in left-to-right tree order:
     /// `[Normal Attack, Resonance Skill, Forte Circuit, Resonance Liberation, Intro Skill]`.
     pub skill_levels: [u8; 5],
+    /// Per-slot flags indicating whether OCR cleanly parsed a skill level (`true`) vs. fell
+    /// back to default `1` (`false`), preventing transient OCR misses from silently overwriting
+    /// higher persisted levels.
+    #[serde(default)]
+    pub parsed_skill_mask: [bool; 5],
     /// Count of unlocked Forte bonus/inherent nodes (`0..=10`).
     pub bonus_nodes_unlocked: u8,
     /// Per-node unlocked flags across the 10 calibrated bonus nodes (columns 1..=5, bottom then top).
@@ -1709,6 +1978,30 @@ pub fn detect_forte_bonus_nodes(frame: &Frame) -> Option<(u8, [bool; 10])> {
         return None;
     }
 
+    // Tight 4th sidebar tab gold check (`x=0.028..0.048, y=0.545..0.585`).
+    let forte_tab_tight_roi = NormalizedRect {
+        x: 0.028,
+        y: 0.545,
+        w: 0.020,
+        h: 0.040,
+    };
+    let (tight_gold_ratio, _) = measure_sidebar_gold_and_dark_ratios(frame, forte_tab_tight_roi)?;
+    if tight_gold_ratio < 0.08 {
+        return None;
+    }
+
+    // Left sidebar background column (`x=0.01..0.06`) must be predominantly dark.
+    let sidebar_column_roi = NormalizedRect {
+        x: 0.010,
+        y: 0.160,
+        w: 0.050,
+        h: 0.600,
+    };
+    let (_, sidebar_dark_ratio) = measure_sidebar_gold_and_dark_ratios(frame, sidebar_column_roi)?;
+    if sidebar_dark_ratio < 0.55 {
+        return None;
+    }
+
     let above_sidebar_roi = NormalizedRect {
         x: 0.020,
         y: 0.160,
@@ -1718,6 +2011,32 @@ pub fn detect_forte_bonus_nodes(frame: &Frame) -> Option<(u8, [bool; 10])> {
     let (above_gold_ratio, above_dark_ratio) =
         measure_sidebar_gold_and_dark_ratios(frame, above_sidebar_roi)?;
     if above_dark_ratio < 0.45 || above_gold_ratio > 0.02 {
+        return None;
+    }
+
+    // 3rd sidebar icon (`y=0.40..0.44`) and 5th sidebar icon (`y=0.66..0.70`) must be dark
+    // non-gold so a vertical yellow/gold card border (e.g. Token Overview) never triggers Forte.
+    let icon3_roi = NormalizedRect {
+        x: 0.020,
+        y: 0.400,
+        w: 0.038,
+        h: 0.040,
+    };
+    let (icon3_gold_ratio, icon3_dark_ratio) =
+        measure_sidebar_gold_and_dark_ratios(frame, icon3_roi)?;
+    if icon3_gold_ratio > 0.02 || icon3_dark_ratio < 0.40 {
+        return None;
+    }
+
+    let icon5_roi = NormalizedRect {
+        x: 0.020,
+        y: 0.660,
+        w: 0.038,
+        h: 0.040,
+    };
+    let (icon5_gold_ratio, icon5_dark_ratio) =
+        measure_sidebar_gold_and_dark_ratios(frame, icon5_roi)?;
+    if icon5_gold_ratio > 0.02 || icon5_dark_ratio < 0.40 {
         return None;
     }
 
@@ -1732,6 +2051,18 @@ pub fn detect_forte_bonus_nodes(frame: &Frame) -> Option<(u8, [bool; 10])> {
         return None;
     }
 
+    // Top-center dark-navy Forte backdrop (`x=0.40..0.60, y=0.05..0.12`, mean luma < 95).
+    let top_center_roi = NormalizedRect {
+        x: 0.400,
+        y: 0.050,
+        w: 0.200,
+        h: 0.070,
+    };
+    let top_center_luma = mean_roi_luminance(frame, top_center_roi)? * 255.0;
+    if top_center_luma >= 95.0 {
+        return None;
+    }
+
     let frame_w = width as usize;
     let rgba = frame.rgba();
     let fw = f64::from(width);
@@ -1742,7 +2073,6 @@ pub fn detect_forte_bonus_nodes(frame: &Frame) -> Option<(u8, [bool; 10])> {
     let max_y = height - 1;
 
     let mut flags = [false; 10];
-    let mut unlocked_count = 0u8;
 
     for (idx, &(nx, ny)) in FORTE_BONUS_NODE_CENTERS_16_9.iter().enumerate() {
         let cx = nx * fw;
@@ -1773,12 +2103,17 @@ pub fn detect_forte_bonus_nodes(frame: &Frame) -> Option<(u8, [bool; 10])> {
         if sample_count == 0 {
             return None;
         }
-        let unlocked = (bright_count as f64 / sample_count as f64) >= 0.45;
-        flags[idx] = unlocked;
-        if unlocked {
-            unlocked_count += 1;
+        flags[idx] = (bright_count as f64 / sample_count as f64) >= 0.45;
+    }
+
+    // Enforce WuWa's column monotonicity invariant: a top node (`2*c + 1`) cannot be unlocked
+    // while its prerequisite bottom node (`2*c`) in the same column is locked.
+    for col in 0..5 {
+        if !flags[col * 2] && flags[col * 2 + 1] {
+            flags[col * 2 + 1] = false;
         }
     }
+    let unlocked_count = flags.iter().filter(|&&unlocked| unlocked).count() as u8;
 
     Some((unlocked_count, flags))
 }
@@ -1901,9 +2236,10 @@ fn parse_normalized_forte_level_token(token: &str) -> Option<u8> {
 
 /// Parses a Forte skill level (`1..=10`) from raw OCR text of a Forte skill badge.
 ///
-/// Accepts `Lv.<1..=10>`, `Niv.<1..=10>`, `<1..=10>/10`, and standalone numeric badges while
-/// normalizing common OCR glyph confusions (`l`/`I`/`|` -> `1`, `O`/`o` -> `0`) and avoiding
-/// false positives on bare `/10` denominators or out-of-range values (`0`, `>= 11`).
+/// Accepts `Lv.<1..=10>`, `Iv.<1..=10>`, `1v.<1..=10>`, `|v.<1..=10>`, `Niv.<1..=10>`,
+/// spaced `"Lv. 1 0"` -> `10`, `<1..=10>/10`, and standalone numeric badges while normalizing
+/// common OCR glyph confusions (`l`/`I`/`|` -> `1`, `O`/`o` -> `0`) and avoiding false
+/// positives on bare `/10` / `l10` denominators or out-of-range values (`0`, `>= 11`).
 #[must_use]
 pub fn parse_forte_level_text(raw: &str) -> Option<u8> {
     let trimmed = raw.trim();
@@ -1915,21 +2251,54 @@ pub fn parse_forte_level_text(raw: &str) -> Option<u8> {
     let lower: Vec<char> = chars.iter().map(|ch| ch.to_ascii_lowercase()).collect();
     let len = chars.len();
 
-    // Pass 1: Explicit `Lv.` / `Niv.` prefix (case-insensitive, word-boundary guarded).
+    let is_one_like = |ch: char| matches!(ch, '1' | 'l' | 'I' | '|');
+    let is_zero_like = |ch: char| matches!(ch, '0' | 'O' | 'o');
+    let is_slash_like_glyph = |ch: char| matches!(ch, 'l' | 'I' | '|');
+
+    // Helper: extracts `<num>` from merged `<num><l|I|>10` (e.g. `"1l10"` -> `Some(Some(1))`,
+    // `"10l10"` -> `Some(Some(10))`, bare `"l10"` -> `Some(None)` indicating slash-ten with no numerator).
+    let split_merged_slash_ten = |slice: &[char]| -> Option<Option<u8>> {
+        if slice.len() >= 3
+            && slice.len() <= 5
+            && is_slash_like_glyph(slice[slice.len() - 3])
+            && is_one_like(slice[slice.len() - 2])
+            && is_zero_like(slice[slice.len() - 1])
+        {
+            let prefix = &slice[..slice.len() - 3];
+            if prefix.is_empty() {
+                return Some(None);
+            }
+            let num_str: String = prefix.iter().collect();
+            return Some(parse_normalized_forte_level_token(&num_str));
+        }
+        None
+    };
+
+    let mut saw_lv_prefix = false;
+    let mut saw_slash_ten = false;
+
+    // Pass 1: Explicit `Lv.` / `Iv.` / `1v.` / `|v.` (including `"1 v."`) / `Niv.` prefix.
     for i in 0..len {
-        let prev_is_alpha = i > 0 && chars[i - 1].is_ascii_alphabetic();
-        if prev_is_alpha {
+        let prev_is_alnum = i > 0 && chars[i - 1].is_ascii_alphanumeric();
+        if prev_is_alnum {
             continue;
         }
-        let after_prefix = if i + 2 <= len && lower[i] == 'l' && lower[i + 1] == 'v' {
-            Some(i + 2)
-        } else if i + 3 <= len && lower[i] == 'n' && lower[i + 1] == 'i' && lower[i + 2] == 'v' {
-            Some(i + 3)
-        } else {
-            None
-        };
+        let after_prefix =
+            if i + 2 <= len && matches!(lower[i], 'l' | 'i' | '1' | '|') && lower[i + 1] == 'v' {
+                Some(i + 2)
+            } else if i + 3 <= len
+                && ((matches!(lower[i], 'l' | 'i' | '1' | '|')
+                    && chars[i + 1] == ' '
+                    && lower[i + 2] == 'v')
+                    || (lower[i] == 'n' && lower[i + 1] == 'i' && lower[i + 2] == 'v'))
+            {
+                Some(i + 3)
+            } else {
+                None
+            };
 
         if let Some(mut pos) = after_prefix {
+            saw_lv_prefix = true;
             while pos < len && (chars[pos].is_whitespace() || matches!(chars[pos], '.' | ':')) {
                 pos += 1;
             }
@@ -1938,7 +2307,27 @@ pub fn parse_forte_level_text(raw: &str) -> Option<u8> {
                 pos += 1;
             }
             if pos > start {
-                let token: String = chars[start..pos].iter().collect();
+                let slice = &chars[start..pos];
+                // Handle merged slash-ten like `"Lv.1l10"` or bare `"Lv. l10"`.
+                if let Some(merged) = split_merged_slash_ten(slice) {
+                    saw_slash_ten = true;
+                    if let Some(level) = merged {
+                        return Some(level);
+                    }
+                    continue;
+                }
+                // Collapse spaced `"Lv. 1 0"` -> `Some(10)` when a single one-like glyph is
+                // followed by a single space and a standalone zero-like glyph.
+                if slice.len() == 1
+                    && is_one_like(slice[0])
+                    && pos + 1 < len
+                    && is_timer_horizontal_space(chars[pos])
+                    && is_zero_like(chars[pos + 1])
+                    && (pos + 2 >= len || !is_forte_digit_like(chars[pos + 2]))
+                {
+                    return Some(10);
+                }
+                let token: String = slice.iter().collect();
                 if let Some(level) = parse_normalized_forte_level_token(&token) {
                     return Some(level);
                 }
@@ -1946,10 +2335,9 @@ pub fn parse_forte_level_text(raw: &str) -> Option<u8> {
         }
     }
 
-    // Pass 2: Slash-delimited fraction form (`8/10`, `10 / 10`, `l0/10`, `I/10`).
-    let mut saw_slash_ten = false;
+    // Pass 2: Slash-delimited fraction form (`8/10`, `10 / 10`, `1 0/10`, `l0/10`, `I/10`).
     for (slash_idx, &ch) in chars.iter().enumerate() {
-        if ch != '/' {
+        if !matches!(ch, '/' | '\\') {
             continue;
         }
         let mut right = slash_idx + 1;
@@ -1975,6 +2363,16 @@ pub fn parse_forte_level_text(raw: &str) -> Option<u8> {
             left_start -= 1;
         }
         if left_end > left_start {
+            // Check for spaced `"1 0/10"` immediately left of the slash.
+            if left_end - left_start == 1
+                && is_zero_like(chars[left_start])
+                && left_start >= 2
+                && is_timer_horizontal_space(chars[left_start - 1])
+                && is_one_like(chars[left_start - 2])
+                && (left_start < 3 || !is_forte_digit_like(chars[left_start - 3]))
+            {
+                return Some(10);
+            }
             let token: String = chars[left_start..left_end].iter().collect();
             if let Some(level) = parse_normalized_forte_level_token(&token) {
                 return Some(level);
@@ -1982,15 +2380,32 @@ pub fn parse_forte_level_text(raw: &str) -> Option<u8> {
         }
     }
 
-    // Never misread a bare `/10` denominator with no numerator as level 10.
+    // Never misread a bare `/10` or `l10` denominator with no numerator as level 10.
     if saw_slash_ten {
         return None;
+    }
+
+    // Pass 2b: Detect standalone merged `<num>l10` or bare `l10`/`|10`/`I10` denominators
+    // when `/` in `/10` was misread as `l`, `|`, or `I`.
+    let mut scan = 0;
+    while scan < len {
+        if is_forte_digit_like(chars[scan]) {
+            let start = scan;
+            while scan < len && is_forte_digit_like(chars[scan]) {
+                scan += 1;
+            }
+            if let Some(merged) = split_merged_slash_ten(&chars[start..scan]) {
+                return merged;
+            }
+        } else {
+            scan += 1;
+        }
     }
 
     // Pass 3: Standalone numeric token containing at least one ASCII digit (excluding slash denominators).
     let mut i = 0;
     while i < len {
-        if chars[i] == '/' {
+        if matches!(chars[i], '/' | '\\') {
             i += 1;
             while i < len && (chars[i].is_whitespace() || is_forte_digit_like(chars[i])) {
                 i += 1;
@@ -2011,6 +2426,12 @@ pub fn parse_forte_level_text(raw: &str) -> Option<u8> {
             if has_ascii_digit && !prev_alpha && !next_alpha {
                 let token: String = chars[start..i].iter().collect();
                 if let Some(level) = parse_normalized_forte_level_token(&token) {
+                    // If an explicit `Lv.` prefix was seen earlier in this crop (e.g.
+                    // `"- Lv.].] 10"`) and Pass 1 failed to parse right after it, a detached
+                    // trailing `10` is the `/10` denominator rather than Lv.10!
+                    if saw_lv_prefix && level == 10 {
+                        continue;
+                    }
                     return Some(level);
                 }
             }
@@ -2028,8 +2449,8 @@ pub fn parse_forte_level_text(raw: &str) -> Option<u8> {
 /// Immediately returns `None` on non-Forte screens via [`detect_forte_bonus_nodes`]. For each of
 /// the 5 calibrated skill-level ROIs, preprocesses the crop with
 /// [`preprocess_forte_level_crop_for_ocr`] (`20px` white border) and runs `ocr.read_text`,
-/// falling back to the raw crop when preprocessed OCR is empty or unparseable, and defaulting
-/// unreadable skills to `1`.
+/// falling back to the raw crop when preprocessed OCR is empty or unparseable, defaulting
+/// unreadable skills to `1` while recording `parsed_skill_mask[idx] = false`.
 #[must_use]
 pub fn extract_forte_screen_with_ocr(
     frame: &Frame,
@@ -2037,6 +2458,7 @@ pub fn extract_forte_screen_with_ocr(
 ) -> Option<ForteScreenDetection> {
     let (bonus_nodes_unlocked, bonus_node_flags) = detect_forte_bonus_nodes(frame)?;
     let mut skill_levels = [1u8; 5];
+    let mut parsed_skill_mask = [false; 5];
 
     for (idx, roi) in FORTE_SKILL_LEVEL_ROIS_16_9.iter().enumerate() {
         let Ok((w, h, rgba)) = crop_roi_rgba(frame, *roi) else {
@@ -2062,11 +2484,13 @@ pub fn extract_forte_screen_with_ocr(
 
         if let Some(level) = parsed_level {
             skill_levels[idx] = level;
+            parsed_skill_mask[idx] = true;
         }
     }
 
     Some(ForteScreenDetection {
         skill_levels,
+        parsed_skill_mask,
         bonus_nodes_unlocked,
         bonus_node_flags,
     })
@@ -2158,16 +2582,28 @@ fn centis_fraction(centis: u32, cs_len: usize) -> f64 {
     }
 }
 
-/// Extracts a `MM:SS:CC` or `MM:SS` countdown timer from OCR text and returns remaining seconds.
+/// Returns the strict maximum valid countdown minutes for `mode`:
+/// `Toa => 6`, `WhiWa => 3`, `None => 10`.
+#[inline]
+const fn max_timer_minutes_for_mode(mode: Option<EndgameMode>) -> u32 {
+    match mode {
+        Some(EndgameMode::Toa) => 6,
+        Some(EndgameMode::WhiWa) => 3,
+        None => 10,
+    }
+}
+
+/// Mode-aware countdown timer parser enforcing strict upper minute bounds across all tiers:
+/// - `Some(EndgameMode::Toa)` -> `mins <= 6`
+/// - `Some(EndgameMode::WhiWa)` -> `mins <= 3`
+/// - `None` -> `mins <= 10` (max `659.99s`)
 ///
-/// Supports ToA/WhiWa centisecond timers (e.g. `"04:52:03"`, `"04: 52: 03"`, `"01 : 20 : 05"`,
-/// `"O4:52:03"`, `"0l:20:05"`, `"04.52.03"`, `"04,52,03"`, `"04:52,03"`), mixed single-dropped-
-/// colon 3-group outputs (`"04 52:03"`, `"04:52 03"`), space-separated 3-group outputs
-/// (`"04 52 03"`), and minute-second timers (`"02:45"` → `165.0`), while rejecting out-of-range
-/// seconds (`>= 60`) or invalid centiseconds (`>= 100`).
+/// Prevents desktop clock leaks (`"14:35"`), implausible OCR garbage (`"74:52:03"`),
+/// comma-separated damage numbers (`"12,34,56"`), and cross-line merges (`"Wave 2\n15\n30"`).
 #[must_use]
-pub fn parse_timer_text(ocr_text: &str) -> Option<f64> {
-    let normalized = normalize_timer_ocr(ocr_text);
+pub fn parse_timer_text_for_mode(raw: &str, mode: Option<EndgameMode>) -> Option<f64> {
+    let max_mins = max_timer_minutes_for_mode(mode);
+    let normalized = normalize_timer_ocr(raw);
     let chars: Vec<char> = normalized.chars().collect();
     let len = chars.len();
 
@@ -2222,6 +2658,7 @@ pub fn parse_timer_text(ocr_text: &str) -> Option<f64> {
             sep2_idx += 1;
         }
         if sep2_idx < len && is_timer_separator(chars[sep2_idx]) {
+            let sep2 = chars[sep2_idx];
             let mut cs_start = sep2_idx + 1;
             while cs_start < len && is_timer_horizontal_space(chars[cs_start]) {
                 cs_start += 1;
@@ -2234,6 +2671,29 @@ pub fn parse_timer_text(ocr_text: &str) -> Option<f64> {
             if !(1..=2).contains(&cs_len) {
                 continue;
             }
+
+            // Reject 4-part separator chains (e.g. `"04,52,03,99"`).
+            let mut after_cs = cs_end;
+            while after_cs < len && is_timer_horizontal_space(chars[after_cs]) {
+                after_cs += 1;
+            }
+            if after_cs < len && is_timer_separator(chars[after_cs]) {
+                let mut after_sep3 = after_cs + 1;
+                while after_sep3 < len && is_timer_horizontal_space(chars[after_sep3]) {
+                    after_sep3 += 1;
+                }
+                if after_sep3 < len && chars[after_sep3].is_ascii_digit() {
+                    continue;
+                }
+            }
+
+            // Non-colon separator pairs (`.` / `,` / `;` with zero `:`) require strict 2-digit
+            // `MM`, `SS`, `CC` groups so arbitrary comma/dot damage numbers don't leak through.
+            let has_colon = sep1 == ':' || sep2 == ':';
+            if !has_colon && (min_len != 2 || cs_len != 2) {
+                continue;
+            }
+
             let (Some(mins), Some(secs), Some(centis)) = (
                 parse_ascii_u32_slice(&chars[min_start..min_end]),
                 parse_ascii_u32_slice(&chars[sec_start..sec_end]),
@@ -2241,7 +2701,7 @@ pub fn parse_timer_text(ocr_text: &str) -> Option<f64> {
             ) else {
                 continue;
             };
-            if secs < 60 && centis < 100 {
+            if mins <= max_mins && secs < 60 && centis < 100 {
                 return Some(f64::from(mins * 60 + secs) + centis_fraction(centis, cs_len));
             }
         }
@@ -2281,7 +2741,7 @@ pub fn parse_timer_text(ocr_text: &str) -> Option<f64> {
             continue;
         }
 
-        // Case A: `MM SS<sep>CC` (left is SS (2 digits), right is CC (1..=2 digits), preceded by horizontal space + MM (1..=2 digits <= 10)).
+        // Case A: `MM SS<sep>CC` (left is SS (2 digits), right is CC (1..=2 digits), preceded by horizontal space + MM (1..=2 digits <= max_mins)).
         if left_len == 2 && (1..=2).contains(&right_len) {
             let mut prev_ws_end = left_start;
             while prev_ws_end > 0 && is_timer_horizontal_space(chars[prev_ws_end - 1]) {
@@ -2299,7 +2759,7 @@ pub fn parse_timer_text(ocr_text: &str) -> Option<f64> {
                         parse_ascii_u32_slice(&chars[left_start..left_end]),
                         parse_ascii_u32_slice(&chars[right_start..right_end]),
                     ) {
-                        if mins <= 10 && secs < 60 && centis < 100 {
+                        if mins <= max_mins && secs < 60 && centis < 100 {
                             return Some(
                                 f64::from(mins * 60 + secs) + centis_fraction(centis, right_len),
                             );
@@ -2309,7 +2769,7 @@ pub fn parse_timer_text(ocr_text: &str) -> Option<f64> {
             }
         }
 
-        // Case B: `MM<sep>SS CC` (left is MM (1..=2 digits <= 10), right is SS (2 digits < 60), followed by horizontal space + CC (1..=2 digits)).
+        // Case B: `MM<sep>SS CC` (left is MM (1..=2 digits <= max_mins), right is SS (2 digits < 60), followed by horizontal space + CC (1..=2 digits)).
         if (1..=2).contains(&left_len) && right_len == 2 {
             let mut next_ws_start = right_end;
             while next_ws_start < len && is_timer_horizontal_space(chars[next_ws_start]) {
@@ -2330,7 +2790,7 @@ pub fn parse_timer_text(ocr_text: &str) -> Option<f64> {
                         parse_ascii_u32_slice(&chars[right_start..right_end]),
                         parse_ascii_u32_slice(&chars[next_ws_start..post_end]),
                     ) {
-                        if mins <= 10 && secs < 60 && centis < 100 {
+                        if mins <= max_mins && secs < 60 && centis < 100 {
                             return Some(
                                 f64::from(mins * 60 + secs) + centis_fraction(centis, post_len),
                             );
@@ -2341,8 +2801,8 @@ pub fn parse_timer_text(ocr_text: &str) -> Option<f64> {
         }
     }
 
-    // Tier 2: 2-part `MM:SS` timers (strictly requires `:` so decimal numbers like `12.34` are ignored,
-    // and skips tokens that were part of an invalid 3-part timer such as `04:52:100`).
+    // Tier 2: 2-part `MM:SS` timers (strictly requires `:` and `mins <= max_mins` so desktop
+    // clocks like `"14:35"` and decimal numbers like `"12.34"` are ignored).
     for (sep1_idx, &sep1) in chars.iter().enumerate() {
         if sep1 != ':' {
             continue;
@@ -2409,44 +2869,48 @@ pub fn parse_timer_text(ocr_text: &str) -> Option<f64> {
         ) else {
             continue;
         };
-        if secs < 60 {
+        if mins <= max_mins && secs < 60 {
             return Some(f64::from(mins * 60 + secs));
         }
     }
 
-    // Tier 3: Fallback 3-group space-separated `MM SS CC` (e.g. `"04 52 03"` or `"04 52 3"`)
-    // when WinRT OCR drops both colons between countdown groups.
-    let tokens: Vec<&str> = normalized.split_whitespace().collect();
-    for window in tokens.windows(3) {
-        let (min_tok, sec_tok, cs_tok) = (window[0], window[1], window[2]);
-        if !(1..=2).contains(&min_tok.len())
-            || sec_tok.len() != 2
-            || !(1..=2).contains(&cs_tok.len())
-        {
-            continue;
-        }
-        if !min_tok.bytes().all(|b| b.is_ascii_digit())
-            || !sec_tok.bytes().all(|b| b.is_ascii_digit())
-            || !cs_tok.bytes().all(|b| b.is_ascii_digit())
-        {
-            continue;
-        }
-        let Ok(mins) = min_tok.parse::<u32>() else {
-            continue;
-        };
-        let Ok(secs) = sec_tok.parse::<u32>() else {
-            continue;
-        };
-        let Ok(centis) = cs_tok.parse::<u32>() else {
-            continue;
-        };
-        if mins <= 10 && secs < 60 && centis < 100 {
-            return Some(f64::from(mins * 60 + secs) + centis_fraction(centis, cs_tok.len()));
+    // Tier 3: Fallback per-line 3-group space-separated `MM SS CC` (e.g. `"04 52 03"` or
+    // `"04 52 3"`) when OCR drops both colons — evaluated strictly line-by-line so separate
+    // lines such as `"Wave 2\n15\n30"` can never merge into `02:15:30`.
+    for line in normalized.lines() {
+        let tokens: Vec<&str> = line.split_whitespace().collect();
+        for window in tokens.windows(3) {
+            let (min_tok, sec_tok, cs_tok) = (window[0], window[1], window[2]);
+            if !(1..=2).contains(&min_tok.len())
+                || sec_tok.len() != 2
+                || !(1..=2).contains(&cs_tok.len())
+            {
+                continue;
+            }
+            if !min_tok.bytes().all(|b| b.is_ascii_digit())
+                || !sec_tok.bytes().all(|b| b.is_ascii_digit())
+                || !cs_tok.bytes().all(|b| b.is_ascii_digit())
+            {
+                continue;
+            }
+            let Ok(mins) = min_tok.parse::<u32>() else {
+                continue;
+            };
+            let Ok(secs) = sec_tok.parse::<u32>() else {
+                continue;
+            };
+            let Ok(centis) = cs_tok.parse::<u32>() else {
+                continue;
+            };
+            if mins <= max_mins && secs < 60 && centis < 100 {
+                return Some(f64::from(mins * 60 + secs) + centis_fraction(centis, cs_tok.len()));
+            }
         }
     }
 
     // Tier 4: Isolated 6-digit contiguous `MMSSCC` token (e.g. `"005479"` -> `00:54:79` = `54.79s`)
     // when OCR drops both colons and merges all 6 digits together.
+    let tier4_max_mins = max_mins.min(5);
     let mut idx = 0;
     while idx < len {
         if !chars[idx].is_ascii_digit() {
@@ -2467,7 +2931,7 @@ pub fn parse_timer_text(ocr_text: &str) -> Option<f64> {
                     parse_ascii_u32_slice(&chars[start + 2..start + 4]),
                     parse_ascii_u32_slice(&chars[start + 4..start + 6]),
                 ) {
-                    if mins <= 5 && secs < 60 && centis < 100 {
+                    if mins <= tier4_max_mins && secs < 60 && centis < 100 {
                         return Some(f64::from(mins * 60 + secs) + f64::from(centis) / 100.0);
                     }
                 }
@@ -2476,6 +2940,19 @@ pub fn parse_timer_text(ocr_text: &str) -> Option<f64> {
     }
 
     None
+}
+
+/// Extracts a `MM:SS:CC` or `MM:SS` countdown timer from OCR text and returns remaining seconds
+/// (default upper bound `mins <= 10`, i.e. max `659.99s`).
+///
+/// Supports ToA/WhiWa centisecond timers (e.g. `"04:52:03"`, `"04: 52: 03"`, `"01 : 20 : 05"`,
+/// `"O4:52:03"`, `"0l:20:05"`, `"04.52.03"`, `"04,52,03"`, `"04:52,03"`), mixed single-dropped-
+/// colon 3-group outputs (`"04 52:03"`, `"04:52 03"`), per-line space-separated 3-group outputs
+/// (`"04 52 03"`), and minute-second timers (`"02:45"` → `165.0`), while rejecting out-of-range
+/// minutes (`> 10`), seconds (`>= 60`), or invalid centiseconds (`>= 100`).
+#[must_use]
+pub fn parse_timer_text(ocr_text: &str) -> Option<f64> {
+    parse_timer_text_for_mode(ocr_text, None)
 }
 
 /// Maximum plausible Whimpering Wastes score accepted by OCR parsing.
@@ -2570,96 +3047,293 @@ fn normalize_whiwa_score_ocr(raw: &str) -> String {
     out.into_iter().collect()
 }
 
-/// Extracts a Whimpering Wastes integer score from OCR text, tolerating common OCR digit
-/// confusions (`O`/`o`/`Q` -> `0`, `I`/`l`/`|` -> `1`, `S` -> `5` adjacent to digits,
-/// `B` -> `8` inside numeric tokens) and thousands separators (`,`, `.`, spaces), while
-/// ignoring implausible combat damage spikes above `50_000`.
-#[must_use]
-pub fn parse_whiwa_score(ocr_text: &str) -> Option<u32> {
-    let lower = ocr_text.to_ascii_lowercase();
-    if lower.contains("at least")
-        || lower.contains("tower")
-        || lower.contains("floor")
-        || lower.contains("clear the challenge")
+/// Scans a grouped numeric token starting at `chars[start]` (merging thousands segments
+/// separated by `,`, `.`, or space/NBSP followed by exactly 3 digits) and returns
+/// `(Option<parsed_value>, next_index)`.
+///
+/// Always returns `next_index` past the entire grouped numeric token so rejected spikes like
+/// `"124,580"` cannot have their trailing `"580"` re-parsed as a separate score. Rejects
+/// wave fractions (`1/4`), duration tokens (`120s`), tokens attached to a leading ASCII letter
+/// (`N2`), and implausible damage spikes (`> 50_000`).
+fn scan_whiwa_numeric_at(chars: &[char], start: usize) -> (Option<u32>, usize) {
+    let len = chars.len();
+    if start >= len || !chars[start].is_ascii_digit() {
+        return (None, start);
+    }
+
+    let mut i = start;
+    let mut digits = String::new();
+    while i < len && chars[i].is_ascii_digit() {
+        digits.push(chars[i]);
+        i += 1;
+    }
+
+    // Merge grouped thousands segments separated by ',', '.', or a single space/NBSP
+    // followed by exactly 3 digits (not immediately followed by a 4th digit) BEFORE validating
+    // so rejected >50_000 spikes like `"124,580"` are consumed atomically.
+    let first_group_end = i;
+    while i < len {
+        let sep = chars[i];
+        if is_whiwa_thousands_sep(sep)
+            && i + 3 < len
+            && chars[i + 1].is_ascii_digit()
+            && chars[i + 2].is_ascii_digit()
+            && chars[i + 3].is_ascii_digit()
+            && (i + 4 >= len || !chars[i + 4].is_ascii_digit())
+        {
+            digits.push(chars[i + 1]);
+            digits.push(chars[i + 2]);
+            digits.push(chars[i + 3]);
+            i += 4;
+        } else {
+            break;
+        }
+    }
+
+    // Reject digits glued to a preceding letter (e.g. `"N2"` from the Resonator sidebar icon).
+    if start > 0 && chars[start - 1].is_ascii_alphabetic() {
+        return (None, i);
+    }
+
+    // Skip wave-fraction tokens like `1/4` or `2 / 4` (e.g. `"Waves: 1/4"`).
+    let mut prev_non_space = start;
+    while prev_non_space > 0 && is_timer_horizontal_space(chars[prev_non_space - 1]) {
+        prev_non_space -= 1;
+    }
+    let after_slash = prev_non_space > 0 && chars[prev_non_space - 1] == '/';
+
+    let mut next_non_space = first_group_end;
+    while next_non_space < len && is_timer_horizontal_space(chars[next_non_space]) {
+        next_non_space += 1;
+    }
+    let before_slash = next_non_space < len && chars[next_non_space] == '/';
+
+    if after_slash || before_slash {
+        return (None, first_group_end);
+    }
+
+    // Reject duration tokens immediately followed (no space) by `'s'` or `'S'` (e.g. `"120s"`).
+    if (first_group_end < len && matches!(chars[first_group_end], 's' | 'S'))
+        || (i < len && matches!(chars[i], 's' | 'S'))
     {
+        return (None, i);
+    }
+
+    let parsed = digits
+        .parse::<u32>()
+        .ok()
+        .filter(|&value| value <= MAX_PLAUSIBLE_WHIWA_SCORE);
+    (parsed, i)
+}
+
+/// Extracts a Whimpering Wastes integer score from OCR text with explicit label-anchoring
+/// control:
+/// - Rejects English and French Tower of Adversity objective cues (`"at least"`, `"tower"`,
+///   `"floor"`, `"clear the challenge"`, `"tour"`, `"étage"`, `"etage"`, `"terminez"`,
+///   `"complétez"`, `"complete challenge"`, `"defeat"`, `"vaincre"`, `"120 s"`, `"180 s"`,
+///   `"300 s"`).
+/// - When a WhiWa score label (`"total"`, `"points"`, `"point"`, `"pamis"`, `"score"`, `"pts"`,
+///   or a non-wave/non-timer `":"`) is present, extracts ONLY the numeric token immediately
+///   anchored to that label — never taking `max()` against stray floating damage numbers.
+/// - When `require_label == true` (used in `Auto` mode when `mode == None`), REQUIRES a
+///   recognizable score cue (`"total"`, `"point"`, `"pamis"`, `"score"`, `"pts"`, or `":"` with
+///   value `>= 10`), eliminating phantom menu/ToA scores (`"N2"`, `"4 Complete Challenge"`,
+///   `"26 et e e"`).
+/// - Even when `require_label == false` (`mode == Some(EndgameMode::WhiWa)`), rejects bare
+///   single-digit numbers `< 10` unless preceded by a label (e.g. `"Total Points: 0"` stays
+///   valid while bare `"N2"` / `"2"` / `"4"` are rejected).
+#[must_use]
+pub fn parse_whiwa_score_for_mode(raw: &str, require_label: bool) -> Option<u32> {
+    let lower = raw.to_lowercase();
+    const REJECT_CUES: [&str; 16] = [
+        "at least",
+        "tower",
+        "floor",
+        "clear the challenge",
+        "tour",
+        "étage",
+        "etage",
+        "terminez",
+        "complétez",
+        "completez",
+        "complete challenge",
+        "defeat",
+        "vaincre",
+        "120 s",
+        "180 s",
+        "300 s",
+    ];
+    if REJECT_CUES.iter().any(|cue| lower.contains(cue)) {
         return None;
     }
 
-    let normalized = normalize_whiwa_score_ocr(ocr_text);
+    let normalized = normalize_whiwa_score_ocr(raw);
     let chars: Vec<char> = normalized.chars().collect();
+    let lower_chars: Vec<char> = chars.iter().map(|ch| ch.to_ascii_lowercase()).collect();
     let len = chars.len();
-    let mut i = 0;
-    let mut best: Option<u32> = None;
 
-    while i < len {
-        if !chars[i].is_ascii_digit() {
-            i += 1;
-            continue;
+    let matches_word_at = |pos: usize, word: &[char]| -> bool {
+        if pos + word.len() > len {
+            return false;
         }
+        let left_ok = pos == 0 || !lower_chars[pos - 1].is_ascii_alphabetic();
+        let right_ok =
+            pos + word.len() == len || !lower_chars[pos + word.len()].is_ascii_alphabetic();
+        left_ok && right_ok && lower_chars[pos..pos + word.len()] == *word
+    };
 
-        let start = i;
-        let mut digits = String::new();
-        while i < len && chars[i].is_ascii_digit() {
-            digits.push(chars[i]);
-            i += 1;
-        }
-
-        // Skip wave-fraction tokens like `1/4` or `2 / 4` (e.g. `"Waves: 1/4"`) so wave counters
-        // never override `"Total Points: 0"` or masquerade as scores.
-        let mut prev_non_space = start;
-        while prev_non_space > 0 && is_timer_horizontal_space(chars[prev_non_space - 1]) {
-            prev_non_space -= 1;
-        }
-        let after_slash = prev_non_space > 0 && chars[prev_non_space - 1] == '/';
-
-        let mut next_non_space = i;
-        while next_non_space < len && is_timer_horizontal_space(chars[next_non_space]) {
-            next_non_space += 1;
-        }
-        let before_slash = next_non_space < len && chars[next_non_space] == '/';
-
-        if after_slash || before_slash {
-            continue;
-        }
-
-        // Reject duration tokens immediately followed (no space) by `'s'` or `'S'` (e.g. `"120s"`, `"180s"`).
-        if i < len && matches!(chars[i], 's' | 'S') {
-            continue;
-        }
-
-        // Merge grouped thousands segments separated by ',', '.', or a single space/NBSP
-        // followed by exactly 3 digits (not immediately followed by a 4th digit).
-        while i < len {
-            let sep = chars[i];
-            if is_whiwa_thousands_sep(sep)
-                && i + 3 < len
-                && chars[i + 1].is_ascii_digit()
-                && chars[i + 2].is_ascii_digit()
-                && chars[i + 3].is_ascii_digit()
-                && (i + 4 >= len || !chars[i + 4].is_ascii_digit())
+    // Helper: after a score label ends at `pos`, skips separator punctuation/whitespace
+    // (and an optional secondary label word like `"points"`/`"pamis"`/`"pts"` after `"total"`)
+    // and extracts the single numeric token immediately following it.
+    let extract_immediately_after_label = |mut pos: usize| -> Option<u32> {
+        loop {
+            while pos < len
+                && (chars[pos].is_whitespace() || matches!(chars[pos], ':' | '-' | '.' | '='))
             {
-                digits.push(chars[i + 1]);
-                digits.push(chars[i + 2]);
-                digits.push(chars[i + 3]);
-                i += 4;
-            } else {
-                break;
+                pos += 1;
+            }
+            if pos >= len {
+                return None;
+            }
+            if chars[pos].is_ascii_digit() {
+                return scan_whiwa_numeric_at(&chars, pos).0;
+            }
+            // Allow a second score label word immediately following `"total"` (e.g.
+            // `"Total Points: 1,040"` or `"Total Pamis: 1040"`).
+            let mut skipped_word = false;
+            for sub in [
+                &['p', 'o', 'i', 'n', 't', 's'][..],
+                &['p', 'o', 'i', 'n', 't'][..],
+                &['p', 'a', 'm', 'i', 's'][..],
+                &['s', 'c', 'o', 'r', 'e'][..],
+                &['p', 't', 's'][..],
+            ] {
+                if matches_word_at(pos, sub) {
+                    pos += sub.len();
+                    skipped_word = true;
+                    break;
+                }
+            }
+            if !skipped_word {
+                return None;
             }
         }
+    };
 
-        // Reject grouped numeric tokens immediately followed by `'s'` or `'S'`.
-        if i < len && matches!(chars[i], 's' | 'S') {
-            continue;
-        }
-
-        if let Ok(value) = digits.parse::<u32>() {
-            if value <= MAX_PLAUSIBLE_WHIWA_SCORE {
-                best = Some(best.map_or(value, |cur| cur.max(value)));
+    // Pass 1: Leading score keywords (`"points"`, `"point"`, `"pamis"`, `"score"`, `"total"`, `"pts"`).
+    const LEADING_LABELS: [&[char]; 6] = [
+        &['p', 'o', 'i', 'n', 't', 's'],
+        &['p', 'o', 'i', 'n', 't'],
+        &['p', 'a', 'm', 'i', 's'],
+        &['s', 'c', 'o', 'r', 'e'],
+        &['t', 'o', 't', 'a', 'l'],
+        &['p', 't', 's'],
+    ];
+    let mut saw_score_keyword = false;
+    for i in 0..len {
+        for label in LEADING_LABELS {
+            if matches_word_at(i, label) {
+                saw_score_keyword = true;
+                if let Some(value) = extract_immediately_after_label(i + label.len()) {
+                    return Some(value);
+                }
             }
         }
     }
 
+    // Pass 2: Trailing `"pts"` label immediately after a numeric token (e.g. `"1,040 pts"`).
+    let mut i = 0;
+    while i < len {
+        if chars[i].is_ascii_digit() {
+            let (parsed, end) = scan_whiwa_numeric_at(&chars, i);
+            if let Some(value) = parsed {
+                let mut after = end;
+                while after < len && is_timer_horizontal_space(chars[after]) {
+                    after += 1;
+                }
+                if matches_word_at(after, &['p', 't', 's']) {
+                    return Some(value);
+                }
+            }
+            i = end.max(i + 1);
+        } else {
+            i += 1;
+        }
+    }
+
+    // Pass 3: Colon-anchored score cue (`"<label>: <value>"`), skipping `"Waves:"`, `"Wave:"`,
+    // `"Time:"`, and timer colons (`"01:20"` where a digit immediately precedes `:`).
+    for (colon_idx, &ch) in chars.iter().enumerate() {
+        if ch != ':' {
+            continue;
+        }
+        // Skip timer colons like `"01:20"`.
+        let mut before = colon_idx;
+        while before > 0 && is_timer_horizontal_space(chars[before - 1]) {
+            before -= 1;
+        }
+        if before > 0 && chars[before - 1].is_ascii_digit() {
+            continue;
+        }
+        // Skip non-score labeled prefixes (`"Wave:"`, `"Waves:"`, `"Time:"`, `"Floor:"`, `"Lv:"`).
+        let mut word_start = before;
+        while word_start > 0 && lower_chars[word_start - 1].is_ascii_alphabetic() {
+            word_start -= 1;
+        }
+        let preceding_word: String = lower_chars[word_start..before].iter().collect();
+        if matches!(
+            preceding_word.as_str(),
+            "wave" | "waves" | "time" | "countdown" | "floor" | "lv"
+        ) {
+            continue;
+        }
+
+        let mut after = colon_idx + 1;
+        while after < len && is_timer_horizontal_space(chars[after]) {
+            after += 1;
+        }
+        if let Some(value) = scan_whiwa_numeric_at(&chars, after).0 {
+            if !require_label || value >= 10 {
+                return Some(value);
+            }
+        }
+    }
+
+    // If a score keyword was present with no adjacent valid score, or if a label is required
+    // (Auto mode), do NOT fall back to arbitrary unlabeled numbers in the ROI.
+    if require_label || saw_score_keyword {
+        return None;
+    }
+
+    // Pass 4 (explicit WhiWa mode unlabeled fallback): scan standalone numeric tokens,
+    // rejecting bare single-digit numbers `< 10` (like `"2"`, `"4"`, `"N2"`).
+    let mut best: Option<u32> = None;
+    let mut idx = 0;
+    while idx < len {
+        if !chars[idx].is_ascii_digit() {
+            idx += 1;
+            continue;
+        }
+        let (parsed, end) = scan_whiwa_numeric_at(&chars, idx);
+        if let Some(value) = parsed {
+            if value >= 10 {
+                best = Some(best.map_or(value, |cur| cur.max(value)));
+            }
+        }
+        idx = end.max(idx + 1);
+    }
+
     best
+}
+
+/// Extracts a Whimpering Wastes integer score from OCR text, tolerating common OCR digit
+/// confusions (`O`/`o`/`Q` -> `0`, `I`/`l`/`|` -> `1`, `S` -> `5` adjacent to digits,
+/// `B` -> `8` inside numeric tokens) and thousands separators (`,`, `.`, spaces), while
+/// anchoring to labels when present and ignoring bare single-digit noise (`< 10`) and
+/// implausible combat damage spikes above `50_000`.
+#[must_use]
+pub fn parse_whiwa_score(ocr_text: &str) -> Option<u32> {
+    parse_whiwa_score_for_mode(ocr_text, false)
 }
 
 /// Alias for [`parse_whiwa_score`] provided for callers referencing `parse_whiwa_score_text`.
@@ -2669,14 +3343,150 @@ pub fn parse_whiwa_score_text(raw: &str) -> Option<u32> {
     parse_whiwa_score(raw)
 }
 
-/// Runs multi-pass high-contrast B&W + raw fallback OCR on the Whimpering Wastes score ROI,
-/// returning `(parsed_score, trimmed_raw_ocr_text)`.
+/// Runs multi-pass high-contrast B&W (gated by [`bw_crop_has_plausible_ink`]) + raw fallback OCR
+/// on the stage countdown timer ROI, returning `(parsed_secs, trimmed_raw_ocr_text, best_bw_preview)`.
+///
+/// Skips the WhiWa cyan-only pass when `mode == Some(EndgameMode::Toa)` and enforces mode-aware
+/// upper minute bounds via [`parse_timer_text_for_mode`].
 #[must_use]
-pub fn extract_whiwa_score_with_debug(
+pub fn extract_stage_timer_with_debug(
     frame: &Frame,
     roi: NormalizedRect,
     ocr: &dyn OcrEngine,
+    mode: Option<EndgameMode>,
+) -> (Option<f64>, Option<String>, Option<Frame>) {
+    let Ok((w, h, rgba)) = crop_roi_rgba(frame, roi) else {
+        return (None, None, None);
+    };
+
+    let trim_non_empty = |opt: &Option<String>| {
+        opt.as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+    };
+
+    let mut first_raw_text: Option<String> = None;
+    let mut best_bw_preview: Option<Frame> = None;
+
+    let mut record_raw = |trimmed: Option<String>| {
+        if first_raw_text.is_none() {
+            first_raw_text = trimmed;
+        }
+    };
+
+    // Pass 1: Color-filtered HUD timer binarization (strips colored combat damage numbers).
+    if let Ok(bw_frame) =
+        threshold_hud_timer_to_bw_padded(w, h, &rgba, 185, 55, 24, frame.timestamp_ms)
+    {
+        if bw_crop_has_plausible_ink(&bw_frame) {
+            let text = ocr.read_text(&bw_frame).ok();
+            let trimmed = trim_non_empty(&text);
+            if let Some(parsed) = text
+                .as_deref()
+                .and_then(|t| parse_timer_text_for_mode(t, mode))
+            {
+                return (Some(parsed), trimmed, Some(bw_frame));
+            }
+            record_raw(trimmed);
+            best_bw_preview = Some(bw_frame);
+        } else {
+            best_bw_preview = Some(bw_frame);
+        }
+    }
+
+    // Pass 2: WhiWa cyan-only binarizer (skipped in ToA mode; strips white "Countdown" label
+    // and bright water/foam backgrounds, leaving only crisp cyan countdown digits).
+    if mode != Some(EndgameMode::Toa) {
+        if let Ok(bw_frame) =
+            threshold_whiwa_cyan_timer_to_bw_padded(w, h, &rgba, 24, frame.timestamp_ms)
+        {
+            if bw_crop_has_plausible_ink(&bw_frame) {
+                let text = ocr.read_text(&bw_frame).ok();
+                let trimmed = trim_non_empty(&text);
+                if let Some(parsed) = text
+                    .as_deref()
+                    .and_then(|t| parse_timer_text_for_mode(t, mode))
+                {
+                    return (Some(parsed), trimmed, Some(bw_frame));
+                }
+                record_raw(trimmed);
+                if best_bw_preview.is_none() {
+                    best_bw_preview = Some(bw_frame);
+                }
+            }
+        }
+    }
+
+    // Pass 3: Soft anti-aliased WhiWa cyan + urgent red (< 30s) timer preprocessor.
+    if let Ok(soft_frame) = preprocess_whiwa_soft_timer_for_ocr(w, h, &rgba, 24, frame.timestamp_ms)
+    {
+        if bw_crop_has_plausible_ink(&soft_frame) {
+            let text = ocr.read_text(&soft_frame).ok();
+            let trimmed = trim_non_empty(&text);
+            if let Some(parsed) = text
+                .as_deref()
+                .and_then(|t| parse_timer_text_for_mode(t, mode))
+            {
+                return (Some(parsed), trimmed, Some(soft_frame));
+            }
+            record_raw(trimmed);
+            if best_bw_preview.is_none() {
+                best_bw_preview = Some(soft_frame);
+            }
+        }
+    }
+
+    // Pass 4: Broader luminance threshold for dimmer/shaded screens.
+    if let Ok(bw_frame) =
+        threshold_bright_text_to_bw_padded(w, h, &rgba, 155, 24, frame.timestamp_ms)
+    {
+        if bw_crop_has_plausible_ink(&bw_frame) {
+            let text = ocr.read_text(&bw_frame).ok();
+            let trimmed = trim_non_empty(&text);
+            if let Some(parsed) = text
+                .as_deref()
+                .and_then(|t| parse_timer_text_for_mode(t, mode))
+            {
+                return (Some(parsed), trimmed, Some(bw_frame));
+            }
+            record_raw(trimmed);
+            if best_bw_preview.is_none() {
+                best_bw_preview = Some(bw_frame);
+            }
+        }
+    }
+
+    // Pass 5: Raw RGBA crop fallback.
+    if let Ok(crop) = Frame::try_new(frame.timestamp_ms, w, h, rgba) {
+        let text = ocr.read_text(&crop).ok();
+        let trimmed = trim_non_empty(&text);
+        if let Some(parsed) = text
+            .as_deref()
+            .and_then(|t| parse_timer_text_for_mode(t, mode))
+        {
+            return (Some(parsed), trimmed, best_bw_preview);
+        }
+        record_raw(trimmed);
+    }
+
+    (None, first_raw_text, best_bw_preview)
+}
+
+/// Runs multi-pass high-contrast B&W (gated by [`bw_crop_has_plausible_ink`]) + raw fallback OCR
+/// on the Whimpering Wastes score ROI using mode-aware label enforcement (`require_label = mode.is_none()`),
+/// returning `(parsed_score, trimmed_raw_ocr_text)`.
+#[must_use]
+pub fn extract_whiwa_score_for_mode(
+    frame: &Frame,
+    roi: NormalizedRect,
+    ocr: &dyn OcrEngine,
+    mode: Option<EndgameMode>,
 ) -> (Option<u32>, Option<String>) {
+    if mode == Some(EndgameMode::Toa) {
+        return (None, None);
+    }
+    let require_label = mode.is_none();
     let Ok((w, h, rgba)) = crop_roi_rgba(frame, roi) else {
         return (None, None);
     };
@@ -2692,18 +3502,26 @@ pub fn extract_whiwa_score_with_debug(
     // strips blue/teal/magenta combat VFX).
     let pass1_text = threshold_whiwa_score_to_bw_padded(w, h, &rgba, frame.timestamp_ms)
         .ok()
+        .filter(bw_crop_has_plausible_ink)
         .and_then(|bw_frame| ocr.read_text(&bw_frame).ok());
     let pass1_trimmed = trim_non_empty(&pass1_text);
-    if let Some(parsed) = pass1_text.as_deref().and_then(parse_whiwa_score) {
+    if let Some(parsed) = pass1_text
+        .as_deref()
+        .and_then(|t| parse_whiwa_score_for_mode(t, require_label))
+    {
         return (Some(parsed), pass1_trimmed);
     }
 
     // Pass 2: Broader bright-text luminance threshold for dimmer or gold-tinted HUD digits.
     let pass2_text = threshold_bright_text_to_bw_padded(w, h, &rgba, 155, 24, frame.timestamp_ms)
         .ok()
+        .filter(bw_crop_has_plausible_ink)
         .and_then(|bw_frame| ocr.read_text(&bw_frame).ok());
     let pass2_trimmed = trim_non_empty(&pass2_text);
-    if let Some(parsed) = pass2_text.as_deref().and_then(parse_whiwa_score) {
+    if let Some(parsed) = pass2_text
+        .as_deref()
+        .and_then(|t| parse_whiwa_score_for_mode(t, require_label))
+    {
         return (Some(parsed), pass2_trimmed);
     }
 
@@ -2712,11 +3530,25 @@ pub fn extract_whiwa_score_with_debug(
         .ok()
         .and_then(|crop| ocr.read_text(&crop).ok());
     let pass3_trimmed = trim_non_empty(&pass3_text);
-    if let Some(parsed) = pass3_text.as_deref().and_then(parse_whiwa_score) {
+    if let Some(parsed) = pass3_text
+        .as_deref()
+        .and_then(|t| parse_whiwa_score_for_mode(t, require_label))
+    {
         return (Some(parsed), pass3_trimmed);
     }
 
     (None, pass1_trimmed.or(pass2_trimmed).or(pass3_trimmed))
+}
+
+/// Runs multi-pass high-contrast B&W + raw fallback OCR on the Whimpering Wastes score ROI,
+/// returning `(parsed_score, trimmed_raw_ocr_text)`.
+#[must_use]
+pub fn extract_whiwa_score_with_debug(
+    frame: &Frame,
+    roi: NormalizedRect,
+    ocr: &dyn OcrEngine,
+) -> (Option<u32>, Option<String>) {
+    extract_whiwa_score_for_mode(frame, roi, ocr, Some(EndgameMode::WhiWa))
 }
 
 /// Runs all normalized ROI analyzers (and optional mode-aware OCR on `stage_timer` and
@@ -2725,6 +3557,7 @@ pub fn extract_whiwa_score_with_debug(
 ///
 /// When `mode == Some(EndgameMode::Toa)`, Whimpering Wastes score OCR is skipped completely
 /// (`whiwa_score = None`) so Tower of Adversity objective text can never leak as phantom points.
+/// When `mode == None` (`Auto` mode), WhiWa score OCR requires a recognizable label cue.
 #[must_use]
 pub fn extract_telemetry_sample_for_mode(
     frame: &Frame,
@@ -2736,92 +3569,13 @@ pub fn extract_telemetry_sample_for_mode(
     let (active_slot, slot_conf) = detect_active_slot(frame, profile);
 
     let (timer_remaining_secs, raw_timer_ocr, whiwa_score) = if let Some(engine) = ocr {
-        let (timer, raw_timer) = if let Ok((w, h, rgba)) = crop_roi_rgba(frame, profile.stage_timer)
-        {
-            let trim_non_empty = |opt: &Option<String>| {
-                opt.as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(str::to_string)
-            };
-
-            // Pass 1: Color-filtered HUD timer binarization (strips colored combat damage numbers).
-            let pass1_text =
-                threshold_hud_timer_to_bw_padded(w, h, &rgba, 185, 55, 24, frame.timestamp_ms)
-                    .ok()
-                    .and_then(|bw_frame| engine.read_text(&bw_frame).ok());
-            let pass1_trimmed = trim_non_empty(&pass1_text);
-
-            if let Some(parsed) = pass1_text.as_deref().and_then(parse_timer_text) {
-                (Some(parsed), pass1_trimmed)
-            } else {
-                // Pass 2: WhiWa cyan-only binarizer (strips white "Countdown" label and bright
-                // water/foam backgrounds, leaving only crisp cyan countdown digits).
-                let pass2_text =
-                    threshold_whiwa_cyan_timer_to_bw_padded(w, h, &rgba, 24, frame.timestamp_ms)
-                        .ok()
-                        .and_then(|bw_frame| engine.read_text(&bw_frame).ok());
-                let pass2_trimmed = trim_non_empty(&pass2_text);
-
-                if let Some(parsed) = pass2_text.as_deref().and_then(parse_timer_text) {
-                    (Some(parsed), pass2_trimmed)
-                } else {
-                    // Pass 3: Soft anti-aliased WhiWa cyan + urgent red (< 30s) timer preprocessor.
-                    let pass3_text =
-                        preprocess_whiwa_soft_timer_for_ocr(w, h, &rgba, 24, frame.timestamp_ms)
-                            .ok()
-                            .and_then(|soft_frame| engine.read_text(&soft_frame).ok());
-                    let pass3_trimmed = trim_non_empty(&pass3_text);
-
-                    if let Some(parsed) = pass3_text.as_deref().and_then(parse_timer_text) {
-                        (Some(parsed), pass3_trimmed)
-                    } else {
-                        // Pass 4: Broader luminance threshold for dimmer/shaded screens.
-                        let pass4_text = threshold_bright_text_to_bw_padded(
-                            w,
-                            h,
-                            &rgba,
-                            155,
-                            24,
-                            frame.timestamp_ms,
-                        )
-                        .ok()
-                        .and_then(|bw_frame| engine.read_text(&bw_frame).ok());
-                        let pass4_trimmed = trim_non_empty(&pass4_text);
-
-                        if let Some(parsed) = pass4_text.as_deref().and_then(parse_timer_text) {
-                            (Some(parsed), pass4_trimmed)
-                        } else {
-                            // Pass 5: Raw RGBA crop fallback.
-                            let pass5_text = Frame::try_new(frame.timestamp_ms, w, h, rgba)
-                                .ok()
-                                .and_then(|crop| engine.read_text(&crop).ok());
-                            let pass5_trimmed = trim_non_empty(&pass5_text);
-
-                            if let Some(parsed) = pass5_text.as_deref().and_then(parse_timer_text) {
-                                (Some(parsed), pass5_trimmed)
-                            } else {
-                                (
-                                    None,
-                                    pass1_trimmed
-                                        .or(pass2_trimmed)
-                                        .or(pass3_trimmed)
-                                        .or(pass4_trimmed)
-                                        .or(pass5_trimmed),
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-        } else {
-            (None, None)
-        };
+        let (timer, raw_timer, _bw_preview) =
+            extract_stage_timer_with_debug(frame, profile.stage_timer, engine, mode);
 
         let score = if mode == Some(EndgameMode::Toa) {
             None
         } else {
-            extract_whiwa_score_with_debug(frame, profile.whiwa_score, engine).0
+            extract_whiwa_score_for_mode(frame, profile.whiwa_score, engine, mode).0
         };
 
         (timer, raw_timer, score)
@@ -2829,24 +3583,27 @@ pub fn extract_telemetry_sample_for_mode(
         (None, None, None)
     };
 
+    let combat_active =
+        boss_hp_pct.is_some() || timer_remaining_secs.is_some() || whiwa_score.is_some();
+
     let base_confidence = match (boss_hp_pct, active_slot) {
         (Some(_), Some(_)) => 0.7 * hp_conf + 0.3 * slot_conf,
         (Some(_), None) => hp_conf,
         (None, Some(_)) if timer_remaining_secs.is_some() || whiwa_score.is_some() => {
             slot_conf.max((0.6 * slot_conf + 0.35).min(0.95))
         }
-        (None, Some(_)) => slot_conf,
-        (None, None) => hp_conf.max(slot_conf),
+        (None, Some(_)) => slot_conf.min(0.45),
+        (None, None) => hp_conf.max(slot_conf).min(0.45),
     };
     let confidence = if timer_remaining_secs.is_some() || whiwa_score.is_some() {
         base_confidence.max(0.75)
+    } else if !combat_active {
+        base_confidence.min(0.45)
     } else {
         base_confidence
     }
     .clamp(0.0, 1.0);
 
-    let combat_active =
-        boss_hp_pct.is_some() || timer_remaining_secs.is_some() || whiwa_score.is_some();
     let concerto_pct = if combat_active {
         measure_concerto_pct(frame, profile.concerto_gauge).0
     } else {
@@ -3075,8 +3832,8 @@ mod tests {
             let (slot, confidence) = detect_active_slot(&frame, &profile);
             assert_eq!(slot, Some(expected_slot));
             assert!(
-                confidence >= 0.8,
-                "expected high confidence for slot {expected_slot}, got {confidence}"
+                (0.50..=0.65).contains(&confidence),
+                "luminance-only fallback for slot {expected_slot} must be capped in 0.50..=0.65, got {confidence}"
             );
         }
 
@@ -3207,7 +3964,10 @@ mod tests {
         assert_eq!(parse_whiwa_score("Score: 12,340 pts"), Some(12340));
         assert_eq!(parse_whiwa_score("Wave 3  Score 4,250"), Some(4250));
         assert_eq!(parse_whiwa_score("850"), Some(850));
-        assert_eq!(parse_whiwa_score("0"), Some(0));
+        assert_eq!(parse_whiwa_score("Total Points: 0"), Some(0));
+        assert_eq!(parse_whiwa_score("0"), None);
+        assert_eq!(parse_whiwa_score("2"), None);
+        assert_eq!(parse_whiwa_score("N2"), None);
         assert_eq!(parse_whiwa_score("no score"), None);
     }
 
@@ -3277,8 +4037,8 @@ mod tests {
         assert_eq!(sample.boss_hp_pct, None);
         assert_eq!(sample.active_slot, Some(1));
         assert!(
-            sample.confidence >= 0.50,
-            "slot-only confident sample must stay >= 0.50, got {}",
+            sample.confidence <= 0.45,
+            "slot-only frame without boss HP/timer/WhiWa score must cap confidence <= 0.45, got {}",
             sample.confidence
         );
     }
@@ -3409,8 +4169,15 @@ mod tests {
     #[test]
     fn extract_telemetry_sample_with_debug_uses_bw_padded_crop_first_and_returns_raw_timer_ocr() {
         let profile = HudCalibrationProfile::default_16_9();
+        let glyph_rect = NormalizedRect {
+            x: profile.stage_timer.x + profile.stage_timer.w * 0.20,
+            y: profile.stage_timer.y + profile.stage_timer.h * 0.30,
+            w: profile.stage_timer.w * 0.40,
+            h: profile.stage_timer.h * 0.30,
+        };
         let frame = SyntheticHudBuilder::new(1280, 720, profile.clone())
             .timestamp_ms(7_500)
+            .fill_rect(glyph_rect, [245, 245, 245, 255])
             .build()
             .expect("frame");
 
@@ -3582,8 +4349,15 @@ mod tests {
     #[test]
     fn extract_whiwa_score_with_debug_prefers_bw_padded_crop_and_falls_back_to_raw() {
         let profile = HudCalibrationProfile::default_16_9();
+        let score_glyph = NormalizedRect {
+            x: profile.whiwa_score.x + profile.whiwa_score.w * 0.20,
+            y: profile.whiwa_score.y + profile.whiwa_score.h * 0.25,
+            w: profile.whiwa_score.w * 0.35,
+            h: profile.whiwa_score.h * 0.40,
+        };
         let frame = SyntheticHudBuilder::new(1280, 720, profile.clone())
             .timestamp_ms(9_500)
+            .fill_rect(score_glyph, [240, 210, 80, 255])
             .build()
             .expect("frame");
 
@@ -4085,8 +4859,15 @@ mod tests {
     #[test]
     fn extract_telemetry_sample_with_debug_uses_whiwa_cyan_pass_2_when_pass_1_fails() {
         let profile = HudCalibrationProfile::default_16_9();
+        let cyan_glyph = NormalizedRect {
+            x: profile.stage_timer.x + profile.stage_timer.w * 0.20,
+            y: profile.stage_timer.y + profile.stage_timer.h * 0.30,
+            w: profile.stage_timer.w * 0.40,
+            h: profile.stage_timer.h * 0.30,
+        };
         let frame = SyntheticHudBuilder::new(1280, 720, profile.clone())
             .timestamp_ms(8_000)
+            .fill_rect(cyan_glyph, [140, 230, 245, 255])
             .build()
             .expect("frame");
 
@@ -4322,10 +5103,24 @@ mod tests {
     #[test]
     fn extract_telemetry_sample_for_mode_skips_whiwa_score_in_toa() {
         let profile = HudCalibrationProfile::default_16_9();
+        let timer_glyph = NormalizedRect {
+            x: profile.stage_timer.x + profile.stage_timer.w * 0.20,
+            y: profile.stage_timer.y + profile.stage_timer.h * 0.30,
+            w: profile.stage_timer.w * 0.40,
+            h: profile.stage_timer.h * 0.30,
+        };
+        let score_glyph = NormalizedRect {
+            x: profile.whiwa_score.x + profile.whiwa_score.w * 0.20,
+            y: profile.whiwa_score.y + profile.whiwa_score.h * 0.25,
+            w: profile.whiwa_score.w * 0.35,
+            h: profile.whiwa_score.h * 0.40,
+        };
         let frame = SyntheticHudBuilder::new(1280, 720, profile.clone())
             .timestamp_ms(10_000)
             .boss_hp_pct(70.0)
             .active_slot(1)
+            .fill_rect(timer_glyph, [245, 245, 245, 255])
+            .fill_rect(score_glyph, [240, 210, 80, 255])
             .build()
             .expect("toa frame");
 
@@ -4416,8 +5211,15 @@ mod tests {
 
         // Verify pass 3 (soft timer) fires after pass 1 & pass 2 fail in extract_telemetry_sample_for_mode.
         let profile = HudCalibrationProfile::default_16_9();
+        let cyan_glyph = NormalizedRect {
+            x: profile.stage_timer.x + profile.stage_timer.w * 0.20,
+            y: profile.stage_timer.y + profile.stage_timer.h * 0.30,
+            w: profile.stage_timer.w * 0.40,
+            h: profile.stage_timer.h * 0.30,
+        };
         let frame = SyntheticHudBuilder::new(1280, 720, profile.clone())
             .timestamp_ms(8_500)
+            .fill_rect(cyan_glyph, [140, 230, 245, 255])
             .build()
             .expect("frame");
         let calls = std::sync::atomic::AtomicUsize::new(0);
@@ -4694,8 +5496,19 @@ mod tests {
         let detected =
             extract_forte_screen_with_ocr(&frame, &ocr).expect("forte screen must be detected");
         assert_eq!(detected.skill_levels, [10, 8, 10, 1, 6]);
+        assert_eq!(detected.parsed_skill_mask, [true, true, true, false, true]);
         assert_eq!(detected.bonus_nodes_unlocked, 6);
         assert_eq!(detected.bonus_node_flags, flags);
+
+        // Legacy JSON without `parsed_skill_mask` deserializes cleanly with `[false; 5]`.
+        let legacy_json = r#"{
+            "skill_levels": [10, 10, 10, 10, 10],
+            "bonus_nodes_unlocked": 10,
+            "bonus_node_flags": [true,true,true,true,true,true,true,true,true,true]
+        }"#;
+        let decoded: ForteScreenDetection =
+            serde_json::from_str(legacy_json).expect("legacy ForteScreenDetection");
+        assert_eq!(decoded.parsed_skill_mask, [false; 5]);
 
         // Non-Forte screen returns None immediately without invoking OCR.
         let non_forte = synthesize_forte_frame(1920, 1080, false, false, [true; 10]);
@@ -4726,5 +5539,393 @@ mod tests {
         assert_eq!(px_at(0, 3), 255, "background pixel must remain white");
         assert_eq!(px_at(1, 3), 0, "white text pixel must become dark ink");
         assert_eq!(px_at(2, 3), 0, "white text pixel must become dark ink");
+    }
+
+    #[test]
+    fn bw_crop_has_plausible_ink_rejects_blank_and_solid_black_crops_including_padded() {
+        // Unpadded 100x20 blank white -> false
+        let blank = Frame::try_new(0, 100, 20, vec![255u8; 100 * 20 * 4]).expect("blank");
+        assert!(!bw_crop_has_plausible_ink(&blank));
+
+        // Unpadded 100x20 solid black -> false
+        let solid = Frame::try_new(0, 100, 20, vec![0u8; 100 * 20 * 4]).expect("solid");
+        assert!(!bw_crop_has_plausible_ink(&solid));
+
+        // Unpadded 100x20 with ~10% black ink -> true
+        let mut good_rgba = vec![255u8; 100 * 20 * 4];
+        for i in 0..200 {
+            good_rgba[i * 4..i * 4 + 4].copy_from_slice(&[0, 0, 0, 255]);
+        }
+        let good = Frame::try_new(0, 100, 20, good_rgba).expect("good");
+        assert!(bw_crop_has_plausible_ink(&good));
+
+        // 24px-padded crop of a 100% solid white loading screen -> inner is 100% black -> MUST return false!
+        let white_screen_rgba = vec![250u8; 120 * 50 * 4];
+        let padded_solid =
+            threshold_bright_text_to_bw_padded(120, 50, &white_screen_rgba, 185, 24, 0)
+                .expect("padded solid");
+        assert!(
+            !bw_crop_has_plausible_ink(&padded_solid),
+            "24px-padded solid-black inner crop must be rejected"
+        );
+
+        // 24px-padded crop of a dark blank screen -> inner is 100% white -> MUST return false!
+        let dark_screen_rgba = vec![20u8; 120 * 50 * 4];
+        let padded_blank =
+            threshold_bright_text_to_bw_padded(120, 50, &dark_screen_rgba, 185, 24, 0)
+                .expect("padded blank");
+        assert!(
+            !bw_crop_has_plausible_ink(&padded_blank),
+            "24px-padded blank inner crop must be rejected"
+        );
+    }
+
+    #[test]
+    fn extract_stage_timer_with_debug_skips_blank_bw_passes_and_whiwa_cyan_pass_in_toa() {
+        let profile = HudCalibrationProfile::default_16_9();
+        // Blank dark frame -> Passes 1-4 are skipped by ink gate; only raw Pass 5 invokes OCR.
+        let blank_frame = SyntheticHudBuilder::new(1280, 720, profile.clone())
+            .build()
+            .expect("blank frame");
+        let calls = std::sync::atomic::AtomicUsize::new(0);
+        let ocr = StubOcrEngine::with_fn(move |_| {
+            calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(String::new())
+        });
+        let (parsed, _, preview) = extract_stage_timer_with_debug(
+            &blank_frame,
+            profile.stage_timer,
+            &ocr,
+            Some(EndgameMode::Toa),
+        );
+        assert_eq!(parsed, None);
+        assert!(preview.is_some());
+
+        // Cyan digits in stage_timer ROI:
+        // In ToA mode, Pass 2 (WhiWa cyan-only) is skipped so OCR call count is 1 fewer than WhiWa mode.
+        let cyan_glyph = NormalizedRect {
+            x: profile.stage_timer.x + profile.stage_timer.w * 0.20,
+            y: profile.stage_timer.y + profile.stage_timer.h * 0.30,
+            w: profile.stage_timer.w * 0.40,
+            h: profile.stage_timer.h * 0.30,
+        };
+        let cyan_frame = SyntheticHudBuilder::new(1280, 720, profile.clone())
+            .fill_rect(cyan_glyph, [140, 230, 245, 255])
+            .build()
+            .expect("cyan frame");
+
+        let toa_calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let toa_calls_clone = std::sync::Arc::clone(&toa_calls);
+        let toa_ocr = StubOcrEngine::with_fn(move |_| {
+            toa_calls_clone.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(String::new())
+        });
+        let _ = extract_stage_timer_with_debug(
+            &cyan_frame,
+            profile.stage_timer,
+            &toa_ocr,
+            Some(EndgameMode::Toa),
+        );
+
+        let whiwa_calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let whiwa_calls_clone = std::sync::Arc::clone(&whiwa_calls);
+        let whiwa_ocr = StubOcrEngine::with_fn(move |_| {
+            whiwa_calls_clone.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(String::new())
+        });
+        let _ = extract_stage_timer_with_debug(
+            &cyan_frame,
+            profile.stage_timer,
+            &whiwa_ocr,
+            Some(EndgameMode::WhiWa),
+        );
+
+        assert_eq!(
+            whiwa_calls.load(std::sync::atomic::Ordering::SeqCst),
+            toa_calls.load(std::sync::atomic::Ordering::SeqCst) + 1,
+            "ToA mode must skip the WhiWa cyan pass"
+        );
+    }
+
+    #[test]
+    fn parse_timer_text_for_mode_enforces_minute_caps_per_line_tier3_and_comma_restrictions() {
+        // Desktop clock & implausible minutes rejected across all tiers.
+        assert_eq!(parse_timer_text("74:52:03"), None);
+        assert_eq!(parse_timer_text("14:35"), None);
+        assert_eq!(parse_timer_text("11:00"), None);
+        assert_eq!(parse_timer_text("11:00:00"), None);
+        assert_eq!(parse_timer_text("12,34,56"), None);
+        assert_eq!(parse_timer_text("1,23,4"), None);
+        assert_eq!(parse_timer_text("04,52,03,99"), None);
+
+        // Cross-line tokens must never merge in Tier 3!
+        assert_eq!(parse_timer_text("Wave 2\n15\n30"), None);
+        assert_eq!(parse_timer_text("02\n15\n30"), None);
+
+        // Mode-specific minute bounds: ToA <= 6, WhiWa <= 3, None <= 10.
+        assert_eq!(
+            parse_timer_text_for_mode("06:00", Some(EndgameMode::Toa)),
+            Some(360.0)
+        );
+        assert_eq!(
+            parse_timer_text_for_mode("07:00", Some(EndgameMode::Toa)),
+            None
+        );
+        assert_eq!(
+            parse_timer_text_for_mode("03:00", Some(EndgameMode::WhiWa)),
+            Some(180.0)
+        );
+        assert_eq!(
+            parse_timer_text_for_mode("04:00", Some(EndgameMode::WhiWa)),
+            None
+        );
+        assert!(
+            parse_timer_text_for_mode("01:54:79", Some(EndgameMode::WhiWa))
+                .is_some_and(|v| (v - 114.79).abs() < 1e-9)
+        );
+        assert_eq!(parse_timer_text_for_mode("10:00", None), Some(600.0));
+    }
+
+    #[test]
+    fn parse_whiwa_score_for_mode_enforces_label_anchoring_french_rejections_and_auto_mode() {
+        // Label-anchored extraction MUST return the score immediately after the label,
+        // NEVER taking max() against a floating damage number!
+        assert_eq!(
+            parse_whiwa_score_for_mode("18450 Total Points: 1,040", true),
+            Some(1_040)
+        );
+        assert_eq!(
+            parse_whiwa_score_for_mode("Total Points: 1,040\n18450", true),
+            Some(1_040)
+        );
+        assert_eq!(
+            parse_whiwa_score_for_mode("Total Pamis: 1040", true),
+            Some(1_040)
+        );
+        assert_eq!(parse_whiwa_score_for_mode("Total Points: 0", true), Some(0));
+        assert_eq!(parse_whiwa_score_for_mode("1,040 pts", true), Some(1_040));
+        assert_eq!(parse_whiwa_score_for_mode(": 250", true), Some(250));
+        assert_eq!(parse_whiwa_score_for_mode(": 4", true), None);
+
+        // Auto mode (`require_label == true`) kills 100% of unlabeled menu/ToA phantom scores!
+        assert_eq!(parse_whiwa_score_for_mode("N2", true), None);
+        assert_eq!(
+            parse_whiwa_score_for_mode("4 Complete Challenge -", true),
+            None
+        );
+        assert_eq!(parse_whiwa_score_for_mode("26 et e e", true), None);
+        assert_eq!(parse_whiwa_score_for_mode("4,250", true), None);
+
+        // Even in explicit WhiWa mode (`require_label == false`), bare single-digit & ToA cues are rejected.
+        assert_eq!(parse_whiwa_score_for_mode("N2", false), None);
+        assert_eq!(
+            parse_whiwa_score_for_mode("4 Complete Challenge -", false),
+            None
+        );
+        assert_eq!(
+            parse_whiwa_score_for_mode("Tour de l'Adversité 300", false),
+            None
+        );
+        assert_eq!(parse_whiwa_score_for_mode("Étage 4 : 180", false), None);
+        assert_eq!(
+            parse_whiwa_score_for_mode("Terminez le défi 120 s", false),
+            None
+        );
+        assert_eq!(parse_whiwa_score_for_mode("Complétez 180 s", false), None);
+        assert_eq!(
+            parse_whiwa_score_for_mode("Defeat all enemies 300 s", false),
+            None
+        );
+        assert_eq!(parse_whiwa_score_for_mode("Vaincre 50", false), None);
+    }
+
+    #[test]
+    fn measure_boss_hp_pct_handles_white_drain_trail_and_borderless_leading_shift() {
+        let profile = HudCalibrationProfile::default_16_9();
+        let (w, h) = (1920u32, 1080u32);
+        let (x0, y0, bw, bh) = profile
+            .boss_hp_bar
+            .to_pixel_bounds(w, h)
+            .expect("boss hp bounds");
+
+        // Heavy nuke drops boss HP from 85% -> 35%: 35% red fill, 50% bright cream/white drain
+        // trail immediately to its right, 15% dark empty track.
+        let base = SyntheticHudBuilder::new(w, h, profile.clone())
+            .boss_hp_pct(35.0)
+            .build()
+            .expect("base frame");
+        let mut rgba = base.into_rgba();
+        let fill_end = ((f64::from(bw) * 0.35).round() as u32).min(bw);
+        let drain_end = ((f64::from(bw) * 0.85).round() as u32).min(bw);
+        for py in y0..(y0 + bh) {
+            for cx in fill_end..drain_end {
+                let idx = (py as usize * w as usize + (x0 + cx) as usize) * 4;
+                rgba[idx..idx + 4].copy_from_slice(&[240, 232, 218, 255]);
+            }
+        }
+        // Also simulate a 3px DPI/borderless shift at the left edge of the HP bar.
+        for py in y0..(y0 + bh) {
+            for cx in 0..3 {
+                let idx = (py as usize * w as usize + (x0 + cx) as usize) * 4;
+                rgba[idx..idx + 4].copy_from_slice(&[60, 70, 80, 255]);
+            }
+        }
+        let nuked = Frame::try_new(0, w, h, rgba).expect("nuked frame");
+        let (hp, conf) = measure_boss_hp_pct(&nuked, profile.boss_hp_bar);
+        assert!(
+            hp.is_some_and(|v| (v - 35.0).abs() <= 2.0),
+            "expected ~35% HP with white damage-drain trail and 3px shift, got {hp:?}"
+        );
+        assert!(conf >= 0.75, "expected high confidence, got {conf}");
+    }
+
+    #[test]
+    fn measure_concerto_pct_detects_white_full_glow_100_while_rejecting_white_loading_screen() {
+        let profile = HudCalibrationProfile::default_16_9();
+        let (w, h) = (1920u32, 1080u32);
+        let (x0, y0, cw, ch) = profile
+            .concerto_gauge
+            .to_pixel_bounds(w, h)
+            .expect("concerto bounds");
+        let cx = f64::from(x0) + f64::from(cw) * 0.5;
+        let cy = f64::from(y0) + f64::from(ch) * 0.5;
+        let rad = f64::from(cw.min(ch)) * 0.5;
+
+        // 1. White-hot 100% Concerto full glow over dark combat arena (low chroma everywhere!).
+        let mut rgba = vec![0u8; (w as usize) * (h as usize) * 4];
+        for px in rgba.as_chunks_mut::<4>().0 {
+            *px = [35, 48, 62, 255];
+        }
+        for py in y0..(y0 + ch) {
+            let dy = f64::from(py) + 0.5 - cy;
+            for px in x0..(x0 + cw) {
+                let dx = f64::from(px) + 0.5 - cx;
+                let dist = dx.hypot(dy);
+                let idx = (py as usize * w as usize + px as usize) * 4;
+                if dist <= 0.44 * rad {
+                    rgba[idx..idx + 4].copy_from_slice(&[195, 198, 205, 255]);
+                } else if dist >= 0.66 * rad && dist <= 0.89 * rad {
+                    rgba[idx..idx + 4].copy_from_slice(&[242, 245, 248, 255]);
+                }
+            }
+        }
+        let glow_frame = Frame::try_new(0, w, h, rgba).expect("glow frame");
+        let (pct, conf) = measure_concerto_pct(&glow_frame, profile.concerto_gauge);
+        assert_eq!(pct, Some(100.0));
+        assert!((conf - 0.90).abs() < 1e-9);
+
+        // 2. Uniform bright white loading screen MUST return None!
+        let loading = SyntheticHudBuilder::new(w, h, profile.clone())
+            .background([245, 246, 248, 255])
+            .build()
+            .expect("white loading screen");
+        let (loading_pct, _) = measure_concerto_pct(&loading, profile.concerto_gauge);
+        assert_eq!(loading_pct, None);
+    }
+
+    #[test]
+    fn detect_pause_modal_rejects_fullscreen_liberation_white_flash() {
+        let profile = HudCalibrationProfile::default_16_9();
+        let white_flash = SyntheticHudBuilder::new(1280, 720, profile.clone())
+            .background([244, 245, 248, 255])
+            .build()
+            .expect("liberation white flash");
+        assert!(
+            !detect_pause_modal(&white_flash, profile.pause_modal),
+            "full-screen Liberation white flash must not trigger pause modal"
+        );
+    }
+
+    #[test]
+    fn detect_forte_bonus_nodes_enforces_column_monotonicity_and_rejects_bright_top_or_gold_border()
+    {
+        // 1. Column monotonicity: top node lit while bottom node locked in col 0 and col 4
+        // must be clamped to false and excluded from bonus_nodes_unlocked.
+        let invalid_flags = [
+            false,
+            true, // col 0: impossible (top without bottom) -> clamped to [false, false]
+            true, true, // col 1: valid (2)
+            true, false, // col 2: valid (1)
+            false, false, // col 3: valid (0)
+            false, true, // col 4: impossible -> clamped to [false, false]
+        ];
+        let mono_frame = synthesize_forte_frame(1920, 1080, true, false, invalid_flags);
+        let (count, clamped) =
+            detect_forte_bonus_nodes(&mono_frame).expect("forte screen with monotonic clamp");
+        assert_eq!(count, 3);
+        assert_eq!(
+            clamped,
+            [false, false, true, true, true, false, false, false, false, false]
+        );
+
+        // 2. Vertical gold card border spanning 3rd/4th/5th sidebar icons (Token Overview style) -> None.
+        let mut token_rgba =
+            synthesize_forte_frame(1920, 1080, true, false, [false; 10]).into_rgba();
+        let border_roi = NormalizedRect {
+            x: 0.020,
+            y: 0.380,
+            w: 0.038,
+            h: 0.340,
+        };
+        let (bx0, by0, bw, bh) = border_roi.to_pixel_bounds(1920, 1080).expect("bounds");
+        for py in by0..(by0 + bh) {
+            for px in bx0..(bx0 + bw) {
+                let idx = (py as usize * 1920 + px as usize) * 4;
+                token_rgba[idx..idx + 4].copy_from_slice(&[242, 218, 138, 255]);
+            }
+        }
+        let token_frame = Frame::try_new(0, 1920, 1080, token_rgba).expect("token overview");
+        assert_eq!(detect_forte_bonus_nodes(&token_frame), None);
+
+        // 3. Bright non-navy top-center backdrop (mean luma >= 95) -> None.
+        let mut bright_top_rgba =
+            synthesize_forte_frame(1920, 1080, true, false, [false; 10]).into_rgba();
+        let top_roi = NormalizedRect {
+            x: 0.400,
+            y: 0.050,
+            w: 0.200,
+            h: 0.070,
+        };
+        let (tx0, ty0, tw, th) = top_roi.to_pixel_bounds(1920, 1080).expect("bounds");
+        for py in ty0..(ty0 + th) {
+            for px in tx0..(tx0 + tw) {
+                let idx = (py as usize * 1920 + px as usize) * 4;
+                bright_top_rgba[idx..idx + 4].copy_from_slice(&[180, 185, 195, 255]);
+            }
+        }
+        let bright_top = Frame::try_new(0, 1920, 1080, bright_top_rgba).expect("bright top");
+        assert_eq!(detect_forte_bonus_nodes(&bright_top), None);
+    }
+
+    #[test]
+    fn parse_forte_level_text_handles_iv_1v_spaced_10_and_sanhua_denominator_traps() {
+        assert_eq!(parse_forte_level_text("Iv. 8"), Some(8));
+        assert_eq!(parse_forte_level_text("1v. 8"), Some(8));
+        assert_eq!(parse_forte_level_text("|v. 8"), Some(8));
+        assert_eq!(parse_forte_level_text("1 v. 8"), Some(8));
+        assert_eq!(parse_forte_level_text("Lv. 1 0"), Some(10));
+        assert_eq!(parse_forte_level_text("Lv. 1 0/10"), Some(10));
+        assert_eq!(parse_forte_level_text("1 0/10"), Some(10));
+
+        // Sanhua Intro Skill Lv.1/10 denominator traps: NEVER return denominator 10!
+        assert_eq!(parse_forte_level_text("Lv.1/10"), Some(1));
+        assert_eq!(parse_forte_level_text("Lv.1l10"), Some(1));
+        assert_eq!(parse_forte_level_text("1l10"), Some(1));
+        assert_eq!(parse_forte_level_text("Lv. /10"), None);
+        assert_eq!(parse_forte_level_text("/ 10"), None);
+        assert_eq!(parse_forte_level_text("l10"), None);
+        assert_eq!(parse_forte_level_text("Lv. l10"), None);
+        assert_eq!(parse_forte_level_text("- Lv.].] 10"), None);
+    }
+
+    #[test]
+    fn echo_backpack_title_roi_is_valid_and_excludes_right_portrait() {
+        let roi = echo_backpack_title_roi();
+        assert!((roi.x - 0.680).abs() < 1e-6);
+        assert!((roi.y - 0.100).abs() < 1e-6);
+        assert!((roi.w - 0.175).abs() < 1e-6);
+        assert!((roi.h - 0.180).abs() < 1e-6);
+        assert!(roi.x + roi.w <= 0.86);
+        assert!(roi.to_pixel_bounds(1920, 1080).is_ok());
     }
 }

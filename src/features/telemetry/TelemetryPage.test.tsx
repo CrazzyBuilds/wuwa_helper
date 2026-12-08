@@ -683,8 +683,14 @@ describe("TelemetryPage", () => {
       /Clearable sans changer de build 🎯.*→.*Clear 3★ validé ✅/,
     );
 
-    // 3. Delete Run A -> calls onDeleteCombatRun and refreshes history
+    // 3. Delete Run A uses inline 2-step confirmation (cancel then confirm)
     await user.click(screen.getByRole("button", { name: "Supprimer le run run-a" }));
+    expect(mockDeleteRun).not.toHaveBeenCalled();
+    await user.click(screen.getByRole("button", { name: "Annuler la suppression du run run-a" }));
+    expect(mockDeleteRun).not.toHaveBeenCalled();
+
+    await user.click(screen.getByRole("button", { name: "Supprimer le run run-a" }));
+    await user.click(screen.getByRole("button", { name: "Confirmer la suppression du run run-a" }));
 
     await waitFor(() => {
       expect(mockDeleteRun).toHaveBeenCalledWith("run-a");
@@ -2593,5 +2599,124 @@ describe("TelemetryPage", () => {
         configurable: true,
       });
     }
+  });
+
+  it("hydrates isLiveRunning from getRuntimeStatus, opens post-run note editor immediately when report.run_id is present, validates live numeric inputs, rolls back overlay HUD mode on error, and paginates Run History (20 -> 50 -> 100)", async () => {
+    const user = userEvent.setup();
+    const makeRuns = (count: number): CombatRunRecord[] =>
+      Array.from({ length: count }, (_, idx) => ({
+        id: `run-${idx + 1}`,
+        mode: "Toa",
+        floor_id: "hazard-4",
+        team_id: null,
+        duration_secs: 60,
+        boss_hp_remaining_pct: 0,
+        observed_dps: 40000 + idx,
+        theoretical_dps: 45000,
+        required_dps: 25000,
+        events: [],
+        created_at: "2026-12-08T10:00:00Z",
+      }));
+
+    const mockListRuns = vi
+      .fn<(limit: number) => Promise<CombatRunRecord[]>>()
+      .mockImplementation(async (limit) => makeRuns(limit));
+    const mockRuntimeStatus = vi.fn().mockResolvedValue({
+      telemetry_running: true,
+      active_watch_scanner: null,
+      latest_overlay_snapshot: null,
+    });
+    const mockDemo = vi.fn().mockResolvedValue({
+      ...SAMPLE_REPORT,
+      run_id: "demo-run-77",
+      note: null,
+    });
+    const mockUpdateNote = vi.fn().mockResolvedValue(true);
+    const mockStartLive = vi.fn().mockResolvedValue(true);
+    const mockStopLive = vi.fn().mockResolvedValue(null);
+    const mockFailingOverlayUpdate = vi
+      .fn()
+      .mockRejectedValue({ code: "IPC_ERROR", message: "save failed" });
+
+    render(
+      <TelemetryPage
+        catalog={SAMPLE_CATALOG}
+        onGetCaptureCapabilities={vi.fn().mockResolvedValue({
+          os: "windows",
+          screen_capture_available: true,
+          input_polling_available: true,
+          native_ocr_available: true,
+          notes: "ready",
+        })}
+        onGetRuntimeStatus={mockRuntimeStatus}
+        onListCombatRuns={mockListRuns}
+        onRunDemoTelemetrySimulation={mockDemo}
+        onUpdateCombatRunNote={mockUpdateNote}
+        onStartLiveTelemetry={mockStartLive}
+        onStopLiveTelemetry={mockStopLive}
+        onUpdateOverlaySettings={mockFailingOverlayUpdate}
+      />,
+    );
+
+    // 1. Hydrates isLiveRunning=true -> "Arrêter & Analyser" button visible immediately
+    expect(await screen.findByRole("button", { name: "Arrêter & Analyser" })).toBeInTheDocument();
+
+    // Stop live so we can test validation in handleStartLive
+    await user.click(screen.getByRole("button", { name: "Arrêter & Analyser" }));
+    expect(
+      await screen.findByRole("button", { name: "Démarrer Capture Live" }),
+    ).toBeInTheDocument();
+
+    // 2. Demo run with run_id immediately enables Post-Run Note editor without visiting History
+    await user.click(screen.getByRole("button", { name: "Lancer Simulation Démo ToA" }));
+    const noteEditor = await screen.findByTestId("report-note-editor");
+    await user.type(within(noteEditor).getByTestId("report-run-note-input"), "Clean rotation!");
+    await user.click(within(noteEditor).getByTestId("save-run-note-btn"));
+    await waitFor(() => {
+      expect(mockUpdateNote).toHaveBeenCalledWith("demo-run-77", "Clean rotation!");
+    });
+
+    // 3. Validate negative bossHp in handleStartLive instead of silently converting to null
+    const advParams = screen.getByTestId("telemetry-advanced-params");
+    await user.click(within(advParams).getByText(/Paramètres avancés/));
+    const bossHpInput = screen.getByLabelText("PV Totaux du Boss");
+    await user.clear(bossHpInput);
+    await user.type(bossHpInput, "-500");
+    await user.click(screen.getByRole("button", { name: "Démarrer Capture Live" }));
+    expect(mockStartLive).not.toHaveBeenCalled();
+    expect(
+      await screen.findByText(/PV totaux du boss doivent être un nombre strictement positif/),
+    ).toBeInTheDocument();
+
+    // 4. History pagination: 20 -> 50 -> 100
+    await user.click(screen.getByTestId("telemetry-subtab-history"));
+    const loadMoreBtn = await screen.findByTestId("load-more-runs-btn");
+    expect(loadMoreBtn).toHaveTextContent("Charger plus (jusqu'à 50)");
+    await user.click(loadMoreBtn);
+    await waitFor(() => {
+      expect(mockListRuns).toHaveBeenCalledWith(50);
+    });
+    expect(await screen.findByTestId("load-more-runs-btn")).toHaveTextContent(
+      "Charger plus (jusqu'à 100)",
+    );
+    await user.click(screen.getByTestId("load-more-runs-btn"));
+    await waitFor(() => {
+      expect(mockListRuns).toHaveBeenCalledWith(100);
+    });
+    expect(screen.queryByTestId("load-more-runs-btn")).not.toBeInTheDocument();
+
+    // 5. Overlay HUD mode rollback on failure
+    await user.click(screen.getByTestId("telemetry-subtab-settings"));
+    const modeSelector = await screen.findByTestId("telemetry-overlay-mode-selector");
+    const whiwaModeBtn = within(modeSelector).getByRole("button", { name: "WhiWa" });
+    await user.click(whiwaModeBtn);
+    await waitFor(() => {
+      expect(mockFailingOverlayUpdate).toHaveBeenCalledTimes(1);
+    });
+    expect(within(modeSelector).getByRole("button", { name: "Auto (recommandé)" })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    expect(whiwaModeBtn).toHaveAttribute("aria-pressed", "false");
   });
 });

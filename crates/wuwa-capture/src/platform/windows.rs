@@ -28,9 +28,9 @@ use xcap::{Monitor, Window};
 
 use crate::platform::{
     compute_monitor_relative_region, echo_vkey_for_layout, group_ocr_words_into_rows,
-    is_wuwa_window_title, parse_capture_target_id, poll_xinput_edges, upscale_rgba_2x,
-    CaptureTargetInfo, HoldActionTracker, ParsedCaptureTarget, PlatformCapabilities,
-    XInputEdgeState, XINPUT_X,
+    is_wuwa_window_title, parse_capture_target_id, poll_xinput_edges, shared_monotonic_epoch,
+    upscale_rgba_2x, CaptureTargetInfo, HoldActionTracker, ParsedCaptureTarget,
+    PlatformCapabilities, XInputEdgeState, XINPUT_X,
 };
 use crate::ports::{
     CaptureError, CombatAction, Frame, FrameSource, InputEvent, InputSource, KeyboardLayout,
@@ -192,7 +192,7 @@ impl WindowsScreenCapturer {
         }
 
         Ok(Self {
-            started_at: Instant::now(),
+            started_at: shared_monotonic_epoch(),
             target_id: normalized_target,
             cached_plan: None,
             cached_at: None,
@@ -669,7 +669,7 @@ impl WindowsInputPoller {
             }
         }
         Self {
-            started_at: Instant::now(),
+            started_at: shared_monotonic_epoch(),
             tracked_keys,
             prev_down,
             lmb_hold_tracker,

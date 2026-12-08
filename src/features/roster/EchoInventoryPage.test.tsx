@@ -745,13 +745,13 @@ describe("EchoInventoryPage", () => {
     expect(firstImportedId).not.toBe(secondImportedId);
   });
 
-  it("recovers Watch & Scan active toggle state when backend reports scanner is already running", async () => {
+  it("shows SCANNER_BUSY error instead of fake active state when startWatchAndScanEchoes returns false, and hydrates active state from getRuntimeStatus", async () => {
     const user = userEvent.setup();
     const mockList = vi.fn<() => Promise<Echo[]>>().mockResolvedValue([]);
     const mockStartWatch = vi.fn<() => Promise<boolean>>().mockResolvedValue(false);
     const mockStopWatch = vi.fn<() => Promise<boolean>>().mockResolvedValue(true);
 
-    render(
+    const { unmount } = render(
       <EchoInventoryPage
         catalog={SAMPLE_CATALOG}
         initialSubTab="scan"
@@ -762,9 +762,30 @@ describe("EchoInventoryPage", () => {
     );
 
     await user.click(screen.getByRole("button", { name: "Watch & Scan Passif" }));
-    expect(await screen.findByTestId("watch-scan-active-badge")).toHaveTextContent("Écoute active");
-    expect(screen.getByText(/Watch & Scan passif déjà actif en arrière-plan/)).toBeInTheDocument();
+    expect(screen.queryByTestId("watch-scan-active-badge")).not.toBeInTheDocument();
+    expect(await screen.findByText(/SCANNER_BUSY/)).toBeInTheDocument();
+    expect(screen.getByText(/déjà actif/i)).toBeInTheDocument();
+    unmount();
 
+    // Hydrates active Watch & Scan state on mount from getRuntimeStatus
+    const mockRuntimeStatus = vi.fn().mockResolvedValue({
+      telemetry_running: false,
+      active_watch_scanner: "echoes",
+      latest_overlay_snapshot: null,
+    });
+
+    render(
+      <EchoInventoryPage
+        catalog={SAMPLE_CATALOG}
+        initialSubTab="scan"
+        onListEchoes={mockList}
+        onStartWatchAndScanEchoes={mockStartWatch}
+        onStopWatchAndScanEchoes={mockStopWatch}
+        onGetRuntimeStatus={mockRuntimeStatus}
+      />,
+    );
+
+    expect(await screen.findByTestId("watch-scan-active-badge")).toHaveTextContent("Écoute active");
     await user.click(screen.getByRole("button", { name: "Arrêter Watch & Scan Passif" }));
     await waitFor(() => {
       expect(mockStopWatch).toHaveBeenCalledTimes(1);
@@ -1490,14 +1511,290 @@ describe("EchoInventoryPage", () => {
     const discardCard = within(triageSection).getByTestId("triage-card-echo-trash-1");
     expect(discardCard).toHaveTextContent("Stat / Set incohérent");
 
-    // Quick delete Discard item refreshes both inventory and triage
+    // Quick delete Discard item uses inline confirm/cancel before deleting & refreshing triage
     await user.click(within(discardCard).getByTestId("triage-delete-echo-trash-1"));
+    expect(mockDelete).not.toHaveBeenCalled();
+    await user.click(within(discardCard).getByTestId("triage-cancel-delete-btn-echo-trash-1"));
+    expect(mockDelete).not.toHaveBeenCalled();
+
+    await user.click(within(discardCard).getByTestId("triage-delete-echo-trash-1"));
+    await user.click(within(discardCard).getByTestId("triage-confirm-delete-btn-echo-trash-1"));
     await waitFor(() => {
       expect(mockDelete).toHaveBeenCalledWith("echo-trash-1");
       expect(mockTriage).toHaveBeenCalledTimes(2);
     });
     expect(within(triageSection).getByTestId("triage-pill-Discard")).toHaveTextContent("0");
     expect(within(triageSection).getByTestId("triage-filter-empty")).toBeInTheDocument();
+  });
+
+  it("enforces Cost-aware main stat options/defaults, Resonator lock select, and catalog echo suggestions in EchoManualForm", async () => {
+    const user = userEvent.setup();
+    const mockList = vi.fn<() => Promise<Echo[]>>().mockResolvedValue([
+      {
+        id: "echo-legacy-lock",
+        name: "Legacy Echo",
+        cost: "Cost4",
+        sonata_set: "Celestial Light",
+        main_stat_kind: "CritRate",
+        main_stat_value: 0.22,
+        substats: [],
+        locked_by_resonator: "legacy_custom_owner",
+      },
+    ]);
+    const mockUpsert = vi.fn<(echo: Echo) => Promise<void>>().mockResolvedValue(undefined);
+
+    const catalogWithEchoes: StaticCatalogResponse = {
+      ...SAMPLE_CATALOG,
+      resonators: [
+        {
+          id: "jinhsi",
+          name: "Jinhsi",
+          element: "Spectro",
+          rarity: 5,
+          weapon_type: "Broadblade",
+          base_stats_lvl90: {
+            id: "jinhsi",
+            name: "Jinhsi",
+            element: "Spectro",
+            level: 90,
+            base_atk: 412.5,
+            base_hp: 10825,
+            base_def: 1258,
+            base_crit_rate: 0.05,
+            base_crit_dmg: 1.5,
+            base_energy_regen: 1.0,
+          },
+          skill_multipliers: {},
+        },
+      ],
+      echoes: [
+        {
+          id: "mech_abomination",
+          name: "Mech Abomination",
+          cost: "Cost4",
+          sonata_set_ids: ["lingering_tunes"],
+        },
+      ],
+      sonata_sets: [
+        ...SAMPLE_CATALOG.sonata_sets,
+        {
+          id: "lingering_tunes",
+          name: "Lingering Tunes",
+          two_piece_effect: "ATK +10%",
+          five_piece_effect: "ATK +5% per 1.5s",
+          element_bonus: null,
+        },
+      ],
+    };
+
+    render(
+      <EchoInventoryPage
+        catalog={catalogWithEchoes}
+        onListEchoes={mockList}
+        onUpsertEcho={mockUpsert}
+      />,
+    );
+
+    await screen.findByTestId("echo-row-echo-legacy-lock");
+    await user.click(screen.getByTestId("open-add-echo-modal-btn"));
+    const modal = await screen.findByTestId("echo-edit-modal");
+
+    const costSelect = within(modal).getByLabelText("Coût") as HTMLSelectElement;
+    const mainKindSelect = within(modal).getByLabelText("Stat principale") as HTMLSelectElement;
+    const mainValInput = within(modal).getByLabelText("Valeur stat principale (%)");
+    const lockSelect = within(modal).getByLabelText(
+      "Verrouillé sur Résonateur (optionnel)",
+    ) as HTMLSelectElement;
+
+    // Cost 4: legal options only (no Elemental DMG), ATK% -> 33.0, DEF% -> 41.8
+    const cost4Values = Array.from(mainKindSelect.options).map((opt) => opt.value);
+    expect(cost4Values).toEqual([
+      "CritRate",
+      "CritDmg",
+      "AtkPct",
+      "HpPct",
+      "DefPct",
+      "HealingBonus",
+    ]);
+    await user.selectOptions(mainKindSelect, "AtkPct");
+    expect(mainValInput).toHaveValue(33);
+    await user.selectOptions(mainKindSelect, "DefPct");
+    expect(mainValInput).toHaveValue(41.8);
+
+    // Cost 3: legal options only (no CritRate/CritDmg/HealingBonus), ATK% -> 30.0, DEF% -> 38.0, ER -> 32.0
+    await user.selectOptions(costSelect, "Cost3");
+    const cost3Values = Array.from(mainKindSelect.options).map((opt) => opt.value);
+    expect(cost3Values).not.toContain("CritRate");
+    expect(cost3Values).not.toContain("CritDmg");
+    expect(cost3Values).toContain("EnergyRegen");
+    expect(cost3Values).toContain("ElementalDmg:Spectro");
+    await user.selectOptions(mainKindSelect, "AtkPct");
+    expect(mainValInput).toHaveValue(30);
+    await user.selectOptions(mainKindSelect, "DefPct");
+    expect(mainValInput).toHaveValue(38);
+    await user.selectOptions(mainKindSelect, "EnergyRegen");
+    expect(mainValInput).toHaveValue(32);
+
+    // Cost 1: strictly ATK% (18.0), HP% (22.8), DEF% (18.0)
+    await user.selectOptions(costSelect, "Cost1");
+    const cost1Values = Array.from(mainKindSelect.options).map((opt) => opt.value);
+    expect(cost1Values).toEqual(["AtkPct", "HpPct", "DefPct"]);
+    expect(mainValInput).toHaveValue(18);
+    await user.selectOptions(mainKindSelect, "HpPct");
+    expect(mainValInput).toHaveValue(22.8);
+
+    // Resonator select uses canonical resonator.id + "Non équipé"
+    expect(Array.from(lockSelect.options).map((o) => o.value)).toEqual(["", "jinhsi"]);
+    await user.selectOptions(lockSelect, "jinhsi");
+
+    // Echo autocomplete uses catalog.echoes (Mech Abomination -> Lingering Tunes)
+    const nameInput = within(modal).getByLabelText("Nom de l'Écho");
+    await user.click(nameInput);
+    const listbox = await within(modal).findByTestId("echo-name-combobox-list");
+    expect(listbox).toHaveTextContent("Mech Abomination");
+    expect(listbox).toHaveTextContent("Lingering Tunes");
+
+    await user.type(nameInput, "Excarat");
+    await user.click(within(modal).getByRole("button", { name: "Ajouter l'Écho" }));
+
+    await waitFor(() => {
+      expect(mockUpsert).toHaveBeenCalledWith(
+        expect.objectContaining({
+          cost: "Cost1",
+          main_stat_kind: "HpPct",
+          main_stat_value: 0.228,
+          locked_by_resonator: "jinhsi",
+        }),
+      );
+    });
+
+    // Editing legacy locked echo preserves unknown legacy string in select
+    await user.click(screen.getByRole("button", { name: "Éditer Legacy Echo" }));
+    const editModal = await screen.findByTestId("echo-edit-modal");
+    const editLockSelect = within(editModal).getByLabelText(
+      "Verrouillé sur Résonateur (optionnel)",
+    ) as HTMLSelectElement;
+    expect(editLockSelect.value).toBe("legacy_custom_owner");
+  });
+
+  it("displays actual catalog resonator count in EchoTriageSection and invalidates stale results when inventory count changes", async () => {
+    const user = userEvent.setup();
+    let currentEchoes: Echo[] = [
+      {
+        id: "echo-1",
+        name: "Jue",
+        cost: "Cost4",
+        sonata_set: "Celestial Light",
+        main_stat_kind: "CritRate",
+        main_stat_value: 0.22,
+        substats: [],
+        locked_by_resonator: null,
+      },
+    ];
+    const mockList = vi
+      .fn<() => Promise<Echo[]>>()
+      .mockImplementation(async () => [...currentEchoes]);
+    const mockTriage = vi.fn().mockResolvedValue({
+      total_evaluated: 1,
+      keep_count: 1,
+      upgrade_count: 0,
+      situational_count: 0,
+      discard_count: 0,
+      items: [
+        {
+          echo_id: "echo-1",
+          echo_name: "Jue",
+          verdict: "Keep" as const,
+          quality_score: 88,
+          main_stat_matches_sonata: true,
+          has_double_crit: false,
+          top_fits: [],
+          reason: "Good piece",
+        },
+      ],
+    });
+
+    const catalogWith2Resonators: StaticCatalogResponse = {
+      ...SAMPLE_CATALOG,
+      resonators: [
+        {
+          id: "jinhsi",
+          name: "Jinhsi",
+          element: "Spectro",
+          rarity: 5,
+          base_stats_lvl90: {
+            id: "jinhsi",
+            name: "Jinhsi",
+            element: "Spectro",
+            level: 90,
+            base_atk: 412.5,
+            base_hp: 10825,
+            base_def: 1258,
+            base_crit_rate: 0.05,
+            base_crit_dmg: 1.5,
+            base_energy_regen: 1.0,
+          },
+          skill_multipliers: {},
+        },
+        {
+          id: "phrolova",
+          name: "Phrolova",
+          element: "Havoc",
+          rarity: 5,
+          base_stats_lvl90: {
+            id: "phrolova",
+            name: "Phrolova",
+            element: "Havoc",
+            level: 90,
+            base_atk: 438,
+            base_hp: 10500,
+            base_def: 1180,
+            base_crit_rate: 0.05,
+            base_crit_dmg: 1.5,
+            base_energy_regen: 1.0,
+          },
+          skill_multipliers: {},
+        },
+      ],
+    };
+
+    render(
+      <EchoInventoryPage
+        catalog={catalogWith2Resonators}
+        initialSubTab="triage"
+        onListEchoes={mockList}
+        onTriageEchoInventory={mockTriage}
+      />,
+    );
+
+    const section = await screen.findByTestId("echo-triage-section");
+    expect(section).toHaveTextContent("2 Résonateurs du catalogue");
+    expect(section).not.toHaveTextContent("43 Résonateurs");
+
+    await user.click(within(section).getByTestId("triage-analyze-btn"));
+    expect(await within(section).findByTestId("triage-card-echo-1")).toBeInTheDocument();
+
+    // Mutate inventory length externally via list tab refresh -> triage results invalidate
+    currentEchoes = [
+      ...currentEchoes,
+      {
+        id: "echo-2",
+        name: "Dreamless",
+        cost: "Cost4",
+        sonata_set: "Sun-sinking Eclipse",
+        main_stat_kind: "CritDmg",
+        main_stat_value: 0.44,
+        substats: [],
+        locked_by_resonator: null,
+      },
+    ];
+    await user.click(screen.getByTestId("inventory-subtab-list"));
+    await user.click(screen.getByRole("button", { name: "Actualiser" }));
+    await waitFor(() => {
+      expect(screen.getByTestId("echo-row-echo-2")).toBeInTheDocument();
+    });
+    await user.click(screen.getByTestId("inventory-subtab-triage"));
+    expect(screen.getByTestId("triage-empty-prompt")).toHaveTextContent("2 Écho(s)");
   });
 
   it("filters incomplete echoes (< 5 substats) and advances through the fast-fix queue with 'Enregistrer & Suivant →'", async () => {

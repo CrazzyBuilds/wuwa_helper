@@ -1,3 +1,4 @@
+import { listen } from "@tauri-apps/api/event";
 import { type ChangeEvent, type FormEvent, useCallback, useEffect, useState } from "react";
 import {
   type CaptureSettings,
@@ -9,11 +10,16 @@ import {
   type NormalizedRect,
   type RosterCaptureDiagnosticsResult,
   type RosterScanResult,
+  type RuntimeStatus,
+  SCANNER_STATUS_CHANGED_EVENT,
   type SavedResonatorBuild,
   type ScannedResonatorStats,
   type ScannedRosterItem,
+  type ScannerStatusChangedPayload,
   getCaptureSettings,
+  getRuntimeStatus,
   importCommunityRosterJson,
+  isTauriRuntime,
   parseIpcError,
   scanScreenRosterOnce,
   startWatchAndScanRoster,
@@ -160,6 +166,7 @@ export interface RosterScannerSectionProps {
   onTestRosterCaptureDiagnostics?: () => Promise<RosterCaptureDiagnosticsResult>;
   onStartWatchAndScanRoster?: () => Promise<boolean>;
   onStopWatchAndScanRoster?: () => Promise<boolean>;
+  onGetRuntimeStatus?: () => Promise<RuntimeStatus>;
   onImportCommunityRosterJson?: (rawJson: string) => Promise<ImportCommunityRosterSummary>;
   onGetCaptureSettings?: () => Promise<CaptureSettings>;
   onUpdateCaptureSettings?: (settings: CaptureSettings) => Promise<CaptureSettings>;
@@ -178,6 +185,7 @@ export function RosterScannerSection({
   onTestRosterCaptureDiagnostics = testRosterCaptureDiagnostics,
   onStartWatchAndScanRoster = startWatchAndScanRoster,
   onStopWatchAndScanRoster = stopWatchAndScanRoster,
+  onGetRuntimeStatus = getRuntimeStatus,
   onImportCommunityRosterJson = importCommunityRosterJson,
   onGetCaptureSettings = getCaptureSettings,
   onUpdateCaptureSettings = updateCaptureSettings,
@@ -238,6 +246,53 @@ export function RosterScannerSection({
   useEffect(() => {
     void loadCaptureSettings();
   }, [loadCaptureSettings]);
+
+  useEffect(() => {
+    let cancelled = false;
+    onGetRuntimeStatus()
+      .then((status) => {
+        if (!cancelled) {
+          setIsWatchScanning(status.active_watch_scanner === "roster");
+        }
+      })
+      .catch(() => {
+        // Keep idle default if runtime status query fails.
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [onGetRuntimeStatus]);
+
+  useEffect(() => {
+    if (!isTauriRuntime()) {
+      return;
+    }
+
+    let cancelled = false;
+    let unlistenScannerStatus: (() => void) | null = null;
+
+    void listen<ScannerStatusChangedPayload>(SCANNER_STATUS_CHANGED_EVENT, (event) => {
+      if (cancelled) {
+        return;
+      }
+      setIsWatchScanning(Boolean(event.payload.active) && event.payload.kind === "roster");
+    })
+      .then((unlisten) => {
+        if (cancelled) {
+          unlisten();
+        } else {
+          unlistenScannerStatus = unlisten;
+        }
+      })
+      .catch(() => {
+        // Ignore event subscription errors outside desktop runtime.
+      });
+
+    return () => {
+      cancelled = true;
+      unlistenScannerStatus?.();
+    };
+  }, []);
 
   const handleScanOnce = async () => {
     setScanError(null);

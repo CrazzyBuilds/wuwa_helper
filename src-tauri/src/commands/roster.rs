@@ -11,7 +11,7 @@ use tauri::{AppHandle, Emitter, Manager, State};
 use wuwa_capture::platform::{default_frame_source_for_target, default_ocr_engine};
 use wuwa_capture::ports::{CaptureError, Frame, FrameSource, OcrEngine};
 use wuwa_capture::roi::{
-    crop_roi_rgba, detect_frame_change, detect_resonance_chain_sequence,
+    crop_roi_rgba, detect_forte_bonus_nodes, detect_frame_change, detect_resonance_chain_sequence,
     extract_forte_screen_with_ocr, preprocess_dark_panel_for_ocr, HudCalibrationProfile,
     NormalizedRect,
 };
@@ -399,13 +399,14 @@ pub fn upsert_custom_stage_buff_impl(
     preset: SavedStageBuffPreset,
 ) -> Result<SavedStageBuffPreset, IpcError> {
     let normalized = validate_and_normalize_stage_buff_preset(preset)?;
-    let mut presets = state.load_custom_stage_buffs()?;
-    if let Some(existing) = presets.iter_mut().find(|item| item.id == normalized.id) {
-        *existing = normalized.clone();
-    } else {
-        presets.push(normalized.clone());
-    }
-    state.save_custom_stage_buffs(&presets)?;
+    state.modify_custom_stage_buffs(|presets| {
+        if let Some(existing) = presets.iter_mut().find(|item| item.id == normalized.id) {
+            *existing = normalized.clone();
+        } else {
+            presets.push(normalized.clone());
+        }
+        (true, ())
+    })?;
     Ok(normalized)
 }
 
@@ -424,14 +425,12 @@ pub fn delete_custom_stage_buff_impl(state: &AppState, preset_id: &str) -> Resul
     if target.is_empty() {
         return Ok(false);
     }
-    let mut presets = state.load_custom_stage_buffs()?;
-    let before = presets.len();
-    presets.retain(|item| item.id != target);
-    if presets.len() == before {
-        return Ok(false);
-    }
-    state.save_custom_stage_buffs(&presets)?;
-    Ok(true)
+    state.modify_custom_stage_buffs(|presets| {
+        let before = presets.len();
+        presets.retain(|item| item.id != target);
+        let removed = presets.len() != before;
+        (removed, removed)
+    })
 }
 
 /// Tauri command wrapper deleting a persisted custom stage buff preset by ID.
@@ -615,22 +614,85 @@ fn scan_roster_panel_dual_pass(
     )
 }
 
-pub(super) fn scan_frame_for_roster(
+pub(super) fn scan_frame_for_roster_with_mask(
     frame: &Frame,
     profile: &HudCalibrationProfile,
     ocr: &dyn OcrEngine,
     dataset: &StaticDataset,
-) -> Result<ScannedRosterItem, IpcError> {
-    let (lw, lh, lrgba) = crop_roi_rgba(frame, profile.resonator_panel)?;
-    let mut left_result =
-        scan_roster_panel_dual_pass(lw, lh, &lrgba, frame.timestamp_ms, ocr, dataset);
+) -> Result<(ScannedRosterItem, Option<[bool; 5]>), IpcError> {
+    // Fast (<1ms) sidebar CV detectors run BEFORE panel OCR so Resonance Chain and Forte screens
+    // are never hijacked by overlapping background text or wasted OCR passes.
+    if let Some(seq) = detect_resonance_chain_sequence(frame) {
+        return Ok((
+            ScannedRosterItem {
+                source_screen: "resonator_chain".to_string(),
+                resonator_id: None,
+                resonator_name: None,
+                resonator_level: None,
+                sequence: Some(seq),
+                weapon_id: None,
+                weapon_name: None,
+                weapon_level: None,
+                weapon_rank: None,
+                forte_levels: None,
+                forte_bonus_nodes_unlocked: None,
+                overview_stats: None,
+                warnings: Vec::new(),
+                raw_ocr_text: None,
+            },
+            None,
+        ));
+    }
 
-    if let Ok(ref mut left_item) = left_result {
-        if left_item.source_screen == "resonator_chain" && left_item.sequence.is_none() {
-            left_item.sequence = detect_resonance_chain_sequence(frame);
+    if let Some((bonus_nodes_unlocked, _)) = detect_forte_bonus_nodes(frame) {
+        if let Some(forte) = extract_forte_screen_with_ocr(frame, ocr) {
+            return Ok((
+                ScannedRosterItem {
+                    source_screen: "resonator_forte".to_string(),
+                    resonator_id: None,
+                    resonator_name: None,
+                    resonator_level: None,
+                    sequence: None,
+                    weapon_id: None,
+                    weapon_name: None,
+                    weapon_level: None,
+                    weapon_rank: None,
+                    forte_levels: Some(forte.skill_levels),
+                    forte_bonus_nodes_unlocked: Some(forte.bonus_nodes_unlocked),
+                    overview_stats: None,
+                    warnings: Vec::new(),
+                    raw_ocr_text: None,
+                },
+                Some(forte.parsed_skill_mask),
+            ));
         }
+        return Ok((
+            ScannedRosterItem {
+                source_screen: "resonator_forte".to_string(),
+                resonator_id: None,
+                resonator_name: None,
+                resonator_level: None,
+                sequence: None,
+                weapon_id: None,
+                weapon_name: None,
+                weapon_level: None,
+                weapon_rank: None,
+                forte_levels: None,
+                forte_bonus_nodes_unlocked: Some(bonus_nodes_unlocked),
+                overview_stats: None,
+                warnings: Vec::new(),
+                raw_ocr_text: None,
+            },
+            None,
+        ));
+    }
+
+    let (lw, lh, lrgba) = crop_roi_rgba(frame, profile.resonator_panel)?;
+    let left_result = scan_roster_panel_dual_pass(lw, lh, &lrgba, frame.timestamp_ms, ocr, dataset);
+
+    if let Ok(ref left_item) = left_result {
         if left_item.resonator_id.is_some() || left_item.weapon_id.is_some() {
-            return Ok(left_item.clone());
+            return Ok((left_item.clone(), None));
         }
     }
 
@@ -646,81 +708,42 @@ pub(super) fn scan_frame_for_roster(
             if right_item.weapon_id.is_some() && right_item.source_screen == "resonator_weapon" {
                 right_item.source_screen = "backpack_weapon".to_string();
             }
-            Ok(right_item)
+            Ok((right_item, None))
         }
         (Ok(left_item), _)
             if left_item.source_screen == "resonator_chain" && left_item.sequence.is_some() =>
         {
-            Ok(left_item)
+            Ok((left_item, None))
         }
-        (left_res, right_res) => {
-            if let Some(seq) = detect_resonance_chain_sequence(frame) {
-                return Ok(ScannedRosterItem {
-                    source_screen: "resonator_chain".to_string(),
-                    resonator_id: None,
-                    resonator_name: None,
-                    resonator_level: None,
-                    sequence: Some(seq),
-                    weapon_id: None,
-                    weapon_name: None,
-                    weapon_level: None,
-                    weapon_rank: None,
-                    forte_levels: None,
-                    forte_bonus_nodes_unlocked: None,
-                    overview_stats: None,
-                    warnings: Vec::new(),
-                    raw_ocr_text: None,
-                });
-            }
-            if let Some(forte) = extract_forte_screen_with_ocr(frame, ocr) {
-                return Ok(ScannedRosterItem {
-                    source_screen: "resonator_forte".to_string(),
-                    resonator_id: None,
-                    resonator_name: None,
-                    resonator_level: None,
-                    sequence: None,
-                    weapon_id: None,
-                    weapon_name: None,
-                    weapon_level: None,
-                    weapon_rank: None,
-                    forte_levels: Some(forte.skill_levels),
-                    forte_bonus_nodes_unlocked: Some(forte.bonus_nodes_unlocked),
-                    overview_stats: None,
-                    warnings: Vec::new(),
-                    raw_ocr_text: None,
-                });
-            }
-            match (left_res, right_res) {
-                (Ok(left_item), _) => Ok(left_item),
-                (Err(_), Ok(right_item)) => Ok(right_item),
-                (Err(left_err), Err(_)) => Err(left_err),
-            }
-        }
+        (Ok(left_item), _) => Ok((left_item, None)),
+        (Err(_), Ok(right_item)) => Ok((right_item, None)),
+        (Err(left_err), Err(_)) => Err(left_err),
     }
 }
 
-/// Merges a [`ScannedRosterItem`] into the player's SQLite `resonator_builds` table.
+/// Merges a [`ScannedRosterItem`] into the player's SQLite `resonator_builds` table, optionally
+/// restricting Forte skill-level updates to slots where `forte_parsed_mask[i] == true`.
 ///
-/// Resolves the target Resonator from `scanned.resonator_id`, or falls back to
-/// `state.last_scanned_resonator_id()` and then `fallback_resonator_id` when scanning
-/// the Character → Weapon or Resonance Chain tab right after Overview, enforcing weapon-type
-/// compatibility whenever a weapon is present. Preserves existing saved fields not present
-/// on the current tab, or creates a new build with a compatible default weapon from
-/// `state.dataset()` when no weapon was scanned yet.
-pub fn merge_scanned_roster_into_build(
+/// Always enforces [`resonator_weapon_type_compatible`] whenever both a Resonator and Weapon are
+/// present (including direct `resonator_id` scans), never attaches an unequipped Backpack Weapon
+/// screen (`source_screen == "backpack_weapon"` without `Equipped by <Resonator>`) to
+/// `last_scanned_resonator_id`, and preserves previously saved fields not present on the current tab.
+pub fn merge_scanned_roster_into_build_with_mask(
     state: &AppState,
     scanned: &ScannedRosterItem,
     fallback_resonator_id: Option<&str>,
+    forte_parsed_mask: Option<[bool; 5]>,
 ) -> Result<Option<SavedResonatorBuild>, IpcError> {
     let dataset = state.dataset();
+    let has_resonator_fields = scanned.resonator_level.is_some()
+        || scanned.sequence.is_some()
+        || scanned.forte_levels.is_some()
+        || scanned.forte_bonus_nodes_unlocked.is_some();
     let has_actionable_data = scanned.resonator_id.is_some()
         || scanned.weapon_id.is_some()
         || scanned.weapon_level.is_some()
         || scanned.weapon_rank.is_some()
-        || scanned.resonator_level.is_some()
-        || scanned.sequence.is_some()
-        || scanned.forte_levels.is_some()
-        || scanned.forte_bonus_nodes_unlocked.is_some();
+        || has_resonator_fields;
 
     if !has_actionable_data {
         return Ok(None);
@@ -733,18 +756,36 @@ pub fn merge_scanned_roster_into_build(
         .filter(|id| !id.is_empty() && dataset.resonator(id).is_some())
         .map(str::to_string);
 
-    if let Some(ref id) = direct_resonator_id {
-        let _ = state.set_last_scanned_resonator_id(Some(id.clone()));
-    }
-
     let valid_weapon_id = scanned
         .weapon_id
         .as_deref()
         .map(str::trim)
         .filter(|wid| !wid.is_empty() && dataset.weapon(wid).is_some());
 
+    // Enforce weapon-type compatibility even when `direct_resonator_id` is `Some` (e.g., garbled
+    // `Equipped by` OCR mis-linking a Rectifier to a Broadblade Resonator).
+    let mut effective_weapon_id = valid_weapon_id;
+    let mut weapon_rejected_incompatible = false;
+    if let (Some(ref direct_id), Some(wid)) = (&direct_resonator_id, valid_weapon_id) {
+        if !resonator_weapon_type_compatible(direct_id, wid, dataset) {
+            weapon_rejected_incompatible = true;
+            effective_weapon_id = None;
+            if !has_resonator_fields {
+                return Ok(None);
+            }
+        }
+    }
+
+    if let Some(ref id) = direct_resonator_id {
+        let _ = state.set_last_scanned_resonator_id(Some(id.clone()));
+    }
+
     let resolved_resonator_id = if let Some(direct_id) = direct_resonator_id {
         Some(direct_id)
+    } else if scanned.source_screen == "backpack_weapon" {
+        // Unequipped Backpack Weapon screen without `Equipped by <Resonator>`: never associate
+        // with `last_scanned_resonator_id` or fallback to avoid overwriting a Resonator's weapon.
+        None
     } else {
         let cand1 = state
             .last_scanned_resonator_id()
@@ -757,7 +798,7 @@ pub fn merge_scanned_roster_into_build(
             .filter(|id| !id.is_empty() && dataset.resonator(id).is_some())
             .map(str::to_string);
 
-        if let Some(wid) = valid_weapon_id {
+        if let Some(wid) = effective_weapon_id {
             cand1
                 .filter(|cand| resonator_weapon_type_compatible(cand, wid, dataset))
                 .or_else(|| {
@@ -771,6 +812,14 @@ pub fn merge_scanned_roster_into_build(
     let Some(target_resonator_id) = resolved_resonator_id else {
         return Ok(None);
     };
+
+    // Final compatibility guard on `(target_resonator_id, effective_weapon_id)`.
+    if let Some(wid) = effective_weapon_id {
+        if !resonator_weapon_type_compatible(&target_resonator_id, wid, dataset) {
+            weapon_rejected_incompatible = true;
+            effective_weapon_id = None;
+        }
+    }
 
     let repo = state.lock_repo()?;
     let existing = repo
@@ -786,20 +835,26 @@ pub fn merge_scanned_roster_into_build(
             if let Some(seq) = scanned.sequence {
                 prev.sequence_node = seq.min(6);
             }
-            if let Some(weapon_id) = valid_weapon_id {
-                prev.weapon_id = Some(weapon_id.to_string());
-                if prev.weapon_rank == 0 {
-                    prev.weapon_rank = 1;
+            if !weapon_rejected_incompatible {
+                if let Some(weapon_id) = effective_weapon_id {
+                    prev.weapon_id = Some(weapon_id.to_string());
+                    if prev.weapon_rank == 0 {
+                        prev.weapon_rank = 1;
+                    }
+                }
+                if let Some(wlv) = scanned.weapon_level {
+                    prev.weapon_level = wlv.clamp(1, 90);
+                }
+                if let Some(rank) = scanned.weapon_rank {
+                    prev.weapon_rank = rank.clamp(1, 5);
                 }
             }
-            if let Some(wlv) = scanned.weapon_level {
-                prev.weapon_level = wlv.clamp(1, 90);
-            }
-            if let Some(rank) = scanned.weapon_rank {
-                prev.weapon_rank = rank.clamp(1, 5);
-            }
             if let Some(levels) = scanned.forte_levels {
-                prev.forte_levels = levels.map(|lv| lv.clamp(1, 10));
+                for (idx, &lv) in levels.iter().enumerate() {
+                    if forte_parsed_mask.is_none_or(|mask| mask[idx]) {
+                        prev.forte_levels[idx] = lv.clamp(1, 10);
+                    }
+                }
             }
             if let Some(nodes) = scanned.forte_bonus_nodes_unlocked {
                 prev.forte_bonus_nodes_unlocked = nodes.min(10);
@@ -812,15 +867,28 @@ pub fn merge_scanned_roster_into_build(
             prev
         }
         None => {
-            let weapon_id = valid_weapon_id
+            let weapon_id = effective_weapon_id
                 .map(str::to_string)
                 .or_else(|| default_weapon_id_for_resonator(&target_resonator_id, dataset));
-            let weapon_level = scanned.weapon_level.unwrap_or(90).clamp(1, 90);
-            let weapon_rank = scanned.weapon_rank.unwrap_or(1).clamp(1, 5);
-            let forte_levels = scanned
-                .forte_levels
-                .map(|levels| levels.map(|lv| lv.clamp(1, 10)))
-                .unwrap_or([1, 1, 1, 1, 1]);
+            let weapon_level = if weapon_rejected_incompatible {
+                90
+            } else {
+                scanned.weapon_level.unwrap_or(90).clamp(1, 90)
+            };
+            let weapon_rank = if weapon_rejected_incompatible {
+                1
+            } else {
+                scanned.weapon_rank.unwrap_or(1).clamp(1, 5)
+            };
+            let forte_levels = scanned.forte_levels.map_or([1, 1, 1, 1, 1], |levels| {
+                let mut out = [1u8; 5];
+                for (idx, &lv) in levels.iter().enumerate() {
+                    if forte_parsed_mask.is_none_or(|mask| mask[idx]) {
+                        out[idx] = lv.clamp(1, 10);
+                    }
+                }
+                out
+            });
             let forte_bonus_nodes_unlocked =
                 scanned.forte_bonus_nodes_unlocked.unwrap_or(0).min(10);
             SavedResonatorBuild {
@@ -849,6 +917,17 @@ pub fn merge_scanned_roster_into_build(
     }
 
     Ok(Some(build))
+}
+
+/// Merges a [`ScannedRosterItem`] into the player's SQLite `resonator_builds` table.
+///
+/// Delegates to [`merge_scanned_roster_into_build_with_mask`] with `forte_parsed_mask = None`.
+pub fn merge_scanned_roster_into_build(
+    state: &AppState,
+    scanned: &ScannedRosterItem,
+    fallback_resonator_id: Option<&str>,
+) -> Result<Option<SavedResonatorBuild>, IpcError> {
+    merge_scanned_roster_into_build_with_mask(state, scanned, fallback_resonator_id, None)
 }
 
 pub(super) fn build_roster_scan_toast(
@@ -1062,8 +1141,14 @@ pub fn scan_screen_roster_with_sources(
         ))
     })?;
 
-    let scanned = scan_frame_for_roster(&frame, profile, ocr, state.dataset())?;
-    let saved_build = merge_scanned_roster_into_build(state, &scanned, active_resonator_id)?;
+    let (scanned, forte_mask) =
+        scan_frame_for_roster_with_mask(&frame, profile, ocr, state.dataset())?;
+    let saved_build = merge_scanned_roster_into_build_with_mask(
+        state,
+        &scanned,
+        active_resonator_id,
+        forte_mask,
+    )?;
     let updated = saved_build.is_some();
 
     Ok(RosterScanResult {
@@ -1226,7 +1311,7 @@ pub fn start_watch_and_scan_roster(
     let capture_settings = state.load_capture_settings().unwrap_or_default();
     let profile = resolved_hud_profile(&capture_settings);
 
-    let Some(stop_flag) = state.try_reserve_scanner_stop()? else {
+    let Some(stop_flag) = state.try_reserve_scanner_stop_for("roster")? else {
         return Ok(false);
     };
 
@@ -1256,7 +1341,6 @@ pub fn start_watch_and_scan_roster(
             let _capture_guard = capture_guard;
             let mut prev_frame: Option<Frame> = None;
             let mut pending_stable_scan = false;
-            let mut last_resonator_id: Option<String> = None;
             let mut seen_signatures: HashSet<String> = HashSet::new();
             let mut last_screen_signature: Option<String> = None;
 
@@ -1275,31 +1359,33 @@ pub fn start_watch_and_scan_roster(
                             pending_stable_scan = true;
                         } else if pending_stable_scan {
                             pending_stable_scan = false;
+                            if compute_frame_mean_brightness(&curr_frame) < 3.0 {
+                                prev_frame = Some(curr_frame);
+                                thread::sleep(WATCH_SCAN_POLL_INTERVAL);
+                                continue;
+                            }
 
                             if let Some(app_state) = worker_app.try_state::<AppState>() {
-                                if let Ok(scanned) = scan_frame_for_roster(
+                                if let Ok((scanned, forte_mask)) = scan_frame_for_roster_with_mask(
                                     &curr_frame,
                                     &profile,
                                     ocr.as_ref(),
                                     app_state.dataset(),
                                 ) {
-                                    if let Some(valid_id) =
+                                    let last_resonator_id = if let Some(valid_id) =
                                         scanned.resonator_id.as_deref().map(str::trim).filter(
                                             |id| {
                                                 !id.is_empty()
                                                     && app_state.dataset().resonator(id).is_some()
                                             },
-                                        )
-                                    {
-                                        last_resonator_id = Some(valid_id.to_string());
-                                        let _ = app_state.set_last_scanned_resonator_id(
-                                            last_resonator_id.clone(),
-                                        );
-                                    } else if let Some(state_last) =
+                                        ) {
+                                        let id_owned = valid_id.to_string();
+                                        let _ = app_state
+                                            .set_last_scanned_resonator_id(Some(id_owned.clone()));
+                                        Some(id_owned)
+                                    } else {
                                         app_state.last_scanned_resonator_id().ok().flatten()
-                                    {
-                                        last_resonator_id = Some(state_last);
-                                    }
+                                    };
 
                                     let effective_res = scanned
                                         .resonator_id
@@ -1313,7 +1399,7 @@ pub fn start_watch_and_scan_roster(
                                         || scanned.forte_bonus_nodes_unlocked.is_some()
                                     {
                                         let sig = roster_scan_signature(&scanned, effective_res);
-                                        if !seen_signatures.insert(sig.clone()) {
+                                        if seen_signatures.contains(&sig) {
                                             if last_screen_signature.as_deref()
                                                 != Some(sig.as_str())
                                             {
@@ -1332,14 +1418,18 @@ pub fn start_watch_and_scan_roster(
                                                 emit_echo_scan_toast(&worker_app, &toast);
                                             }
                                         } else {
-                                            last_screen_signature = Some(sig);
-                                            match merge_scanned_roster_into_build(
+                                            last_screen_signature = Some(sig.clone());
+                                            match merge_scanned_roster_into_build_with_mask(
                                                 app_state.inner(),
                                                 &scanned,
                                                 last_resonator_id.as_deref(),
+                                                forte_mask,
                                             ) {
                                                 Ok(saved_build) => {
                                                     let updated = saved_build.is_some();
+                                                    if updated {
+                                                        seen_signatures.insert(sig);
+                                                    }
                                                     let result = RosterScanResult {
                                                         scanned,
                                                         saved_build,
@@ -1384,6 +1474,9 @@ pub fn start_watch_and_scan_roster(
                 thread::sleep(WATCH_SCAN_POLL_INTERVAL);
             }
 
+            if let Some(app_state) = worker_app.try_state::<AppState>() {
+                let _ = app_state.set_active_watch_scanner(None);
+            }
             emit_scanner_status_changed(&worker_app, false, "idle");
         }) {
         Ok(handle) => handle,

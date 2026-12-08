@@ -766,4 +766,126 @@ describe("OverlayHud", () => {
     expect(bars[bars.length - 1]).toHaveTextContent("F10 prêt");
     unmount();
   });
+
+  it("hydrates latest_overlay_snapshot on mount via onGetRuntimeStatus and computes dynamic WhiWa grades from whiwa_target_s_score", async () => {
+    const mockRuntimeStatus = vi.fn().mockResolvedValue({
+      telemetry_running: true,
+      active_watch_scanner: null,
+      latest_overlay_snapshot: {
+        ...ACTIVE_SNAPSHOT,
+        mode: "WhiWa" as const,
+        boss_hp_pct: null,
+        whiwa_score: 5000,
+        whiwa_target_s_score: 4500,
+        elapsed_secs: 60,
+      },
+    });
+
+    const { rerender } = render(<OverlayHud onGetRuntimeStatus={mockRuntimeStatus} />);
+
+    await waitFor(() => {
+      expect(mockRuntimeStatus).toHaveBeenCalledTimes(1);
+    });
+
+    expect(await screen.findByTestId("overlay-whiwa-score")).toHaveTextContent("5,000 pts");
+    // With target S = 4500: S = 4500, SS = 5000, SSS = 5500, A = 3015
+    expect(screen.getByTestId("overlay-whiwa-grade")).toHaveTextContent("SS");
+
+    // 4500 -> S (not SSS!)
+    rerender(
+      <OverlayHud
+        initialSnapshot={{
+          ...ACTIVE_SNAPSHOT,
+          mode: "WhiWa",
+          boss_hp_pct: null,
+          whiwa_score: 4500,
+          whiwa_target_s_score: 4500,
+        }}
+      />,
+    );
+    expect(screen.getByTestId("overlay-whiwa-grade")).toHaveTextContent("S");
+
+    // 5500 -> SSS
+    rerender(
+      <OverlayHud
+        initialSnapshot={{
+          ...ACTIVE_SNAPSHOT,
+          mode: "WhiWa",
+          boss_hp_pct: null,
+          whiwa_score: 5500,
+          whiwa_target_s_score: 4500,
+        }}
+      />,
+    );
+    expect(screen.getByTestId("overlay-whiwa-grade")).toHaveTextContent("SSS");
+
+    // 3100 (>= 4500 * 0.67 = 3015) -> A
+    rerender(
+      <OverlayHud
+        initialSnapshot={{
+          ...ACTIVE_SNAPSHOT,
+          mode: "WhiWa",
+          boss_hp_pct: null,
+          whiwa_score: 3100,
+          whiwa_target_s_score: 4500,
+        }}
+      />,
+    );
+    expect(screen.getByTestId("overlay-whiwa-grade")).toHaveTextContent("A");
+
+    // 2900 (< 3015) -> En cours
+    rerender(
+      <OverlayHud
+        initialSnapshot={{
+          ...ACTIVE_SNAPSHOT,
+          mode: "WhiWa",
+          boss_hp_pct: null,
+          whiwa_score: 2900,
+          whiwa_target_s_score: 4500,
+        }}
+      />,
+    );
+    expect(screen.getByTestId("overlay-whiwa-grade")).toHaveTextContent("En cours");
+  });
+
+  it("displays custom configured hotkeys from capture settings and rolls back hud_mode with error when update fails", async () => {
+    const mockGetCaptureSettings = vi.fn().mockResolvedValue({
+      capture_target: "auto",
+      hud_profile: "16:9",
+      hotkeys: {
+        toggle_run: "Ctrl+F7",
+        toggle_overlay: "Ctrl+F8",
+        toggle_overlay_lock: "Alt+L",
+        scan_echo: "Alt+S",
+      },
+    });
+    const mockFailingUpdate = vi
+      .fn<(settings: OverlaySettings) => Promise<OverlaySettings>>()
+      .mockRejectedValue({ code: "IPC_ERROR", message: "persistence error" });
+
+    render(
+      <OverlayHud
+        initialSnapshot={ACTIVE_SNAPSHOT}
+        initialLocked={false}
+        initialOverlaySettings={{ ...DEFAULT_OVERLAY_SETTINGS, hud_mode: "scan" }}
+        onGetCaptureSettings={mockGetCaptureSettings}
+        onUpdateOverlaySettings={mockFailingUpdate}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId("overlay-drag-banner")).toHaveTextContent(
+        "Déplaçable — glisser puis Alt+L pour verrouiller",
+      );
+    });
+    expect(screen.getByTestId("overlay-scan-hint")).toHaveTextContent("Alt+S");
+    expect(screen.getByTestId("overlay-scan-waiting")).toHaveTextContent("Alt+S");
+
+    // Clicking WhiWa fails -> rolls back to Scan and shows error banner
+    const switcher = screen.getByTestId("overlay-mode-switcher");
+    fireEvent.click(within(switcher).getByRole("button", { name: "WhiWa" }));
+
+    expect(await screen.findByTestId("overlay-mode-error")).toHaveTextContent("persistence error");
+    expect(screen.getByTestId("overlay-hud-mode-badge")).toHaveTextContent("Scan");
+  });
 });

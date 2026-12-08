@@ -6,14 +6,13 @@ use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
 
-use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
-use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, State};
 use wuwa_capture::platform::{default_frame_source_for_target, default_ocr_engine};
 use wuwa_capture::ports::{CaptureError, Frame, FrameSource, OcrEngine};
 use wuwa_capture::roi::{
-    compose_temporal_min_frame, crop_roi_rgba, detect_frame_change, preprocess_dark_panel_for_ocr,
+    compose_temporal_min_frame, crop_roi_rgba, detect_forte_bonus_nodes, detect_frame_change,
+    detect_resonance_chain_sequence, echo_backpack_title_roi, preprocess_dark_panel_for_ocr,
     HudCalibrationProfile, NormalizedRect,
 };
 use wuwa_data::import::{
@@ -27,20 +26,22 @@ use wuwa_domain::echo::{
 use wuwa_domain::model::Element;
 
 use super::roster::{
-    build_roster_scan_toast, merge_scanned_roster_into_build, scan_frame_for_roster,
-    RosterScanResult, SCANNER_ROSTER_DETECTED_EVENT,
+    build_roster_scan_toast, merge_scanned_roster_into_build_with_mask,
+    scan_frame_for_roster_with_mask, RosterScanResult, SCANNER_ROSTER_DETECTED_EVENT,
 };
 use super::{
-    compute_frame_mean_brightness, encode_rgba_preview_png_data_url, DashboardCaptureExclusionGuard,
+    compute_frame_mean_brightness, decode_base64_image_bytes, encode_rgba_preview_png_data_url,
+    DashboardCaptureExclusionGuard, MAX_IMAGE_BYTES,
 };
 use crate::error::IpcError;
 use crate::state::{resolved_hud_profile, AppState, CaptureSettings};
 
-pub(crate) const WATCH_SCAN_CHANGE_THRESHOLD: f64 = 0.04;
+pub(crate) const WATCH_SCAN_CHANGE_THRESHOLD: f64 = 0.015;
 pub(crate) const WATCH_SCAN_POLL_INTERVAL: Duration = Duration::from_millis(250);
 pub(crate) const ECHO_DIAG_PREVIEW_MAX_DIM: u32 = 480;
 pub(crate) const ECHO_BURST_FRAME_COUNT: usize = 3;
 pub(crate) const ECHO_BURST_INTERVAL: Duration = Duration::from_millis(55);
+pub(crate) const ECHO_BURST_MAX_STABILITY_CHANGE: f64 = 0.08;
 
 /// Tauri event emitted to `"dashboard"` whenever F10 or Watch & Scan parses Echoes.
 pub const SCANNER_ECHO_DETECTED_EVENT: &str = "scanner://echo-detected";
@@ -345,11 +346,22 @@ pub fn parse_discord_card_ocr_cmd(
 }
 
 /// Pure testable helper decoding an encoded PNG/JPEG/WebP byte buffer into an RGBA8 [`Frame`],
-/// running the supplied [`OcrEngine`], and parsing a WuWa Discord Bot build card.
+/// running dual-pass [`OcrEngine`] (raw RGBA + dark-panel preprocessed fallback), and parsing a
+/// WuWa Discord Bot build card or dark Echo screenshot.
 pub fn scan_image_bytes_with_ocr(
     bytes: &[u8],
     ocr: &dyn OcrEngine,
 ) -> Result<ParsedDiscordCard, IpcError> {
+    if bytes.len() > MAX_IMAGE_BYTES {
+        return Err(IpcError::new(
+            "IMAGE_TOO_LARGE",
+            format!(
+                "image buffer exceeds maximum allowed size of {} MiB",
+                MAX_IMAGE_BYTES / (1024 * 1024)
+            ),
+        ));
+    }
+
     let decoded = image::load_from_memory(bytes).map_err(|err| {
         IpcError::new(
             "INVALID_IMAGE",
@@ -358,68 +370,144 @@ pub fn scan_image_bytes_with_ocr(
     })?;
     let rgba = decoded.to_rgba8();
     let (width, height) = rgba.dimensions();
-    let frame = Frame::try_new(0, width, height, rgba.into_raw())?;
-    let raw_text = ocr.read_text(&frame)?;
-    parse_discord_card_ocr(&raw_text).map_err(IpcError::from)
+    let raw_bytes = rgba.into_raw();
+    let frame = Frame::try_new(0, width, height, raw_bytes.clone())?;
+
+    let pass1_ocr = ocr.read_text(&frame);
+    let pass1_parsed = match &pass1_ocr {
+        Ok(text) => Some(parse_discord_card_ocr(text)),
+        Err(_) => None,
+    };
+
+    if let Some(Ok(card1)) = &pass1_parsed {
+        let is_complete = !card1.echoes.is_empty()
+            && card1.echoes.iter().all(|e| e.substats.len() >= 5)
+            && card1.warnings.is_empty();
+        if is_complete {
+            return Ok(card1.clone());
+        }
+    }
+
+    let pass2_parsed = preprocess_dark_panel_for_ocr(width, height, &raw_bytes, 16, 0)
+        .ok()
+        .and_then(|pre| ocr.read_text(&pre).ok())
+        .map(|text| parse_discord_card_ocr(&text));
+
+    match (pass1_parsed, pass2_parsed) {
+        (Some(Ok(c1)), Some(Ok(c2))) => {
+            if score_parsed_echo_card(&c1, None) >= score_parsed_echo_card(&c2, None) {
+                Ok(c1)
+            } else {
+                Ok(c2)
+            }
+        }
+        (Some(Ok(c1)), _) => Ok(c1),
+        (_, Some(Ok(c2))) => Ok(c2),
+        (Some(Err(parse_err)), _) => Err(IpcError::from(parse_err)),
+        (_, Some(Err(parse_err))) => Err(IpcError::from(parse_err)),
+        (None, None) => match pass1_ocr {
+            Err(ocr_err) => Err(IpcError::from(ocr_err)),
+            Ok(_) => Err(IpcError::new(
+                "OCR_FAILED",
+                "image OCR returned no readable text",
+            )),
+        },
+    }
 }
 
-/// Tauri command decoding a base64-encoded PNG/JPEG/WebP build card screenshot, running native
-/// OS OCR, and parsing the Resonator, Weapon, and Echoes.
+/// Tauri command decoding a base64-encoded PNG/JPEG/WebP build card screenshot (up to 16 MiB),
+/// running native OS OCR with dark-panel fallback, and parsing the Resonator, Weapon, and Echoes.
 #[tauri::command(rename_all = "snake_case")]
 pub fn scan_image_base64_discord_card(
     state: State<'_, AppState>,
     image_base64: String,
 ) -> Result<ParsedDiscordCard, IpcError> {
-    let trimmed = image_base64.trim();
-    let raw_payload = if let Some(comma_idx) = trimmed.find(',') {
-        if trimmed[..comma_idx].starts_with("data:") {
-            &trimmed[comma_idx + 1..]
-        } else {
-            trimmed
-        }
-    } else {
-        trimmed
-    };
-
-    let cleaned: String = raw_payload
-        .chars()
-        .filter(|ch| !ch.is_whitespace())
-        .collect();
-    if cleaned.is_empty() {
-        return Err(IpcError::new(
-            "INVALID_BASE64",
-            "image_base64 payload must not be empty",
-        ));
-    }
-
-    let bytes = BASE64_STANDARD.decode(&cleaned).map_err(|err| {
-        IpcError::new(
-            "INVALID_BASE64",
-            format!("failed to decode base64 image payload: {err}"),
-        )
-    })?;
-
+    let bytes = decode_base64_image_bytes(&image_base64)?;
     let ocr = default_ocr_engine()?;
     let mut card = scan_image_bytes_with_ocr(&bytes, ocr.as_ref())?;
     refine_parsed_echoes_with_dataset(&mut card, state.dataset());
     Ok(card)
 }
 
-fn score_parsed_echo_card(card: &ParsedDiscordCard) -> isize {
-    let total_substats: usize = card.echoes.iter().map(|echo| echo.substats.len()).sum();
-    let positive = card
-        .echoes
-        .len()
-        .saturating_mul(100)
-        .saturating_add(total_substats.saturating_mul(10));
+fn is_known_echo_species(name: &str, dataset: Option<&StaticDataset>) -> bool {
+    let trimmed = name.trim();
+    if trimmed.is_empty()
+        || trimmed.eq_ignore_ascii_case("unknown")
+        || trimmed.starts_with("Echo #")
+    {
+        return false;
+    }
+    match dataset {
+        Some(ds) => ds
+            .echoes
+            .iter()
+            .any(|e| e.name.eq_ignore_ascii_case(trimmed)),
+        None => true,
+    }
+}
+
+fn is_known_sonata_set(name: &str, dataset: Option<&StaticDataset>) -> bool {
+    let trimmed = name.trim();
+    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("unknown") {
+        return false;
+    }
+    match dataset {
+        Some(ds) => ds
+            .sonata_sets
+            .iter()
+            .any(|s| s.name.eq_ignore_ascii_case(trimmed) || s.id.eq_ignore_ascii_case(trimmed)),
+        None => true,
+    }
+}
+
+fn is_valid_substat_value(substat: &wuwa_domain::echo::SubstatRoll) -> bool {
+    if !substat.value.is_finite() || substat.value <= 0.0 {
+        return false;
+    }
+    let bounds = substat.kind.roll_bounds();
+    substat.value >= bounds.min - 1e-4 && substat.value <= bounds.max + 1e-4
+}
+
+fn score_parsed_echo_card(card: &ParsedDiscordCard, dataset: Option<&StaticDataset>) -> isize {
+    let mut positive: usize = 0;
+    for echo in &card.echoes {
+        positive = positive.saturating_add(100);
+        if is_known_echo_species(&echo.name, dataset) {
+            positive = positive.saturating_add(45);
+        }
+        if is_known_sonata_set(&echo.sonata_set, dataset) {
+            positive = positive.saturating_add(35);
+        }
+        for substat in &echo.substats {
+            positive = positive.saturating_add(10);
+            if is_valid_substat_value(substat) {
+                positive = positive.saturating_add(3);
+            }
+        }
+    }
     let positive_i = isize::try_from(positive).unwrap_or(isize::MAX);
-    let warnings_i = isize::try_from(card.warnings.len()).unwrap_or(isize::MAX);
+    let warnings_i = isize::try_from(card.warnings.len().saturating_mul(2)).unwrap_or(isize::MAX);
     positive_i.saturating_sub(warnings_i)
 }
 
+fn is_complete_high_confidence_echo_card(
+    card: &ParsedDiscordCard,
+    dataset: Option<&StaticDataset>,
+) -> bool {
+    let Some(first) = card.echoes.first() else {
+        return false;
+    };
+    first.substats.len() >= 5
+        && is_known_echo_species(&first.name, dataset)
+        && is_known_sonata_set(&first.sonata_set, dataset)
+        && first.substats.iter().all(is_valid_substat_value)
+        && card.warnings.is_empty()
+}
+
 /// Runs dual-pass Echo panel OCR using a precomputed dark-on-white preprocessed [`Frame`]
-/// (Pass 1: preprocessed panel; Pass 2: raw RGBA crop when Pass 1 produced 0 echoes, `< 5`
-/// substats on the first echo, or any warnings) and returns the higher-scoring parsed card.
+/// (Pass 1: preprocessed panel; Pass 2: raw RGBA crop unless Pass 1 already parsed a known
+/// species, known Sonata set, and 5 valid substats with zero warnings) and returns the
+/// higher-scoring parsed card.
 fn scan_echo_panel_dual_pass_with_preprocessed(
     w: u32,
     h: u32,
@@ -427,18 +515,21 @@ fn scan_echo_panel_dual_pass_with_preprocessed(
     preprocessed: &Frame,
     timestamp_ms: u64,
     ocr: &dyn OcrEngine,
+    dataset: Option<&StaticDataset>,
 ) -> Result<ParsedDiscordCard, IpcError> {
     let pass1_ocr = ocr.read_text(preprocessed);
     let pass1_parsed = match &pass1_ocr {
-        Ok(text) => Some(parse_discord_card_ocr(text)),
+        Ok(text) => Some(parse_discord_card_ocr(text).map(|mut card| {
+            if let Some(ds) = dataset {
+                refine_parsed_echoes_with_dataset(&mut card, ds);
+            }
+            card
+        })),
         Err(_) => None,
     };
 
     if let Some(Ok(card1)) = &pass1_parsed {
-        let is_complete_pass1 = !card1.echoes.is_empty()
-            && card1.echoes[0].substats.len() >= 5
-            && card1.warnings.is_empty();
-        if is_complete_pass1 {
+        if is_complete_high_confidence_echo_card(card1, dataset) {
             return Ok(card1.clone());
         }
     }
@@ -446,13 +537,18 @@ fn scan_echo_panel_dual_pass_with_preprocessed(
     let raw_crop = Frame::try_new(timestamp_ms, w, h, rgba.to_vec())?;
     let pass2_ocr = ocr.read_text(&raw_crop);
     let pass2_parsed = match &pass2_ocr {
-        Ok(text) => Some(parse_discord_card_ocr(text)),
+        Ok(text) => Some(parse_discord_card_ocr(text).map(|mut card| {
+            if let Some(ds) = dataset {
+                refine_parsed_echoes_with_dataset(&mut card, ds);
+            }
+            card
+        })),
         Err(_) => None,
     };
 
     match (pass1_parsed, pass2_parsed) {
         (Some(Ok(c1)), Some(Ok(c2))) => {
-            if score_parsed_echo_card(&c1) >= score_parsed_echo_card(&c2) {
+            if score_parsed_echo_card(&c1, dataset) >= score_parsed_echo_card(&c2, dataset) {
                 Ok(c1)
             } else {
                 Ok(c2)
@@ -476,17 +572,91 @@ fn scan_echo_panel_dual_pass_with_preprocessed(
 }
 
 /// Runs dual-pass Echo panel OCR (Pass 1: dark-on-white contrast-inverted panel; Pass 2: raw RGBA
-/// crop when Pass 1 produced 0 echoes, `< 5` substats on the first echo, or any warnings) and
-/// returns the higher-scoring parsed card.
+/// crop when Pass 1 is incomplete or has unknown species/Sonata) and returns the higher-scoring card.
 fn scan_echo_panel_dual_pass(
     w: u32,
     h: u32,
     rgba: &[u8],
     timestamp_ms: u64,
     ocr: &dyn OcrEngine,
+    dataset: Option<&StaticDataset>,
 ) -> Result<ParsedDiscordCard, IpcError> {
     let preprocessed = preprocess_dark_panel_for_ocr(w, h, rgba, 16, timestamp_ms)?;
-    scan_echo_panel_dual_pass_with_preprocessed(w, h, rgba, &preprocessed, timestamp_ms, ocr)
+    scan_echo_panel_dual_pass_with_preprocessed(
+        w,
+        h,
+        rgba,
+        &preprocessed,
+        timestamp_ms,
+        ocr,
+        dataset,
+    )
+}
+
+/// When a parsed single Echo card has an unknown/garbled species name (e.g., Backpack right-hand
+/// Echo portrait art bleeding into the header line), runs a quick OCR pass on
+/// [`echo_backpack_title_roi`] and prepends the title line for re-parsing & dataset refinement.
+fn maybe_recover_echo_title_from_backpack_roi(
+    frame: &Frame,
+    card: &mut ParsedDiscordCard,
+    ocr: &dyn OcrEngine,
+    dataset: Option<&StaticDataset>,
+) {
+    if card.echoes.len() != 1 || is_known_echo_species(&card.echoes[0].name, dataset) {
+        return;
+    }
+
+    let Ok((tw, th, trgba)) = crop_roi_rgba(frame, echo_backpack_title_roi()) else {
+        return;
+    };
+
+    let title_text = preprocess_dark_panel_for_ocr(tw, th, &trgba, 16, frame.timestamp_ms)
+        .ok()
+        .and_then(|pre| ocr.read_text(&pre).ok())
+        .filter(|text| !text.trim().is_empty())
+        .or_else(|| {
+            Frame::try_new(frame.timestamp_ms, tw, th, trgba)
+                .ok()
+                .and_then(|raw| ocr.read_text(&raw).ok())
+                .filter(|text| !text.trim().is_empty())
+        });
+
+    let Some(title_raw) = title_text else {
+        return;
+    };
+
+    let Some(first_title_line) = title_raw
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+    else {
+        return;
+    };
+
+    if let Some(ref existing_raw) = card.raw_ocr_text {
+        let combined = format!("{first_title_line}\n{existing_raw}");
+        if let Ok(mut reparsed) = parse_discord_card_ocr(&combined) {
+            if let Some(ds) = dataset {
+                refine_parsed_echoes_with_dataset(&mut reparsed, ds);
+            }
+            if !reparsed.echoes.is_empty()
+                && score_parsed_echo_card(&reparsed, dataset)
+                    >= score_parsed_echo_card(card, dataset)
+            {
+                *card = reparsed;
+                return;
+            }
+        }
+    }
+
+    let mut patched = card.clone();
+    patched.echoes[0].name = first_title_line.to_string();
+    if let Some(ds) = dataset {
+        refine_parsed_echoes_with_dataset(&mut patched, ds);
+    }
+    if is_known_echo_species(&patched.echoes[0].name, dataset) {
+        *card = patched;
+    }
 }
 
 /// Pure testable implementation of 1-click visual & OCR Echo panel capture diagnostics.
@@ -527,6 +697,7 @@ pub fn test_echo_capture_diagnostics_with_sources(
             &preprocessed,
             frame.timestamp_ms,
             engine,
+            None,
         ) {
             Ok(card) => {
                 let raw = card
@@ -614,19 +785,24 @@ fn scan_echo_panel_single_frame(
     frame: &Frame,
     echo_roi: NormalizedRect,
     ocr: &dyn OcrEngine,
+    dataset: Option<&StaticDataset>,
 ) -> Result<ParsedDiscordCard, IpcError> {
     let (w, h, rgba) = crop_roi_rgba(frame, echo_roi)?;
-    scan_echo_panel_dual_pass(w, h, &rgba, frame.timestamp_ms, ocr)
+    let mut card = scan_echo_panel_dual_pass(w, h, &rgba, frame.timestamp_ms, ocr, dataset)?;
+    maybe_recover_echo_title_from_backpack_roi(frame, &mut card, ocr, dataset);
+    Ok(card)
 }
 
-/// Runs Echo panel OCR across a captured burst: when `frames.len() >= 2`, builds a per-pixel
-/// temporal-minimum composite frame (erasing transient bright 3D particles behind translucent
-/// Echo cards) and compares its parsed card score against the latest single frame, picking
-/// whichever [`ParsedDiscordCard`] has the higher `score_parsed_echo_card`.
+/// Runs Echo panel OCR across a captured burst: when `frames.len() >= 2` and consecutive frames
+/// are stable inside `echo_roi` (`detect_frame_change < 0.08`), crops the Echo ROI first, builds a
+/// per-pixel temporal-minimum composite (erasing transient bright 3D particles behind translucent
+/// Echo cards without creating a ghosted Franken-frame while scrolling), and compares its parsed
+/// card score against the latest single frame.
 fn scan_echo_panel_from_frames(
     frames: &[Frame],
     echo_roi: NormalizedRect,
     ocr: &dyn OcrEngine,
+    dataset: Option<&StaticDataset>,
 ) -> Result<ParsedDiscordCard, IpcError> {
     let latest = frames.last().ok_or_else(|| {
         IpcError::from(CaptureError::Unavailable(
@@ -635,18 +811,49 @@ fn scan_echo_panel_from_frames(
     })?;
 
     if frames.len() < 2 {
-        return scan_echo_panel_single_frame(latest, echo_roi, ocr);
+        return scan_echo_panel_single_frame(latest, echo_roi, ocr, dataset);
     }
 
-    let frame_refs: Vec<&Frame> = frames.iter().collect();
-    let temporal_result = compose_temporal_min_frame(&frame_refs)
-        .map_err(IpcError::from)
-        .and_then(|composite| scan_echo_panel_single_frame(&composite, echo_roi, ocr));
-    let latest_result = scan_echo_panel_single_frame(latest, echo_roi, ocr);
+    let is_burst_stable = frames.windows(2).all(|pair| {
+        detect_frame_change(&pair[0], &pair[1], echo_roi)
+            .is_ok_and(|delta| delta < ECHO_BURST_MAX_STABILITY_CHANGE)
+    });
+
+    if !is_burst_stable {
+        return scan_echo_panel_single_frame(latest, echo_roi, ocr, dataset);
+    }
+
+    // Crop Echo ROI on each frame before computing temporal-minimum to avoid full-frame allocation.
+    let cropped_frames: Result<Vec<Frame>, IpcError> = frames
+        .iter()
+        .map(|f| {
+            let (w, h, rgba) = crop_roi_rgba(f, echo_roi)?;
+            Frame::try_new(f.timestamp_ms, w, h, rgba).map_err(IpcError::from)
+        })
+        .collect();
+
+    let temporal_result = cropped_frames.and_then(|crops| {
+        let refs: Vec<&Frame> = crops.iter().collect();
+        let composite = compose_temporal_min_frame(&refs).map_err(IpcError::from)?;
+        let mut card = scan_echo_panel_dual_pass(
+            composite.width(),
+            composite.height(),
+            composite.rgba(),
+            composite.timestamp_ms,
+            ocr,
+            dataset,
+        )?;
+        maybe_recover_echo_title_from_backpack_roi(latest, &mut card, ocr, dataset);
+        Ok(card)
+    });
+
+    let latest_result = scan_echo_panel_single_frame(latest, echo_roi, ocr, dataset);
 
     match (temporal_result, latest_result) {
         (Ok(card_min), Ok(card_latest)) => {
-            if score_parsed_echo_card(&card_min) >= score_parsed_echo_card(&card_latest) {
+            if score_parsed_echo_card(&card_min, dataset)
+                >= score_parsed_echo_card(&card_latest, dataset)
+            {
                 Ok(card_min)
             } else {
                 Ok(card_latest)
@@ -659,8 +866,8 @@ fn scan_echo_panel_from_frames(
 }
 
 /// Pure testable helper capturing a burst of up to `burst_count` frames, building an anti-particle
-/// temporal-minimum composite when `burst_count >= 2`, and returning the highest-scoring parsed
-/// Echo card.
+/// temporal-minimum composite when `burst_count >= 2` and ROI-stable, and returning the
+/// highest-scoring parsed Echo card.
 pub fn scan_screen_echo_burst_with_sources(
     frame_source: &mut dyn FrameSource,
     ocr: &dyn OcrEngine,
@@ -669,7 +876,7 @@ pub fn scan_screen_echo_burst_with_sources(
     interval: Duration,
 ) -> Result<ParsedDiscordCard, IpcError> {
     let frames = capture_burst_frames(frame_source, burst_count, interval)?;
-    scan_echo_panel_from_frames(&frames, profile.echo_details_panel, ocr)
+    scan_echo_panel_from_frames(&frames, profile.echo_details_panel, ocr, None)
 }
 
 /// Pure testable helper capturing one frame, cropping the Echo details panel ROI, running dual-pass
@@ -683,18 +890,22 @@ pub fn scan_screen_echo_with_sources(
 }
 
 /// Captures a 3-frame anti-particle burst using the persisted capture target and HUD profile
-/// and parses the Echo details panel.
+/// and parses the Echo details panel with dataset refinement and Backpack title ROI fallback.
 pub fn scan_screen_echo_once_impl(state: &AppState) -> Result<ParsedDiscordCard, IpcError> {
     let settings = state.load_capture_settings().unwrap_or_default();
     let mut frame_source = default_frame_source_for_target(Some(settings.capture_target.as_str()))?;
     let ocr = default_ocr_engine()?;
     let profile = resolved_hud_profile(&settings);
-    let mut card = scan_screen_echo_burst_with_sources(
+    let frames = capture_burst_frames(
         frame_source.as_mut(),
-        ocr.as_ref(),
-        &profile,
         ECHO_BURST_FRAME_COUNT,
         ECHO_BURST_INTERVAL,
+    )?;
+    let mut card = scan_echo_panel_from_frames(
+        &frames,
+        profile.echo_details_panel,
+        ocr.as_ref(),
+        Some(state.dataset()),
     )?;
     refine_parsed_echoes_with_dataset(&mut card, state.dataset());
     Ok(card)
@@ -738,26 +949,81 @@ fn echo_dedup_signature(echo: &Echo) -> String {
     )
 }
 
-/// Persists unseen scanned Echoes into SQLite, deduplicating against all existing Echoes by
-/// normalized stat signature and assigning collision-free `scan-<hash>` IDs when needed.
+fn echo_base_identity_key(echo: &Echo) -> String {
+    let main_scaled = (echo.main_stat_value * 10_000.0).round() as i64;
+    format!(
+        "{}|{:?}|{}|{:?}|{}",
+        echo.name.trim().to_ascii_lowercase(),
+        echo.cost,
+        echo.sonata_set.trim().to_ascii_lowercase(),
+        echo.main_stat_kind,
+        main_scaled
+    )
+}
+
+fn substats_is_strict_superset(smaller: &Echo, larger: &Echo) -> bool {
+    if larger.substats.len() <= smaller.substats.len() {
+        return false;
+    }
+    smaller.substats.iter().all(|s| {
+        let s_scaled = (s.value * 10_000.0).round() as i64;
+        larger.substats.iter().any(|l| {
+            l.kind == s.kind && ((l.value * 10_000.0).round() as i64 - s_scaled).abs() <= 1
+        })
+    })
+}
+
+/// Persists unseen scanned Echoes into SQLite in a single transaction via `upsert_echoes_batch`,
+/// deduplicating against existing Echoes by normalized stat signature, upgrading partial Echoes
+/// in-place when a richer superset scan arrives, and updating `locked_by_resonator` when changed.
 ///
-/// Returns `(newly_saved_echoes, duplicate_count)`.
+/// Returns `(newly_saved_or_upgraded_echoes, duplicate_count)`.
 pub fn persist_scanned_echoes_dedup(
     state: &AppState,
     echoes: &[Echo],
 ) -> Result<(Vec<Echo>, usize), IpcError> {
-    let repo = state.lock_repo()?;
-    let existing = repo.list_echoes()?;
-    let mut seen_signatures: HashSet<String> = existing.iter().map(echo_dedup_signature).collect();
-    let mut used_ids: HashSet<String> = existing.into_iter().map(|e| e.id).collect();
+    let mut repo = state.lock_repo()?;
+    let mut existing = repo.list_echoes()?;
+    let mut index_by_sig: HashMap<String, usize> = existing
+        .iter()
+        .enumerate()
+        .map(|(idx, e)| (echo_dedup_signature(e), idx))
+        .collect();
+    let mut used_ids: HashSet<String> = existing.iter().map(|e| e.id.clone()).collect();
 
-    let mut saved = Vec::new();
+    let mut to_upsert = Vec::new();
     let mut duplicate_count = 0usize;
 
     for echo in echoes {
         let sig = echo_dedup_signature(echo);
-        if !seen_signatures.insert(sig.clone()) {
-            duplicate_count += 1;
+        if let Some(&existing_idx) = index_by_sig.get(&sig) {
+            let prev = &mut existing[existing_idx];
+            if echo.locked_by_resonator.is_some()
+                && prev.locked_by_resonator != echo.locked_by_resonator
+            {
+                prev.locked_by_resonator = echo.locked_by_resonator.clone();
+                to_upsert.push(prev.clone());
+            } else {
+                duplicate_count += 1;
+            }
+            continue;
+        }
+
+        // Check if an existing partial Echo with the same species/cost/sonata/main stat can be
+        // upgraded in-place by this richer superset scan.
+        let base_key = echo_base_identity_key(echo);
+        if let Some((upgrade_idx, _)) = existing.iter().enumerate().find(|(_, prev)| {
+            echo_base_identity_key(prev) == base_key && substats_is_strict_superset(prev, echo)
+        }) {
+            let old_sig = echo_dedup_signature(&existing[upgrade_idx]);
+            index_by_sig.remove(&old_sig);
+            let prev = &mut existing[upgrade_idx];
+            prev.substats = echo.substats.clone();
+            if echo.locked_by_resonator.is_some() {
+                prev.locked_by_resonator = echo.locked_by_resonator.clone();
+            }
+            index_by_sig.insert(sig, upgrade_idx);
+            to_upsert.push(prev.clone());
             continue;
         }
 
@@ -776,12 +1042,18 @@ pub fn persist_scanned_echoes_dedup(
             candidate.id = final_id;
         }
 
-        repo.upsert_echo(&candidate)?;
         used_ids.insert(candidate.id.clone());
-        saved.push(candidate);
+        let new_idx = existing.len();
+        existing.push(candidate.clone());
+        index_by_sig.insert(sig, new_idx);
+        to_upsert.push(candidate);
     }
 
-    Ok((saved, duplicate_count))
+    if !to_upsert.is_empty() {
+        repo.upsert_echoes_batch(&to_upsert)?;
+    }
+
+    Ok((to_upsert, duplicate_count))
 }
 
 /// Builds a compact [`EchoScanToastPayload`] summarizing a global `F10` or Watch & Scan result.
@@ -912,8 +1184,52 @@ pub fn smart_scan_burst_with_sources(
         ))
     })?;
 
-    // Step 1: Try Echo details panel on the right half (temporal-min composite vs latest frame).
-    if let Ok(mut card) = scan_echo_panel_from_frames(&frames, profile.echo_details_panel, ocr) {
+    // Fast upfront black-frame rejection: avoid burning ~18 OCR calls on DX12 exclusive-fullscreen
+    // black frames and return a clear actionable toast immediately.
+    if compute_frame_mean_brightness(latest_frame) < 3.0 {
+        let toast = EchoScanToastPayload {
+            source: "f10".to_string(),
+            status: "error".to_string(),
+            title: "Scan F10 — Écran noir".to_string(),
+            detail: "Capture noire détectée — passez le jeu en Fenêtré sans bordure (Borderless)"
+                .to_string(),
+            echo_name: None,
+            substat_count: 0,
+            saved_count: 0,
+            duplicate_count: 0,
+        };
+        return Ok(SmartScanOutcome::NothingDetected { toast });
+    }
+
+    // Fast (<1ms) sidebar CV detectors run BEFORE blind Echo/Roster OCR so Forte and Resonance
+    // Chain screens can never be hijacked by overlapping background text.
+    if detect_resonance_chain_sequence(latest_frame).is_some()
+        || detect_forte_bonus_nodes(latest_frame).is_some()
+    {
+        if let Ok((scanned, forte_mask)) =
+            scan_frame_for_roster_with_mask(latest_frame, profile, ocr, state.dataset())
+        {
+            let saved_build =
+                merge_scanned_roster_into_build_with_mask(state, &scanned, None, forte_mask)?;
+            let updated = saved_build.is_some();
+            let result = RosterScanResult {
+                scanned,
+                saved_build,
+                updated,
+            };
+            let toast = build_roster_scan_toast("f10", state.dataset(), Ok(&result), false);
+            return Ok(SmartScanOutcome::Roster { result, toast });
+        }
+    }
+
+    // Step 1: Try Echo details panel on the right half (ROI-gated temporal-min vs latest frame,
+    // with Backpack title ROI fallback when the Echo species name is garbled).
+    if let Ok(mut card) = scan_echo_panel_from_frames(
+        &frames,
+        profile.echo_details_panel,
+        ocr,
+        Some(state.dataset()),
+    ) {
         refine_parsed_echoes_with_dataset(&mut card, state.dataset());
         if !card.echoes.is_empty() {
             let (saved, duplicate_count) = persist_scanned_echoes_dedup(state, &card.echoes)?;
@@ -938,14 +1254,17 @@ pub fn smart_scan_burst_with_sources(
     }
 
     // Step 2: Fall back to Resonator Overview / Weapon / Resonance Chain S0–S6 on the latest frame.
-    if let Ok(scanned) = scan_frame_for_roster(latest_frame, profile, ocr, state.dataset()) {
+    if let Ok((scanned, forte_mask)) =
+        scan_frame_for_roster_with_mask(latest_frame, profile, ocr, state.dataset())
+    {
         if scanned.resonator_id.is_some()
             || scanned.weapon_id.is_some()
             || scanned.sequence.is_some()
             || scanned.forte_levels.is_some()
             || scanned.forte_bonus_nodes_unlocked.is_some()
         {
-            let saved_build = merge_scanned_roster_into_build(state, &scanned, None)?;
+            let saved_build =
+                merge_scanned_roster_into_build_with_mask(state, &scanned, None, forte_mask)?;
             let updated = saved_build.is_some();
             let result = RosterScanResult {
                 scanned,
@@ -1070,16 +1389,9 @@ pub fn start_watch_and_scan_echoes(
     let capture_settings = state.load_capture_settings().unwrap_or_default();
     let echo_roi = resolved_hud_profile(&capture_settings).echo_details_panel;
 
-    let Some(stop_flag) = state.try_reserve_scanner_stop()? else {
+    let Some(stop_flag) = state.try_reserve_scanner_stop_for("echoes")? else {
         return Ok(false);
     };
-
-    let initial_seen_signatures: HashSet<String> = state
-        .lock_repo()
-        .ok()
-        .and_then(|repo| repo.list_echoes().ok())
-        .map(|echoes| echoes.iter().map(echo_dedup_signature).collect())
-        .unwrap_or_default();
 
     let mut frame_source =
         match default_frame_source_for_target(Some(capture_settings.capture_target.as_str())) {
@@ -1108,7 +1420,8 @@ pub fn start_watch_and_scan_echoes(
             let roi = echo_roi;
             let mut prev_frame: Option<Frame> = None;
             let mut pending_stable_scan = false;
-            let mut seen_signatures: HashSet<String> = initial_seen_signatures;
+            let mut pending_candidate_sig: Option<String> = None;
+            let mut seen_signatures: HashSet<String> = HashSet::new();
             let mut last_screen_signature: Option<String> = None;
 
             while !worker_stop.load(Ordering::Relaxed) {
@@ -1117,39 +1430,94 @@ pub fn start_watch_and_scan_echoes(
                         if let Ok(change) = detect_frame_change(prev, &curr_frame, roi) {
                             if change > WATCH_SCAN_CHANGE_THRESHOLD {
                                 pending_stable_scan = true;
+                                pending_candidate_sig = None;
                             } else if pending_stable_scan {
-                                pending_stable_scan = false;
-                                if let Ok((w, h, rgba)) = crop_roi_rgba(&curr_frame, roi) {
-                                    if let Ok(mut parsed) = scan_echo_panel_dual_pass(
-                                        w,
-                                        h,
-                                        &rgba,
-                                        curr_frame.timestamp_ms,
-                                        ocr.as_ref(),
-                                    ) {
-                                        if let Some(app_state) = worker_app.try_state::<AppState>()
-                                        {
-                                            refine_parsed_echoes_with_dataset(
-                                                &mut parsed,
-                                                app_state.dataset(),
-                                            );
-                                        }
-                                        if parsed.echoes.is_empty() {
-                                            prev_frame = Some(curr_frame);
-                                            thread::sleep(WATCH_SCAN_POLL_INTERVAL);
-                                            continue;
+                                if compute_frame_mean_brightness(&curr_frame) < 3.0 {
+                                    pending_stable_scan = false;
+                                    pending_candidate_sig = None;
+                                    prev_frame = Some(curr_frame);
+                                    thread::sleep(WATCH_SCAN_POLL_INTERVAL);
+                                    continue;
+                                }
+
+                                let app_state = worker_app.try_state::<AppState>();
+                                let dataset_opt = app_state.as_deref().map(AppState::dataset);
+
+                                // Use 2-frame temporal-min over the cropped Echo ROI while frames
+                                // are stable (`change <= 0.015 < 0.08`) to erase 3D particles.
+                                let burst = [prev.clone(), curr_frame.clone()];
+                                if let Ok(mut parsed) = scan_echo_panel_from_frames(
+                                    &burst,
+                                    roi,
+                                    ocr.as_ref(),
+                                    dataset_opt,
+                                ) {
+                                    if let Some(ds) = dataset_opt {
+                                        refine_parsed_echoes_with_dataset(&mut parsed, ds);
+                                    }
+                                    if parsed.echoes.is_empty() {
+                                        pending_stable_scan = false;
+                                        pending_candidate_sig = None;
+                                        prev_frame = Some(curr_frame);
+                                        thread::sleep(WATCH_SCAN_POLL_INTERVAL);
+                                        continue;
+                                    }
+
+                                    let primary_sig = echo_dedup_signature(&parsed.echoes[0]);
+                                    let watch_sig = format!(
+                                        "{primary_sig}|{:?}",
+                                        parsed.echoes[0].locked_by_resonator
+                                    );
+                                    let is_complete_known =
+                                        is_complete_high_confidence_echo_card(&parsed, dataset_opt);
+
+                                    // Require 2 coherent readings (or 1 complete valid 5-substat
+                                    // known-species/known-sonata reading) before auto-persisting.
+                                    if !is_complete_known
+                                        && pending_candidate_sig.as_deref()
+                                            != Some(watch_sig.as_str())
+                                    {
+                                        pending_candidate_sig = Some(watch_sig);
+                                        prev_frame = Some(curr_frame);
+                                        thread::sleep(WATCH_SCAN_POLL_INTERVAL);
+                                        continue;
+                                    }
+
+                                    pending_stable_scan = false;
+                                    pending_candidate_sig = None;
+
+                                    if let Some(app_state) = app_state {
+                                        // Re-sync `seen_signatures` against SQLite so Echoes
+                                        // deleted in the UI can be re-scanned immediately.
+                                        if let Ok(repo) = app_state.lock_repo() {
+                                            if let Ok(db_echoes) = repo.list_echoes() {
+                                                seen_signatures = db_echoes
+                                                    .iter()
+                                                    .map(|e| {
+                                                        format!(
+                                                            "{}|{:?}",
+                                                            echo_dedup_signature(e),
+                                                            e.locked_by_resonator
+                                                        )
+                                                    })
+                                                    .collect();
+                                            }
                                         }
 
-                                        let primary_sig = echo_dedup_signature(&parsed.echoes[0]);
                                         let has_unseen = parsed.echoes.iter().any(|echo| {
-                                            !seen_signatures.contains(&echo_dedup_signature(echo))
+                                            let key = format!(
+                                                "{}|{:?}",
+                                                echo_dedup_signature(echo),
+                                                echo.locked_by_resonator
+                                            );
+                                            !seen_signatures.contains(&key)
                                         });
 
                                         if !has_unseen {
                                             if last_screen_signature.as_deref()
-                                                != Some(primary_sig.as_str())
+                                                != Some(watch_sig.as_str())
                                             {
-                                                last_screen_signature = Some(primary_sig);
+                                                last_screen_signature = Some(watch_sig);
                                                 let toast = build_scan_toast_payload(
                                                     "watch_scan",
                                                     Ok((&parsed, &[], parsed.echoes.len())),
@@ -1158,64 +1526,58 @@ pub fn start_watch_and_scan_echoes(
                                             }
                                         } else {
                                             let prev_screen_same = last_screen_signature.as_deref()
-                                                == Some(primary_sig.as_str());
-                                            last_screen_signature = Some(primary_sig);
+                                                == Some(watch_sig.as_str());
+                                            last_screen_signature = Some(watch_sig);
 
-                                            for echo in &parsed.echoes {
-                                                seen_signatures.insert(echo_dedup_signature(echo));
-                                            }
-
-                                            if let Some(app_state) =
-                                                worker_app.try_state::<AppState>()
-                                            {
-                                                match persist_scanned_echoes_dedup(
-                                                    app_state.inner(),
-                                                    &parsed.echoes,
-                                                ) {
-                                                    Ok((saved, duplicate_count)) => {
-                                                        if !saved.is_empty() {
-                                                            let toast = build_scan_toast_payload(
-                                                                "watch_scan",
-                                                                Ok((
-                                                                    &parsed,
-                                                                    &saved,
-                                                                    duplicate_count,
-                                                                )),
-                                                            );
-                                                            parsed.echoes = saved;
-                                                            let _ = worker_app.emit_to(
-                                                                "dashboard",
-                                                                SCANNER_ECHO_DETECTED_EVENT,
-                                                                &parsed,
-                                                            );
-                                                            emit_echo_scan_toast(
-                                                                &worker_app,
-                                                                &toast,
-                                                            );
-                                                        } else if duplicate_count > 0
-                                                            && !prev_screen_same
-                                                        {
-                                                            let toast = build_scan_toast_payload(
-                                                                "watch_scan",
-                                                                Ok((&parsed, &[], duplicate_count)),
-                                                            );
-                                                            emit_echo_scan_toast(
-                                                                &worker_app,
-                                                                &toast,
-                                                            );
-                                                        }
+                                            match persist_scanned_echoes_dedup(
+                                                app_state.inner(),
+                                                &parsed.echoes,
+                                            ) {
+                                                Ok((saved, duplicate_count)) => {
+                                                    // Insert into `seen_signatures` ONLY AFTER
+                                                    // DB persistence succeeds.
+                                                    for echo in &saved {
+                                                        seen_signatures.insert(format!(
+                                                            "{}|{:?}",
+                                                            echo_dedup_signature(echo),
+                                                            echo.locked_by_resonator
+                                                        ));
                                                     }
-                                                    Err(err) => {
+                                                    if !saved.is_empty() {
                                                         let toast = build_scan_toast_payload(
                                                             "watch_scan",
-                                                            Err(&err),
+                                                            Ok((&parsed, &saved, duplicate_count)),
+                                                        );
+                                                        parsed.echoes = saved;
+                                                        let _ = worker_app.emit_to(
+                                                            "dashboard",
+                                                            SCANNER_ECHO_DETECTED_EVENT,
+                                                            &parsed,
+                                                        );
+                                                        emit_echo_scan_toast(&worker_app, &toast);
+                                                    } else if duplicate_count > 0
+                                                        && !prev_screen_same
+                                                    {
+                                                        let toast = build_scan_toast_payload(
+                                                            "watch_scan",
+                                                            Ok((&parsed, &[], duplicate_count)),
                                                         );
                                                         emit_echo_scan_toast(&worker_app, &toast);
                                                     }
                                                 }
+                                                Err(err) => {
+                                                    let toast = build_scan_toast_payload(
+                                                        "watch_scan",
+                                                        Err(&err),
+                                                    );
+                                                    emit_echo_scan_toast(&worker_app, &toast);
+                                                }
                                             }
                                         }
                                     }
+                                } else {
+                                    pending_stable_scan = false;
+                                    pending_candidate_sig = None;
                                 }
                             }
                         }
@@ -1228,6 +1590,9 @@ pub fn start_watch_and_scan_echoes(
                 thread::sleep(WATCH_SCAN_POLL_INTERVAL);
             }
 
+            if let Some(app_state) = worker_app.try_state::<AppState>() {
+                let _ = app_state.set_active_watch_scanner(None);
+            }
             emit_scanner_status_changed(&worker_app, false, "idle");
         }) {
         Ok(handle) => handle,

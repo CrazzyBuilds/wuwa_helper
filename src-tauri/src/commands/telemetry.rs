@@ -1,12 +1,11 @@
 //! Live 0-Touch telemetry worker, combat run history & diagnostics, demo simulation, and capture diagnostics commands.
 
+use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{mpsc, Arc, Mutex};
 use std::thread;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
-use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, State};
 use wuwa_capture::platform::{
@@ -16,12 +15,11 @@ use wuwa_capture::ports::{CaptureError, Frame, FrameSource, OcrEngine};
 use wuwa_capture::replay::{MemoryFrameSource, StubOcrEngine, SyntheticHudBuilder};
 use wuwa_capture::roi::{
     crop_roi_rgba, detect_active_slot, detect_forte_bonus_nodes, detect_pause_modal,
-    detect_resonance_chain_sequence, extract_forte_screen_with_ocr, extract_telemetry_sample,
-    extract_telemetry_sample_for_mode, extract_whiwa_score_with_debug, measure_boss_hp_pct,
-    measure_concerto_pct, parse_timer_text, preprocess_whiwa_soft_timer_for_ocr,
-    threshold_bright_text_to_bw_padded, threshold_hud_timer_to_bw_padded,
-    threshold_whiwa_cyan_timer_to_bw_padded, threshold_whiwa_score_to_bw_padded,
-    ForteScreenDetection, HudCalibrationProfile, NormalizedRect,
+    detect_resonance_chain_sequence, extract_forte_screen_with_ocr, extract_stage_timer_with_debug,
+    extract_telemetry_sample, extract_telemetry_sample_for_mode, extract_whiwa_score_for_mode,
+    measure_boss_hp_pct, measure_concerto_pct, threshold_hud_timer_to_bw_padded,
+    threshold_whiwa_score_to_bw_padded, ForteScreenDetection, HudCalibrationProfile,
+    NormalizedRect,
 };
 use wuwa_data::import::refine_parsed_echoes_with_dataset;
 use wuwa_data::storage::CombatRunRecord;
@@ -35,8 +33,8 @@ use wuwa_domain::telemetry::{
 use super::echoes::{test_echo_capture_diagnostics_with_sources, EchoCaptureDiagnosticsResult};
 use super::roster::{test_roster_capture_diagnostics_with_sources, RosterCaptureDiagnosticsResult};
 use super::{
-    compute_frame_mean_brightness, encode_rgba_to_png_data_url, DashboardCaptureExclusionGuard,
-    DEFAULT_TARGET_ROTATION_SECS,
+    compute_frame_mean_brightness, decode_base64_image_bytes, encode_rgba_to_png_data_url,
+    DashboardCaptureExclusionGuard, DEFAULT_TARGET_ROTATION_SECS, MAX_IMAGE_BYTES,
 };
 use crate::error::IpcError;
 use crate::state::{resolved_hud_profile, AppState, CaptureSettings, CollectedLiveTelemetry};
@@ -44,10 +42,14 @@ use crate::state::{resolved_hud_profile, AppState, CaptureSettings, CollectedLiv
 static RUN_ID_COUNTER: AtomicU64 = AtomicU64::new(1);
 
 const LIVE_INPUT_POLL_INTERVAL: Duration = Duration::from_millis(20);
-const LIVE_FRAME_POLL_EVERY_TICKS: u32 = 5;
+const LIVE_FRAME_POLL_INTERVAL: Duration = Duration::from_millis(100);
 const MAX_COMBAT_RUN_NOTE_CHARS: usize = 280;
-const MAX_DIAGNOSTIC_IMAGE_BYTES: usize = 16 * 1024 * 1024;
-const MAX_DIAGNOSTIC_IMAGE_BASE64_CHARS: usize = (MAX_DIAGNOSTIC_IMAGE_BYTES / 3 + 2) * 4;
+const MAX_IN_MEMORY_SAMPLES: usize = 18_000;
+const MAX_IN_MEMORY_INPUTS: usize = 100_000;
+const BOSS_HP_MEDIAN_WINDOW: usize = 3;
+const BOSS_HP_UPWARD_CONFIRM_STREAK: u8 = 4;
+const BOSS_HP_MAX_SINGLE_STEP_DROP_PCT: f64 = 25.0;
+const MIN_AUTO_RUN_REPORT_DURATION_SECS: f64 = 2.0;
 
 /// Event payload emitted on `"telemetry://status-changed"` when live telemetry starts or stops.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -189,16 +191,18 @@ fn parse_stored_diagnostic_report(
     record: &CombatRunRecord,
 ) -> Result<RunDiagnosticReport, IpcError> {
     if let Some(first) = record.events.first() {
-        if let Ok(full_report) = serde_json::from_value::<RunDiagnosticReport>(first.clone()) {
+        if let Ok(mut full_report) = serde_json::from_value::<RunDiagnosticReport>(first.clone()) {
+            full_report.run_id = Some(record.id.clone());
             return Ok(full_report);
         }
 
         if let Some(obj) = first.as_object() {
             if obj.get("kind").and_then(serde_json::Value::as_str) == Some("diagnostic_report_v1") {
                 if let Some(report_val) = obj.get("report") {
-                    if let Ok(full_report) =
+                    if let Ok(mut full_report) =
                         serde_json::from_value::<RunDiagnosticReport>(report_val.clone())
                     {
+                        full_report.run_id = Some(record.id.clone());
                         return Ok(full_report);
                     }
                 }
@@ -253,6 +257,7 @@ fn parse_stored_diagnostic_report(
                     .collect();
 
                 return Ok(RunDiagnosticReport {
+                    run_id: Some(record.id.clone()),
                     mode,
                     floor_name,
                     duration_secs: record.duration_secs,
@@ -392,13 +397,17 @@ fn persist_diagnostic_report(
     prefix: &str,
     floor_id: Option<String>,
     team_id: Option<String>,
-    report: &RunDiagnosticReport,
-) -> Result<(), IpcError> {
+    report: &mut RunDiagnosticReport,
+) -> Result<Option<String>, IpcError> {
     if !report.duration_secs.is_finite() || report.duration_secs <= 0.0 {
-        return Ok(());
+        return Ok(None);
     }
 
-    let report_value = serde_json::to_value(report).map_err(|err| {
+    let run_id = next_run_id(prefix);
+    let mut persisted_report = report.clone();
+    persisted_report.run_id = Some(run_id.clone());
+
+    let report_value = serde_json::to_value(&persisted_report).map_err(|err| {
         IpcError::new(
             "SERIALIZATION_ERROR",
             format!("failed to serialize RunDiagnosticReport: {err}"),
@@ -407,7 +416,7 @@ fn persist_diagnostic_report(
     let events = vec![report_value];
 
     let record = CombatRunRecord {
-        id: next_run_id(prefix),
+        id: run_id.clone(),
         mode: endgame_mode_label(report.mode).to_string(),
         floor_id,
         team_id,
@@ -422,7 +431,9 @@ fn persist_diagnostic_report(
     };
 
     let repo = state.lock_repo()?;
-    repo.insert_combat_run(&record).map_err(IpcError::from)
+    repo.insert_combat_run(&record).map_err(IpcError::from)?;
+    report.run_id = Some(run_id.clone());
+    Ok(Some(run_id))
 }
 
 /// Runs a 30-second synthetic ToA telemetry simulation through the full CV ROI extraction,
@@ -592,8 +603,8 @@ fn run_demo_telemetry_simulation_with_snapshot(
         whiwa_target_s_score: None,
     };
 
-    let report = analyze_combat_run(&analysis_input)?;
-    persist_diagnostic_report(state, "demo", Some(floor.id.clone()), None, &report)?;
+    let mut report = analyze_combat_run(&analysis_input)?;
+    let _ = persist_diagnostic_report(state, "demo", Some(floor.id.clone()), None, &mut report)?;
 
     Ok((report, final_snapshot))
 }
@@ -767,13 +778,61 @@ pub(super) struct LiveFrameStepOutput {
     pub(super) completed_attempt: Option<(Vec<FrameTelemetrySample>, Vec<InputEvent>)>,
 }
 
+fn smooth_live_boss_hp(
+    window: &mut VecDeque<f64>,
+    upward_streak: &mut u8,
+    last_hp: Option<f64>,
+    raw_clamped: f64,
+) -> f64 {
+    if window.len() >= BOSS_HP_MEDIAN_WINDOW {
+        let _ = window.pop_front();
+    }
+    window.push_back(raw_clamped);
+
+    let Some(prev_hp) = last_hp else {
+        *upward_streak = 0;
+        return raw_clamped;
+    };
+
+    if raw_clamped > prev_hp + 1e-6 {
+        *upward_streak = upward_streak.saturating_add(1);
+        if *upward_streak >= BOSS_HP_UPWARD_CONFIRM_STREAK && window.len() >= BOSS_HP_MEDIAN_WINDOW
+        {
+            let mut sorted = [window[0], window[1], window[2]];
+            sorted.sort_by(f64::total_cmp);
+            let median = sorted[1];
+            *upward_streak = 0;
+            median.min(raw_clamped)
+        } else {
+            prev_hp
+        }
+    } else {
+        *upward_streak = 0;
+        if prev_hp - raw_clamped > BOSS_HP_MAX_SINGLE_STEP_DROP_PCT {
+            if window.len() < BOSS_HP_MEDIAN_WINDOW {
+                prev_hp
+            } else {
+                let mut sorted = [window[0], window[1], window[2]];
+                sorted.sort_by(f64::total_cmp);
+                sorted[1].min(prev_hp)
+            }
+        } else {
+            raw_clamped.min(prev_hp)
+        }
+    }
+}
+
 /// Deterministic processor shared by the live telemetry background loop and unit tests,
-/// coordinating [`AutoRunController`], pause-modal detection, and [`LiveOverlayTracker`].
+/// coordinating smoothed Boss HP, mode-aware [`AutoRunController`], pause-modal detection,
+/// post-fight tail trimming, and [`LiveOverlayTracker`].
 pub(super) struct LiveTelemetryProcessor {
     meta: LiveTelemetryRunMeta,
     overlay_config: LiveOverlayConfig,
     tracker: LiveOverlayTracker,
     auto_controller: AutoRunController,
+    boss_hp_window: VecDeque<f64>,
+    boss_hp_upward_streak: u8,
+    last_smoothed_boss_hp: Option<f64>,
     last_snapshot: Option<LiveOverlaySnapshot>,
     pub(super) samples: Vec<FrameTelemetrySample>,
     pub(super) inputs: Vec<InputEvent>,
@@ -794,10 +853,19 @@ impl LiveTelemetryProcessor {
             overlay_config,
             tracker,
             auto_controller: AutoRunController::new(),
+            boss_hp_window: VecDeque::with_capacity(BOSS_HP_MEDIAN_WINDOW),
+            boss_hp_upward_streak: 0,
+            last_smoothed_boss_hp: None,
             last_snapshot: None,
             samples: Vec::new(),
             inputs: Vec::new(),
         }
+    }
+
+    fn reset_boss_hp_smoother(&mut self) {
+        self.boss_hp_window.clear();
+        self.boss_hp_upward_streak = 0;
+        self.last_smoothed_boss_hp = None;
     }
 
     pub(super) fn ingest_inputs(&mut self, events: Vec<InputEvent>) {
@@ -806,14 +874,18 @@ impl LiveTelemetryProcessor {
                 for mut ev in events {
                     ev.timestamp_ms = self.auto_controller.active_timestamp_ms(ev.timestamp_ms);
                     self.tracker.ingest_input(ev);
-                    self.inputs.push(ev);
+                    if self.inputs.len() < MAX_IN_MEMORY_INPUTS {
+                        self.inputs.push(ev);
+                    }
                 }
             }
         } else {
             // Real WuWa rule: ToA/WhiWa runs continuously without pausing even if Escape modal is open.
             for ev in events {
                 self.tracker.ingest_input(ev);
-                self.inputs.push(ev);
+                if self.inputs.len() < MAX_IN_MEMORY_INPUTS {
+                    self.inputs.push(ev);
+                }
             }
         }
     }
@@ -824,10 +896,13 @@ impl LiveTelemetryProcessor {
         profile: &HudCalibrationProfile,
         ocr: Option<&dyn OcrEngine>,
     ) -> LiveFrameStepOutput {
+        let is_black_frame = compute_frame_mean_brightness(frame) < 3.0;
         let pause_modal_visible = detect_pause_modal(frame, profile.pause_modal);
         let (mut sample, raw_timer_ocr) =
             extract_telemetry_sample_for_mode(frame, profile, ocr, Some(self.meta.mode));
-        let safe_conf = if sample.confidence.is_finite() {
+        let safe_conf = if is_black_frame {
+            0.0
+        } else if sample.confidence.is_finite() {
             sample.confidence.clamp(0.0, 1.0)
         } else {
             0.0
@@ -835,20 +910,43 @@ impl LiveTelemetryProcessor {
         let sanitized_timer = sample
             .timer_remaining_secs
             .filter(|t| t.is_finite() && *t >= 0.0);
+        let smoothed_boss_hp = sample.boss_hp_pct.filter(|hp| hp.is_finite()).map(|raw| {
+            let clamped = raw.clamp(0.0, 100.0);
+            let smoothed = smooth_live_boss_hp(
+                &mut self.boss_hp_window,
+                &mut self.boss_hp_upward_streak,
+                self.last_smoothed_boss_hp,
+                clamped,
+            );
+            self.last_smoothed_boss_hp = Some(smoothed);
+            smoothed
+        });
 
         if self.meta.auto_mode {
             let whiwa_hud_visible =
                 self.meta.mode == EndgameMode::WhiWa && sample.whiwa_score.is_some();
-            let transition = self.auto_controller.update_with_whiwa(
+            // Capture pause offset BEFORE `update_for_mode` resets `accumulated_pause_ms` on completion.
+            let pause_offset_ms = frame
+                .timestamp_ms
+                .saturating_sub(self.auto_controller.active_timestamp_ms(frame.timestamp_ms));
+            let transition = self.auto_controller.update_for_mode(
                 frame.timestamp_ms,
                 sample.timer_remaining_secs,
-                sample.boss_hp_pct,
+                smoothed_boss_hp,
                 pause_modal_visible,
                 whiwa_hud_visible,
+                self.meta.mode,
             );
 
             match transition {
                 AutoRunTransition::ResetPreviousAndWaiting | AutoRunTransition::Completed => {
+                    if matches!(transition, AutoRunTransition::Completed) {
+                        if let Some(last_raw_ts) = self.auto_controller.last_active_combat_ts_ms() {
+                            let cutoff_ts = last_raw_ts.saturating_sub(pause_offset_ms);
+                            self.samples.retain(|s| s.timestamp_ms <= cutoff_ts);
+                            self.inputs.retain(|ev| ev.timestamp_ms <= cutoff_ts);
+                        }
+                    }
                     let completed_attempt = if self.samples.len() >= 2 {
                         Some((
                             std::mem::take(&mut self.samples),
@@ -859,6 +957,7 @@ impl LiveTelemetryProcessor {
                         self.inputs.clear();
                         None
                     };
+                    self.reset_boss_hp_smoother();
                     self.tracker = LiveOverlayTracker::new(self.overlay_config.clone());
                     self.last_snapshot = None;
                     LiveFrameStepOutput {
@@ -913,9 +1012,14 @@ impl LiveTelemetryProcessor {
                         sample.timestamp_ms = self
                             .auto_controller
                             .active_timestamp_ms(sample.timestamp_ms);
+                        if is_black_frame {
+                            sample.confidence = 0.0;
+                        }
                         let mut snapshot = self.tracker.ingest_sample(sample.clone());
                         snapshot.raw_timer_ocr = raw_timer_ocr;
-                        self.samples.push(sample);
+                        if self.samples.len() < MAX_IN_MEMORY_SAMPLES {
+                            self.samples.push(sample);
+                        }
                         self.last_snapshot = Some(snapshot.clone());
                         LiveFrameStepOutput {
                             snapshot,
@@ -926,13 +1030,18 @@ impl LiveTelemetryProcessor {
             }
         } else {
             // User-confirmed manual combat session: never pause on Escape modal (real WuWa clock
-            // keeps ticking) and prevent mob-wave / no-boss-bar frames from freezing in DEGRADED.
-            if !sample.confidence.is_finite() || sample.confidence < 0.5 {
+            // keeps ticking) and prevent mob-wave / no-boss-bar frames from freezing in DEGRADED,
+            // while NEVER promoting black frames (DX12 fullscreen failure) to confident samples.
+            if is_black_frame {
+                sample.confidence = 0.0;
+            } else if !sample.confidence.is_finite() || sample.confidence < 0.5 {
                 sample.confidence = 0.6;
             }
             let mut snapshot = self.tracker.ingest_sample(sample.clone());
             snapshot.raw_timer_ocr = raw_timer_ocr;
-            self.samples.push(sample);
+            if self.samples.len() < MAX_IN_MEMORY_SAMPLES {
+                self.samples.push(sample);
+            }
             self.last_snapshot = Some(snapshot.clone());
             LiveFrameStepOutput {
                 snapshot,
@@ -957,12 +1066,12 @@ fn emit_run_completed(app: &AppHandle, report: &RunDiagnosticReport) {
     let _ = app.emit_to("overlay", "telemetry://run-completed", report);
 }
 
-/// Starts the live 0-Touch screen capture (~10 Hz) and read-only input polling (~50 Hz)
-/// background thread, streaming `"telemetry://overlay-tick"` updates to both windows.
+/// Starts the live 0-Touch screen capture (~10 Hz) and dedicated read-only input polling
+/// (`wuwa-input-50hz` at 50 Hz) threads, streaming `"telemetry://overlay-tick"` updates to both windows.
 pub fn start_live_telemetry_with_handle(
     state: &AppState,
     app: &AppHandle,
-    request: StartLiveTelemetryRequest,
+    mut request: StartLiveTelemetryRequest,
 ) -> Result<bool, IpcError> {
     let target_rotation_secs = request
         .target_rotation_secs
@@ -972,6 +1081,36 @@ pub fn start_live_telemetry_with_handle(
             "INVALID_STAT",
             format!("target_rotation_secs must be finite and > 0.0 (got {target_rotation_secs})"),
         ));
+    }
+
+    if let Some(limit) = request.three_star_time_limit_secs {
+        if limit == 0 {
+            return Err(IpcError::new(
+                "INVALID_STAT",
+                "three_star_time_limit_secs must be > 0",
+            ));
+        }
+    }
+    if let Some(dps) = request.theoretical_team_dps {
+        if !dps.is_finite() || dps <= 0.0 {
+            return Err(IpcError::new(
+                "INVALID_STAT",
+                format!("theoretical_team_dps must be finite and > 0.0 (got {dps})"),
+            ));
+        }
+    }
+
+    // Mode hygiene: strip stale ToA floor_id and total_boss_hp when launching Whimpering Wastes.
+    if request.mode == EndgameMode::WhiWa {
+        request.floor_id = None;
+        request.total_boss_hp = None;
+    } else if let Some(hp) = request.total_boss_hp {
+        if !hp.is_finite() || hp <= 0.0 {
+            return Err(IpcError::new(
+                "INVALID_STAT",
+                format!("total_boss_hp must be finite and > 0.0 (got {hp})"),
+            ));
+        }
     }
 
     let floor_def = match request.floor_id.as_deref() {
@@ -994,9 +1133,13 @@ pub fn start_live_telemetry_with_handle(
             EndgameMode::Toa => "Tower of Adversity".to_string(),
             EndgameMode::WhiWa => "Whimpering Wastes".to_string(),
         });
-    let total_boss_hp = request
-        .total_boss_hp
-        .or_else(|| floor_def.map(|f| f.total_hp));
+    let total_boss_hp = if request.mode == EndgameMode::WhiWa {
+        None
+    } else {
+        request
+            .total_boss_hp
+            .or_else(|| floor_def.map(|f| f.total_hp))
+    };
     let three_star_time_limit_secs = request
         .three_star_time_limit_secs
         .or_else(|| floor_def.map(|f| f.three_star_time_limit_secs));
@@ -1032,6 +1175,41 @@ pub fn start_live_telemetry_with_handle(
     };
     let ocr_engine = default_ocr_engine().ok();
 
+    let (input_tx, input_rx) = mpsc::channel::<InputEvent>();
+    let input_stop = Arc::clone(&stop_flag);
+    let input_handle = match thread::Builder::new()
+        .name("wuwa-input-50hz".to_string())
+        .spawn(move || {
+            let mut next_tick = Instant::now();
+            while !input_stop.load(Ordering::Relaxed) {
+                if let Ok(events) = input_source.poll_events() {
+                    for ev in events {
+                        if input_tx.send(ev).is_err() {
+                            return;
+                        }
+                    }
+                }
+                next_tick += LIVE_INPUT_POLL_INTERVAL;
+                let now = Instant::now();
+                if let Some(remaining) = next_tick.checked_duration_since(now) {
+                    thread::sleep(remaining);
+                } else {
+                    next_tick = now;
+                }
+            }
+        }) {
+        Ok(handle) => handle,
+        Err(err) => {
+            state.release_telemetry_stop(&stop_flag);
+            return Err(IpcError::new(
+                "WORKER_SPAWN_FAILED",
+                format!("failed to spawn 50 Hz input polling thread: {err}"),
+            ));
+        }
+    };
+
+    let input_handle = Arc::new(Mutex::new(Some(input_handle)));
+    let worker_input_handle = Arc::clone(&input_handle);
     let worker_stop = Arc::clone(&stop_flag);
     let worker_app = app.clone();
     let auto_mode = request.auto_mode;
@@ -1054,60 +1232,85 @@ pub fn start_live_telemetry_with_handle(
         .spawn(move || {
             let profile = hud_profile;
             let mut processor = LiveTelemetryProcessor::new(meta);
-            let mut tick: u32 = 0;
+            let mut next_frame_tick = Instant::now();
 
             while !worker_stop.load(Ordering::Relaxed) {
-                if let Ok(events) = input_source.poll_events() {
-                    processor.ingest_inputs(events);
+                let mut drained = Vec::new();
+                while let Ok(ev) = input_rx.try_recv() {
+                    drained.push(ev);
+                }
+                if !drained.is_empty() {
+                    processor.ingest_inputs(drained);
                 }
 
-                if tick.is_multiple_of(LIVE_FRAME_POLL_EVERY_TICKS) {
-                    if let Ok(Some(frame)) = frame_source.next_frame() {
-                        let step = processor.ingest_frame(&frame, &profile, ocr_engine.as_deref());
+                if let Ok(Some(frame)) = frame_source.next_frame() {
+                    let step = processor.ingest_frame(&frame, &profile, ocr_engine.as_deref());
 
-                        if let Some((attempt_samples, attempt_inputs)) = step.completed_attempt {
-                            let analysis_input = processor
-                                .meta
-                                .build_analysis_input(attempt_samples, attempt_inputs);
-                            if let Ok(report) = analyze_combat_run(&analysis_input) {
+                    if let Some((attempt_samples, attempt_inputs)) = step.completed_attempt {
+                        let analysis_input = processor
+                            .meta
+                            .build_analysis_input(attempt_samples, attempt_inputs);
+                        if let Ok(mut report) = analyze_combat_run(&analysis_input) {
+                            if report.duration_secs.is_finite()
+                                && report.duration_secs >= MIN_AUTO_RUN_REPORT_DURATION_SECS
+                            {
                                 if let Some(app_state) = worker_app.try_state::<AppState>() {
                                     let _ = persist_diagnostic_report(
                                         app_state.inner(),
                                         "live",
                                         processor.meta.floor_id.clone(),
                                         processor.meta.team_id.clone(),
-                                        &report,
+                                        &mut report,
                                     );
                                 }
                                 emit_run_completed(&worker_app, &report);
                             }
                         }
-
-                        if let Some(app_state) = worker_app.try_state::<AppState>() {
-                            let _ =
-                                app_state.set_latest_overlay_snapshot(Some(step.snapshot.clone()));
-                        }
-                        let _ = worker_app.emit_to(
-                            "overlay",
-                            "telemetry://overlay-tick",
-                            &step.snapshot,
-                        );
-                        let _ = worker_app.emit_to(
-                            "dashboard",
-                            "telemetry://overlay-tick",
-                            &step.snapshot,
-                        );
                     }
+
+                    if let Some(app_state) = worker_app.try_state::<AppState>() {
+                        let _ = app_state.set_latest_overlay_snapshot(Some(step.snapshot.clone()));
+                    }
+                    let _ =
+                        worker_app.emit_to("overlay", "telemetry://overlay-tick", &step.snapshot);
+                    let _ =
+                        worker_app.emit_to("dashboard", "telemetry://overlay-tick", &step.snapshot);
                 }
 
-                tick = tick.wrapping_add(1);
-                thread::sleep(LIVE_INPUT_POLL_INTERVAL);
+                next_frame_tick += LIVE_FRAME_POLL_INTERVAL;
+                let now = Instant::now();
+                if let Some(remaining) = next_frame_tick.checked_duration_since(now) {
+                    thread::sleep(remaining);
+                } else {
+                    next_frame_tick = now;
+                }
+            }
+
+            // Ensure the dedicated 50 Hz input thread exits and joins cleanly before returning.
+            worker_stop.store(true, Ordering::SeqCst);
+            if let Some(handle) = worker_input_handle
+                .lock()
+                .ok()
+                .and_then(|mut guard| guard.take())
+            {
+                let _ = handle.join();
+            }
+            let mut tail_events = Vec::new();
+            while let Ok(ev) = input_rx.try_recv() {
+                tail_events.push(ev);
+            }
+            if !tail_events.is_empty() {
+                processor.ingest_inputs(tail_events);
             }
 
             processor.into_collected()
         }) {
         Ok(handle) => handle,
         Err(err) => {
+            stop_flag.store(true, Ordering::SeqCst);
+            if let Some(handle) = input_handle.lock().ok().and_then(|mut guard| guard.take()) {
+                let _ = handle.join();
+            }
             state.release_telemetry_stop(&stop_flag);
             return Err(IpcError::new(
                 "WORKER_SPAWN_FAILED",
@@ -1131,8 +1334,9 @@ pub fn start_live_telemetry(
     start_live_telemetry_with_handle(state.inner(), &app, request)
 }
 
-/// Stops the active live telemetry worker, analyzes the recorded run, persists it to SQLite,
-/// emits status/completion events, and returns the resulting [`RunDiagnosticReport`].
+/// Stops the active live telemetry worker, emits `running = false` immediately once worker
+/// threads stop, analyzes the recorded run, persists it to SQLite, emits completion events,
+/// and returns the resulting [`RunDiagnosticReport`].
 pub fn stop_live_telemetry_with_handle(
     state: &AppState,
     app: &AppHandle,
@@ -1142,6 +1346,10 @@ pub fn stop_live_telemetry_with_handle(
     };
 
     let auto_mode = collected.auto_mode;
+    // Always broadcast `running = false` as soon as the worker threads have stopped so the UI
+    // never stays stuck in "Running" if analysis or persistence subsequently returns an error.
+    emit_telemetry_status(app, false, auto_mode);
+
     let has_samples = !collected.samples.is_empty();
     let input = RunAnalysisInput {
         mode: collected.mode,
@@ -1159,13 +1367,13 @@ pub fn stop_live_telemetry_with_handle(
     let report = if auto_mode && !has_samples {
         None
     } else {
-        let analyzed = analyze_combat_run(&input)?;
-        persist_diagnostic_report(
+        let mut analyzed = analyze_combat_run(&input)?;
+        let _ = persist_diagnostic_report(
             state,
             "live",
             collected.floor_id,
             collected.team_id,
-            &analyzed,
+            &mut analyzed,
         )?;
         if analyzed.duration_secs.is_finite() && analyzed.duration_secs > 0.0 {
             emit_run_completed(app, &analyzed);
@@ -1173,7 +1381,6 @@ pub fn stop_live_telemetry_with_handle(
         Some(analyzed)
     };
 
-    emit_telemetry_status(app, false, auto_mode);
     Ok(report)
 }
 
@@ -1247,105 +1454,23 @@ pub fn test_capture_diagnostics_with_sources(
     let (crop_w, crop_h, crop_rgba) = crop_roi_rgba(&frame, profile.stage_timer)?;
     let timer_crop_png_base64 = encode_rgba_to_png_data_url(crop_w, crop_h, &crop_rgba)?;
 
-    let mut bw_frame = threshold_hud_timer_to_bw_padded(
-        crop_w,
-        crop_h,
-        &crop_rgba,
-        185,
-        55,
-        24,
-        frame.timestamp_ms,
-    )?;
-
-    let (parsed_timer_secs, raw_timer_ocr) = if let Some(engine) = ocr {
-        let trim_non_empty = |opt: &Option<String>| {
-            opt.as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(str::to_string)
-        };
-
-        // Pass 1: Color-filtered HUD timer binarization (strips colored combat damage numbers).
-        let pass1_text = engine.read_text(&bw_frame).ok();
-        let pass1_trimmed = trim_non_empty(&pass1_text);
-
-        if let Some(parsed) = pass1_text.as_deref().and_then(parse_timer_text) {
-            (Some(parsed), pass1_trimmed)
-        } else {
-            // Pass 2: WhiWa cyan-only binarizer (strips white "Countdown" label and bright
-            // water/foam backgrounds, leaving only crisp cyan countdown digits).
-            let pass2_bw = threshold_whiwa_cyan_timer_to_bw_padded(
-                crop_w,
-                crop_h,
-                &crop_rgba,
-                24,
-                frame.timestamp_ms,
-            )?;
-            let pass2_text = engine.read_text(&pass2_bw).ok();
-            let pass2_trimmed = trim_non_empty(&pass2_text);
-
-            if let Some(parsed) = pass2_text.as_deref().and_then(parse_timer_text) {
-                bw_frame = pass2_bw;
-                (Some(parsed), pass2_trimmed)
-            } else {
-                // Pass 3: Soft anti-aliased WhiWa cyan + urgent red (< 30s) timer preprocessor.
-                let pass3_soft = preprocess_whiwa_soft_timer_for_ocr(
-                    crop_w,
-                    crop_h,
-                    &crop_rgba,
-                    24,
-                    frame.timestamp_ms,
-                )?;
-                let pass3_text = engine.read_text(&pass3_soft).ok();
-                let pass3_trimmed = trim_non_empty(&pass3_text);
-
-                if let Some(parsed) = pass3_text.as_deref().and_then(parse_timer_text) {
-                    bw_frame = pass3_soft;
-                    (Some(parsed), pass3_trimmed)
-                } else {
-                    // Pass 4: Broader luminance threshold for dimmer/shaded screens.
-                    let pass4_bw = threshold_bright_text_to_bw_padded(
-                        crop_w,
-                        crop_h,
-                        &crop_rgba,
-                        155,
-                        24,
-                        frame.timestamp_ms,
-                    )?;
-                    let pass4_text = engine.read_text(&pass4_bw).ok();
-                    let pass4_trimmed = trim_non_empty(&pass4_text);
-
-                    if let Some(parsed) = pass4_text.as_deref().and_then(parse_timer_text) {
-                        bw_frame = pass4_bw;
-                        (Some(parsed), pass4_trimmed)
-                    } else {
-                        // Pass 5: Raw RGBA crop fallback.
-                        let pass5_text =
-                            Frame::try_new(frame.timestamp_ms, crop_w, crop_h, crop_rgba.clone())
-                                .ok()
-                                .and_then(|crop| engine.read_text(&crop).ok());
-                        let pass5_trimmed = trim_non_empty(&pass5_text);
-
-                        if let Some(parsed) = pass5_text.as_deref().and_then(parse_timer_text) {
-                            (Some(parsed), pass5_trimmed)
-                        } else {
-                            (
-                                None,
-                                pass1_trimmed
-                                    .or(pass2_trimmed)
-                                    .or(pass3_trimmed)
-                                    .or(pass4_trimmed)
-                                    .or(pass5_trimmed),
-                            )
-                        }
-                    }
-                }
-            }
-        }
-    } else {
-        (None, None)
+    let (parsed_timer_secs, raw_timer_ocr, best_bw_frame) = match ocr {
+        Some(engine) => extract_stage_timer_with_debug(&frame, profile.stage_timer, engine, None),
+        None => (None, None, None),
     };
 
+    let bw_frame = match best_bw_frame {
+        Some(bw) => bw,
+        None => threshold_hud_timer_to_bw_padded(
+            crop_w,
+            crop_h,
+            &crop_rgba,
+            185,
+            55,
+            24,
+            frame.timestamp_ms,
+        )?,
+    };
     let timer_bw_png_base64 =
         encode_rgba_to_png_data_url(bw_frame.width(), bw_frame.height(), bw_frame.rgba())?;
 
@@ -1364,7 +1489,7 @@ pub fn test_capture_diagnostics_with_sources(
         whiwa_bw_frame.rgba(),
     )?;
     let (parsed_whiwa_score, raw_whiwa_score_ocr) = match ocr {
-        Some(engine) => extract_whiwa_score_with_debug(&frame, profile.whiwa_score, engine),
+        Some(engine) => extract_whiwa_score_for_mode(&frame, profile.whiwa_score, engine, None),
         None => (None, None),
     };
 
@@ -1377,6 +1502,7 @@ pub fn test_capture_diagnostics_with_sources(
         None => detect_forte_bonus_nodes(&frame).map(|(bonus_nodes_unlocked, bonus_node_flags)| {
             ForteScreenDetection {
                 skill_levels: [1; 5],
+                parsed_skill_mask: [false; 5],
                 bonus_nodes_unlocked,
                 bonus_node_flags,
             }
@@ -1430,56 +1556,6 @@ pub fn test_capture_diagnostics(
     test_capture_diagnostics_impl(state.inner())
 }
 
-fn decode_base64_image_bytes(image_base64: &str) -> Result<Vec<u8>, IpcError> {
-    let trimmed = image_base64.trim();
-    let raw_payload = if let Some(comma_idx) = trimmed.find(',') {
-        if trimmed[..comma_idx].starts_with("data:") {
-            &trimmed[comma_idx + 1..]
-        } else {
-            trimmed
-        }
-    } else {
-        trimmed
-    };
-
-    let cleaned: String = raw_payload
-        .chars()
-        .filter(|ch| !ch.is_whitespace())
-        .collect();
-    if cleaned.is_empty() {
-        return Err(IpcError::new(
-            "INVALID_BASE64",
-            "image_base64 payload must not be empty",
-        ));
-    }
-    if cleaned.len() > MAX_DIAGNOSTIC_IMAGE_BASE64_CHARS {
-        return Err(IpcError::new(
-            "IMAGE_TOO_LARGE",
-            format!(
-                "image payload exceeds maximum allowed size of {} MiB",
-                MAX_DIAGNOSTIC_IMAGE_BYTES / (1024 * 1024)
-            ),
-        ));
-    }
-
-    let bytes = BASE64_STANDARD.decode(&cleaned).map_err(|err| {
-        IpcError::new(
-            "INVALID_BASE64",
-            format!("failed to decode base64 image payload: {err}"),
-        )
-    })?;
-    if bytes.len() > MAX_DIAGNOSTIC_IMAGE_BYTES {
-        return Err(IpcError::new(
-            "IMAGE_TOO_LARGE",
-            format!(
-                "decoded image exceeds maximum allowed size of {} MiB",
-                MAX_DIAGNOSTIC_IMAGE_BYTES / (1024 * 1024)
-            ),
-        ));
-    }
-    Ok(bytes)
-}
-
 /// Pure testable offline screenshot diagnostic pipeline decoding PNG/JPEG/WebP image bytes and
 /// running the exact live Capture, Echo, and Roster diagnostic helpers against single-frame
 /// [`MemoryFrameSource`] clones.
@@ -1489,12 +1565,12 @@ pub fn diagnose_image_bytes_with_ocr(
     ocr: &dyn OcrEngine,
     ocr_available: bool,
 ) -> Result<OfflineImageDiagnosticResult, IpcError> {
-    if image_bytes.len() > MAX_DIAGNOSTIC_IMAGE_BYTES {
+    if image_bytes.len() > MAX_IMAGE_BYTES {
         return Err(IpcError::new(
             "IMAGE_TOO_LARGE",
             format!(
                 "image buffer exceeds maximum allowed size of {} MiB",
-                MAX_DIAGNOSTIC_IMAGE_BYTES / (1024 * 1024)
+                MAX_IMAGE_BYTES / (1024 * 1024)
             ),
         ));
     }

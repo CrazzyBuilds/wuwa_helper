@@ -15,7 +15,7 @@ import type {
   RefarmSlotEstimate,
   StaticCatalogResponse,
 } from "../../shared/ipc";
-import { EchoOptimizerPage } from "./EchoOptimizerPage";
+import { EchoOptimizerPage, SUBSTAT_ROLL_BOUNDS } from "./EchoOptimizerPage";
 
 const EMPTY_BUFFS: ActiveBuffs = {
   atk_pct: 0,
@@ -1103,5 +1103,12 @@ describe("EchoOptimizerPage", () => {
     expect(activeRolls).toHaveTextContent("Crit DMG (%)");
     expect(screen.getByLabelText("Crit Rate (%)")).toHaveValue(8.4);
     expect(screen.getByLabelText("Crit DMG (%)")).toHaveValue(16.8);
+  });
+
+  it("matches canonical WuWa legal_roll_values in SUBSTAT_ROLL_BOUNDS", () => {
+    expect(SUBSTAT_ROLL_BOUNDS.EnergyRegen).toEqual({ min: 0.068, median: 0.096, max: 0.124 });
+    expect(SUBSTAT_ROLL_BOUNDS.BasicDmgPct).toEqual({ min: 0.064, median: 0.09, max: 0.116 });
+    expect(SUBSTAT_ROLL_BOUNDS.FlatAtk).toEqual({ min: 30, median: 45, max: 60 });
+    expect(SUBSTAT_ROLL_BOUNDS.FlatDef).toEqual({ min: 40, median: 55, max: 70 });
   });
 });

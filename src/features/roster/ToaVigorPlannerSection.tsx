@@ -217,10 +217,18 @@ export function ToaVigorPlannerSection({
     [toaPlan.assignments],
   );
 
+  const allResonators = useMemo(
+    () => Array.from(resonatorById.values()).sort((a, b) => a.name.localeCompare(b.name)),
+    [resonatorById],
+  );
+
   const persistToaPlan = useCallback(
     async (nextPlan: ToaVigorPlan, statusMessage?: string) => {
+      const previousPlan = toaPlan;
+      const previousEvaluation = toaEvaluation;
       setToaPlan(nextPlan);
       setToaPlanError(null);
+      setToaPlanStatus(null);
       setIsSavingToaPlan(true);
       try {
         const response = await onSaveToaVigorPlan(nextPlan);
@@ -236,13 +244,15 @@ export function ToaVigorPlannerSection({
           setToaEvaluation(evaluateToaPlanLocally(nextPlan, resonatorById, toaFloors));
           setToaPlanStatus(statusMessage ?? "Plan ToA évalué localement (hors runtime Tauri).");
         } else {
+          setToaPlan(previousPlan);
+          setToaEvaluation(previousEvaluation);
           setToaPlanError(parsed);
         }
       } finally {
         setIsSavingToaPlan(false);
       }
     },
-    [onSaveToaVigorPlan, resonatorById, toaFloors],
+    [onSaveToaVigorPlan, resonatorById, toaEvaluation, toaFloors, toaPlan],
   );
 
   const handleToggleToaMode = (includeExtendedHazard: boolean) => {
@@ -284,6 +294,55 @@ export function ToaVigorPlannerSection({
       assignments: [...filtered, nextAssignment],
     };
     void persistToaPlan(nextPlan);
+  };
+
+  const handleAddResonatorToToaFloor = (slotId: string, resonatorId: string) => {
+    if (!resonatorId) {
+      return;
+    }
+    const existing = toaAssignmentBySlotId.get(slotId);
+    const currentIds = existing ? existing.resonator_ids.slice(0, 3) : [];
+    if (currentIds.includes(resonatorId) || currentIds.length >= 3) {
+      return;
+    }
+    const nextIds = [...currentIds, resonatorId];
+    const filtered = toaPlan.assignments.filter((item) => item.slot_id !== slotId);
+    const nextAssignment: ToaFloorAssignment = {
+      slot_id: slotId,
+      team_id: null,
+      resonator_ids: nextIds,
+      expected_crests: existing?.expected_crests ?? 3,
+    };
+    void persistToaPlan({
+      ...toaPlan,
+      assignments: [...filtered, nextAssignment],
+    });
+  };
+
+  const handleRemoveResonatorFromToaFloor = (slotId: string, resonatorId: string) => {
+    const existing = toaAssignmentBySlotId.get(slotId);
+    if (!existing) {
+      return;
+    }
+    const nextIds = existing.resonator_ids.filter((id) => id !== resonatorId);
+    const filtered = toaPlan.assignments.filter((item) => item.slot_id !== slotId);
+    if (nextIds.length === 0) {
+      void persistToaPlan({
+        ...toaPlan,
+        assignments: filtered,
+      });
+      return;
+    }
+    const nextAssignment: ToaFloorAssignment = {
+      slot_id: slotId,
+      team_id: null,
+      resonator_ids: nextIds,
+      expected_crests: existing.expected_crests,
+    };
+    void persistToaPlan({
+      ...toaPlan,
+      assignments: [...filtered, nextAssignment],
+    });
   };
 
   const handleResetToaPlan = () => {
@@ -455,6 +514,7 @@ export function ToaVigorPlannerSection({
                             aria-label={`Équipe pour ${slot.label}`}
                             data-testid={`toa-slot-select-${slot.slot_id}`}
                             value={selectValue}
+                            disabled={isSavingToaPlan}
                             onChange={(e) =>
                               handleAssignTeamToToaFloor(slot.slot_id, e.target.value)
                             }
@@ -462,7 +522,7 @@ export function ToaVigorPlannerSection({
                             <option value="">Aucune</option>
                             {hasCustomAssignment && (
                               <option value="__custom__" disabled>
-                                Perso : {customLabel}
+                                Perso ({assigned.resonator_ids.length}/3) : {customLabel}
                               </option>
                             )}
                             {teams.map((team) => {
@@ -476,6 +536,65 @@ export function ToaVigorPlannerSection({
                               );
                             })}
                           </select>
+
+                          <div
+                            className="toa-slot-custom-members"
+                            data-testid={`toa-slot-members-${slot.slot_id}`}
+                          >
+                            {assigned && assigned.resonator_ids.length > 0 && (
+                              <div className="badge-row">
+                                {assigned.resonator_ids.map((resId) => {
+                                  const resName = resonatorById.get(resId)?.name ?? resId;
+                                  return (
+                                    <span
+                                      key={`${slot.slot_id}-member-${resId}`}
+                                      className="badge-cost"
+                                      data-testid={`toa-slot-member-${slot.slot_id}-${resId}`}
+                                    >
+                                      {resName}{" "}
+                                      <button
+                                        type="button"
+                                        className="btn-link"
+                                        aria-label={`Retirer ${resName} de ${slot.label}`}
+                                        data-testid={`toa-slot-remove-${slot.slot_id}-${resId}`}
+                                        disabled={isSavingToaPlan}
+                                        onClick={() =>
+                                          handleRemoveResonatorFromToaFloor(slot.slot_id, resId)
+                                        }
+                                      >
+                                        ×
+                                      </button>
+                                    </span>
+                                  );
+                                })}
+                              </div>
+                            )}
+                            {allResonators.length > 0 &&
+                              (assigned?.resonator_ids.length ?? 0) < 3 && (
+                                <select
+                                  aria-label={`Ajouter un Résonateur pour ${slot.label}`}
+                                  data-testid={`toa-slot-add-resonator-${slot.slot_id}`}
+                                  value=""
+                                  disabled={isSavingToaPlan}
+                                  onChange={(e) =>
+                                    handleAddResonatorToToaFloor(slot.slot_id, e.target.value)
+                                  }
+                                >
+                                  <option value="">
+                                    + Solo / Duo ({assigned?.resonator_ids.length ?? 0}/3 persos)
+                                  </option>
+                                  {allResonators
+                                    .filter(
+                                      (res) => !(assigned?.resonator_ids ?? []).includes(res.id),
+                                    )
+                                    .map((res) => (
+                                      <option key={res.id} value={res.id}>
+                                        {res.name} ({res.element})
+                                      </option>
+                                    ))}
+                                </select>
+                              )}
+                          </div>
                         </div>
                       );
                     })}

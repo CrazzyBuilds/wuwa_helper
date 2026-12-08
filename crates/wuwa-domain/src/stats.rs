@@ -40,8 +40,26 @@ pub struct ActiveBuffs {
     pub skill_dmg_bonus: f64,
     /// Additive Resonance Liberation DMG% bonus as a decimal.
     pub liberation_dmg_bonus: f64,
-    /// Multiplicative Damage Amplification / Deepen bonus as a decimal.
+    /// Additive Echo Skill DMG% bonus as a decimal.
+    pub echo_dmg_bonus: f64,
+    /// Additive Coordinated Attack DMG% bonus as a decimal.
+    pub coordinated_dmg_bonus: f64,
+    /// Multiplicative All-Type Damage Amplification / Deepen bonus as a decimal.
     pub amplification_bonus: f64,
+    /// Multiplicative Basic Attack Amplification bonus as a decimal.
+    pub basic_amp: f64,
+    /// Multiplicative Heavy Attack Amplification bonus as a decimal.
+    pub heavy_amp: f64,
+    /// Multiplicative Resonance Skill Amplification bonus as a decimal.
+    pub skill_amp: f64,
+    /// Multiplicative Resonance Liberation Amplification bonus as a decimal.
+    pub liberation_amp: f64,
+    /// Multiplicative Echo Skill Amplification bonus as a decimal.
+    pub echo_amp: f64,
+    /// Multiplicative Coordinated Attack Amplification bonus as a decimal.
+    pub coordinated_amp: f64,
+    /// Multiplicative Elemental Amplification bonus as a decimal (e.g., +20% Havoc/Fusion/Aero Amp).
+    pub elemental_amp: f64,
     /// Fractional enemy DEF ignore granted by this buff (must be `>= 0.0`).
     pub def_ignore: f64,
     /// Enemy elemental resistance shred applied by this buff.
@@ -65,7 +83,16 @@ impl ActiveBuffs {
         validate_finite("heavy_dmg_bonus", self.heavy_dmg_bonus)?;
         validate_finite("skill_dmg_bonus", self.skill_dmg_bonus)?;
         validate_finite("liberation_dmg_bonus", self.liberation_dmg_bonus)?;
+        validate_finite("echo_dmg_bonus", self.echo_dmg_bonus)?;
+        validate_finite("coordinated_dmg_bonus", self.coordinated_dmg_bonus)?;
         validate_finite("amplification_bonus", self.amplification_bonus)?;
+        validate_finite("basic_amp", self.basic_amp)?;
+        validate_finite("heavy_amp", self.heavy_amp)?;
+        validate_finite("skill_amp", self.skill_amp)?;
+        validate_finite("liberation_amp", self.liberation_amp)?;
+        validate_finite("echo_amp", self.echo_amp)?;
+        validate_finite("coordinated_amp", self.coordinated_amp)?;
+        validate_finite("elemental_amp", self.elemental_amp)?;
         validate_non_negative("def_ignore", self.def_ignore)?;
         validate_finite("res_shred", self.res_shred)?;
         Ok(())
@@ -87,7 +114,16 @@ impl ActiveBuffs {
         self.heavy_dmg_bonus += other.heavy_dmg_bonus;
         self.skill_dmg_bonus += other.skill_dmg_bonus;
         self.liberation_dmg_bonus += other.liberation_dmg_bonus;
+        self.echo_dmg_bonus += other.echo_dmg_bonus;
+        self.coordinated_dmg_bonus += other.coordinated_dmg_bonus;
         self.amplification_bonus += other.amplification_bonus;
+        self.basic_amp += other.basic_amp;
+        self.heavy_amp += other.heavy_amp;
+        self.skill_amp += other.skill_amp;
+        self.liberation_amp += other.liberation_amp;
+        self.echo_amp += other.echo_amp;
+        self.coordinated_amp += other.coordinated_amp;
+        self.elemental_amp += other.elemental_amp;
         self.def_ignore += other.def_ignore;
         self.res_shred += other.res_shred;
     }
@@ -162,8 +198,35 @@ pub struct AggregatedStats {
     pub skill_dmg_bonus: f64,
     /// Total Resonance Liberation DMG% bonus as a decimal.
     pub liberation_dmg_bonus: f64,
-    /// Total Damage Amplification / Deepen bonus as a decimal.
+    /// Total Echo Skill DMG% bonus as a decimal.
+    #[serde(default)]
+    pub echo_dmg_bonus: f64,
+    /// Total Coordinated Attack DMG% bonus as a decimal.
+    #[serde(default)]
+    pub coordinated_dmg_bonus: f64,
+    /// Total All-Type Damage Amplification / Deepen bonus as a decimal.
     pub amplification_bonus: f64,
+    /// Total Basic Attack Amplification bonus as a decimal.
+    #[serde(default)]
+    pub basic_amp: f64,
+    /// Total Heavy Attack Amplification bonus as a decimal.
+    #[serde(default)]
+    pub heavy_amp: f64,
+    /// Total Resonance Skill Amplification bonus as a decimal.
+    #[serde(default)]
+    pub skill_amp: f64,
+    /// Total Resonance Liberation Amplification bonus as a decimal.
+    #[serde(default)]
+    pub liberation_amp: f64,
+    /// Total Echo Skill Amplification bonus as a decimal.
+    #[serde(default)]
+    pub echo_amp: f64,
+    /// Total Coordinated Attack Amplification bonus as a decimal.
+    #[serde(default)]
+    pub coordinated_amp: f64,
+    /// Total Elemental Amplification bonus as a decimal.
+    #[serde(default)]
+    pub elemental_amp: f64,
     /// Total DEF ignore from active buffs.
     pub def_ignore: f64,
     /// Total resistance shred from active buffs.
@@ -183,7 +246,7 @@ impl AggregatedStats {
 
     /// Returns the additive skill-type DMG% bonus matching the given [`DamageKind`].
     ///
-    /// Returns `0.0` for `Intro`, `Outro`, `Echo`, and `Coordinated` damage kinds.
+    /// Returns `0.0` for `Intro` and `Outro` damage kinds.
     #[must_use]
     pub fn skill_type_dmg_bonus(&self, kind: DamageKind) -> f64 {
         match kind {
@@ -191,10 +254,26 @@ impl AggregatedStats {
             DamageKind::Heavy => self.heavy_dmg_bonus,
             DamageKind::Skill => self.skill_dmg_bonus,
             DamageKind::Liberation => self.liberation_dmg_bonus,
-            DamageKind::Intro | DamageKind::Outro | DamageKind::Echo | DamageKind::Coordinated => {
-                0.0
-            }
+            DamageKind::Echo => self.echo_dmg_bonus,
+            DamageKind::Coordinated => self.coordinated_dmg_bonus,
+            DamageKind::Intro | DamageKind::Outro => 0.0,
         }
+    }
+
+    /// Returns the total multiplicative Damage Amplification / Deepen bonus for `kind`:
+    /// `amplification_bonus + elemental_amp + kind_amp`.
+    #[must_use]
+    pub fn amplification_for(&self, kind: DamageKind) -> f64 {
+        let kind_amp = match kind {
+            DamageKind::Basic => self.basic_amp,
+            DamageKind::Heavy => self.heavy_amp,
+            DamageKind::Skill => self.skill_amp,
+            DamageKind::Liberation => self.liberation_amp,
+            DamageKind::Echo => self.echo_amp,
+            DamageKind::Coordinated => self.coordinated_amp,
+            DamageKind::Intro | DamageKind::Outro => 0.0,
+        };
+        self.amplification_bonus + self.elemental_amp + kind_amp
     }
 }
 
@@ -363,7 +442,16 @@ impl UnbuffedStatTotals {
             heavy_dmg_bonus: self.heavy_dmg_bonus + buffs.heavy_dmg_bonus,
             skill_dmg_bonus: self.skill_dmg_bonus + buffs.skill_dmg_bonus,
             liberation_dmg_bonus: self.liberation_dmg_bonus + buffs.liberation_dmg_bonus,
+            echo_dmg_bonus: buffs.echo_dmg_bonus,
+            coordinated_dmg_bonus: buffs.coordinated_dmg_bonus,
             amplification_bonus: buffs.amplification_bonus,
+            basic_amp: buffs.basic_amp,
+            heavy_amp: buffs.heavy_amp,
+            skill_amp: buffs.skill_amp,
+            liberation_amp: buffs.liberation_amp,
+            echo_amp: buffs.echo_amp,
+            coordinated_amp: buffs.coordinated_amp,
+            elemental_amp: buffs.elemental_amp,
             def_ignore: buffs.def_ignore,
             res_shred: buffs.res_shred,
         }
@@ -718,6 +806,7 @@ fn evaluate_single_sonata_set(
         "dream_of_the_lost" => {
             if pieces >= 3 {
                 buffs.crit_rate = 0.20;
+                buffs.echo_dmg_bonus = 0.35;
                 (
                     "Dream of the Lost",
                     3,
@@ -780,6 +869,7 @@ fn evaluate_single_sonata_set(
         "empyrean_anthem" => {
             if pieces >= 5 {
                 buffs.energy_regen = 0.10;
+                buffs.coordinated_dmg_bonus = 0.80;
                 (
                     "Empyrean Anthem",
                     5,
@@ -788,6 +878,21 @@ fn evaluate_single_sonata_set(
             } else if pieces >= 2 {
                 buffs.energy_regen = 0.10;
                 ("Empyrean Anthem", 2, "2p: +10% ER".to_string())
+            } else {
+                return None;
+            }
+        }
+        "lingering_tunes" => {
+            if pieces >= 5 {
+                buffs.atk_pct = 0.30;
+                (
+                    "Lingering Tunes",
+                    5,
+                    "5p: +30% ATK (+10% 2p + 20% à 4 stacks) + Outro DMG +60%".to_string(),
+                )
+            } else if pieces >= 2 {
+                buffs.atk_pct = 0.10;
+                ("Lingering Tunes", 2, "2p: +10% ATK".to_string())
             } else {
                 return None;
             }
@@ -829,6 +934,7 @@ fn evaluate_single_sonata_set(
         "law_of_harmony" => {
             if pieces >= 3 {
                 buffs.heavy_dmg_bonus = 0.30;
+                buffs.echo_dmg_bonus = 0.16;
                 (
                     "Law of Harmony",
                     3,
@@ -1113,6 +1219,7 @@ pub fn evaluate_main_slot_echo_passive(
             if element == Element::Fusion {
                 buffs.elemental_dmg_bonus = 0.12;
             }
+            buffs.echo_dmg_bonus = 0.20;
             "+12% Fusion DMG, +20% Echo Skill DMG".to_string()
         }
         _ => return None,
@@ -1125,50 +1232,89 @@ pub fn evaluate_main_slot_echo_passive(
     })
 }
 
+fn passive_buffs_relevance_score(buffs: &ActiveBuffs) -> f64 {
+    buffs.atk_pct.max(0.0)
+        + buffs.hp_pct.max(0.0)
+        + buffs.def_pct.max(0.0)
+        + buffs.crit_rate.max(0.0)
+        + buffs.crit_dmg.max(0.0)
+        + buffs.energy_regen.max(0.0)
+        + buffs.elemental_dmg_bonus.max(0.0)
+        + buffs.basic_dmg_bonus.max(0.0)
+        + buffs.heavy_dmg_bonus.max(0.0)
+        + buffs.skill_dmg_bonus.max(0.0)
+        + buffs.liberation_dmg_bonus.max(0.0)
+        + buffs.echo_dmg_bonus.max(0.0)
+        + buffs.coordinated_dmg_bonus.max(0.0)
+        + buffs.amplification_bonus.max(0.0)
+        + buffs.basic_amp.max(0.0)
+        + buffs.heavy_amp.max(0.0)
+        + buffs.skill_amp.max(0.0)
+        + buffs.liberation_amp.max(0.0)
+        + buffs.echo_amp.max(0.0)
+        + buffs.coordinated_amp.max(0.0)
+        + buffs.elemental_amp.max(0.0)
+        + buffs.def_ignore.max(0.0)
+        + buffs.res_shred.max(0.0)
+}
+
 /// Selects the best Main-Slot (Slot 1) Echo from a loadout.
 ///
-/// Priority:
-/// 1. First Cost-4 Echo with a matching (non-zero) Main-Slot passive for `element`/`resonator_id`.
-/// 2. First Cost-4 Echo with any known Main-Slot passive.
-/// 3. First Cost-4 Echo.
-/// 4. First Echo of any cost with a known Main-Slot passive (e.g., Cost-3 `Capitaneus`).
+/// Priority (passive bonus relevance first, then Cost-4 tie-breaker):
+/// 1. Echo with the highest active non-zero Main-Slot passive bonus for `element`/`resonator_id`
+///    (Cost-3 `Capitaneus` / `Corrosaurus` strictly beat passive-less or off-element Cost-4s!).
+/// 2. Cost-4 tie-breaker when two Echoes have equal passive bonus magnitude (within `1e-9`).
+/// 3. Known Main-Slot passive (even if off-element) before passive-less Cost-4 Echoes.
+/// 4. First Cost-4 Echo if no Echo has a known passive; `None` if neither passive nor Cost-4 exists.
 #[must_use]
 pub fn select_best_main_slot_echo<'a>(
     echoes: &[&'a Echo],
     element: Element,
     resonator_id: Option<&str>,
 ) -> Option<&'a Echo> {
-    if let Some(best_c4) = echoes.iter().copied().find(|echo| {
-        echo.cost == EchoCost::Cost4
-            && evaluate_main_slot_echo_passive(Some(echo), element, resonator_id)
-                .is_some_and(|passive| !passive.buffs.is_zero())
-    }) {
-        return Some(best_c4);
+    let mut best: Option<(&'a Echo, bool, f64, bool, bool)> = None;
+
+    for &echo in echoes {
+        let passive = evaluate_main_slot_echo_passive(Some(echo), element, resonator_id);
+        let is_cost4 = echo.cost == EchoCost::Cost4;
+        let has_known = passive.is_some();
+        if !has_known && !is_cost4 {
+            continue;
+        }
+        let score = passive
+            .as_ref()
+            .map_or(0.0, |p| passive_buffs_relevance_score(&p.buffs));
+        let has_nonzero = passive.as_ref().is_some_and(|p| !p.buffs.is_zero());
+
+        let is_better = match best {
+            None => true,
+            Some((_, best_nonzero, best_score, best_c4, best_known)) => {
+                if has_nonzero != best_nonzero {
+                    has_nonzero
+                } else if (score - best_score).abs() > SONATA_ER_THRESHOLD_EPSILON {
+                    score > best_score
+                } else if is_cost4 != best_c4 {
+                    is_cost4
+                } else {
+                    has_known && !best_known
+                }
+            }
+        };
+
+        if is_better {
+            best = Some((echo, has_nonzero, score, is_cost4, has_known));
+        }
     }
 
-    if let Some(known_c4) = echoes.iter().copied().find(|echo| {
-        echo.cost == EchoCost::Cost4
-            && evaluate_main_slot_echo_passive(Some(echo), element, resonator_id).is_some()
-    }) {
-        return Some(known_c4);
-    }
-
-    if let Some(first_c4) = echoes
-        .iter()
-        .copied()
-        .find(|echo| echo.cost == EchoCost::Cost4)
-    {
-        return Some(first_c4);
-    }
-
-    echoes
-        .iter()
-        .copied()
-        .find(|echo| evaluate_main_slot_echo_passive(Some(echo), element, resonator_id).is_some())
+    best.map(|(echo, ..)| echo)
 }
 
-/// Evaluates both activated Sonata set bonuses and the best Main-Slot Echo passive for a loadout,
+/// Evaluates both the best Main-Slot Echo passive and activated Sonata set bonuses for a loadout,
 /// combining their buffs cleanly into an [`EchoLoadoutPassiveBreakdown`].
+///
+/// Main-Slot passive ER bonuses (e.g., `Fallacy of No Return` +10% ER) are evaluated **before**
+/// Sonata threshold checks so conditional sets like `Tidebreaking Courage` (`>= 250% ER`) account
+/// for Main-Slot Energy Regen accurately.
 #[must_use]
 pub fn evaluate_echo_loadout_passives(
     echoes: &[&Echo],
@@ -1176,10 +1322,14 @@ pub fn evaluate_echo_loadout_passives(
     base_total_er: f64,
     resonator_id: Option<&str>,
 ) -> EchoLoadoutPassiveBreakdown {
-    let (mut combined_buffs, sonata_bonuses) =
-        evaluate_sonata_set_bonuses(echoes, element, base_total_er);
     let main_echo = select_best_main_slot_echo(echoes, element, resonator_id);
     let main_slot_passive = evaluate_main_slot_echo_passive(main_echo, element, resonator_id);
+    let main_slot_er = main_slot_passive
+        .as_ref()
+        .map_or(0.0, |passive| passive.buffs.energy_regen);
+
+    let (mut combined_buffs, sonata_bonuses) =
+        evaluate_sonata_set_bonuses(echoes, element, base_total_er + main_slot_er);
     if let Some(ref passive) = main_slot_passive {
         combined_buffs.merge_add(&passive.buffs);
     }
@@ -1188,6 +1338,141 @@ pub fn evaluate_echo_loadout_passives(
         sonata_bonuses,
         main_slot_passive,
         combined_buffs,
+    }
+}
+
+/// Piecewise-linear interpolation helper over sorted `(level, scale)` anchor points.
+fn interpolate_level_curve(level: u8, anchors: &[(u8, f64)]) -> f64 {
+    let first = anchors[0];
+    let last = anchors[anchors.len() - 1];
+    let clamped = level.clamp(first.0, last.0);
+    for pair in anchors.windows(2) {
+        let (x0, y0) = pair[0];
+        let (x1, y1) = pair[1];
+        if clamped <= x1 {
+            if clamped == x0 {
+                return y0;
+            }
+            if clamped == x1 {
+                return y1;
+            }
+            let t = f64::from(clamped - x0) / f64::from(x1 - x0);
+            return y0 + t * (y1 - y0);
+        }
+    }
+    last.1
+}
+
+/// Returns the Wuthering Waves Resonator base stat scaling factor (`base_atk`, `base_hp`,
+/// `base_def`) relative to Lv.90 (`1.0`), clamped to `1..=90`.
+///
+/// Anchor points: `Lv.1 = 0.12`, `Lv.50 = 0.565`, `Lv.60 = 0.675`, `Lv.70 = 0.785`,
+/// `Lv.80 = 0.895`, `Lv.90 = 1.000`.
+#[must_use]
+pub fn resonator_level_stat_scale(level: u8) -> f64 {
+    const ANCHORS: [(u8, f64); 6] = [
+        (1, 0.120),
+        (50, 0.565),
+        (60, 0.675),
+        (70, 0.785),
+        (80, 0.895),
+        (90, 1.000),
+    ];
+    interpolate_level_curve(level, &ANCHORS)
+}
+
+/// Returns the Wuthering Waves Weapon stat scaling factor (`base_atk` and secondary main stat)
+/// relative to Lv.90 (`1.0`), clamped to `1..=90`.
+///
+/// Anchor points: `Lv.1 = 0.14`, `Lv.70 = 0.775`, `Lv.80 = 0.890`, `Lv.90 = 1.000`.
+#[must_use]
+pub fn weapon_level_stat_scale(level: u8) -> f64 {
+    const ANCHORS: [(u8, f64); 4] = [(1, 0.140), (70, 0.775), (80, 0.890), (90, 1.000)];
+    interpolate_level_curve(level, &ANCHORS)
+}
+
+/// Scales a Lv.90 [`ResonatorStats`] profile to `level` (`1..=120`, stat curve clamped to `1..=90`).
+///
+/// Base Crit Rate, Crit DMG, and Energy Regen do not scale with Resonator level in WuWa and are
+/// preserved unchanged.
+#[must_use]
+pub fn scale_resonator_stats_for_level(base_lvl90: &ResonatorStats, level: u8) -> ResonatorStats {
+    let clamped_level = level.clamp(1, 120);
+    let scale = resonator_level_stat_scale(clamped_level);
+    ResonatorStats {
+        level: clamped_level,
+        base_atk: base_lvl90.base_atk * scale,
+        base_hp: base_lvl90.base_hp * scale,
+        base_def: base_lvl90.base_def * scale,
+        ..base_lvl90.clone()
+    }
+}
+
+/// Scales a Lv.90 [`WeaponStats`] profile to `level` (`1..=90`).
+///
+/// Weapon base ATK and level-scaled secondary stats scale by [`weapon_level_stat_scale`];
+/// passive `dmg_bonus` depends on Syntonization rank rather than weapon level and is preserved.
+#[must_use]
+pub fn scale_weapon_stats_for_level(base_lvl90: &WeaponStats, level: u8) -> WeaponStats {
+    let scale = weapon_level_stat_scale(level);
+    WeaponStats {
+        base_atk: base_lvl90.base_atk * scale,
+        atk_pct: base_lvl90.atk_pct * scale,
+        hp_pct: base_lvl90.hp_pct * scale,
+        def_pct: base_lvl90.def_pct * scale,
+        crit_rate: base_lvl90.crit_rate * scale,
+        crit_dmg: base_lvl90.crit_dmg * scale,
+        energy_regen: base_lvl90.energy_regen * scale,
+        ..base_lvl90.clone()
+    }
+}
+
+/// Returns the Wuthering Waves Forte skill level damage multiplier relative to Lv.10 (`1.0`),
+/// clamped to `1..=10` (canonical `1.988x` Lv.1 → Lv.10 progression).
+#[must_use]
+pub fn forte_skill_level_multiplier(level: u8) -> f64 {
+    const CURVE: [f64; 10] = [
+        0.503, 0.544, 0.585, 0.642, 0.683, 0.731, 0.796, 0.861, 0.927, 1.000,
+    ];
+    let idx = usize::from(level.clamp(1, 10)) - 1;
+    CURVE[idx]
+}
+
+/// Models the passive stat/damage bonuses granted by `0..=10` unlocked Forte tree nodes:
+/// - Nodes `1..=8` (4 minor + 4 major stat nodes): `+1.5%` primary scaling stat (`atk_pct`,
+///   `hp_pct`, or `def_pct`) per node, totaling `+12%` at 8 unlocked stat nodes.
+/// - Nodes `9..=10` (2 Inherent Skill nodes): `+5%` general `elemental_dmg_bonus` each,
+///   totaling `+10%` DMG bonus when both Inherent Skills are unlocked.
+#[must_use]
+pub fn forte_bonus_nodes_buffs(unlocked_nodes: u8, scaling_stat: ScalingStat) -> ActiveBuffs {
+    let clamped = unlocked_nodes.min(10);
+    let stat_nodes = clamped.min(8);
+    let inherent_nodes = clamped.saturating_sub(8);
+
+    let stat_bonus = f64::from(stat_nodes) * 0.015;
+    let mut buffs = ActiveBuffs::default();
+    match scaling_stat {
+        ScalingStat::Atk => buffs.atk_pct = stat_bonus,
+        ScalingStat::Hp => buffs.hp_pct = stat_bonus,
+        ScalingStat::Def => buffs.def_pct = stat_bonus,
+    }
+    buffs.elemental_dmg_bonus = f64::from(inherent_nodes) * 0.05;
+    buffs
+}
+
+/// Maps a [`DamageKind`] to the corresponding Forte skill level from
+/// `[Normal Attack, Resonance Skill, Forte Circuit, Resonance Liberation, Intro Skill]`.
+///
+/// `Outro` and `Echo` damage are unaffected by Forte talent levels and return `10` (`1.0x`).
+#[must_use]
+pub const fn forte_level_for_damage_kind(levels: [u8; 5], kind: DamageKind) -> u8 {
+    match kind {
+        DamageKind::Basic | DamageKind::Heavy => levels[0],
+        DamageKind::Skill => levels[1],
+        DamageKind::Coordinated => levels[2],
+        DamageKind::Liberation => levels[3],
+        DamageKind::Intro => levels[4],
+        DamageKind::Outro | DamageKind::Echo => 10,
     }
 }
 
@@ -1380,7 +1665,16 @@ mod tests {
             heavy_dmg_bonus: 0.06,
             skill_dmg_bonus: 0.20,
             liberation_dmg_bonus: 0.11,
+            echo_dmg_bonus: 0.35,
+            coordinated_dmg_bonus: 0.80,
             amplification_bonus: 0.45,
+            basic_amp: 0.38,
+            heavy_amp: 0.25,
+            skill_amp: 0.25,
+            liberation_amp: 0.25,
+            echo_amp: 0.20,
+            coordinated_amp: 0.15,
+            elemental_amp: 0.20,
             def_ignore: 0.18,
             res_shred: 0.10,
         };
@@ -1465,8 +1759,52 @@ mod tests {
         ));
         assert_eq!(stats.skill_type_dmg_bonus(DamageKind::Intro), 0.0);
         assert_eq!(stats.skill_type_dmg_bonus(DamageKind::Outro), 0.0);
-        assert_eq!(stats.skill_type_dmg_bonus(DamageKind::Echo), 0.0);
-        assert_eq!(stats.skill_type_dmg_bonus(DamageKind::Coordinated), 0.0);
+        assert!(approx_eq(
+            stats.skill_type_dmg_bonus(DamageKind::Echo),
+            0.35,
+            1e-9
+        ));
+        assert!(approx_eq(
+            stats.skill_type_dmg_bonus(DamageKind::Coordinated),
+            0.80,
+            1e-9
+        ));
+        // Amplification per damage kind = amplification_bonus (0.45) + elemental_amp (0.20) + kind_amp
+        assert!(approx_eq(
+            stats.amplification_for(DamageKind::Basic),
+            0.45 + 0.20 + 0.38,
+            1e-9
+        ));
+        assert!(approx_eq(
+            stats.amplification_for(DamageKind::Heavy),
+            0.45 + 0.20 + 0.25,
+            1e-9
+        ));
+        assert!(approx_eq(
+            stats.amplification_for(DamageKind::Skill),
+            0.45 + 0.20 + 0.25,
+            1e-9
+        ));
+        assert!(approx_eq(
+            stats.amplification_for(DamageKind::Liberation),
+            0.45 + 0.20 + 0.25,
+            1e-9
+        ));
+        assert!(approx_eq(
+            stats.amplification_for(DamageKind::Echo),
+            0.45 + 0.20 + 0.20,
+            1e-9
+        ));
+        assert!(approx_eq(
+            stats.amplification_for(DamageKind::Coordinated),
+            0.45 + 0.20 + 0.15,
+            1e-9
+        ));
+        assert!(approx_eq(
+            stats.amplification_for(DamageKind::Intro),
+            0.45 + 0.20,
+            1e-9
+        ));
     }
 
     #[test]
@@ -1618,8 +1956,8 @@ mod tests {
             name: id.to_string(),
             cost,
             sonata_set: "Celestial Light".to_string(),
-            main_stat_kind: MainStatKind::CritRate,
-            main_stat_value: 0.0,
+            main_stat_kind: MainStatKind::DefPct,
+            main_stat_value: 0.18,
             substats: vec![],
             locked_by_resonator: None,
         };
@@ -1673,7 +2011,7 @@ mod tests {
     }
 
     #[test]
-    fn active_buffs_merge_add_sums_all_17_fields() {
+    fn active_buffs_merge_add_sums_all_fields() {
         let mut a = ActiveBuffs {
             atk_pct: 0.10,
             flat_atk: 50.0,
@@ -1689,7 +2027,16 @@ mod tests {
             heavy_dmg_bonus: 0.06,
             skill_dmg_bonus: 0.07,
             liberation_dmg_bonus: 0.08,
+            echo_dmg_bonus: 0.20,
+            coordinated_dmg_bonus: 0.40,
             amplification_bonus: 0.15,
+            basic_amp: 0.10,
+            heavy_amp: 0.11,
+            skill_amp: 0.12,
+            liberation_amp: 0.13,
+            echo_amp: 0.14,
+            coordinated_amp: 0.15,
+            elemental_amp: 0.20,
             def_ignore: 0.10,
             res_shred: 0.05,
         };
@@ -1708,7 +2055,16 @@ mod tests {
             heavy_dmg_bonus: 0.12,
             skill_dmg_bonus: 0.16,
             liberation_dmg_bonus: 0.12,
+            echo_dmg_bonus: 0.16,
+            coordinated_dmg_bonus: 0.40,
             amplification_bonus: 0.20,
+            basic_amp: 0.28,
+            heavy_amp: 0.14,
+            skill_amp: 0.13,
+            liberation_amp: 0.12,
+            echo_amp: 0.06,
+            coordinated_amp: 0.10,
+            elemental_amp: 0.03,
             def_ignore: 0.08,
             res_shred: 0.10,
         };
@@ -1727,7 +2083,16 @@ mod tests {
         assert!(approx_eq(a.heavy_dmg_bonus, 0.18, 1e-9));
         assert!(approx_eq(a.skill_dmg_bonus, 0.23, 1e-9));
         assert!(approx_eq(a.liberation_dmg_bonus, 0.20, 1e-9));
+        assert!(approx_eq(a.echo_dmg_bonus, 0.36, 1e-9));
+        assert!(approx_eq(a.coordinated_dmg_bonus, 0.80, 1e-9));
         assert!(approx_eq(a.amplification_bonus, 0.35, 1e-9));
+        assert!(approx_eq(a.basic_amp, 0.38, 1e-9));
+        assert!(approx_eq(a.heavy_amp, 0.25, 1e-9));
+        assert!(approx_eq(a.skill_amp, 0.25, 1e-9));
+        assert!(approx_eq(a.liberation_amp, 0.25, 1e-9));
+        assert!(approx_eq(a.echo_amp, 0.20, 1e-9));
+        assert!(approx_eq(a.coordinated_amp, 0.25, 1e-9));
+        assert!(approx_eq(a.elemental_amp, 0.23, 1e-9));
         assert!(approx_eq(a.def_ignore, 0.18, 1e-9));
         assert!(approx_eq(a.res_shred, 0.15, 1e-9));
     }
@@ -1754,6 +2119,7 @@ mod tests {
             evaluate_sonata_set_bonuses(&[&e1, &e2, &e3, &e4, &e5], Element::Havoc, 1.20);
 
         assert!(approx_eq(buffs.crit_rate, 0.20, 1e-9));
+        assert!(approx_eq(buffs.echo_dmg_bonus, 0.35, 1e-9));
         assert!(approx_eq(buffs.elemental_dmg_bonus, 0.10, 1e-9));
         assert_eq!(summaries.len(), 2);
         // Sorted by (-tier_activated, set_name) => 3p Dream of the Lost first, then 2p Sun-sinking Eclipse
@@ -2086,6 +2452,7 @@ mod tests {
         let refs3: Vec<&Echo> = law3.iter().collect();
         let (lh_3, lh_3s) = evaluate_sonata_set_bonuses(&refs3, Element::Aero, 1.2);
         assert!(approx_eq(lh_3.heavy_dmg_bonus, 0.30, 1e-9));
+        assert!(approx_eq(lh_3.echo_dmg_bonus, 0.16, 1e-9));
         assert_eq!(lh_3s[0].set_name, "Law of Harmony");
         assert_eq!(lh_3s[0].tier_activated, 3);
 
@@ -2197,10 +2564,212 @@ mod tests {
             evaluate_main_slot_echo_passive(Some(&corro), Element::Fusion, Some("galbrena"))
                 .expect("corrosaurus passive");
         assert!(approx_eq(corro_p.buffs.elemental_dmg_bonus, 0.12, 1e-9));
+        assert!(approx_eq(corro_p.buffs.echo_dmg_bonus, 0.20, 1e-9));
         assert!(corro_p.description.contains("+20% Echo Skill DMG"));
-        // Off-element Corrosaurus gives 0% elemental bonus
+        // Off-element Corrosaurus gives 0% elemental bonus but still +20% Echo Skill DMG
         let corro_off = evaluate_main_slot_echo_passive(Some(&corro), Element::Glacio, None)
             .expect("corro off");
         assert!(approx_eq(corro_off.buffs.elemental_dmg_bonus, 0.0, 1e-9));
+        assert!(approx_eq(corro_off.buffs.echo_dmg_bonus, 0.20, 1e-9));
+    }
+
+    #[test]
+    fn lingering_tunes_empyrean_anthem_main_slot_priority_and_tidebreaking_fallacy_er() {
+        // 1. Lingering Tunes 2p (+10% ATK) and 5p (+30% ATK total = +10% 2p + 20% 4 stacks)
+        let lt: Vec<Echo> = [
+            "Mech Abomination",
+            "Chasm Guardian",
+            "Autopuppet",
+            "Zig Zag",
+            "Traffic Illuminator",
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(i, name)| test_echo(&format!("lt_{i}"), name, EchoCost::Cost3, "Lingering Tunes"))
+        .collect();
+        let (lt2, lt2_s) = evaluate_sonata_set_bonuses(&[&lt[0], &lt[1]], Element::Electro, 1.0);
+        assert!(approx_eq(lt2.atk_pct, 0.10, 1e-9));
+        assert_eq!(lt2_s[0].set_name, "Lingering Tunes");
+        assert_eq!(lt2_s[0].tier_activated, 2);
+
+        let lt5_refs: Vec<&Echo> = lt.iter().collect();
+        let (lt5, lt5_s) = evaluate_sonata_set_bonuses(&lt5_refs, Element::Electro, 1.0);
+        assert!(approx_eq(lt5.atk_pct, 0.30, 1e-9));
+        assert_eq!(lt5_s[0].tier_activated, 5);
+        assert!(lt5_s[0].description.contains("Outro DMG +60%"));
+
+        // 2. Empyrean Anthem 5p grants +10% ER and +80% Coordinated DMG
+        let ea: Vec<Echo> = ["Hecate", "Chasm", "Rocksteady", "Whiff", "Fission"]
+            .into_iter()
+            .enumerate()
+            .map(|(i, name)| {
+                test_echo(&format!("ea_{i}"), name, EchoCost::Cost3, "Empyrean Anthem")
+            })
+            .collect();
+        let ea_refs: Vec<&Echo> = ea.iter().collect();
+        let (ea5, _) = evaluate_sonata_set_bonuses(&ea_refs, Element::Glacio, 1.2);
+        assert!(approx_eq(ea5.energy_regen, 0.10, 1e-9));
+        assert!(approx_eq(ea5.coordinated_dmg_bonus, 0.80, 1e-9));
+
+        // 3. select_best_main_slot_echo NEVER prefers a passive-less Cost-4 over Cost-3 with active passive
+        let passive_less_c4 =
+            test_echo("c4_none", "Dreamless", EchoCost::Cost4, "Eternal Radiance");
+        let capitaneus = test_echo("c3_cap", "Capitaneus", EchoCost::Cost3, "Eternal Radiance");
+        let chosen = select_best_main_slot_echo(
+            &[&passive_less_c4, &capitaneus],
+            Element::Spectro,
+            Some("zani"),
+        );
+        assert_eq!(chosen.map(|e| e.id.as_str()), Some("c3_cap"));
+
+        let inferno_c4 = test_echo(
+            "c4_inf",
+            "Inferno Rider",
+            EchoCost::Cost4,
+            "Flamewing's Shadow",
+        );
+        let corrosaurus = test_echo(
+            "c3_corro",
+            "Corrosaurus",
+            EchoCost::Cost3,
+            "Flamewing's Shadow",
+        );
+        let chosen_fusion = select_best_main_slot_echo(
+            &[&inferno_c4, &corrosaurus],
+            Element::Fusion,
+            Some("galbrena"),
+        );
+        assert_eq!(chosen_fusion.map(|e| e.id.as_str()), Some("c3_corro"));
+
+        // Off-element Cost-4 (0 bonus) loses to on-element Cost-3 Capitaneus (+24%)
+        let off_c4 = test_echo(
+            "c4_off",
+            "Nightmare: Mourning Aix",
+            EchoCost::Cost4,
+            "Molten Rift",
+        );
+        let chosen_vs_off =
+            select_best_main_slot_echo(&[&off_c4, &corrosaurus], Element::Fusion, None);
+        assert_eq!(chosen_vs_off.map(|e| e.id.as_str()), Some("c3_corro"));
+
+        // Equal passive magnitude tie-breaks to Cost-4 (Fallacy +20% vs off-element Corrosaurus +20%)
+        let fallacy = test_echo(
+            "c4_fal",
+            "Fallacy of No Return",
+            EchoCost::Cost4,
+            "Rejuvenating Glow",
+        );
+        let chosen_tie =
+            select_best_main_slot_echo(&[&corrosaurus, &fallacy], Element::Spectro, None);
+        assert_eq!(chosen_tie.map(|e| e.id.as_str()), Some("c4_fal"));
+
+        // 4. Tidebreaking Courage 250% ER threshold counts Fallacy of No Return (+10% ER) BEFORE check!
+        let tc1 = test_echo(
+            "tc1",
+            "Fallacy of No Return",
+            EchoCost::Cost4,
+            "Tidebreaking Courage",
+        );
+        let tc2 = test_echo("tc2", "Hurriclaw", EchoCost::Cost3, "Tidebreaking Courage");
+        let tc3 = test_echo(
+            "tc3",
+            "Questless Knight",
+            EchoCost::Cost3,
+            "Tidebreaking Courage",
+        );
+        let tc4 = test_echo("tc4", "Fae Ignis", EchoCost::Cost1, "Tidebreaking Courage");
+        let tc5 = test_echo(
+            "tc5",
+            "Nimbus Wraith",
+            EchoCost::Cost1,
+            "Tidebreaking Courage",
+        );
+        // Base ER = 2.30 + Fallacy 0.10 + Tidebreaking 2p 0.10 = 2.50 => +30% Elemental DMG activates!
+        let breakdown = evaluate_echo_loadout_passives(
+            &[&tc1, &tc2, &tc3, &tc4, &tc5],
+            Element::Fusion,
+            2.30,
+            Some("brant"),
+        );
+        assert!(approx_eq(breakdown.combined_buffs.energy_regen, 0.20, 1e-9));
+        assert!(approx_eq(breakdown.combined_buffs.atk_pct, 0.25, 1e-9)); // 15% TC + 10% Fallacy
+        assert!(approx_eq(
+            breakdown.combined_buffs.elemental_dmg_bonus,
+            0.30,
+            1e-9
+        ));
+        assert!(breakdown.sonata_bonuses[0]
+            .description
+            .contains("≥250% ER actif"));
+    }
+
+    #[test]
+    fn resonator_weapon_and_forte_scaling_helpers_match_wuwa_curves() {
+        // Resonator level stat curve anchors + clamping
+        assert!(approx_eq(resonator_level_stat_scale(1), 0.120, 1e-9));
+        assert!(approx_eq(resonator_level_stat_scale(0), 0.120, 1e-9));
+        assert!(approx_eq(resonator_level_stat_scale(50), 0.565, 1e-9));
+        assert!(approx_eq(resonator_level_stat_scale(60), 0.675, 1e-9));
+        assert!(approx_eq(resonator_level_stat_scale(70), 0.785, 1e-9));
+        assert!(approx_eq(resonator_level_stat_scale(80), 0.895, 1e-9));
+        assert!(approx_eq(resonator_level_stat_scale(90), 1.000, 1e-9));
+        assert!(approx_eq(resonator_level_stat_scale(120), 1.000, 1e-9));
+        assert!(resonator_level_stat_scale(75) > resonator_level_stat_scale(70));
+        assert!(resonator_level_stat_scale(75) < resonator_level_stat_scale(80));
+
+        // Weapon level stat curve anchors + clamping
+        assert!(approx_eq(weapon_level_stat_scale(1), 0.140, 1e-9));
+        assert!(approx_eq(weapon_level_stat_scale(70), 0.775, 1e-9));
+        assert!(approx_eq(weapon_level_stat_scale(80), 0.890, 1e-9));
+        assert!(approx_eq(weapon_level_stat_scale(90), 1.000, 1e-9));
+        assert!(approx_eq(weapon_level_stat_scale(100), 1.000, 1e-9));
+
+        // Forte skill level multiplier curve (Lv.1..10)
+        assert!(approx_eq(forte_skill_level_multiplier(1), 0.503, 1e-9));
+        assert!(approx_eq(forte_skill_level_multiplier(6), 0.731, 1e-9));
+        assert!(approx_eq(forte_skill_level_multiplier(10), 1.000, 1e-9));
+        assert!(approx_eq(forte_skill_level_multiplier(0), 0.503, 1e-9));
+        assert!(approx_eq(forte_skill_level_multiplier(15), 1.000, 1e-9));
+        for lv in 1..10 {
+            assert!(forte_skill_level_multiplier(lv + 1) > forte_skill_level_multiplier(lv));
+        }
+
+        // Forte bonus nodes (0..=10)
+        let n0 = forte_bonus_nodes_buffs(0, ScalingStat::Atk);
+        assert!(n0.is_zero());
+        let n8_hp = forte_bonus_nodes_buffs(8, ScalingStat::Hp);
+        assert!(approx_eq(n8_hp.hp_pct, 0.12, 1e-9));
+        assert!(approx_eq(n8_hp.elemental_dmg_bonus, 0.0, 1e-9));
+        let n10_def = forte_bonus_nodes_buffs(10, ScalingStat::Def);
+        assert!(approx_eq(n10_def.def_pct, 0.12, 1e-9));
+        assert!(approx_eq(n10_def.elemental_dmg_bonus, 0.10, 1e-9));
+
+        // DamageKind -> Forte skill level mapping
+        let levels = [6, 8, 10, 9, 5];
+        assert_eq!(forte_level_for_damage_kind(levels, DamageKind::Basic), 6);
+        assert_eq!(forte_level_for_damage_kind(levels, DamageKind::Heavy), 6);
+        assert_eq!(forte_level_for_damage_kind(levels, DamageKind::Skill), 8);
+        assert_eq!(
+            forte_level_for_damage_kind(levels, DamageKind::Coordinated),
+            10
+        );
+        assert_eq!(
+            forte_level_for_damage_kind(levels, DamageKind::Liberation),
+            9
+        );
+        assert_eq!(forte_level_for_damage_kind(levels, DamageKind::Intro), 5);
+        assert_eq!(forte_level_for_damage_kind(levels, DamageKind::Outro), 10);
+        assert_eq!(forte_level_for_damage_kind(levels, DamageKind::Echo), 10);
+
+        // Resonator & Weapon stat scaling helpers
+        let res80 = scale_resonator_stats_for_level(&sample_resonator(), 80);
+        assert_eq!(res80.level, 80);
+        assert!(approx_eq(res80.base_atk, 412.0 * 0.895, 1e-9));
+        assert!(approx_eq(res80.base_crit_rate, 0.05, 1e-9));
+
+        let wpn80 = scale_weapon_stats_for_level(&sample_weapon(), 80);
+        assert!(approx_eq(wpn80.base_atk, 588.0 * 0.890, 1e-9));
+        assert!(approx_eq(wpn80.crit_rate, 0.243 * 0.890, 1e-9));
+        assert!(approx_eq(wpn80.dmg_bonus, 0.12, 1e-9)); // passive preserved
     }
 }

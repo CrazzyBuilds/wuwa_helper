@@ -140,7 +140,16 @@ export interface AggregatedStats {
   heavy_dmg_bonus: number;
   skill_dmg_bonus: number;
   liberation_dmg_bonus: number;
+  echo_dmg_bonus?: number;
+  coordinated_dmg_bonus?: number;
   amplification_bonus: number;
+  basic_amp?: number;
+  heavy_amp?: number;
+  skill_amp?: number;
+  liberation_amp?: number;
+  echo_amp?: number;
+  coordinated_amp?: number;
+  elemental_amp?: number;
   def_ignore: number;
   res_shred: number;
 }
@@ -315,11 +324,21 @@ export interface SonataSetDefinition {
   element_bonus: Element | null;
 }
 
+export type WeaponType = "Broadblade" | "Sword" | "Pistols" | "Gauntlets" | "Rectifier";
+
+export interface EchoSpeciesDefinition {
+  id: string;
+  name: string;
+  cost: EchoCost | number;
+  sonata_set_ids: string[];
+}
+
 export interface ResonatorDefinition {
   id: string;
   name: string;
   element: Element;
   rarity: number;
+  weapon_type?: WeaponType | null;
   base_stats_lvl90: ResonatorStats;
   skill_multipliers: Record<string, number>;
   outro_buff_note?: string | null;
@@ -357,7 +376,10 @@ export interface StaticCatalogResponse {
   resonators: ResonatorDefinition[];
   weapons: WeaponDefinition[];
   toa_floors: ToaFloorDefinition[];
+  echoes?: EchoSpeciesDefinition[];
 }
+
+export type StaticCatalog = StaticCatalogResponse;
 
 export interface SavedResonatorBuild {
   id: string;
@@ -395,7 +417,16 @@ export interface ActiveBuffs {
   heavy_dmg_bonus: number;
   skill_dmg_bonus: number;
   liberation_dmg_bonus: number;
+  echo_dmg_bonus?: number;
+  coordinated_dmg_bonus?: number;
   amplification_bonus: number;
+  basic_amp?: number;
+  heavy_amp?: number;
+  skill_amp?: number;
+  liberation_amp?: number;
+  echo_amp?: number;
+  coordinated_amp?: number;
+  elemental_amp?: number;
   def_ignore: number;
   res_shred: number;
 }
@@ -813,6 +844,7 @@ export interface ConcertoExecutionSummary {
 }
 
 export interface RunDiagnosticReport {
+  run_id?: string | null;
   mode: EndgameMode;
   floor_name: string;
   duration_secs: number;
@@ -859,7 +891,20 @@ export interface LiveOverlaySnapshot {
   timer_remaining_secs?: number | null;
   raw_timer_ocr?: string | null;
   concerto_pct?: number | null;
+  whiwa_target_s_score?: number | null;
 }
+
+export interface RuntimeStatus {
+  telemetry_running: boolean;
+  active_watch_scanner: string | null;
+  latest_overlay_snapshot: LiveOverlaySnapshot | null;
+}
+
+export const DEFAULT_RUNTIME_STATUS: RuntimeStatus = {
+  telemetry_running: false,
+  active_watch_scanner: null,
+  latest_overlay_snapshot: null,
+};
 
 export interface PlatformCapabilities {
   os: string;
@@ -971,6 +1016,7 @@ export interface ForteScreenDetection {
   skill_levels: [number, number, number, number, number];
   bonus_nodes_unlocked: number;
   bonus_node_flags: boolean[];
+  parsed_skill_mask?: [boolean, boolean, boolean, boolean, boolean];
 }
 
 export interface CaptureDiagnosticsResult {
@@ -1647,4 +1693,20 @@ export function importCommunityRosterJson(
     { raw_json: rawJson },
     invoker,
   );
+}
+
+export async function getRuntimeStatus(invoker?: CommandInvoker): Promise<RuntimeStatus> {
+  if (!invoker && !isTauriRuntime()) {
+    return { ...DEFAULT_RUNTIME_STATUS };
+  }
+  try {
+    const result = await invokeCommand<RuntimeStatus>("get_runtime_status", undefined, invoker);
+    return {
+      telemetry_running: Boolean(result?.telemetry_running),
+      active_watch_scanner: result?.active_watch_scanner ?? null,
+      latest_overlay_snapshot: result?.latest_overlay_snapshot ?? null,
+    };
+  } catch {
+    return { ...DEFAULT_RUNTIME_STATUS };
+  }
 }

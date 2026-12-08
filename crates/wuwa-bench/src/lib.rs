@@ -15,9 +15,9 @@ use serde::{Deserialize, Deserializer, Serialize};
 use wuwa_capture::ports::{CaptureError, Frame, OcrEngine};
 use wuwa_capture::roi::{
     crop_roi_rgba, detect_forte_bonus_nodes, detect_pause_modal, detect_resonance_chain_sequence,
-    extract_forte_screen_with_ocr, extract_telemetry_sample_for_mode,
-    extract_whiwa_score_with_debug, measure_concerto_pct, preprocess_dark_panel_for_ocr,
-    HudCalibrationProfile, NormalizedRect,
+    echo_backpack_title_roi, extract_forte_screen_with_ocr, extract_telemetry_sample_for_mode,
+    extract_whiwa_score_for_mode, measure_concerto_pct, preprocess_dark_panel_for_ocr,
+    ForteScreenDetection, HudCalibrationProfile, NormalizedRect,
 };
 use wuwa_data::import::{
     parse_discord_card_ocr, parse_roster_screen_ocr, refine_parsed_echoes_with_dataset,
@@ -314,6 +314,9 @@ pub struct BenchObservation {
     pub forte_bonus_nodes: Option<u8>,
     /// Detected Forte skill levels (`[Normal, Skill, Forte, Liberation, Intro]`, OCR-dependent).
     pub forte_levels: Option<[u8; 5]>,
+    /// Per-slot OCR parse confidence mask for `forte_levels` (`true` = parsed, `false` = default fallback).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub forte_parsed_skill_mask: Option<[bool; 5]>,
     /// Parsed stage countdown timer in seconds (OCR-dependent).
     pub timer_secs: Option<f64>,
     /// Raw trimmed OCR text from the stage timer ROI.
@@ -353,16 +356,105 @@ pub struct BenchCaseReport {
     pub notes: Vec<String>,
 }
 
-fn score_parsed_echo_card(card: &ParsedDiscordCard) -> isize {
-    let total_substats: usize = card.echoes.iter().map(|echo| echo.substats.len()).sum();
-    let positive = card
+fn is_known_echo_species(name: &str, dataset: &StaticDataset) -> bool {
+    let trimmed = name.trim();
+    if trimmed.is_empty()
+        || trimmed.eq_ignore_ascii_case("unknown")
+        || trimmed.starts_with("Echo #")
+    {
+        return false;
+    }
+    dataset
         .echoes
-        .len()
-        .saturating_mul(100)
-        .saturating_add(total_substats.saturating_mul(10));
+        .iter()
+        .any(|e| e.name.eq_ignore_ascii_case(trimmed))
+}
+
+fn is_known_sonata_set(name: &str, dataset: &StaticDataset) -> bool {
+    let trimmed = name.trim();
+    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("unknown") {
+        return false;
+    }
+    dataset
+        .sonata_sets
+        .iter()
+        .any(|s| s.name.eq_ignore_ascii_case(trimmed) || s.id.eq_ignore_ascii_case(trimmed))
+}
+
+fn score_parsed_echo_card(card: &ParsedDiscordCard, dataset: &StaticDataset) -> isize {
+    let mut positive: usize = 0;
+    for echo in &card.echoes {
+        positive = positive.saturating_add(100);
+        if is_known_echo_species(&echo.name, dataset) {
+            positive = positive.saturating_add(45);
+        }
+        if is_known_sonata_set(&echo.sonata_set, dataset) {
+            positive = positive.saturating_add(35);
+        }
+        positive = positive.saturating_add(echo.substats.len().saturating_mul(10));
+    }
     let positive_i = isize::try_from(positive).unwrap_or(isize::MAX);
-    let warnings_i = isize::try_from(card.warnings.len()).unwrap_or(isize::MAX);
+    let warnings_i = isize::try_from(card.warnings.len().saturating_mul(2)).unwrap_or(isize::MAX);
     positive_i.saturating_sub(warnings_i)
+}
+
+fn maybe_recover_echo_title_from_backpack_roi(
+    frame: &Frame,
+    card: &mut ParsedDiscordCard,
+    ocr: &dyn OcrEngine,
+    dataset: &StaticDataset,
+) {
+    if card.echoes.len() != 1 || is_known_echo_species(&card.echoes[0].name, dataset) {
+        return;
+    }
+
+    let Ok((tw, th, trgba)) = crop_roi_rgba(frame, echo_backpack_title_roi()) else {
+        return;
+    };
+
+    let title_text = preprocess_dark_panel_for_ocr(tw, th, &trgba, 16, frame.timestamp_ms)
+        .ok()
+        .and_then(|pre| ocr.read_text(&pre).ok())
+        .filter(|text| !text.trim().is_empty())
+        .or_else(|| {
+            Frame::try_new(frame.timestamp_ms, tw, th, trgba)
+                .ok()
+                .and_then(|raw| ocr.read_text(&raw).ok())
+                .filter(|text| !text.trim().is_empty())
+        });
+
+    let Some(title_raw) = title_text else {
+        return;
+    };
+
+    let Some(first_title_line) = title_raw
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+    else {
+        return;
+    };
+
+    if let Some(ref existing_raw) = card.raw_ocr_text {
+        let combined = format!("{first_title_line}\n{existing_raw}");
+        if let Ok(mut reparsed) = parse_discord_card_ocr(&combined) {
+            refine_parsed_echoes_with_dataset(&mut reparsed, dataset);
+            if !reparsed.echoes.is_empty()
+                && score_parsed_echo_card(&reparsed, dataset)
+                    >= score_parsed_echo_card(card, dataset)
+            {
+                *card = reparsed;
+                return;
+            }
+        }
+    }
+
+    let mut patched = card.clone();
+    patched.echoes[0].name = first_title_line.to_string();
+    refine_parsed_echoes_with_dataset(&mut patched, dataset);
+    if is_known_echo_species(&patched.echoes[0].name, dataset) {
+        *card = patched;
+    }
 }
 
 fn scan_echo_panel_dual_pass(
@@ -374,29 +466,35 @@ fn scan_echo_panel_dual_pass(
     let (w, h, rgba) = crop_roi_rgba(frame, roi).ok()?;
     let preprocessed = preprocess_dark_panel_for_ocr(w, h, &rgba, 16, frame.timestamp_ms).ok()?;
 
-    let pass1 = ocr
-        .read_text(&preprocessed)
-        .ok()
-        .and_then(|text| parse_discord_card_ocr(&text).ok());
+    let pass1 = ocr.read_text(&preprocessed).ok().and_then(|text| {
+        let mut card = parse_discord_card_ocr(&text).ok()?;
+        refine_parsed_echoes_with_dataset(&mut card, dataset);
+        Some(card)
+    });
 
-    if let Some(mut card1) = pass1.clone() {
+    if let Some(ref card1) = pass1 {
         let is_complete = !card1.echoes.is_empty()
             && card1.echoes[0].substats.len() >= 5
+            && is_known_echo_species(&card1.echoes[0].name, dataset)
+            && is_known_sonata_set(&card1.echoes[0].sonata_set, dataset)
             && card1.warnings.is_empty();
         if is_complete {
-            refine_parsed_echoes_with_dataset(&mut card1, dataset);
-            return Some(card1);
+            return Some(card1.clone());
         }
     }
 
     let pass2 = Frame::try_new(frame.timestamp_ms, w, h, rgba)
         .ok()
         .and_then(|raw_crop| ocr.read_text(&raw_crop).ok())
-        .and_then(|text| parse_discord_card_ocr(&text).ok());
+        .and_then(|text| {
+            let mut card = parse_discord_card_ocr(&text).ok()?;
+            refine_parsed_echoes_with_dataset(&mut card, dataset);
+            Some(card)
+        });
 
     let mut chosen = match (pass1, pass2) {
         (Some(c1), Some(c2)) => {
-            if score_parsed_echo_card(&c1) >= score_parsed_echo_card(&c2) {
+            if score_parsed_echo_card(&c1, dataset) >= score_parsed_echo_card(&c2, dataset) {
                 c1
             } else {
                 c2
@@ -408,6 +506,7 @@ fn scan_echo_panel_dual_pass(
     };
 
     refine_parsed_echoes_with_dataset(&mut chosen, dataset);
+    maybe_recover_echo_title_from_backpack_roi(frame, &mut chosen, ocr, dataset);
     Some(chosen)
 }
 
@@ -498,23 +597,28 @@ pub fn inspect_frame(
     let (concerto_pct, _) = measure_concerto_pct(frame, profile.concerto_gauge);
     let resonance_chain = detect_resonance_chain_sequence(frame);
 
-    let (forte_bonus_nodes, forte_levels) = if let Some(engine) = active_ocr {
-        match extract_forte_screen_with_ocr(frame, engine) {
-            Some(forte) => (Some(forte.bonus_nodes_unlocked), Some(forte.skill_levels)),
-            None => (None, None),
-        }
+    let forte_detection = if let Some(engine) = active_ocr {
+        extract_forte_screen_with_ocr(frame, engine)
     } else {
-        match detect_forte_bonus_nodes(frame) {
-            Some((count, _)) => (Some(count), None),
-            None => (None, None),
-        }
+        detect_forte_bonus_nodes(frame).map(|(bonus_nodes_unlocked, bonus_node_flags)| {
+            ForteScreenDetection {
+                skill_levels: [1; 5],
+                parsed_skill_mask: [false; 5],
+                bonus_nodes_unlocked,
+                bonus_node_flags,
+            }
+        })
     };
+    let forte_bonus_nodes = forte_detection.as_ref().map(|f| f.bonus_nodes_unlocked);
+    let forte_levels = forte_detection
+        .as_ref()
+        .filter(|_| active_ocr.is_some())
+        .map(|f| f.skill_levels);
+    let forte_parsed_skill_mask = forte_detection.as_ref().map(|f| f.parsed_skill_mask);
 
     let (whiwa_score, raw_whiwa_score_ocr) = match active_ocr {
-        Some(engine) if mode != Some(EndgameMode::Toa) => {
-            extract_whiwa_score_with_debug(frame, profile.whiwa_score, engine)
-        }
-        _ => (None, None),
+        Some(engine) => extract_whiwa_score_for_mode(frame, profile.whiwa_score, engine, mode),
+        None => (None, None),
     };
 
     let (resonator_id, resonator_name, weapon_id, weapon_name) = if let Some(engine) = active_ocr {
@@ -562,6 +666,7 @@ pub fn inspect_frame(
         resonance_chain,
         forte_bonus_nodes,
         forte_levels,
+        forte_parsed_skill_mask,
         timer_secs: sample.timer_remaining_secs,
         raw_timer_ocr,
         whiwa_score,
@@ -848,16 +953,26 @@ pub fn replay_frames_dir(
         all_samples.push(sample.clone());
 
         let whiwa_hud_visible = mode == EndgameMode::WhiWa && sample.whiwa_score.is_some();
-        let transition = controller.update_with_whiwa(
+        let pause_offset_ms = frame
+            .timestamp_ms
+            .saturating_sub(controller.active_timestamp_ms(frame.timestamp_ms));
+        let transition = controller.update_for_mode(
             frame.timestamp_ms,
             sample.timer_remaining_secs,
             sample.boss_hp_pct,
             pause_modal_visible,
             whiwa_hud_visible,
+            mode,
         );
 
         match transition {
             AutoRunTransition::Completed | AutoRunTransition::ResetPreviousAndWaiting => {
+                if matches!(transition, AutoRunTransition::Completed) {
+                    if let Some(last_raw_ts) = controller.last_active_combat_ts_ms() {
+                        let cutoff_ts = last_raw_ts.saturating_sub(pause_offset_ms);
+                        active_samples.retain(|s| s.timestamp_ms <= cutoff_ts);
+                    }
+                }
                 if active_samples.len() >= 2 {
                     completed_attempts.push(std::mem::take(&mut active_samples));
                 } else {
@@ -935,6 +1050,7 @@ mod tests {
             resonance_chain: None,
             forte_bonus_nodes: None,
             forte_levels: None,
+            forte_parsed_skill_mask: None,
             timer_secs: Some(152.3),
             raw_timer_ocr: Some("02:32".to_string()),
             whiwa_score: None,

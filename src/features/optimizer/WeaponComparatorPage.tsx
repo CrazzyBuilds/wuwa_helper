@@ -27,6 +27,7 @@ import {
 import {
   buildRotationStepsForResonator,
   decimalToPct,
+  filterWeaponsForResonator,
   formatEchoCost,
   formatMainStat,
   formatNumber,
@@ -149,14 +150,21 @@ export function WeaponComparatorPage({
   const [selectedResonatorId, setSelectedResonatorId] = useState<string>(
     () => resonators[0]?.id ?? "",
   );
-  const [weaponAId, setWeaponAId] = useState<string>(() => weapons[0]?.id ?? "");
+  const [weaponAId, setWeaponAId] = useState<string>(
+    () => filterWeaponsForResonator(weapons, resonators[0])[0]?.id ?? "",
+  );
   const [weaponARank, setWeaponARank] = useState<number>(1);
   const [optionASequence, setOptionASequence] = useState<number>(0);
-  const [weaponBId, setWeaponBId] = useState<string>(() => weapons[1]?.id ?? weapons[0]?.id ?? "");
+  const [weaponBId, setWeaponBId] = useState<string>(() => {
+    const compat = filterWeaponsForResonator(weapons, resonators[0]);
+    return compat[1]?.id ?? compat[0]?.id ?? "";
+  });
   const [weaponBRank, setWeaponBRank] = useState<number>(1);
   const [optionBSequence, setOptionBSequence] = useState<number>(0);
   const [selectedSonata, setSelectedSonata] = useState<string>("");
   const [sonataPieces, setSonataPieces] = useState<"2" | "3" | "5">("5");
+  const [secondarySonata, setSecondarySonata] = useState<string>("");
+  const [projectUnmaxedTo25, setProjectUnmaxedTo25] = useState<boolean>(false);
   const [minErTotalPct, setMinErTotalPct] = useState<string>("120");
   const [durationSecs, setDurationSecs] = useState<string>("25");
   const [selectedToaFloorId, setSelectedToaFloorId] = useState<string>(
@@ -222,14 +230,35 @@ export function WeaponComparatorPage({
     }
   }, [resonators, selectedResonatorId]);
 
+  const selectedResonator = useMemo(
+    () => resonators.find((res) => res.id === selectedResonatorId) ?? null,
+    [resonators, selectedResonatorId],
+  );
+
+  const compatibleWeapons = useMemo(
+    () => filterWeaponsForResonator(weapons, selectedResonator),
+    [selectedResonator, weapons],
+  );
+
   useEffect(() => {
-    if (!weaponAId && weapons.length > 0) {
-      setWeaponAId(weapons[0].id);
+    if (compatibleWeapons.length === 0) {
+      return;
     }
-    if (!weaponBId && weapons.length > 0) {
-      setWeaponBId(weapons[1]?.id ?? weapons[0].id);
+    if (
+      !weaponAId ||
+      (selectedResonator?.weapon_type &&
+        !compatibleWeapons.some((weapon) => weapon.id === weaponAId))
+    ) {
+      setWeaponAId(compatibleWeapons[0].id);
     }
-  }, [weaponAId, weaponBId, weapons]);
+    if (
+      !weaponBId ||
+      (selectedResonator?.weapon_type &&
+        !compatibleWeapons.some((weapon) => weapon.id === weaponBId))
+    ) {
+      setWeaponBId(compatibleWeapons[1]?.id ?? compatibleWeapons[0].id);
+    }
+  }, [compatibleWeapons, selectedResonator?.weapon_type, weaponAId, weaponBId]);
 
   useEffect(() => {
     if (!selectedToaFloorId && toaFloors.length > 0) {
@@ -237,17 +266,28 @@ export function WeaponComparatorPage({
     }
   }, [selectedToaFloorId, toaFloors]);
 
-  const selectedResonator = useMemo(
-    () => resonators.find((res) => res.id === selectedResonatorId) ?? null,
-    [resonators, selectedResonatorId],
-  );
   const weaponA = useMemo(
-    () => weapons.find((weapon) => weapon.id === weaponAId) ?? null,
-    [weaponAId, weapons],
+    () =>
+      compatibleWeapons.find((weapon) => weapon.id === weaponAId) ??
+      weapons.find((weapon) => weapon.id === weaponAId) ??
+      null,
+    [compatibleWeapons, weaponAId, weapons],
   );
   const weaponB = useMemo(
-    () => weapons.find((weapon) => weapon.id === weaponBId) ?? null,
-    [weaponBId, weapons],
+    () =>
+      compatibleWeapons.find((weapon) => weapon.id === weaponBId) ??
+      weapons.find((weapon) => weapon.id === weaponBId) ??
+      null,
+    [compatibleWeapons, weaponBId, weapons],
+  );
+  const showSecondarySonata =
+    Boolean(selectedSonata) && (sonataPieces === "2" || sonataPieces === "3");
+  const secondarySonataOptions = useMemo(
+    () =>
+      sonataSets.filter(
+        (set) => set.name.trim().toLowerCase() !== selectedSonata.trim().toLowerCase(),
+      ),
+    [selectedSonata, sonataSets],
   );
   const selectedFloor = useMemo(
     () => toaFloors.find((floor) => floor.id === selectedToaFloorId) ?? null,
@@ -438,15 +478,20 @@ export function WeaponComparatorPage({
     const optionALabel = `${weaponA.name} R${weaponARank}${optionASequence > 0 ? ` + S${optionASequence}` : ""}`;
     const optionBLabel = `${weaponB.name} R${weaponBRank}${optionBSequence > 0 ? ` + S${optionBSequence}` : ""}`;
 
+    const effectiveSecondary = showSecondarySonata && secondarySonata ? secondarySonata : null;
     const request: CompareWeaponsRequest = {
       resonator: selectedResonator.base_stats_lvl90,
       constraints: {
         max_cost: 12,
         max_slots: 5,
         required_sonata: selectedSonata ? [selectedSonata, Number(sonataPieces)] : null,
+        ...(effectiveSecondary
+          ? { secondary_sonata_set: effectiveSecondary, secondary_sonata_pieces: 2 }
+          : {}),
         min_energy_regen_bonus: 0,
         resonator_id: selectedResonator.id,
         top_n: 3,
+        ...(projectUnmaxedTo25 ? { project_unmaxed_to_25: true } : {}),
       },
       option_a: {
         label: optionALabel,
@@ -713,10 +758,10 @@ export function WeaponComparatorPage({
                 value={weaponAId}
                 onChange={(e) => setWeaponAId(e.target.value)}
               >
-                {weapons.length === 0 ? (
+                {compatibleWeapons.length === 0 ? (
                   <option value="">Aucune arme</option>
                 ) : (
-                  weapons.map((weapon) => (
+                  compatibleWeapons.map((weapon) => (
                     <option key={weapon.id} value={weapon.id}>
                       {weapon.name} ({weapon.weapon_type})
                     </option>
@@ -762,10 +807,10 @@ export function WeaponComparatorPage({
                 value={weaponBId}
                 onChange={(e) => setWeaponBId(e.target.value)}
               >
-                {weapons.length === 0 ? (
+                {compatibleWeapons.length === 0 ? (
                   <option value="">Aucune arme</option>
                 ) : (
-                  weapons.map((weapon) => (
+                  compatibleWeapons.map((weapon) => (
                     <option key={weapon.id} value={weapon.id}>
                       {weapon.name} ({weapon.weapon_type})
                     </option>
@@ -809,7 +854,13 @@ export function WeaponComparatorPage({
               <select
                 id="cmp-sonata"
                 value={selectedSonata}
-                onChange={(e) => setSelectedSonata(e.target.value)}
+                onChange={(e) => {
+                  const next = e.target.value;
+                  setSelectedSonata(next);
+                  if (!next || next.toLowerCase() === secondarySonata.toLowerCase()) {
+                    setSecondarySonata("");
+                  }
+                }}
               >
                 <option value="">Aucune contrainte</option>
                 {sonataSets.map((set) => (
@@ -825,7 +876,13 @@ export function WeaponComparatorPage({
               <select
                 id="cmp-sonata-pieces"
                 value={sonataPieces}
-                onChange={(e) => setSonataPieces(e.target.value as "2" | "3" | "5")}
+                onChange={(e) => {
+                  const next = e.target.value as "2" | "3" | "5";
+                  setSonataPieces(next);
+                  if (next === "5") {
+                    setSecondarySonata("");
+                  }
+                }}
                 disabled={!selectedSonata}
               >
                 <option value="5">5 pièces</option>
@@ -833,6 +890,24 @@ export function WeaponComparatorPage({
                 <option value="2">2 pièces</option>
               </select>
             </div>
+
+            {showSecondarySonata && (
+              <div className="field" data-testid="cmp-secondary-sonata-field">
+                <label htmlFor="cmp-sonata-secondary">Set Sonata secondaire (2p)</label>
+                <select
+                  id="cmp-sonata-secondary"
+                  value={secondarySonata}
+                  onChange={(e) => setSecondarySonata(e.target.value)}
+                >
+                  <option value="">Aucun (libre)</option>
+                  {secondarySonataOptions.map((set) => (
+                    <option key={set.id} value={set.name}>
+                      {set.name} (2p)
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
 
             <div className="field">
               <label htmlFor="cmp-min-er">ER Total Minimum (%)</label>
@@ -1098,6 +1173,18 @@ export function WeaponComparatorPage({
                 onChange={(e) => setApplyLoadoutPassives(e.target.checked)}
               />
               <span>Appliquer auto. bonus Sonata &amp; Écho principal (Slot 1)</span>
+            </label>
+
+            <label className="telemetry-checkbox-label" htmlFor="cmp-project-unmaxed">
+              <input
+                id="cmp-project-unmaxed"
+                type="checkbox"
+                checked={projectUnmaxedTo25}
+                onChange={(e) => setProjectUnmaxedTo25(e.target.checked)}
+              />
+              <span>
+                Projeter les Échos non maxés (+0 à +20) au niveau +25 (estimation moyenne)
+              </span>
             </label>
           </div>
 

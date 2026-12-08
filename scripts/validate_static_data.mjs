@@ -9,6 +9,8 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const VALID_ELEMENTS = new Set(["Glacio", "Fusion", "Electro", "Aero", "Spectro", "Havoc"]);
+const VALID_WEAPON_TYPES = new Set(["Broadblade", "Sword", "Pistols", "Gauntlets", "Rectifier"]);
+const VALID_ECHO_COSTS = new Set([1, 3, 4]);
 const VALID_SCALING_STATS = new Set(["Atk", "Hp", "Def"]);
 const VALID_DAMAGE_KINDS = new Set([
   "Basic",
@@ -50,7 +52,16 @@ const VALID_ACTIVE_BUFF_FIELDS = new Set([
   "heavy_dmg_bonus",
   "skill_dmg_bonus",
   "liberation_dmg_bonus",
+  "echo_dmg_bonus",
+  "coordinated_dmg_bonus",
   "amplification_bonus",
+  "basic_amp",
+  "heavy_amp",
+  "skill_amp",
+  "liberation_amp",
+  "echo_amp",
+  "coordinated_amp",
+  "elemental_amp",
   "def_ignore",
   "res_shred",
 ]);
@@ -188,6 +199,12 @@ function validateResonators(resonators, sonataSetIds) {
     }
     if (!isIntInRange(resonator.rarity, 1, 5)) {
       addError(file, `${id}: 'rarity' must be an integer in 1..=5 (got ${resonator.rarity})`);
+    }
+    if (!VALID_WEAPON_TYPES.has(resonator.weapon_type)) {
+      addError(
+        file,
+        `${id}: 'weapon_type' must be one of Broadblade/Sword/Pistols/Gauntlets/Rectifier (got ${JSON.stringify(resonator.weapon_type)})`,
+      );
     }
 
     const stats = resonator.base_stats_lvl90;
@@ -509,15 +526,50 @@ function validateToaFloors(floors) {
   }
 }
 
+function validateEchoes(echoes, sonataSetIds) {
+  const file = "echoes.json";
+  const seenIds = new Set();
+
+  for (const [index, echo] of echoes.entries()) {
+    if (!isPlainObject(echo)) {
+      addError(file, `entry #${index} must be an object`);
+      continue;
+    }
+    const id = validateUniqueId(file, seenIds, index, echo.id) ?? `#${index}`;
+    if (!isNonEmptyString(echo.name)) {
+      addError(file, `${id}: 'name' must be a non-empty string`);
+    }
+    if (!VALID_ECHO_COSTS.has(echo.cost)) {
+      addError(file, `${id}: 'cost' must be 1, 3, or 4 (got ${JSON.stringify(echo.cost)})`);
+    }
+    if (!Array.isArray(echo.sonata_set_ids) || echo.sonata_set_ids.length === 0) {
+      addError(file, `${id}: 'sonata_set_ids' must be a non-empty array`);
+    } else {
+      const seenSonatas = new Set();
+      for (const sonataId of echo.sonata_set_ids) {
+        if (!isNonEmptyString(sonataId) || !sonataSetIds.has(sonataId)) {
+          addError(file, `${id}: unknown sonata_set_id ${JSON.stringify(sonataId)}`);
+        } else if (seenSonatas.has(sonataId)) {
+          addError(file, `${id}: duplicate sonata_set_id '${sonataId}'`);
+        } else {
+          seenSonatas.add(sonataId);
+        }
+      }
+    }
+  }
+}
+
 const sonataSets = readJsonArray("sonata_sets.json");
 const resonators = readJsonArray("resonators.json");
 const weapons = readJsonArray("weapons.json");
 const toaFloors = readJsonArray("toa_floors.json");
+const echoes = readJsonArray("echoes.json");
 
 const sonataSetIds = sonataSets ? validateSonataSets(sonataSets) : new Set();
 if (resonators) validateResonators(resonators, sonataSetIds);
 if (weapons) validateWeapons(weapons);
 if (toaFloors) validateToaFloors(toaFloors);
+if (echoes) validateEchoes(echoes, sonataSetIds);
 
 if (errors.length > 0) {
   console.error(`Static data validation FAILED (${errors.length} error(s)) in ${dataDir}:`);
@@ -528,5 +580,5 @@ if (errors.length > 0) {
 }
 
 console.log(
-  `Static data OK (${dataDir}): ${sonataSets.length} sonata sets, ${resonators.length} resonators, ${weapons.length} weapons, ${toaFloors.length} ToA floors.`,
+  `Static data OK (${dataDir}): ${sonataSets.length} sonata sets, ${resonators.length} resonators, ${weapons.length} weapons, ${toaFloors.length} ToA floors, ${echoes.length} echoes.`,
 );

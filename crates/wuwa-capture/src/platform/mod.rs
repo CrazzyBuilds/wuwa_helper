@@ -5,11 +5,23 @@
 //! returns clean [`CaptureError::Unavailable`] errors while deterministic replay
 //! sources in [`crate::replay`] remain available everywhere.
 
+use std::sync::OnceLock;
+use std::time::Instant;
+
 use serde::{Deserialize, Serialize};
 
 use crate::ports::{
     CaptureError, CombatAction, FrameSource, InputEvent, InputSource, KeyboardLayout, OcrEngine,
 };
+
+/// Returns the process-wide shared monotonic clock epoch used by both live screen capture
+/// (`Frame.timestamp_ms`) and passive input polling (`InputEvent.timestamp_ms`) so frame and
+/// input timestamps stay aligned on a single zero-skew timeline.
+#[must_use]
+pub fn shared_monotonic_epoch() -> Instant {
+    static EPOCH: OnceLock<Instant> = OnceLock::new();
+    *EPOCH.get_or_init(Instant::now)
+}
 
 #[cfg(target_os = "windows")]
 pub mod windows;
@@ -613,6 +625,18 @@ pub fn platform_capture_capabilities() -> PlatformCapabilities {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shared_monotonic_epoch_is_consistent_across_calls_and_threads() {
+        let e1 = shared_monotonic_epoch();
+        let e2 = shared_monotonic_epoch();
+        assert_eq!(e1, e2);
+
+        let thread_epoch = std::thread::spawn(shared_monotonic_epoch)
+            .join()
+            .expect("join thread");
+        assert_eq!(e1, thread_epoch);
+    }
 
     #[test]
     fn platform_capabilities_serde_roundtrip() {

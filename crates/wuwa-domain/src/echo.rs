@@ -28,9 +28,6 @@ const MAX_ECHO_EXP: u32 = CUMULATIVE_ECHO_EXP[MAX_ECHO_SUBSTATS];
 /// Echo EXP granted by one Premium Sealed Tube (gold tube).
 const PREMIUM_TUBE_EXP: u32 = 5_000;
 
-/// Normalized expected Roll Value contribution per newly unlocked desired substat.
-const EXPECTED_RV_PER_NEW_DESIRED_ROLL: f64 = 0.5;
-
 /// Floating-point tolerance when comparing Roll Value sums against a target benchmark.
 const RV_EPSILON: f64 = 1e-9;
 
@@ -176,55 +173,21 @@ pub struct SubstatRollBounds {
 }
 
 impl SubstatKind {
-    /// Returns the Wuthering Waves 5-star Level 25 substat roll bounds (percentages as decimals).
+    /// Returns the Wuthering Waves 5-star Level 25 substat roll bounds (percentages as decimals),
+    /// derived directly from [`Self::legal_roll_values`] (`min = first`, `max = last`, `median = mean`).
     #[must_use]
     pub const fn roll_bounds(self) -> SubstatRollBounds {
-        match self {
-            Self::CritRate => SubstatRollBounds {
-                min: 0.063,
-                median: 0.084,
-                max: 0.105,
-            },
-            Self::CritDmg => SubstatRollBounds {
-                min: 0.126,
-                median: 0.168,
-                max: 0.210,
-            },
-            Self::AtkPct
-            | Self::HpPct
-            | Self::HeavyDmgPct
-            | Self::SkillDmgPct
-            | Self::LiberationDmgPct => SubstatRollBounds {
-                min: 0.064,
-                median: 0.090,
-                max: 0.116,
-            },
-            Self::DefPct => SubstatRollBounds {
-                min: 0.081,
-                median: 0.114,
-                max: 0.147,
-            },
-            Self::EnergyRegen => SubstatRollBounds {
-                min: 0.056,
-                median: 0.096,
-                max: 0.149,
-            },
-            Self::BasicDmgPct => SubstatRollBounds {
-                min: 0.064,
-                median: 0.090,
-                max: 0.124,
-            },
-            Self::FlatAtk | Self::FlatDef => SubstatRollBounds {
-                min: 30.0,
-                median: 55.0,
-                max: 70.0,
-            },
-            Self::FlatHp => SubstatRollBounds {
-                min: 320.0,
-                median: 450.0,
-                max: 580.0,
-            },
+        let values = self.legal_roll_values();
+        let min = values[0];
+        let max = values[values.len() - 1];
+        let mut sum = 0.0;
+        let mut i = 0;
+        while i < values.len() {
+            sum += values[i];
+            i += 1;
         }
+        let median = sum / (values.len() as f64);
+        SubstatRollBounds { min, median, max }
     }
 
     /// Returns the exact canonical Wuthering Waves 5-star Echo substat roll tiers
@@ -293,6 +256,44 @@ impl SubstatKind {
     }
 }
 
+/// Returns the exact expected Roll Value (`mean(values) / max(values)`) for a single newly
+/// unlocked roll of `kind`, computed directly from [`SubstatKind::legal_roll_values`].
+///
+/// For example, `CritRate` (`6.3%..=10.5%`, mean `8.4%`) yields exactly `0.084 / 0.105 = 0.800`,
+/// and `AtkPct` (`6.4%..=11.6%`, mean `9.0%`) yields `0.090 / 0.116 ≈ 0.7759`.
+#[must_use]
+pub fn expected_rv_for_substat(kind: SubstatKind) -> f64 {
+    let values = kind.legal_roll_values();
+    if values.is_empty() {
+        return 0.0;
+    }
+    let max = values[values.len() - 1];
+    if max <= 0.0 {
+        return 0.0;
+    }
+    let mean = values.iter().copied().sum::<f64>() / (values.len() as f64);
+    mean / max
+}
+
+/// Builds the default desired substat list for a Resonator's scaling stat (`Atk`/`Hp`/`Def`)
+/// and primary damage kind (`Basic`/`Heavy`/`Skill`/`Liberation`/etc.).
+#[must_use]
+pub fn default_desired_substats_for(
+    scaling_stat: ScalingStat,
+    primary_damage_kind: DamageKind,
+) -> Vec<SubstatKind> {
+    let mut substats = vec![
+        SubstatKind::CritRate,
+        SubstatKind::CritDmg,
+        scaling_substat_pct(scaling_stat),
+        SubstatKind::EnergyRegen,
+    ];
+    if let Some(dmg_substat) = damage_kind_substat(primary_damage_kind) {
+        substats.push(dmg_substat);
+    }
+    substats
+}
+
 /// A single tuned substat roll on an Echo.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct SubstatRoll {
@@ -347,9 +348,27 @@ pub struct Echo {
 }
 
 impl Echo {
-    /// Validates Echo structural invariants: max 5 substats, no duplicate substat kinds, finite non-negative values.
+    /// Validates Echo structural and canonical WuWa domain invariants:
+    /// - legal `(cost, main_stat_kind)` combination and Lv0..=Lv25 main stat range
+    /// - max 5 substats, no duplicate substat kinds, finite non-negative values
     pub fn validate(&self) -> Result<(), DomainError> {
         if !self.main_stat_value.is_finite() || self.main_stat_value < 0.0 {
+            return Err(DomainError::InvalidStat {
+                field: "main_stat_value",
+                value: self.main_stat_value,
+            });
+        }
+        let Some((min_main, max_main)) =
+            legal_main_stat_range_for_cost(self.cost, self.main_stat_kind)
+        else {
+            return Err(DomainError::InvalidStat {
+                field: "main_stat_kind",
+                value: f64::from(self.cost.cost_value()),
+            });
+        };
+        if self.main_stat_value < min_main - RV_EPSILON
+            || self.main_stat_value > max_main + RV_EPSILON
+        {
             return Err(DomainError::InvalidStat {
                 field: "main_stat_value",
                 value: self.main_stat_value,
@@ -410,6 +429,99 @@ impl Echo {
     }
 }
 
+/// Returns `true` if `kind` is a legal primary main stat for an Echo of cost tier `cost`.
+#[must_use]
+pub const fn is_legal_main_stat_for_cost(cost: EchoCost, kind: MainStatKind) -> bool {
+    match cost {
+        EchoCost::Cost4 => matches!(
+            kind,
+            MainStatKind::CritRate
+                | MainStatKind::CritDmg
+                | MainStatKind::HealingBonus
+                | MainStatKind::AtkPct
+                | MainStatKind::HpPct
+                | MainStatKind::DefPct
+        ),
+        EchoCost::Cost3 => matches!(
+            kind,
+            MainStatKind::ElementalDmg(_)
+                | MainStatKind::EnergyRegen
+                | MainStatKind::AtkPct
+                | MainStatKind::HpPct
+                | MainStatKind::DefPct
+        ),
+        EchoCost::Cost1 => matches!(
+            kind,
+            MainStatKind::AtkPct | MainStatKind::HpPct | MainStatKind::DefPct
+        ),
+    }
+}
+
+/// Returns the canonical Lv0 through Lv25 primary main stat range `(min, max)` (as decimals,
+/// with ±0.005 tolerance for intermediate steps) for `(cost, kind)`, or `None` if `(cost, kind)`
+/// is illegal in Wuthering Waves.
+///
+/// Strictly rejects impossible weapon main stats such as 5-star Crit Rate `0.243` / `0.360`
+/// or Crit DMG `0.486` / `0.720`.
+#[must_use]
+pub const fn legal_main_stat_range_for_cost(
+    cost: EchoCost,
+    kind: MainStatKind,
+) -> Option<(f64, f64)> {
+    if !is_legal_main_stat_for_cost(cost, kind) {
+        return None;
+    }
+    let (lv0, lv25) = match (cost, kind) {
+        (EchoCost::Cost4, MainStatKind::CritRate) => (0.044, 0.220),
+        (EchoCost::Cost4, MainStatKind::CritDmg) => (0.088, 0.440),
+        (EchoCost::Cost4, MainStatKind::HealingBonus) => (0.052, 0.264),
+        (EchoCost::Cost4, MainStatKind::AtkPct | MainStatKind::HpPct) => (0.066, 0.330),
+        (EchoCost::Cost4, MainStatKind::DefPct) => (0.083, 0.418),
+        (EchoCost::Cost3, MainStatKind::ElementalDmg(_)) => (0.060, 0.300),
+        (EchoCost::Cost3, MainStatKind::EnergyRegen) => (0.064, 0.320),
+        (EchoCost::Cost3, MainStatKind::AtkPct | MainStatKind::HpPct) => (0.060, 0.300),
+        (EchoCost::Cost3, MainStatKind::DefPct) => (0.076, 0.380),
+        (EchoCost::Cost1, MainStatKind::AtkPct | MainStatKind::DefPct) => (0.036, 0.180),
+        (EchoCost::Cost1, MainStatKind::HpPct) => (0.045, 0.228),
+        _ => return None,
+    };
+    const TOL: f64 = 0.005;
+    Some((lv0 - TOL, lv25 + TOL))
+}
+
+/// Normalizes an Echo species name into a canonical lowercase alphanumeric key
+/// (folding common Latin diacritics like `é` -> `e`, stripping spaces/punctuation)
+/// so `"Tambourinist"` vs `"tambourinist"` and `"Jué"` vs `"Jue"` match consistently.
+#[must_use]
+pub fn normalize_species_key(raw: &str) -> String {
+    normalize_alnum_key(raw)
+}
+
+/// Normalizes a Sonata set name or ID into a canonical lowercase alphanumeric key
+/// so `"dream_of_the_lost"` and `"Dream of the Lost"` match consistently.
+#[must_use]
+pub fn normalize_sonata_key(raw: &str) -> String {
+    normalize_alnum_key(raw)
+}
+
+fn normalize_alnum_key(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for ch in raw.trim().chars() {
+        match ch {
+            'a'..='z' | '0'..='9' => out.push(ch),
+            'A'..='Z' => out.push(ch.to_ascii_lowercase()),
+            'é' | 'è' | 'ê' | 'ë' | 'É' | 'È' | 'Ê' | 'Ë' => out.push('e'),
+            'à' | 'â' | 'ä' | 'À' | 'Â' | 'Ä' => out.push('a'),
+            'î' | 'ï' | 'Î' | 'Ï' => out.push('i'),
+            'ô' | 'ö' | 'Ô' | 'Ö' => out.push('o'),
+            'ù' | 'û' | 'ü' | 'Ù' | 'Û' | 'Ü' => out.push('u'),
+            'ç' | 'Ç' => out.push('c'),
+            _ => {}
+        }
+    }
+    out
+}
+
 /// Returns the canonical 5-star Level 25 primary main stat value for `(cost, kind)`.
 #[must_use]
 pub const fn canonical_lv25_main_stat_value(cost: EchoCost, kind: MainStatKind) -> f64 {
@@ -446,8 +558,12 @@ pub const fn canonical_lv25_main_stat_value(cost: EchoCost, kind: MainStatKind) 
 }
 
 /// Projects an unmaxed Echo (`+0..+20`, fewer than 5 substats) to its expected Level 25 main stat
-/// and expected-value substat contributions while preserving [`Echo::validate`] invariants (`<= 5`
-/// unique substats, finite non-negative values).
+/// and exact expected-value substat contributions by linearity of expectation.
+///
+/// Every missing desired substat `k` contributes `hit_prob * mean_roll(k)` where
+/// `hit_prob = remaining_slots / remaining_pool`, so all missing desired substats receive their
+/// exact marginal expectation (note: when an Echo has more missing desired substats than remaining
+/// physical slots, the synthetic EV stat vector may hold more than 5 unique entries).
 ///
 /// Echoes already at 5 substats (`+25`) are returned unchanged.
 #[must_use]
@@ -480,19 +596,13 @@ pub fn project_echo_to_lv25_ev(echo: &Echo, desired_substats: &[SubstatKind]) ->
     };
 
     let hit_prob = (remaining as f64) / (remaining_pool as f64);
-    let mut added = 0usize;
     for &kind in priority_desired {
-        if added >= remaining {
-            break;
-        }
         if existing.insert(kind) {
-            let bounds = kind.roll_bounds();
-            let midpoint = 0.5 * (bounds.min + bounds.max);
+            let mean_roll = kind.roll_bounds().median;
             projected.substats.push(SubstatRoll {
                 kind,
-                value: hit_prob * midpoint,
+                value: hit_prob * mean_roll,
             });
-            added += 1;
         }
     }
 
@@ -649,6 +759,26 @@ pub fn optimize_echoes<F>(
 where
     F: Fn(&[&Echo]) -> f64,
 {
+    optimize_echoes_with_desired_substats(
+        inventory,
+        constraints,
+        &DEFAULT_TUNING_DESIRED_SUBSTATS,
+        score_fn,
+    )
+}
+
+/// Variant of [`optimize_echoes`] that projects unmaxed Echoes (`+0..+20`) using the caller's
+/// resonator-specific `desired_substats` (e.g., `HpPct` / `DefPct` for HP/DEF scalers) whenever
+/// `constraints.project_unmaxed_to_25` is enabled.
+pub fn optimize_echoes_with_desired_substats<F>(
+    inventory: &[Echo],
+    constraints: &OptimizerConstraints,
+    desired_substats: &[SubstatKind],
+    score_fn: F,
+) -> Result<Vec<ScoredLoadout>, DomainError>
+where
+    F: Fn(&[&Echo]) -> f64,
+{
     for echo in inventory {
         echo.validate()?;
     }
@@ -680,7 +810,7 @@ where
                 )));
             }
             if let Some(primary) = req_sonata_set {
-                if primary.eq_ignore_ascii_case(trimmed) {
+                if normalize_sonata_key(primary) == normalize_sonata_key(trimmed) {
                     return Err(DomainError::InvalidEchoConstraint(format!(
                         "secondary_sonata_set '{trimmed}' cannot match primary Sonata set '{primary}'"
                     )));
@@ -713,7 +843,7 @@ where
         Some(
             inventory
                 .iter()
-                .map(|echo| project_echo_to_lv25_ev(echo, &DEFAULT_TUNING_DESIRED_SUBSTATS))
+                .map(|echo| project_echo_to_lv25_ev(echo, desired_substats))
                 .collect::<Vec<_>>(),
         )
     } else {
@@ -755,16 +885,17 @@ where
     }
 
     // 3. Build compact Candidate structs with integer Sonata species IDs for O(1) distinct tracking.
-    let mut primary_name_to_id: HashMap<&str, usize> = HashMap::new();
-    let mut secondary_name_to_id: HashMap<&str, usize> = HashMap::new();
+    let mut primary_name_to_id: HashMap<String, usize> = HashMap::new();
+    let mut secondary_name_to_id: HashMap<String, usize> = HashMap::new();
     let mut candidates: Vec<Candidate<'_>> = eligible
         .into_iter()
         .map(|echo| {
+            let species_key = normalize_species_key(&echo.name);
             let primary_sonata_name_id = if sonata_matches(echo, req_sonata_set) {
                 let next_id = primary_name_to_id.len();
                 Some(
                     *primary_name_to_id
-                        .entry(echo.name.as_str())
+                        .entry(species_key.clone())
                         .or_insert(next_id),
                 )
             } else {
@@ -772,11 +903,7 @@ where
             };
             let secondary_sonata_name_id = if sonata_matches(echo, sec_sonata_set) {
                 let next_id = secondary_name_to_id.len();
-                Some(
-                    *secondary_name_to_id
-                        .entry(echo.name.as_str())
-                        .or_insert(next_id),
-                )
+                Some(*secondary_name_to_id.entry(species_key).or_insert(next_id))
             } else {
                 None
             };
@@ -873,13 +1000,20 @@ where
 }
 
 fn sonata_matches(echo: &Echo, target_set: Option<&str>) -> bool {
-    target_set.is_some_and(|set| echo.sonata_set.trim().eq_ignore_ascii_case(set))
+    target_set.is_some_and(|set| {
+        let target_key = normalize_sonata_key(set);
+        !target_key.is_empty() && normalize_sonata_key(&echo.sonata_set) == target_key
+    })
 }
 
 fn is_echo_unlocked_for(echo: &Echo, resonator_id: Option<&str>) -> bool {
     match (&echo.locked_by_resonator, resonator_id) {
         (None, _) => true,
-        (Some(owner), Some(target)) => owner == target,
+        (Some(owner), Some(target)) => {
+            let owner_key = normalize_alnum_key(owner);
+            let target_key = normalize_alnum_key(target);
+            !owner_key.is_empty() && owner_key == target_key
+        }
         (Some(_), None) => false,
     }
 }
@@ -969,8 +1103,8 @@ where
 
             let mut added_er = 0usize;
             let mut tier_cum_er = 0.0_f64;
-            let mut seen_er_primary_names: HashSet<&str> = HashSet::new();
-            let mut seen_er_secondary_names: HashSet<&str> = HashSet::new();
+            let mut seen_er_primary_names: HashSet<String> = HashSet::new();
+            let mut seen_er_secondary_names: HashSet<String> = HashSet::new();
 
             // Prefer distinct matching Sonata species with ER first if a Sonata set is required.
             if has_any_sonata {
@@ -980,10 +1114,10 @@ where
                     {
                         break;
                     }
+                    let species_key = normalize_species_key(&item.echo.name);
                     let is_new_sonata_species = (item.matches_primary
-                        && seen_er_primary_names.insert(item.echo.name.as_str()))
-                        || (item.matches_secondary
-                            && seen_er_secondary_names.insert(item.echo.name.as_str()));
+                        && seen_er_primary_names.insert(species_key.clone()))
+                        || (item.matches_secondary && seen_er_secondary_names.insert(species_key));
                     if is_new_sonata_species && try_add(&mut selected, &mut chosen_ids, item.echo) {
                         added_er += 1;
                         tier_cum_er += item.er_bonus;
@@ -1010,15 +1144,15 @@ where
     // for BOTH primary and secondary Sonata sets (interleaved across sets and tiers so neither
     // crowds out the other).
     if has_any_sonata {
-        let mut seen_primary: HashSet<&str> = selected
+        let mut seen_primary: HashSet<String> = selected
             .iter()
             .filter(|e| sonata_matches(e, req_sonata_set))
-            .map(|e| e.name.as_str())
+            .map(|e| normalize_species_key(&e.name))
             .collect();
-        let mut seen_secondary: HashSet<&str> = selected
+        let mut seen_secondary: HashSet<String> = selected
             .iter()
             .filter(|e| sonata_matches(e, sec_sonata_set))
-            .map(|e| e.name.as_str())
+            .map(|e| normalize_species_key(&e.name))
             .collect();
 
         let primary_tier_limit = usize::from(req_sonata_count).max(4);
@@ -1058,7 +1192,7 @@ where
                     while p_cursors[tier_idx] < primary_tiers[tier_idx].len() {
                         let item = primary_tiers[tier_idx][p_cursors[tier_idx]];
                         p_cursors[tier_idx] += 1;
-                        if seen_primary.insert(item.echo.name.as_str())
+                        if seen_primary.insert(normalize_species_key(&item.echo.name))
                             && try_add(&mut selected, &mut chosen_ids, item.echo)
                         {
                             p_added[tier_idx] += 1;
@@ -1074,7 +1208,7 @@ where
                     while s_cursors[tier_idx] < secondary_tiers[tier_idx].len() {
                         let item = secondary_tiers[tier_idx][s_cursors[tier_idx]];
                         s_cursors[tier_idx] += 1;
-                        if seen_secondary.insert(item.echo.name.as_str())
+                        if seen_secondary.insert(normalize_species_key(&item.echo.name))
                             && try_add(&mut selected, &mut chosen_ids, item.echo)
                         {
                             s_added[tier_idx] += 1;
@@ -1367,7 +1501,8 @@ pub struct EchoTuningAdvice {
     pub remaining_slots: u8,
     /// Current Roll Value across desired substats.
     pub current_roll_value: f64,
-    /// Exact expected final Roll Value at `+25` via linearity of expectation (`0.50` RV per new desired hit).
+    /// Exact expected final Roll Value at `+25` via linearity of expectation using
+    /// [`expected_rv_for_substat`] over all remaining desired substats.
     pub expected_final_roll_value: f64,
     /// Exact hypergeometric probability (`0.0..=100.0`) of finishing at `+25` with both `CritRate` and `CritDmg`.
     pub double_crit_probability_pct: f64,
@@ -1375,7 +1510,8 @@ pub struct EchoTuningAdvice {
     pub at_least_one_crit_probability_pct: f64,
     /// Exact hypergeometric probability (`0.0..=100.0`) of finishing at `+25` with at least 3 desired substats.
     pub hit_3_plus_desired_probability_pct: f64,
-    /// Exact probability (`0.0..=100.0`) of reaching `target_min_roll_value` at `+25` assuming `0.50` RV per new desired roll.
+    /// Exact probability (`0.0..=100.0`) of reaching `target_min_roll_value` at `+25` using the
+    /// exact mean expected RV per newly unlocked desired substat.
     pub beat_target_rv_probability_pct: Option<f64>,
     /// Premium Tuners required to tune all remaining substat slots (`10` per slot).
     pub remaining_tuners: u32,
@@ -1506,11 +1642,24 @@ pub fn evaluate_echo_tuning_advice(
         .iter()
         .filter(|roll| desired_set.contains(&roll.kind))
         .count();
-    let missing_desired_count = desired_set
+    let missing_desired: Vec<SubstatKind> = desired_set
         .iter()
+        .copied()
         .filter(|kind| !current_kinds.contains(kind))
-        .count();
+        .collect();
+    let missing_desired_count = missing_desired.len();
     let non_desired_in_pool = remaining_pool.saturating_sub(missing_desired_count);
+
+    let mean_rv_per_new_desired = if missing_desired.is_empty() {
+        0.0
+    } else {
+        missing_desired
+            .iter()
+            .copied()
+            .map(expected_rv_for_substat)
+            .sum::<f64>()
+            / (missing_desired_count as f64)
+    };
 
     let expected_new_desired_hits = if remaining_pool > 0 {
         (remaining as f64) * (missing_desired_count as f64) / (remaining_pool as f64)
@@ -1518,7 +1667,7 @@ pub fn evaluate_echo_tuning_advice(
         0.0
     };
     let expected_final_roll_value =
-        current_roll_value + expected_new_desired_hits * EXPECTED_RV_PER_NEW_DESIRED_ROLL;
+        current_roll_value + expected_new_desired_hits * mean_rv_per_new_desired;
 
     let has_cr = current_kinds.contains(&SubstatKind::CritRate);
     let has_cd = current_kinds.contains(&SubstatKind::CritDmg);
@@ -1570,8 +1719,7 @@ pub fn evaluate_echo_tuning_advice(
     let beat_target_rv_probability_pct = input.target_min_roll_value.map(|target| {
         let prob: f64 = (0..=remaining)
             .filter(|&j| {
-                current_roll_value + (j as f64) * EXPECTED_RV_PER_NEW_DESIRED_ROLL + RV_EPSILON
-                    >= target
+                current_roll_value + (j as f64) * mean_rv_per_new_desired + RV_EPSILON >= target
             })
             .map(|j| {
                 hypergeometric_probability(
@@ -2781,19 +2929,216 @@ mod tests {
             SubstatKind::SkillDmgPct,
             SubstatKind::LiberationDmgPct,
         ];
+        // Verify every SubstatKind's roll_bounds derives directly from legal_roll_values()
         for kind in all_kinds {
             let b = kind.roll_bounds();
+            let values = kind.legal_roll_values();
+            let expected_mean: f64 = values.iter().sum::<f64>() / (values.len() as f64);
             assert!(
                 b.min < b.median && b.median < b.max,
                 "invalid bounds for {kind}"
             );
+            assert!(
+                (b.min - values[0]).abs() < 1e-12,
+                "min mismatch for {kind}: {} vs {}",
+                b.min,
+                values[0]
+            );
+            assert!(
+                (b.max - values[values.len() - 1]).abs() < 1e-12,
+                "max mismatch for {kind}: {} vs {}",
+                b.max,
+                values[values.len() - 1]
+            );
+            assert!(
+                (b.median - expected_mean).abs() < 1e-12,
+                "median mismatch for {kind}: {} vs {expected_mean}",
+                b.median
+            );
         }
 
-        // Verify weighted WuWa medians match the documented roll distribution
-        assert!((SubstatKind::EnergyRegen.roll_bounds().median - 0.096).abs() < 1e-12);
-        assert!((SubstatKind::BasicDmgPct.roll_bounds().median - 0.090).abs() < 1e-12);
-        assert!((SubstatKind::FlatAtk.roll_bounds().median - 55.0).abs() < 1e-12);
-        assert!((SubstatKind::FlatDef.roll_bounds().median - 55.0).abs() < 1e-12);
+        // Verify canonical corrected bounds (EnergyRegen, BasicDmgPct, FlatAtk, FlatDef)
+        let er = SubstatKind::EnergyRegen.roll_bounds();
+        assert!((er.min - 0.068).abs() < 1e-12);
+        assert!((er.median - 0.096).abs() < 1e-12);
+        assert!((er.max - 0.124).abs() < 1e-12);
+
+        let basic = SubstatKind::BasicDmgPct.roll_bounds();
+        assert!((basic.min - 0.064).abs() < 1e-12);
+        assert!((basic.median - 0.090).abs() < 1e-12);
+        assert!((basic.max - 0.116).abs() < 1e-12);
+
+        let flat_atk = SubstatKind::FlatAtk.roll_bounds();
+        assert!((flat_atk.min - 30.0).abs() < 1e-12);
+        assert!((flat_atk.median - 45.0).abs() < 1e-12);
+        assert!((flat_atk.max - 60.0).abs() < 1e-12);
+
+        let flat_def = SubstatKind::FlatDef.roll_bounds();
+        assert!((flat_def.min - 40.0).abs() < 1e-12);
+        assert!((flat_def.median - 55.0).abs() < 1e-12);
+        assert!((flat_def.max - 70.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn echo_validation_enforces_legal_main_stats_and_ranges_per_cost() {
+        // Illegal (cost, main_stat_kind) pairs rejected
+        let cost1_cd = make_echo(
+            "bad_c1_cd",
+            "Excarat",
+            EchoCost::Cost1,
+            "Dream of the Lost",
+            MainStatKind::CritDmg,
+            0.44,
+            vec![],
+        );
+        assert!(matches!(
+            cost1_cd.validate(),
+            Err(DomainError::InvalidStat {
+                field: "main_stat_kind",
+                ..
+            })
+        ));
+        assert!(!is_legal_main_stat_for_cost(
+            EchoCost::Cost1,
+            MainStatKind::CritDmg
+        ));
+        assert!(!is_legal_main_stat_for_cost(
+            EchoCost::Cost3,
+            MainStatKind::CritRate
+        ));
+        assert!(!is_legal_main_stat_for_cost(
+            EchoCost::Cost4,
+            MainStatKind::ElementalDmg(Element::Havoc)
+        ));
+        assert!(!is_legal_main_stat_for_cost(
+            EchoCost::Cost4,
+            MainStatKind::EnergyRegen
+        ));
+
+        // Weapon-like Crit. Rate (24.3% / 36.0%) on Cost4 strictly rejected
+        for weapon_cr in [0.243, 0.360] {
+            let fake_weapon = make_echo(
+                "fake_wpn",
+                "Lethean Elegy",
+                EchoCost::Cost4,
+                "Unknown",
+                MainStatKind::CritRate,
+                weapon_cr,
+                vec![],
+            );
+            assert!(
+                matches!(
+                    fake_weapon.validate(),
+                    Err(DomainError::InvalidStat {
+                        field: "main_stat_value",
+                        ..
+                    })
+                ),
+                "weapon CritRate {weapon_cr} must fail Echo::validate()"
+            );
+        }
+
+        // Canonical Lv0..=Lv25 Cost4 CritRate accepted
+        let (min_cr, max_cr) =
+            legal_main_stat_range_for_cost(EchoCost::Cost4, MainStatKind::CritRate)
+                .expect("Cost4 CritRate range");
+        assert!(min_cr <= 0.044 && (0.220..0.243).contains(&max_cr));
+        let lv0_ok = make_echo(
+            "lv0_ok",
+            "Reminiscence: Fenrico",
+            EchoCost::Cost4,
+            "Dream of the Lost",
+            MainStatKind::CritRate,
+            0.044,
+            vec![],
+        );
+        assert!(lv0_ok.validate().is_ok());
+    }
+
+    #[test]
+    fn optimizer_normalizes_resonator_locks_species_and_sonata_keys() {
+        let mut e1 = make_echo(
+            "e1",
+            "Tambourinist",
+            EchoCost::Cost3,
+            "dream_of_the_lost",
+            MainStatKind::ElementalDmg(Element::Havoc),
+            0.30,
+            vec![SubstatRoll {
+                kind: SubstatKind::CritRate,
+                value: 0.087,
+            }],
+        );
+        e1.locked_by_resonator = Some("Phrolova".to_string());
+
+        // Same species differing only in case must NOT count as a second Sonata piece
+        let mut e2 = make_echo(
+            "e2",
+            "tambourinist",
+            EchoCost::Cost3,
+            "Dream of the Lost",
+            MainStatKind::ElementalDmg(Element::Havoc),
+            0.30,
+            vec![SubstatRoll {
+                kind: SubstatKind::CritDmg,
+                value: 0.186,
+            }],
+        );
+        e2.locked_by_resonator = Some("phrolova".to_string());
+
+        let mut e3 = make_echo(
+            "e3",
+            "Reminiscence: Fenrico",
+            EchoCost::Cost4,
+            "Dream of the Lost",
+            MainStatKind::CritRate,
+            0.22,
+            vec![SubstatRoll {
+                kind: SubstatKind::CritDmg,
+                value: 0.198,
+            }],
+        );
+        e3.locked_by_resonator = Some("Phrolova".to_string());
+
+        assert_eq!(normalize_species_key("Tambourinist"), "tambourinist");
+        assert_eq!(normalize_species_key("Jué"), "jue");
+        assert_eq!(
+            normalize_sonata_key("dream_of_the_lost"),
+            normalize_sonata_key("Dream of the Lost")
+        );
+
+        let constraints_3p = OptimizerConstraints {
+            max_cost: 12,
+            max_slots: 5,
+            required_sonata: Some(("Dream of the Lost".to_string(), 3)),
+            resonator_id: Some("phrolova".to_string()),
+            ..OptimizerConstraints::default()
+        };
+        // Only 2 distinct species (Tambourinist + Fenrico), so 3p must fail
+        assert_eq!(
+            optimize_echoes(
+                &[e1.clone(), e2.clone(), e3.clone()],
+                &constraints_3p,
+                |_| { 1.0 }
+            ),
+            Err(DomainError::NoValidLoadout)
+        );
+
+        // 2p succeeds even though e1 was locked to "Phrolova" and query asks for "phrolova"
+        // and e1 has sonata_set = "dream_of_the_lost" while constraint asks for "Dream of the Lost"
+        let constraints_2p = OptimizerConstraints {
+            max_cost: 12,
+            max_slots: 5,
+            required_sonata: Some(("Dream of the Lost".to_string(), 2)),
+            resonator_id: Some("phrolova".to_string()),
+            ..OptimizerConstraints::default()
+        };
+        let loadouts = optimize_echoes(&[e1, e2, e3], &constraints_2p, |loadout| {
+            loadout.len() as f64
+        })
+        .expect("2p loadout should succeed with normalized lock/sonata/species");
+        assert!(!loadouts.is_empty());
+        assert!(loadouts[0].echo_ids.iter().any(|id| id == "e3"));
     }
 
     #[test]
@@ -3907,7 +4252,12 @@ mod tests {
         // (C(4,3)*C(9,2) + C(4,4)*C(9,1)) / C(13,5) = (4*36 + 1*9) / 1287 = 153 / 1287
         assert!((plus0.hit_3_plus_desired_probability_pct - (153.0 / 1287.0 * 100.0)).abs() < 1e-9);
         assert!((plus0.current_roll_value - 0.0).abs() < 1e-12);
-        assert!((plus0.expected_final_roll_value - (5.0 * (4.0 / 13.0) * 0.5)).abs() < 1e-9);
+        let expected_plus0_rv = (5.0 / 13.0)
+            * (expected_rv_for_substat(SubstatKind::CritRate)
+                + expected_rv_for_substat(SubstatKind::CritDmg)
+                + expected_rv_for_substat(SubstatKind::AtkPct)
+                + expected_rv_for_substat(SubstatKind::EnergyRegen));
+        assert!((plus0.expected_final_roll_value - expected_plus0_rv).abs() < 1e-9);
         assert_eq!(plus0.beat_target_rv_probability_pct, None);
         assert_eq!(plus0.remaining_tuners, 50);
         assert_eq!(plus0.remaining_echo_exp, 142_600);
@@ -3956,7 +4306,7 @@ mod tests {
                 SubstatKind::AtkPct,
                 SubstatKind::EnergyRegen,
             ],
-            target_min_roll_value: Some(1.8), // needs j >= 2 desired hits (0.8 + 2*0.5 = 1.8)
+            target_min_roll_value: Some(1.8), // needs j >= 2 desired hits (0.8 + 1*~0.783 < 1.8 <= 0.8 + 2*~0.783)
             strategy: TuningStrategyProfile::default(),
         })
         .expect("+10 1 crit advice");
@@ -3979,10 +4329,12 @@ mod tests {
                 < 1e-9
         );
         assert!((plus10_one_crit.current_roll_value - 0.8).abs() < 1e-9);
-        assert!(
-            (plus10_one_crit.expected_final_roll_value - (0.8 + 3.0 * (3.0 / 11.0) * 0.5)).abs()
-                < 1e-9
-        );
+        let expected_plus10_rv = 0.8
+            + (3.0 / 11.0)
+                * (expected_rv_for_substat(SubstatKind::CritDmg)
+                    + expected_rv_for_substat(SubstatKind::AtkPct)
+                    + expected_rv_for_substat(SubstatKind::EnergyRegen));
+        assert!((plus10_one_crit.expected_final_roll_value - expected_plus10_rv).abs() < 1e-9);
         assert_eq!(plus10_one_crit.remaining_tuners, 30);
         assert_eq!(plus10_one_crit.remaining_echo_exp, 126_100);
         assert_eq!(plus10_one_crit.remaining_premium_tubes, 26);
@@ -4010,7 +4362,7 @@ mod tests {
                 SubstatKind::AtkPct,
                 SubstatKind::EnergyRegen,
             ],
-            target_min_roll_value: Some(1.5), // impossible with max j=2 -> max RV = 1.0 < 1.5
+            target_min_roll_value: Some(2.0), // impossible with max j=2 -> max expected RV ≈ 1.575 < 2.0
             strategy: TuningStrategyProfile::default(),
         })
         .expect("+15 0 crit advice");
@@ -5019,5 +5371,129 @@ mod tests {
         .expect("projected optimize");
         assert_eq!(proj_res[0].echo_ids, vec!["jue-plus10".to_string()]);
         assert!(proj_res[0].score > proj_res[1].score);
+    }
+
+    #[test]
+    fn exact_expected_rv_and_untruncated_plus20_ev_projection() {
+        // (a) expected_rv_for_substat(CritRate) = mean(6.3..10.5) / 10.5 = 0.084 / 0.105 = 0.800
+        assert!((expected_rv_for_substat(SubstatKind::CritRate) - 0.800).abs() < 1e-12);
+        assert!((expected_rv_for_substat(SubstatKind::CritDmg) - 0.800).abs() < 1e-12);
+        assert!((expected_rv_for_substat(SubstatKind::AtkPct) - (0.090 / 0.116)).abs() < 1e-12);
+        assert!(
+            (expected_rv_for_substat(SubstatKind::EnergyRegen) - (0.096 / 0.124)).abs() < 1e-12
+        );
+
+        // (b) A +20 echo (4/5 substats, 1 remaining slot, remaining pool = 9) missing
+        // CritRate + CritDmg + AtkPct MUST receive EV for ALL 3 missing desired stats!
+        let plus20_echo = make_echo(
+            "plus20-no-crit",
+            "Jue",
+            EchoCost::Cost4,
+            "Celestial Light",
+            MainStatKind::CritRate,
+            0.185,
+            vec![
+                SubstatRoll {
+                    kind: SubstatKind::FlatHp,
+                    value: 390.0,
+                },
+                SubstatRoll {
+                    kind: SubstatKind::FlatDef,
+                    value: 50.0,
+                },
+                SubstatRoll {
+                    kind: SubstatKind::DefPct,
+                    value: 0.109,
+                },
+                SubstatRoll {
+                    kind: SubstatKind::BasicDmgPct,
+                    value: 0.079,
+                },
+            ],
+        );
+        let desired = [
+            SubstatKind::CritRate,
+            SubstatKind::CritDmg,
+            SubstatKind::AtkPct,
+        ];
+        let projected = project_echo_to_lv25_ev(&plus20_echo, &desired);
+        assert!((projected.main_stat_value - 0.22).abs() < 1e-12);
+        assert_eq!(projected.substats.len(), 7); // 4 existing + all 3 missing desired!
+
+        let hit_prob = 1.0 / 9.0;
+        for kind in desired {
+            let roll = projected
+                .substats
+                .iter()
+                .find(|r| r.kind == kind)
+                .unwrap_or_else(|| panic!("missing EV projection for {kind:?}"));
+            let expected_val = hit_prob * kind.roll_bounds().median;
+            assert!(
+                (roll.value - expected_val).abs() < 1e-12,
+                "EV for {kind:?}: got {}, expected {expected_val}",
+                roll.value
+            );
+        }
+
+        // Verify HP-scaler desired substats work in optimize_echoes_with_desired_substats
+        let hp_desired = default_desired_substats_for(ScalingStat::Hp, DamageKind::Basic);
+        assert!(hp_desired.contains(&SubstatKind::HpPct));
+        assert!(!hp_desired.contains(&SubstatKind::AtkPct));
+
+        let hp_plus20 = make_echo(
+            "hp-plus20",
+            "Reminiscence: Fleurdelys",
+            EchoCost::Cost4,
+            "Windward Pilgrimage",
+            MainStatKind::CritRate,
+            0.185,
+            vec![
+                SubstatRoll {
+                    kind: SubstatKind::CritRate,
+                    value: 0.087,
+                },
+                SubstatRoll {
+                    kind: SubstatKind::CritDmg,
+                    value: 0.174,
+                },
+                SubstatRoll {
+                    kind: SubstatKind::FlatDef,
+                    value: 50.0,
+                },
+                SubstatRoll {
+                    kind: SubstatKind::DefPct,
+                    value: 0.109,
+                },
+            ],
+        );
+        let constraints = OptimizerConstraints {
+            max_cost: 4,
+            max_slots: 1,
+            top_n: 1,
+            project_unmaxed_to_25: true,
+            ..OptimizerConstraints::default()
+        };
+        let saw_hp_ev = std::cell::Cell::new(false);
+        let res = optimize_echoes_with_desired_substats(
+            &[hp_plus20],
+            &constraints,
+            &hp_desired,
+            |loadout| {
+                if loadout[0]
+                    .substats
+                    .iter()
+                    .any(|r| r.kind == SubstatKind::HpPct && r.value > 0.0)
+                {
+                    saw_hp_ev.set(true);
+                }
+                loadout[0].roll_value_score(&hp_desired)
+            },
+        )
+        .expect("hp scaler projection succeeds");
+        assert_eq!(res.len(), 1);
+        assert!(
+            saw_hp_ev.get(),
+            "HP scaler projection must project HpPct EV"
+        );
     }
 }

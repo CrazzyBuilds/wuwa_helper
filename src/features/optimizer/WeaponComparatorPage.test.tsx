@@ -918,4 +918,135 @@ describe("WeaponComparatorPage", () => {
     });
     expect(mockEvaluate.mock.calls[0][0].member_sequences).toEqual([2]);
   });
+
+  it("exposes secondary_sonata (3p+2p) and project_unmaxed_to_25 checkbox in CompareWeaponsRequest and filters weapons by resonator.weapon_type", async () => {
+    const user = userEvent.setup();
+    const extendedCatalog: StaticCatalogResponse = {
+      ...SAMPLE_CATALOG,
+      sonata_sets: [
+        ...SAMPLE_CATALOG.sonata_sets,
+        {
+          id: "midnight_veil",
+          name: "Midnight Veil",
+          two_piece_effect: "Havoc DMG +10%.",
+          five_piece_effect: "Havoc Outro DMG.",
+          element_bonus: "Havoc",
+        },
+        {
+          id: "dream_of_the_lost",
+          name: "Dream of the Lost",
+          two_piece_effect: "Echo DMG +10%.",
+          five_piece_effect: "3p Crit Rate +20%.",
+          element_bonus: null,
+        },
+      ],
+      resonators: [
+        {
+          ...SAMPLE_CATALOG.resonators[0],
+          weapon_type: "Broadblade",
+        },
+      ],
+      weapons: [
+        ...SAMPLE_CATALOG.weapons,
+        {
+          id: "lethean_elegy",
+          name: "Lethean Elegy",
+          weapon_type: "Rectifier",
+          rarity: 5,
+          ranks: [
+            {
+              rank: 1,
+              stats: {
+                id: "lethean_elegy",
+                name: "Lethean Elegy",
+                base_atk: 587.5,
+                atk_pct: 0,
+                crit_rate: 0.243,
+                crit_dmg: 0,
+                energy_regen: 0,
+                dmg_bonus: 0.12,
+              },
+            },
+          ],
+        },
+      ],
+    };
+
+    const mockCompare = vi
+      .fn<(req: CompareWeaponsRequest) => Promise<WeaponComparisonResult>>()
+      .mockResolvedValue({
+        option_a: {
+          label: "Ages of Harvest R1",
+          weapon_id: "ages_of_harvest",
+          best_loadout: {
+            echo_ids: ["echo-cd-4"],
+            total_cost: 4,
+            total_energy_regen_bonus: 0.2,
+            score: 18500,
+          },
+          team_dps: 18500,
+          total_damage: 462500,
+          er_deficit: 0,
+        },
+        option_b: {
+          label: "Verdant Summit R1",
+          weapon_id: "verdant_summit",
+          best_loadout: {
+            echo_ids: ["echo-cr-4"],
+            total_cost: 4,
+            total_energy_regen_bonus: 0.2,
+            score: 17000,
+          },
+          team_dps: 17000,
+          total_damage: 425000,
+          er_deficit: 0,
+        },
+        dps_delta: -1500,
+        dps_delta_pct: -8.1,
+        winner: "OptionA",
+      });
+
+    render(
+      <WeaponComparatorPage
+        catalog={extendedCatalog}
+        echoes={SAMPLE_ECHOES}
+        onCompareWeaponsAb={mockCompare}
+      />,
+    );
+
+    // Weapon dropdowns filter strictly to Broadblades for Jinhsi (Rectifier excluded!)
+    const weaponASelect = screen.getByLabelText("Arme A") as HTMLSelectElement;
+    expect(Array.from(weaponASelect.options).map((o) => o.value)).toEqual([
+      "ages_of_harvest",
+      "verdant_summit",
+    ]);
+
+    // Select 3p Dream of the Lost + 2p Midnight Veil + project_unmaxed_to_25
+    await user.selectOptions(
+      screen.getByLabelText("Contrainte Sonata (optionnel)"),
+      "Dream of the Lost",
+    );
+    await user.selectOptions(screen.getByLabelText("Pièces Sonata"), "3");
+    const secondarySelect = await screen.findByLabelText("Set Sonata secondaire (2p)");
+    await user.selectOptions(secondarySelect, "Midnight Veil");
+
+    const projectCheckbox = screen.getByLabelText(/Projeter les Échos non maxés/i);
+    expect(projectCheckbox).not.toBeChecked();
+    await user.click(projectCheckbox);
+    expect(projectCheckbox).toBeChecked();
+
+    await user.click(screen.getByRole("button", { name: "Comparer A/B & Vérifier ToA" }));
+
+    await waitFor(() => {
+      expect(mockCompare).toHaveBeenCalledTimes(1);
+    });
+    expect(mockCompare.mock.calls[0][0].constraints).toEqual(
+      expect.objectContaining({
+        required_sonata: ["Dream of the Lost", 3],
+        secondary_sonata_set: "Midnight Veil",
+        secondary_sonata_pieces: 2,
+        project_unmaxed_to_25: true,
+      }),
+    );
+  });
 });

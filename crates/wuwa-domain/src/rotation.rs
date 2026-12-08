@@ -9,13 +9,14 @@ use crate::damage::{
     NegativeStatusInput, NegativeStatusKind,
 };
 use crate::echo::{
-    optimize_echoes, project_echo_to_lv25_ev, Echo, OptimizerConstraints, ScoredLoadout,
-    SubstatKind, SubstatRoll,
+    optimize_echoes_with_desired_substats, project_echo_to_lv25_ev, Echo, OptimizerConstraints,
+    ScoredLoadout, SubstatKind, SubstatRoll,
 };
 use crate::error::DomainError;
 use crate::model::{DamageKind, EnemyProfile, ResonatorStats, ScalingStat, WeaponStats};
 use crate::stats::{
-    evaluate_echo_loadout_passives, ActiveBuffs, AggregatedStats, EchoLoadoutPassiveBreakdown,
+    evaluate_echo_loadout_passives, forte_bonus_nodes_buffs, forte_level_for_damage_kind,
+    forte_skill_level_multiplier, ActiveBuffs, AggregatedStats, EchoLoadoutPassiveBreakdown,
     UnbuffedStatTotals,
 };
 
@@ -722,8 +723,57 @@ pub fn compare_weapon_options_extended(
     })
 }
 
+/// Optional Forte talent & bonus-node scaling profile for a Resonator build
+/// (constructible from a persisted `SavedResonatorBuild`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ForteBuildScaling {
+    /// Optional Forte 5 skill levels (`1..=10`) in order:
+    /// `[Normal Attack, Resonance Skill, Forte Circuit, Resonance Liberation, Intro Skill]`.
+    pub forte_levels: Option<[u8; 5]>,
+    /// Optional count of unlocked Forte bonus/inherent nodes (`0..=10`).
+    pub forte_bonus_nodes_unlocked: Option<u8>,
+}
+
+/// Scales a slice of [`RotationStep`]s for a specific Resonator by its Forte skill levels
+/// (`1..=10`) and unlocked Forte bonus nodes (`0..=10`), returning a new scaled step list.
+///
+/// - Steps matching `resonator_id` (case-insensitively):
+///   - When `forte_levels` is `Some(levels)`, multiplies `step.skill_multiplier` by
+///     `forte_skill_level_multiplier(forte_level_for_damage_kind(levels, step.damage_kind))`.
+///   - When `forte_bonus_nodes_unlocked` is `Some(nodes)`, merges
+///     `forte_bonus_nodes_buffs(nodes, step.scaling_stat)` into `step.step_buffs`.
+/// - Steps belonging to other Resonators are preserved unchanged.
+#[must_use]
+pub fn apply_build_scaling_to_rotation_steps(
+    steps: &[RotationStep],
+    resonator_id: &str,
+    forte_levels: Option<[u8; 5]>,
+    forte_bonus_nodes_unlocked: Option<u8>,
+) -> Vec<RotationStep> {
+    let target_id = resonator_id.trim();
+    steps
+        .iter()
+        .map(|step| {
+            let mut scaled = step.clone();
+            if !target_id.is_empty() && step.resonator_id.trim().eq_ignore_ascii_case(target_id) {
+                if let Some(levels) = forte_levels {
+                    let lv = forte_level_for_damage_kind(levels, step.damage_kind);
+                    scaled.skill_multiplier *= forte_skill_level_multiplier(lv);
+                }
+                if let Some(nodes) = forte_bonus_nodes_unlocked {
+                    let node_buffs = forte_bonus_nodes_buffs(nodes, step.scaling_stat);
+                    scaled.step_buffs.merge_add(&node_buffs);
+                }
+            }
+            scaled
+        })
+        .collect()
+}
+
 /// Estimates expected solo rotation DPS gain from re-farming each equipped Echo slot,
-/// comparing current performance against median and 75th-percentile synthetic replacements.
+/// comparing current performance against median and 75th-percentile (snapped to legal roll tier)
+/// synthetic replacements while applying automatic Sonata & Main-Slot Echo passives.
 ///
 /// Results are sorted descending by `expected_strong_gain_pct` (highest farm priority first).
 pub fn estimate_refarm_gains(
@@ -739,8 +789,21 @@ pub fn estimate_refarm_gains(
     enemy.validate()?;
 
     let equipped_refs: Vec<&Echo> = equipped.iter().collect();
-    let current_damage =
-        evaluate_solo_rotation_damage(resonator, weapon, &equipped_refs, None, steps, enemy)?;
+    let current_totals = UnbuffedStatTotals::from_loadout(resonator, weapon, &equipped_refs)?;
+    let current_passives = evaluate_echo_loadout_passives(
+        &equipped_refs,
+        resonator.element,
+        current_totals.energy_regen,
+        Some(&resonator.id),
+    );
+    let current_damage = evaluate_solo_rotation_damage(
+        resonator,
+        weapon,
+        &equipped_refs,
+        Some(&current_passives.combined_buffs),
+        steps,
+        enemy,
+    )?;
     let current_dps = current_damage / duration_secs;
 
     if equipped.is_empty() {
@@ -770,9 +833,10 @@ pub fn estimate_refarm_gains(
         .iter()
         .map(|&kind| {
             let bounds = kind.roll_bounds();
+            let raw_p75 = bounds.min + 0.75 * (bounds.max - bounds.min);
             SubstatRoll {
                 kind,
-                value: bounds.min + 0.75 * (bounds.max - bounds.min),
+                value: nearest_legal_roll_value(kind, raw_p75),
             }
         })
         .collect();
@@ -797,12 +861,39 @@ pub fn estimate_refarm_gains(
             .map(|(i, echo)| if i == slot_index { &strong_echo } else { echo })
             .collect();
 
-        let median_replacement_dps =
-            evaluate_solo_rotation_damage(resonator, weapon, &median_loadout, None, steps, enemy)?
-                / duration_secs;
-        let strong_replacement_dps =
-            evaluate_solo_rotation_damage(resonator, weapon, &strong_loadout, None, steps, enemy)?
-                / duration_secs;
+        let median_totals =
+            UnbuffedStatTotals::from_loadout_unchecked(resonator, weapon, &median_loadout);
+        let median_passives = evaluate_echo_loadout_passives(
+            &median_loadout,
+            resonator.element,
+            median_totals.energy_regen,
+            Some(&resonator.id),
+        );
+        let strong_totals =
+            UnbuffedStatTotals::from_loadout_unchecked(resonator, weapon, &strong_loadout);
+        let strong_passives = evaluate_echo_loadout_passives(
+            &strong_loadout,
+            resonator.element,
+            strong_totals.energy_regen,
+            Some(&resonator.id),
+        );
+
+        let median_replacement_dps = evaluate_solo_rotation_damage(
+            resonator,
+            weapon,
+            &median_loadout,
+            Some(&median_passives.combined_buffs),
+            steps,
+            enemy,
+        )? / duration_secs;
+        let strong_replacement_dps = evaluate_solo_rotation_damage(
+            resonator,
+            weapon,
+            &strong_loadout,
+            Some(&strong_passives.combined_buffs),
+            steps,
+            enemy,
+        )? / duration_secs;
 
         let expected_median_gain_pct = if current_dps > 0.0 {
             ((median_replacement_dps - current_dps) / current_dps) * 100.0
@@ -869,24 +960,8 @@ pub fn optimize_echoes_for_dps(
     }
 
     let rv_substats = relevant_roll_value_substats(input.scaling_stat, input.primary_damage_kind);
-    let projected_inventory = if input.constraints.project_unmaxed_to_25 {
-        for echo in inventory {
-            echo.validate()?;
-        }
-        Some(
-            inventory
-                .iter()
-                .map(|echo| project_echo_to_lv25_ev(echo, &rv_substats))
-                .collect::<Vec<_>>(),
-        )
-    } else {
-        None
-    };
-    let effective_inventory = projected_inventory.as_deref().unwrap_or(inventory);
-
     let mut inner_constraints = input.constraints.clone();
     inner_constraints.top_n = input.top_n;
-    inner_constraints.project_unmaxed_to_25 = false;
 
     // Relax the echo-only ER floor inside the inner DFS by weapon ER + active buff ER +
     // max possible Sonata/Main-Slot ER passives so valid loadouts relying on weapon or passive ER
@@ -935,7 +1010,24 @@ pub fn optimize_echoes_for_dps(
         .unwrap_or(f64::NEG_INFINITY)
     };
 
-    let scored_loadouts = optimize_echoes(effective_inventory, &inner_constraints, score_fn)?;
+    let scored_loadouts = optimize_echoes_with_desired_substats(
+        inventory,
+        &inner_constraints,
+        &rv_substats,
+        score_fn,
+    )?;
+
+    let projected_inventory = if input.constraints.project_unmaxed_to_25 {
+        Some(
+            inventory
+                .iter()
+                .map(|echo| project_echo_to_lv25_ev(echo, &rv_substats))
+                .collect::<Vec<_>>(),
+        )
+    } else {
+        None
+    };
+    let effective_inventory = projected_inventory.as_deref().unwrap_or(inventory);
 
     let echo_by_id: HashMap<&str, &Echo> = effective_inventory
         .iter()
@@ -1240,12 +1332,45 @@ fn reference_direct_hit_damage(
         flat_damage_bonus: 0.0,
         elemental_dmg_bonus: stats.elemental_dmg_bonus,
         skill_type_dmg_bonus: stats.skill_type_dmg_bonus(primary_damage_kind),
-        amplification_bonus: stats.amplification_bonus,
+        amplification_bonus: stats.amplification_for(primary_damage_kind),
         crit_rate: stats.crit_rate,
         crit_dmg_multiplier: stats.crit_dmg_multiplier,
         enemy,
     };
     calculate_direct_hit(&direct_input).map(|res| res.average)
+}
+
+fn nearest_legal_roll_value(kind: SubstatKind, target: f64) -> f64 {
+    kind.legal_roll_values()
+        .iter()
+        .copied()
+        .min_by(|a, b| {
+            (a - target)
+                .abs()
+                .total_cmp(&(b - target).abs())
+                .then_with(|| a.total_cmp(b))
+        })
+        .unwrap_or(target)
+}
+
+fn desired_substats_from_steps(steps: &[RotationStep]) -> Vec<SubstatKind> {
+    let mut substats = vec![SubstatKind::CritRate, SubstatKind::CritDmg];
+    let mut seen: HashSet<SubstatKind> = substats.iter().copied().collect();
+    for step in steps {
+        let pct = scaling_pct_substat(step.scaling_stat);
+        if seen.insert(pct) {
+            substats.push(pct);
+        }
+        if let Some(dmg_sub) = matching_skill_dmg_substat(step.damage_kind) {
+            if seen.insert(dmg_sub) {
+                substats.push(dmg_sub);
+            }
+        }
+    }
+    if seen.insert(SubstatKind::EnergyRegen) {
+        substats.push(SubstatKind::EnergyRegen);
+    }
+    substats
 }
 
 fn scaling_pct_substat(scaling_stat: ScalingStat) -> SubstatKind {
@@ -1414,22 +1539,8 @@ fn evaluate_weapon_option(
     // Upfront validation of resonator, weapon, and all rotation steps before optimizer search.
     evaluate_solo_rotation_damage(resonator, &option.weapon, &[], None, effective_steps, enemy)?;
 
-    let projected_inventory = if constraints.project_unmaxed_to_25 {
-        for echo in inventory {
-            echo.validate()?;
-        }
-        Some(
-            inventory
-                .iter()
-                .map(|echo| project_echo_to_lv25_ev(echo, &[]))
-                .collect::<Vec<_>>(),
-        )
-    } else {
-        None
-    };
-    let effective_inventory = projected_inventory.as_deref().unwrap_or(inventory);
-    let mut base_constraints = constraints.clone();
-    base_constraints.project_unmaxed_to_25 = false;
+    let desired_substats = desired_substats_from_steps(effective_steps);
+    let base_constraints = constraints.clone();
 
     let score_base = |echoes: &[&Echo]| -> f64 {
         let totals = UnbuffedStatTotals::from_loadout_unchecked(resonator, &option.weapon, echoes);
@@ -1496,15 +1607,19 @@ fn evaluate_weapon_option(
             .unwrap_or(0.0)
         };
 
-        match optimize_echoes(
-            effective_inventory,
+        match optimize_echoes_with_desired_substats(
+            inventory,
             &er_aware_constraints,
+            &desired_substats,
             strict_er_score_fn,
         ) {
             Ok(results) => results,
-            Err(DomainError::NoValidLoadout) => {
-                optimize_echoes(effective_inventory, &base_constraints, score_base)?
-            }
+            Err(DomainError::NoValidLoadout) => optimize_echoes_with_desired_substats(
+                inventory,
+                &base_constraints,
+                &desired_substats,
+                score_base,
+            )?,
             Err(err) => return Err(err),
         }
     } else {
@@ -1513,13 +1628,23 @@ fn evaluate_weapon_option(
             .min_energy_regen_bonus
             .max(required_echo_er);
 
-        match optimize_echoes(effective_inventory, &er_aware_constraints, score_base) {
+        match optimize_echoes_with_desired_substats(
+            inventory,
+            &er_aware_constraints,
+            &desired_substats,
+            score_base,
+        ) {
             Ok(results) => results,
             Err(DomainError::NoValidLoadout)
                 if er_aware_constraints.min_energy_regen_bonus
                     > base_constraints.min_energy_regen_bonus + THRESHOLD_EPSILON =>
             {
-                optimize_echoes(effective_inventory, &base_constraints, score_base)?
+                optimize_echoes_with_desired_substats(
+                    inventory,
+                    &base_constraints,
+                    &desired_substats,
+                    score_base,
+                )?
             }
             Err(err) => return Err(err),
         }
@@ -1529,6 +1654,18 @@ fn evaluate_weapon_option(
         .into_iter()
         .next()
         .ok_or(DomainError::NoValidLoadout)?;
+
+    let projected_inventory = if constraints.project_unmaxed_to_25 {
+        Some(
+            inventory
+                .iter()
+                .map(|echo| project_echo_to_lv25_ev(echo, &desired_substats))
+                .collect::<Vec<_>>(),
+        )
+    } else {
+        None
+    };
+    let effective_inventory = projected_inventory.as_deref().unwrap_or(inventory);
 
     let echo_by_id: HashMap<&str, &Echo> = effective_inventory
         .iter()
@@ -1558,10 +1695,11 @@ fn evaluate_weapon_option(
     let extra_buffs = active_passives
         .as_ref()
         .map(|breakdown| &breakdown.combined_buffs);
-    let total_damage = evaluate_solo_rotation_damage(
-        resonator,
-        &option.weapon,
-        &selected_echoes,
+    let selected_totals =
+        UnbuffedStatTotals::from_loadout_unchecked(resonator, &option.weapon, &selected_echoes);
+    let total_damage = evaluate_solo_rotation_damage_unchecked(
+        resonator.level,
+        &selected_totals,
         extra_buffs,
         effective_steps,
         enemy,
@@ -1679,7 +1817,9 @@ fn evaluate_step_damage_with_stats(
             stacks: status.stacks,
             base_damage_per_stack: status.base_damage_per_stack,
             elemental_dmg_bonus: stats.elemental_dmg_bonus,
-            status_amplification: status.status_amplification + stats.amplification_bonus,
+            status_amplification: status.status_amplification
+                + stats.amplification_bonus
+                + stats.elemental_amp,
             affected_by_def: status.affected_by_def,
             can_crit: status.can_crit,
             crit_rate: stats.crit_rate,
@@ -1695,7 +1835,7 @@ fn evaluate_step_damage_with_stats(
             flat_damage_bonus: step.flat_damage_bonus,
             elemental_dmg_bonus: stats.elemental_dmg_bonus,
             skill_type_dmg_bonus: stats.skill_type_dmg_bonus(step.damage_kind),
-            amplification_bonus: stats.amplification_bonus,
+            amplification_bonus: stats.amplification_for(step.damage_kind),
             crit_rate: stats.crit_rate,
             crit_dmg_multiplier: stats.crit_dmg_multiplier,
             enemy: step_enemy,
@@ -4159,5 +4299,308 @@ mod tests {
             optimize_echoes_for_dps(&inventory, &projected_input).expect("projected dps opt");
         assert_eq!(proj_res.loadouts[0].echo_ids, vec!["jue-plus10-dc"]);
         assert!(proj_res.loadouts[0].expected_damage > proj_res.loadouts[1].expected_damage);
+    }
+
+    #[test]
+    fn multiplicative_outro_amp_and_echo_coordinated_dmg_scale_rotation_accurately() {
+        let res = jinhsi();
+        let wpn = weapon_crit_rate(); // +12% dmg_bonus
+        let echo = make_echo(
+            "e_spec",
+            "Jue",
+            EchoCost::Cost3,
+            "Celestial Light",
+            MainStatKind::ElementalDmg(Element::Spectro),
+            0.30,
+            vec![],
+        );
+
+        let mk_input = |buffs: ActiveBuffs, kind: DamageKind| TeamRotationInput {
+            name: "Amp vs Additive".to_string(),
+            target_duration_secs: 10.0,
+            members: vec![TeamMemberBuild {
+                resonator: res.clone(),
+                weapon: wpn.clone(),
+                echoes: vec![echo.clone()],
+                min_energy_regen: 1.0,
+            }],
+            steps: vec![RotationStep {
+                resonator_id: res.id.clone(),
+                label: "Hit".to_string(),
+                damage_kind: kind,
+                scaling_stat: ScalingStat::Atk,
+                skill_multiplier: 5.0,
+                hits: 1,
+                flat_damage_bonus: 0.0,
+                step_buffs: buffs,
+                negative_status: None,
+            }],
+            enemy: EnemyProfile::standard(90, 0.10),
+            toa_target: None,
+            apply_loadout_passives: false,
+        };
+
+        // Existing DMG% = 0.12 (weapon) + 0.30 (Cost3) = 0.42 => bracket 1.42
+        // Additive +38% Basic DMG => 1.80x
+        // Multiplicative +38% Basic Amp (Sanhua Outro) => 1.42 * 1.38 = 1.9596x!
+        let add_res = evaluate_team_rotation(&mk_input(
+            ActiveBuffs {
+                basic_dmg_bonus: 0.38,
+                ..ActiveBuffs::default()
+            },
+            DamageKind::Basic,
+        ))
+        .expect("additive basic");
+        let amp_res = evaluate_team_rotation(&mk_input(
+            ActiveBuffs {
+                basic_amp: 0.38,
+                ..ActiveBuffs::default()
+            },
+            DamageKind::Basic,
+        ))
+        .expect("multiplicative basic amp");
+        assert!(approx_eq(
+            amp_res.total_damage / add_res.total_damage,
+            (1.42 * 1.38) / 1.80,
+            1e-9
+        ));
+
+        // Echo & Coordinated DMG% and Amp brackets apply cleanly
+        let base_echo = evaluate_team_rotation(&mk_input(ActiveBuffs::default(), DamageKind::Echo))
+            .expect("base echo");
+        let buffed_echo = evaluate_team_rotation(&mk_input(
+            ActiveBuffs {
+                echo_dmg_bonus: 0.35,
+                echo_amp: 0.20,
+                elemental_amp: 0.20,
+                ..ActiveBuffs::default()
+            },
+            DamageKind::Echo,
+        ))
+        .expect("buffed echo");
+        assert!(approx_eq(
+            buffed_echo.total_damage / base_echo.total_damage,
+            ((1.42 + 0.35) * (1.0 + 0.20 + 0.20)) / 1.42,
+            1e-9
+        ));
+
+        let base_coord =
+            evaluate_team_rotation(&mk_input(ActiveBuffs::default(), DamageKind::Coordinated))
+                .expect("base coord");
+        let buffed_coord = evaluate_team_rotation(&mk_input(
+            ActiveBuffs {
+                coordinated_dmg_bonus: 0.80,
+                coordinated_amp: 0.25,
+                ..ActiveBuffs::default()
+            },
+            DamageKind::Coordinated,
+        ))
+        .expect("buffed coord");
+        assert!(approx_eq(
+            buffed_coord.total_damage / base_coord.total_damage,
+            ((1.42 + 0.80) * 1.25) / 1.42,
+            1e-9
+        ));
+    }
+
+    #[test]
+    fn estimate_refarm_gains_applies_loadout_passives_and_snaps_strong_rolls() {
+        let res = jinhsi();
+        let wpn = weapon_crit_rate();
+        // 5p Celestial Light + Jue Main-Slot (+40% Spectro + 16% Skill!)
+        let equipped = vec![
+            make_echo(
+                "e1",
+                "Jue",
+                EchoCost::Cost4,
+                "Celestial Light",
+                MainStatKind::CritDmg,
+                0.44,
+                vec![(SubstatKind::FlatHp, 390.0)],
+            ),
+            make_echo(
+                "e2",
+                "Mourning Aix",
+                EchoCost::Cost3,
+                "Celestial Light",
+                MainStatKind::ElementalDmg(Element::Spectro),
+                0.30,
+                vec![(SubstatKind::CritRate, 0.087)],
+            ),
+            make_echo(
+                "e3",
+                "Lightcrusher",
+                EchoCost::Cost3,
+                "Celestial Light",
+                MainStatKind::ElementalDmg(Element::Spectro),
+                0.30,
+                vec![(SubstatKind::CritDmg, 0.174)],
+            ),
+            make_echo(
+                "e4",
+                "Zig Zag",
+                EchoCost::Cost1,
+                "Celestial Light",
+                MainStatKind::AtkPct,
+                0.18,
+                vec![(SubstatKind::AtkPct, 0.094)],
+            ),
+            make_echo(
+                "e5",
+                "Clang Bang",
+                EchoCost::Cost1,
+                "Celestial Light",
+                MainStatKind::AtkPct,
+                0.18,
+                vec![(SubstatKind::SkillDmgPct, 0.094)],
+            ),
+        ];
+        let steps = vec![RotationStep {
+            resonator_id: "jinhsi".to_string(),
+            label: "Skill".to_string(),
+            damage_kind: DamageKind::Skill,
+            scaling_stat: ScalingStat::Atk,
+            skill_multiplier: 10.0,
+            hits: 1,
+            flat_damage_bonus: 0.0,
+            step_buffs: ActiveBuffs::default(),
+            negative_status: None,
+        }];
+        let enemy = EnemyProfile::standard(90, 0.10);
+
+        let estimates = estimate_refarm_gains(
+            &res,
+            &wpn,
+            &equipped,
+            &[SubstatKind::CritRate, SubstatKind::CritDmg],
+            &steps,
+            20.0,
+            &enemy,
+        )
+        .expect("refarm with passives");
+
+        // Compare baseline current_dps against explicit solo rotation WITH passives
+        let refs: Vec<&Echo> = equipped.iter().collect();
+        let totals = UnbuffedStatTotals::from_loadout(&res, &wpn, &refs).expect("totals");
+        let passives =
+            evaluate_echo_loadout_passives(&refs, res.element, totals.energy_regen, Some(&res.id));
+        let expected_current_dps = evaluate_solo_rotation_damage(
+            &res,
+            &wpn,
+            &refs,
+            Some(&passives.combined_buffs),
+            &steps,
+            &enemy,
+        )
+        .expect("solo dmg with passives")
+            / 20.0;
+        let without_passives_dps =
+            evaluate_solo_rotation_damage(&res, &wpn, &refs, None, &steps, &enemy)
+                .expect("solo dmg without passives")
+                / 20.0;
+        assert!(approx_eq(
+            estimates[0].current_dps,
+            expected_current_dps,
+            1e-9
+        ));
+        assert!(estimates[0].current_dps > without_passives_dps);
+
+        // Verify nearest_legal_roll_value snaps 75th-percentile to canonical tiers
+        assert!(approx_eq(
+            nearest_legal_roll_value(SubstatKind::CritRate, 0.063 + 0.75 * (0.105 - 0.063)),
+            0.093,
+            1e-12
+        ));
+        assert!(approx_eq(
+            nearest_legal_roll_value(SubstatKind::CritDmg, 0.126 + 0.75 * (0.210 - 0.126)),
+            0.186,
+            1e-12
+        ));
+        assert!(approx_eq(
+            nearest_legal_roll_value(SubstatKind::AtkPct, 0.064 + 0.75 * (0.116 - 0.064)),
+            0.101,
+            1e-12
+        ));
+    }
+
+    #[test]
+    fn apply_build_scaling_to_rotation_steps_and_plus20_ev_dps_opt() {
+        let steps = vec![
+            RotationStep {
+                resonator_id: "jinhsi".to_string(),
+                label: "Skill".to_string(),
+                damage_kind: DamageKind::Skill,
+                scaling_stat: ScalingStat::Atk,
+                skill_multiplier: 10.0,
+                hits: 1,
+                flat_damage_bonus: 0.0,
+                step_buffs: ActiveBuffs::default(),
+                negative_status: None,
+            },
+            RotationStep {
+                resonator_id: "zhezhi".to_string(),
+                label: "Coordinated".to_string(),
+                damage_kind: DamageKind::Coordinated,
+                scaling_stat: ScalingStat::Atk,
+                skill_multiplier: 2.0,
+                hits: 5,
+                flat_damage_bonus: 0.0,
+                step_buffs: ActiveBuffs::default(),
+                negative_status: None,
+            },
+        ];
+
+        // Scale only Jinhsi (Skill Lv.6 = 0.731x, 10 bonus nodes = +12% ATK & +10% DMG)
+        let scaled = apply_build_scaling_to_rotation_steps(
+            &steps,
+            "jinhsi",
+            Some([1, 6, 1, 1, 1]),
+            Some(10),
+        );
+        assert!(approx_eq(scaled[0].skill_multiplier, 10.0 * 0.731, 1e-9));
+        assert!(approx_eq(scaled[0].step_buffs.atk_pct, 0.12, 1e-9));
+        assert!(approx_eq(
+            scaled[0].step_buffs.elemental_dmg_bonus,
+            0.10,
+            1e-9
+        ));
+        // Zhezhi step must remain completely untouched
+        assert_eq!(scaled[1], steps[1]);
+
+        // Ensure optimize_echoes_for_dps handles a +20 echo missing 3+ desired stats cleanly (no TooManySubstats!)
+        let plus20_echo = make_echo(
+            "p20-4-dead",
+            "Jue",
+            EchoCost::Cost4,
+            "Celestial Light",
+            MainStatKind::CritDmg,
+            0.35,
+            vec![
+                (SubstatKind::FlatHp, 390.0),
+                (SubstatKind::FlatDef, 50.0),
+                (SubstatKind::DefPct, 0.109),
+                (SubstatKind::BasicDmgPct, 0.079),
+            ],
+        );
+        let dps_input = DpsOptimizeEchoesInput {
+            resonator: jinhsi(),
+            weapon: weapon_crit_rate(),
+            scaling_stat: ScalingStat::Atk,
+            primary_damage_kind: DamageKind::Skill,
+            active_buffs: ActiveBuffs::default(),
+            constraints: OptimizerConstraints {
+                max_cost: 4,
+                max_slots: 1,
+                top_n: 1,
+                project_unmaxed_to_25: true,
+                ..OptimizerConstraints::default()
+            },
+            apply_loadout_passives: true,
+            top_n: 1,
+        };
+        let res = optimize_echoes_for_dps(&[plus20_echo], &dps_input)
+            .expect("+20 EV projection with >5 synthetic entries must succeed");
+        assert_eq!(res.loadouts.len(), 1);
+        assert!(res.loadouts[0].expected_damage > 0.0);
     }
 }

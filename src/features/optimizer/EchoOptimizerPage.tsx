@@ -35,6 +35,7 @@ import {
   DEFAULT_DESIRED_SUBSTATS,
   SUBSTAT_LABELS,
   buildRotationStepsForResonator,
+  filterWeaponsForResonator,
   formatEchoCost,
   formatMainStat,
   formatNumber,
@@ -100,36 +101,55 @@ const TUNING_STRATEGIES: ReadonlyArray<{
   },
 ];
 
+export const SUBSTAT_ROLL_BOUNDS: Record<
+  SubstatKind,
+  { min: number; median: number; max: number }
+> = {
+  CritRate: { min: 0.063, median: 0.084, max: 0.105 },
+  CritDmg: { min: 0.126, median: 0.168, max: 0.21 },
+  AtkPct: { min: 0.064, median: 0.09, max: 0.116 },
+  HpPct: { min: 0.064, median: 0.09, max: 0.116 },
+  DefPct: { min: 0.081, median: 0.114, max: 0.147 },
+  FlatAtk: { min: 30, median: 45, max: 60 },
+  FlatHp: { min: 320, median: 450, max: 580 },
+  FlatDef: { min: 40, median: 55, max: 70 },
+  EnergyRegen: { min: 0.068, median: 0.096, max: 0.124 },
+  BasicDmgPct: { min: 0.064, median: 0.09, max: 0.116 },
+  HeavyDmgPct: { min: 0.064, median: 0.09, max: 0.116 },
+  SkillDmgPct: { min: 0.064, median: 0.09, max: 0.116 },
+  LiberationDmgPct: { min: 0.064, median: 0.09, max: 0.116 },
+};
+
 const SUBSTAT_MAX_ROLL: Record<SubstatKind, number> = {
-  CritRate: 0.105,
-  CritDmg: 0.21,
-  AtkPct: 0.116,
-  HpPct: 0.116,
-  DefPct: 0.147,
-  FlatAtk: 70,
-  FlatHp: 580,
-  FlatDef: 70,
-  EnergyRegen: 0.149,
-  BasicDmgPct: 0.124,
-  HeavyDmgPct: 0.116,
-  SkillDmgPct: 0.116,
-  LiberationDmgPct: 0.116,
+  CritRate: SUBSTAT_ROLL_BOUNDS.CritRate.max,
+  CritDmg: SUBSTAT_ROLL_BOUNDS.CritDmg.max,
+  AtkPct: SUBSTAT_ROLL_BOUNDS.AtkPct.max,
+  HpPct: SUBSTAT_ROLL_BOUNDS.HpPct.max,
+  DefPct: SUBSTAT_ROLL_BOUNDS.DefPct.max,
+  FlatAtk: SUBSTAT_ROLL_BOUNDS.FlatAtk.max,
+  FlatHp: SUBSTAT_ROLL_BOUNDS.FlatHp.max,
+  FlatDef: SUBSTAT_ROLL_BOUNDS.FlatDef.max,
+  EnergyRegen: SUBSTAT_ROLL_BOUNDS.EnergyRegen.max,
+  BasicDmgPct: SUBSTAT_ROLL_BOUNDS.BasicDmgPct.max,
+  HeavyDmgPct: SUBSTAT_ROLL_BOUNDS.HeavyDmgPct.max,
+  SkillDmgPct: SUBSTAT_ROLL_BOUNDS.SkillDmgPct.max,
+  LiberationDmgPct: SUBSTAT_ROLL_BOUNDS.LiberationDmgPct.max,
 };
 
 const SUBSTAT_MEDIAN_ROLL: Record<SubstatKind, number> = {
-  CritRate: 0.084,
-  CritDmg: 0.168,
-  AtkPct: 0.09,
-  HpPct: 0.09,
-  DefPct: 0.114,
-  FlatAtk: 55,
-  FlatHp: 450,
-  FlatDef: 55,
-  EnergyRegen: 0.096,
-  BasicDmgPct: 0.09,
-  HeavyDmgPct: 0.09,
-  SkillDmgPct: 0.09,
-  LiberationDmgPct: 0.09,
+  CritRate: SUBSTAT_ROLL_BOUNDS.CritRate.median,
+  CritDmg: SUBSTAT_ROLL_BOUNDS.CritDmg.median,
+  AtkPct: SUBSTAT_ROLL_BOUNDS.AtkPct.median,
+  HpPct: SUBSTAT_ROLL_BOUNDS.HpPct.median,
+  DefPct: SUBSTAT_ROLL_BOUNDS.DefPct.median,
+  FlatAtk: SUBSTAT_ROLL_BOUNDS.FlatAtk.median,
+  FlatHp: SUBSTAT_ROLL_BOUNDS.FlatHp.median,
+  FlatDef: SUBSTAT_ROLL_BOUNDS.FlatDef.median,
+  EnergyRegen: SUBSTAT_ROLL_BOUNDS.EnergyRegen.median,
+  BasicDmgPct: SUBSTAT_ROLL_BOUNDS.BasicDmgPct.median,
+  HeavyDmgPct: SUBSTAT_ROLL_BOUNDS.HeavyDmgPct.median,
+  SkillDmgPct: SUBSTAT_ROLL_BOUNDS.SkillDmgPct.median,
+  LiberationDmgPct: SUBSTAT_ROLL_BOUNDS.LiberationDmgPct.median,
 };
 
 interface AdvisorSubstatEntry {
@@ -323,7 +343,9 @@ export function EchoOptimizerPage({
   const [selectedResonatorId, setSelectedResonatorId] = useState<string>(
     () => resonators[0]?.id ?? "",
   );
-  const [selectedWeaponId, setSelectedWeaponId] = useState<string>(() => weapons[0]?.id ?? "");
+  const [selectedWeaponId, setSelectedWeaponId] = useState<string>(
+    () => filterWeaponsForResonator(weapons, resonators[0])[0]?.id ?? "",
+  );
   const [selectedWeaponRank, setSelectedWeaponRank] = useState<number>(1);
   const [applyLoadoutPassives, setApplyLoadoutPassives] = useState<boolean>(true);
   const [projectUnmaxedTo25, setProjectUnmaxedTo25] = useState<boolean>(false);
@@ -384,20 +406,35 @@ export function EchoOptimizerPage({
     }
   }, [resonators, selectedResonatorId]);
 
-  useEffect(() => {
-    if (!selectedWeaponId && weapons.length > 0) {
-      setSelectedWeaponId(weapons[0].id);
-    }
-  }, [selectedWeaponId, weapons]);
-
   const selectedResonator = useMemo(
     () => resonators.find((res) => res.id === selectedResonatorId) ?? null,
     [resonators, selectedResonatorId],
   );
 
+  const compatibleWeapons = useMemo(
+    () => filterWeaponsForResonator(weapons, selectedResonator),
+    [selectedResonator, weapons],
+  );
+
+  useEffect(() => {
+    if (compatibleWeapons.length === 0) {
+      return;
+    }
+    if (
+      !selectedWeaponId ||
+      (selectedResonator?.weapon_type &&
+        !compatibleWeapons.some((weapon) => weapon.id === selectedWeaponId))
+    ) {
+      setSelectedWeaponId(compatibleWeapons[0].id);
+    }
+  }, [compatibleWeapons, selectedResonator?.weapon_type, selectedWeaponId]);
+
   const selectedWeapon = useMemo(
-    () => weapons.find((weapon) => weapon.id === selectedWeaponId) ?? null,
-    [selectedWeaponId, weapons],
+    () =>
+      compatibleWeapons.find((weapon) => weapon.id === selectedWeaponId) ??
+      weapons.find((weapon) => weapon.id === selectedWeaponId) ??
+      null,
+    [compatibleWeapons, selectedWeaponId, weapons],
   );
 
   const echoById = useMemo(() => indexEchoesById(loadedEchoes), [loadedEchoes]);
@@ -914,10 +951,10 @@ export function EchoOptimizerPage({
                     value={selectedWeaponId}
                     onChange={(e) => setSelectedWeaponId(e.target.value)}
                   >
-                    {weapons.length === 0 ? (
+                    {compatibleWeapons.length === 0 ? (
                       <option value="">Aucune arme chargée</option>
                     ) : (
-                      weapons.map((weapon) => (
+                      compatibleWeapons.map((weapon) => (
                         <option key={weapon.id} value={weapon.id}>
                           {weapon.name} ({weapon.weapon_type})
                         </option>
@@ -1521,10 +1558,10 @@ export function EchoOptimizerPage({
                             value={selectedWeaponId}
                             onChange={(e) => setSelectedWeaponId(e.target.value)}
                           >
-                            {weapons.length === 0 ? (
+                            {compatibleWeapons.length === 0 ? (
                               <option value="">Aucune arme chargée</option>
                             ) : (
-                              weapons.map((weapon) => (
+                              compatibleWeapons.map((weapon) => (
                                 <option key={weapon.id} value={weapon.id}>
                                   {weapon.name} ({weapon.weapon_type})
                                 </option>

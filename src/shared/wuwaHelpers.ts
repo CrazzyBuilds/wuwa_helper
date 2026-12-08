@@ -100,6 +100,78 @@ export const MAIN_STAT_OPTIONS: ReadonlyArray<MainStatOption> = [
   },
 ];
 
+export const LEGAL_MAIN_STAT_KEYS_BY_COST: Record<EchoCost, readonly string[]> = {
+  Cost1: ["AtkPct", "HpPct", "DefPct"],
+  Cost3: [
+    "AtkPct",
+    "HpPct",
+    "DefPct",
+    "EnergyRegen",
+    "ElementalDmg:Spectro",
+    "ElementalDmg:Havoc",
+    "ElementalDmg:Glacio",
+    "ElementalDmg:Fusion",
+    "ElementalDmg:Electro",
+    "ElementalDmg:Aero",
+  ],
+  Cost4: ["CritRate", "CritDmg", "HealingBonus", "AtkPct", "HpPct", "DefPct"],
+};
+
+const DEFAULT_MAIN_STAT_PCT_BY_COST: Record<EchoCost, Readonly<Record<string, number>>> = {
+  Cost1: {
+    AtkPct: 18.0,
+    HpPct: 22.8,
+    DefPct: 18.0,
+  },
+  Cost3: {
+    AtkPct: 30.0,
+    HpPct: 30.0,
+    DefPct: 38.0,
+    EnergyRegen: 32.0,
+    "ElementalDmg:Spectro": 30.0,
+    "ElementalDmg:Havoc": 30.0,
+    "ElementalDmg:Glacio": 30.0,
+    "ElementalDmg:Fusion": 30.0,
+    "ElementalDmg:Electro": 30.0,
+    "ElementalDmg:Aero": 30.0,
+  },
+  Cost4: {
+    CritRate: 22.0,
+    CritDmg: 44.0,
+    HealingBonus: 26.4,
+    AtkPct: 33.0,
+    HpPct: 33.0,
+    DefPct: 41.8,
+  },
+};
+
+export function getLegalMainStatOptionsForCost(cost: EchoCost): MainStatOption[] {
+  const allowed = new Set(LEGAL_MAIN_STAT_KEYS_BY_COST[cost]);
+  return MAIN_STAT_OPTIONS.filter((opt) => allowed.has(opt.value));
+}
+
+export function isMainStatLegalForCost(cost: EchoCost, mainStatKey: string): boolean {
+  return LEGAL_MAIN_STAT_KEYS_BY_COST[cost].includes(mainStatKey);
+}
+
+export function getDefaultMainStatPct(cost: EchoCost, mainStatKey: string): number | undefined {
+  const byCost = DEFAULT_MAIN_STAT_PCT_BY_COST[cost][mainStatKey];
+  if (typeof byCost === "number") {
+    return byCost;
+  }
+  return MAIN_STAT_OPTIONS.find((opt) => opt.value === mainStatKey)?.defaultPct;
+}
+
+export function normalizeEchoCost(cost: EchoCost | number): EchoCost {
+  if (cost === 4 || cost === "Cost4") {
+    return "Cost4";
+  }
+  if (cost === 3 || cost === "Cost3") {
+    return "Cost3";
+  }
+  return "Cost1";
+}
+
 export const SUBSTAT_LABELS: Record<SubstatKind, string> = {
   CritRate: "Crit Rate",
   CritDmg: "Crit DMG",
@@ -243,7 +315,25 @@ export function createEmptyBuffs(overrides?: Partial<ActiveBuffs>): ActiveBuffs 
   };
 }
 
-const ACTIVE_BUFF_KEYS: ReadonlyArray<keyof ActiveBuffs> = [
+const ACTIVE_BUFF_KEYS: ReadonlyArray<
+  | "atk_pct"
+  | "flat_atk"
+  | "hp_pct"
+  | "flat_hp"
+  | "def_pct"
+  | "flat_def"
+  | "crit_rate"
+  | "crit_dmg"
+  | "energy_regen"
+  | "elemental_dmg_bonus"
+  | "basic_dmg_bonus"
+  | "heavy_dmg_bonus"
+  | "skill_dmg_bonus"
+  | "liberation_dmg_bonus"
+  | "amplification_bonus"
+  | "def_ignore"
+  | "res_shred"
+> = [
   "atk_pct",
   "flat_atk",
   "hp_pct",
@@ -263,6 +353,28 @@ const ACTIVE_BUFF_KEYS: ReadonlyArray<keyof ActiveBuffs> = [
   "res_shred",
 ];
 
+const OPTIONAL_ACTIVE_BUFF_KEYS: ReadonlyArray<
+  | "echo_dmg_bonus"
+  | "coordinated_dmg_bonus"
+  | "basic_amp"
+  | "heavy_amp"
+  | "skill_amp"
+  | "liberation_amp"
+  | "echo_amp"
+  | "coordinated_amp"
+  | "elemental_amp"
+> = [
+  "echo_dmg_bonus",
+  "coordinated_dmg_bonus",
+  "basic_amp",
+  "heavy_amp",
+  "skill_amp",
+  "liberation_amp",
+  "echo_amp",
+  "coordinated_amp",
+  "elemental_amp",
+];
+
 export function mergeActiveBuffs(
   base: Partial<ActiveBuffs>,
   ...additions: ReadonlyArray<Partial<ActiveBuffs> | null | undefined>
@@ -276,6 +388,12 @@ export function mergeActiveBuffs(
       const value = addition[key];
       if (typeof value === "number" && Number.isFinite(value)) {
         merged[key] += value;
+      }
+    }
+    for (const key of OPTIONAL_ACTIVE_BUFF_KEYS) {
+      const value = addition[key];
+      if (typeof value === "number" && Number.isFinite(value) && value !== 0) {
+        merged[key] = (merged[key] ?? 0) + value;
       }
     }
   }
@@ -416,6 +534,20 @@ export function getWeaponStatsForRank(
 ): WeaponStats | undefined {
   const exact = weapon.ranks.find((entry) => entry.rank === rank);
   return exact?.stats ?? weapon.ranks[0]?.stats;
+}
+
+export function filterWeaponsForResonator(
+  weapons: ReadonlyArray<WeaponDefinition>,
+  resonator: Pick<ResonatorDefinition, "weapon_type"> | null | undefined,
+): WeaponDefinition[] {
+  const requiredType = resonator?.weapon_type?.trim().toLowerCase();
+  if (!requiredType) {
+    return [...weapons];
+  }
+  const compatible = weapons.filter(
+    (weapon) => weapon.weapon_type.trim().toLowerCase() === requiredType,
+  );
+  return compatible.length > 0 ? compatible : [...weapons];
 }
 
 export function indexEchoesById(echoes: ReadonlyArray<Echo>): Map<string, Echo> {
@@ -595,7 +727,7 @@ export const KNOWN_ECHO_CATALOG: ReadonlyArray<KnownEchoCatalogEntry> = [
   { name: "Bell-Borne Geochelone", cost: "Cost4", defaultSonata: "Rejuvenating Glow" },
   { name: "Lampylumen Myriad", cost: "Cost4", defaultSonata: "Freezing Frost" },
   { name: "Feilian Beringal", cost: "Cost4", defaultSonata: "Sierra Gale" },
-  { name: "Mech Abomination", cost: "Cost4", defaultSonata: "Moonlit Clouds" },
+  { name: "Mech Abomination", cost: "Cost4", defaultSonata: "Lingering Tunes" },
   // Cost 3 — Elite & Nightmare / Main-Slot Elites
   { name: "Nightmare: Tambourinist", cost: "Cost3", defaultSonata: "Dream of the Lost" },
   { name: "Capitaneus", cost: "Cost3", defaultSonata: "Eternal Radiance" },
@@ -638,3 +770,64 @@ export const KNOWN_ECHO_CATALOG: ReadonlyArray<KnownEchoCatalogEntry> = [
   { name: "Glacio Prism", cost: "Cost1", defaultSonata: "Freezing Frost" },
   { name: "Fusion Prism", cost: "Cost1", defaultSonata: "Molten Rift" },
 ];
+
+export const KNOWN_SONATA_SET_NAMES: ReadonlyArray<string> = [
+  "Celestial Light",
+  "Eternal Radiance",
+  "Sun-sinking Eclipse",
+  "Midnight Veil",
+  "Molten Rift",
+  "Flaming Clawprint",
+  "Flamewing's Shadow",
+  "Freezing Frost",
+  "Frosty Resolve",
+  "Void Thunder",
+  "Sierra Gale",
+  "Gusts of Welkin",
+  "Windward Pilgrimage",
+  "Moonlit Clouds",
+  "Rejuvenating Glow",
+  "Lingering Tunes",
+  "Empyrean Anthem",
+  "Tidebreaking Courage",
+  "Dream of the Lost",
+  "Crown of Valor",
+  "Law of Harmony",
+  "Thread of Severed Fate",
+  "Pact of Neonlight Leap",
+  "Rite of Gilded Revelation",
+];
+
+export function getEchoCatalogSuggestions(
+  catalog?: StaticCatalogResponse | null,
+): KnownEchoCatalogEntry[] {
+  if (!catalog?.echoes || catalog.echoes.length === 0) {
+    return [...KNOWN_ECHO_CATALOG];
+  }
+  const sonataNameById = new Map(
+    (catalog.sonata_sets ?? []).map((set) => [set.id.trim().toLowerCase(), set.name]),
+  );
+  const seenNames = new Set<string>();
+  const entries: KnownEchoCatalogEntry[] = [];
+  for (const species of catalog.echoes) {
+    const trimmedName = species.name.trim();
+    if (!trimmedName) {
+      continue;
+    }
+    const key = trimmedName.toLowerCase();
+    if (seenNames.has(key)) {
+      continue;
+    }
+    seenNames.add(key);
+    const firstSonataId = species.sonata_set_ids[0]?.trim().toLowerCase();
+    const resolvedSonata = firstSonataId
+      ? (sonataNameById.get(firstSonataId) ?? species.sonata_set_ids[0])
+      : undefined;
+    entries.push({
+      name: trimmedName,
+      cost: normalizeEchoCost(species.cost),
+      defaultSonata: resolvedSonata,
+    });
+  }
+  return entries.length > 0 ? entries : [...KNOWN_ECHO_CATALOG];
+}

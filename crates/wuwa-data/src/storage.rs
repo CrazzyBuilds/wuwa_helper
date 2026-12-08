@@ -3,7 +3,7 @@
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, Transaction, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 use wuwa_domain::echo::{Echo, EchoCost, MainStatKind, SubstatRoll};
 use wuwa_domain::error::DomainError;
@@ -157,7 +157,14 @@ impl SqliteRepository {
     }
 
     fn initialize(conn: Connection) -> Result<Self, DataError> {
-        conn.execute_batch("PRAGMA foreign_keys = ON;")?;
+        conn.execute_batch(
+            "PRAGMA foreign_keys = ON;
+             PRAGMA busy_timeout = 5000;",
+        )?;
+        // Enable Write-Ahead Logging on file-backed SQLite databases; `:memory:` returns "memory".
+        let _ = conn.query_row("PRAGMA journal_mode = WAL;", [], |row| {
+            row.get::<_, String>(0)
+        });
         let mut repo = Self { conn };
         repo.apply_migrations()?;
         Ok(repo)
@@ -689,11 +696,20 @@ impl SqliteRepository {
         Ok(affected > 0)
     }
 
-    /// Validates and inserts a new [`CombatRunRecord`].
+    /// Validates and inserts a new [`CombatRunRecord`], persisting any supplied `run.note`
+    /// inside `events_json` so notes passed at insert time are never dropped.
     pub fn insert_combat_run(&self, run: &CombatRunRecord) -> Result<(), DataError> {
         validate_combat_run(run)?;
 
-        let events_json = serde_json::to_string(&run.events).map_err(|source| DataError::Json {
+        let mut events = run.events.clone();
+        if let Some(ref raw_note) = run.note {
+            let trimmed = raw_note.trim();
+            if !trimmed.is_empty() {
+                apply_note_to_events(&mut events, Some(trimmed.to_string()));
+            }
+        }
+
+        let events_json = serde_json::to_string(&events).map_err(|source| DataError::Json {
             path: PathBuf::from(COMBAT_EVENTS_PATH),
             source,
         })?;
@@ -768,7 +784,7 @@ impl SqliteRepository {
     }
 
     /// Updates (or clears when empty/whitespace) the user note stored inside `events_json`
-    /// for a persisted combat run without modifying the SQLite table schema.
+    /// for a persisted combat run atomically inside a `BEGIN IMMEDIATE` SQLite transaction.
     ///
     /// Returns `Ok(true)` if the run existed and was updated, or `Ok(false)` if not found.
     pub fn update_combat_run_note(&self, id: &str, note: &str) -> Result<bool, DataError> {
@@ -777,16 +793,15 @@ impl SqliteRepository {
             return Ok(false);
         }
 
-        let mut stmt = self
-            .conn
-            .prepare("SELECT events_json FROM combat_runs WHERE id = ?1")?;
-        let mut rows = stmt.query([trimmed_id])?;
-        let Some(row) = rows.next()? else {
-            return Ok(false);
+        let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
+        let events_json: String = {
+            let mut stmt = tx.prepare("SELECT events_json FROM combat_runs WHERE id = ?1")?;
+            let mut rows = stmt.query([trimmed_id])?;
+            let Some(row) = rows.next()? else {
+                return Ok(false);
+            };
+            row.get(0)?
         };
-        let events_json: String = row.get(0)?;
-        drop(rows);
-        drop(stmt);
 
         let mut events: Vec<serde_json::Value> =
             serde_json::from_str(&events_json).map_err(|source| DataError::Json {
@@ -810,10 +825,11 @@ impl SqliteRepository {
             source,
         })?;
 
-        let affected = self.conn.execute(
+        let affected = tx.execute(
             "UPDATE combat_runs SET events_json = ?1 WHERE id = ?2",
             params![updated_json, trimmed_id],
         )?;
+        tx.commit()?;
         Ok(affected > 0)
     }
 
@@ -2056,5 +2072,79 @@ mod tests {
             repo.upsert_resonator_build(&bad_nodes),
             Err(DataError::Validation(_))
         ));
+    }
+
+    #[test]
+    fn enables_wal_mode_busy_timeout_and_persists_insert_combat_run_note() {
+        // 1. File-backed DB enables WAL journal_mode and 5000ms busy_timeout
+        let unique = TEMP_DB_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let db_path = std::env::temp_dir().join(format!(
+            "wuwa_data_wal_test_{}_{}.sqlite",
+            std::process::id(),
+            unique
+        ));
+        {
+            let file_repo = SqliteRepository::open(&db_path).expect("open file db");
+            let journal_mode: String = file_repo
+                .conn
+                .query_row("PRAGMA journal_mode;", [], |row| row.get(0))
+                .expect("query journal_mode");
+            assert_eq!(journal_mode.to_ascii_lowercase(), "wal");
+
+            let busy_timeout: i64 = file_repo
+                .conn
+                .query_row("PRAGMA busy_timeout;", [], |row| row.get(0))
+                .expect("query busy_timeout");
+            assert_eq!(busy_timeout, 5000);
+        }
+        let _ = fs::remove_file(&db_path);
+        let _ = fs::remove_file(db_path.with_extension("sqlite-wal"));
+        let _ = fs::remove_file(db_path.with_extension("sqlite-shm"));
+
+        // 2. insert_combat_run persists `run.note` across empty, direct, and wrapped event payloads
+        let repo = SqliteRepository::open_in_memory().expect("open in-memory db");
+        let base_run = CombatRunRecord {
+            id: "run-note-empty".to_string(),
+            mode: "tower_of_adversity".to_string(),
+            floor_id: Some("toa_v1_hazard_f1".to_string()),
+            team_id: None,
+            duration_secs: 95.0,
+            boss_hp_remaining_pct: 0.0,
+            observed_dps: 31_000.0,
+            theoretical_dps: None,
+            required_dps: None,
+            events: vec![],
+            note: Some("  First clear with food buff  ".to_string()),
+            created_at: "2026-12-08T12:00:00Z".to_string(),
+        };
+        let wrapped_run = CombatRunRecord {
+            id: "run-note-wrapped".to_string(),
+            events: vec![json!({
+                "kind": "diagnostic_report_v1",
+                "report": { "floor_name": "Hazard F2", "verdict": "Cleared" }
+            })],
+            note: Some("Clean 24s rotation".to_string()),
+            ..base_run.clone()
+        };
+
+        repo.insert_combat_run(&base_run)
+            .expect("insert empty-events run with note");
+        repo.insert_combat_run(&wrapped_run)
+            .expect("insert wrapped run with note");
+
+        let loaded_empty = repo
+            .get_combat_run("run-note-empty")
+            .expect("get empty")
+            .expect("exists");
+        assert_eq!(
+            loaded_empty.note.as_deref(),
+            Some("First clear with food buff")
+        );
+
+        let loaded_wrapped = repo
+            .get_combat_run("run-note-wrapped")
+            .expect("get wrapped")
+            .expect("exists");
+        assert_eq!(loaded_wrapped.note.as_deref(), Some("Clean 24s rotation"));
     }
 }

@@ -212,6 +212,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             commands::import_full_profile_json,
             commands::parse_discord_card_ocr_cmd,
             commands::get_capture_capabilities,
+            commands::get_runtime_status,
             commands::list_capture_targets,
             commands::get_capture_settings,
             commands::update_capture_settings,

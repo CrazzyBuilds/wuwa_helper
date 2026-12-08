@@ -3,6 +3,7 @@
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use wuwa_capture::roi::{HudCalibrationProfile, NormalizedRect};
@@ -33,6 +34,19 @@ pub const CUSTOM_STAGE_BUFFS_KEY: &str = "custom_stage_buffs_json";
 pub const TOA_VIGOR_PLAN_KEY: &str = "toa_vigor_plan_json";
 /// Tauri event emitted to dashboard and overlay windows whenever [`OverlaySettings`] change.
 pub const SETTINGS_OVERLAY_CHANGED_EVENT: &str = "settings://overlay-changed";
+/// Maximum lifetime for `last_scanned_resonator_id` before stale cross-screen association expires.
+pub const LAST_SCANNED_RESONATOR_TTL: Duration = Duration::from_secs(60);
+
+/// Snapshot of live runtime background worker status and latest overlay state.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RuntimeStatus {
+    /// Whether the live telemetry background worker is currently active.
+    pub telemetry_running: bool,
+    /// Currently active passive Watch & Scan mode (`Some("echoes")`, `Some("roster")`, or `None`).
+    pub active_watch_scanner: Option<String>,
+    /// Most recent live or demo overlay snapshot, if any.
+    pub latest_overlay_snapshot: Option<LiveOverlaySnapshot>,
+}
 
 /// User-saved custom ToA patch stage buff or Whimpering Wastes token buff preset.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -366,8 +380,9 @@ pub struct AppState {
     last_telemetry_request: Mutex<Option<StartLiveTelemetryRequest>>,
     scanner_stop: Mutex<Option<Arc<AtomicBool>>>,
     scanner_worker: Mutex<Option<JoinHandle<()>>>,
+    active_watch_scanner: Mutex<Option<String>>,
     latest_overlay_snapshot: Mutex<Option<LiveOverlaySnapshot>>,
-    last_scanned_resonator_id: Mutex<Option<String>>,
+    last_scanned_resonator_id: Mutex<Option<(String, Instant)>>,
     dashboard_capture_exclusion_count: Arc<AtomicUsize>,
 }
 
@@ -389,6 +404,7 @@ impl AppState {
             last_telemetry_request: Mutex::new(None),
             scanner_stop: Mutex::new(None),
             scanner_worker: Mutex::new(None),
+            active_watch_scanner: Mutex::new(None),
             latest_overlay_snapshot: Mutex::new(None),
             last_scanned_resonator_id: Mutex::new(None),
             dashboard_capture_exclusion_count: Arc::new(AtomicUsize::new(0)),
@@ -588,6 +604,28 @@ impl AppState {
         Ok(())
     }
 
+    /// Atomically loads, mutates, and persists custom patch stage buff presets under a single
+    /// repository lock, preventing TOCTOU races between concurrent upsert/delete/import calls.
+    pub fn modify_custom_stage_buffs<F, R>(&self, mutate: F) -> Result<R, IpcError>
+    where
+        F: FnOnce(&mut Vec<SavedStageBuffPreset>) -> (bool, R),
+    {
+        let repo = self.lock_repo()?;
+        let raw = repo.get_setting(CUSTOM_STAGE_BUFFS_KEY)?;
+        let mut presets = parse_persisted_custom_stage_buffs(raw);
+        let (dirty, output) = mutate(&mut presets);
+        if dirty {
+            let serialized = serde_json::to_string(&presets).map_err(|err| {
+                IpcError::new(
+                    "SERIALIZATION_ERROR",
+                    format!("failed to serialize SavedStageBuffPreset list: {err}"),
+                )
+            })?;
+            repo.set_setting(CUSTOM_STAGE_BUFFS_KEY, &serialized)?;
+        }
+        Ok(output)
+    }
+
     /// Loads the persisted [`ToaVigorPlan`] from SQLite `app_settings`, safely falling back to
     /// [`ToaVigorPlan::default`] when absent or corrupted.
     pub fn load_toa_vigor_plan(&self) -> Result<ToaVigorPlan, IpcError> {
@@ -667,20 +705,28 @@ impl AppState {
     }
 
     /// Returns the canonical ID of the most recently scanned Resonator (from Overview or
-    /// `Equipped by <Resonator>`), used to associate subsequent Weapon / Resonance Chain scans.
+    /// `Equipped by <Resonator>`), used to associate subsequent Weapon / Resonance Chain / Forte
+    /// scans within [`LAST_SCANNED_RESONATOR_TTL`] (`60s`). Returns `None` once expired.
     pub fn last_scanned_resonator_id(&self) -> Result<Option<String>, IpcError> {
-        self.last_scanned_resonator_id
-            .lock()
-            .map(|guard| guard.clone())
-            .map_err(|err| {
-                IpcError::new(
-                    "STATE_LOCK_POISONED",
-                    format!("last_scanned_resonator_id mutex poisoned: {err}"),
-                )
-            })
+        let mut guard = self.last_scanned_resonator_id.lock().map_err(|err| {
+            IpcError::new(
+                "STATE_LOCK_POISONED",
+                format!("last_scanned_resonator_id mutex poisoned: {err}"),
+            )
+        })?;
+        match guard.as_ref() {
+            Some((id, recorded_at)) if recorded_at.elapsed() <= LAST_SCANNED_RESONATOR_TTL => {
+                Ok(Some(id.clone()))
+            }
+            Some(_) => {
+                *guard = None;
+                Ok(None)
+            }
+            None => Ok(None),
+        }
     }
 
-    /// Records the canonical ID of the most recently scanned Resonator.
+    /// Records the canonical ID of the most recently scanned Resonator with a fresh `60s` TTL.
     pub fn set_last_scanned_resonator_id(
         &self,
         resonator_id: Option<String>,
@@ -691,7 +737,23 @@ impl AppState {
                 format!("last_scanned_resonator_id mutex poisoned: {err}"),
             )
         })?;
-        *guard = resonator_id;
+        *guard = resonator_id.map(|id| (id, Instant::now()));
+        Ok(())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_last_scanned_resonator_id_at(
+        &self,
+        resonator_id: Option<String>,
+        recorded_at: Instant,
+    ) -> Result<(), IpcError> {
+        let mut guard = self.last_scanned_resonator_id.lock().map_err(|err| {
+            IpcError::new(
+                "STATE_LOCK_POISONED",
+                format!("last_scanned_resonator_id mutex poisoned: {err}"),
+            )
+        })?;
+        *guard = resonator_id.map(|id| (id, recorded_at));
         Ok(())
     }
 
@@ -813,7 +875,7 @@ impl AppState {
         }
     }
 
-    /// Returns `true` if the passive watch-and-scan Echo worker is currently active.
+    /// Returns `true` if the passive watch-and-scan worker is currently active.
     pub fn is_scanner_running(&self) -> Result<bool, IpcError> {
         self.scanner_stop
             .lock()
@@ -824,6 +886,54 @@ impl AppState {
                     format!("scanner_stop mutex poisoned: {err}"),
                 )
             })
+    }
+
+    /// Returns the currently active Watch & Scan scanner mode (`Some("echoes")`, `Some("roster")`, or `None`).
+    pub fn active_watch_scanner(&self) -> Result<Option<String>, IpcError> {
+        self.active_watch_scanner
+            .lock()
+            .map(|guard| guard.clone())
+            .map_err(|err| {
+                IpcError::new(
+                    "STATE_LOCK_POISONED",
+                    format!("active_watch_scanner mutex poisoned: {err}"),
+                )
+            })
+    }
+
+    /// Updates the tracked active Watch & Scan scanner mode (`Some("echoes")`, `Some("roster")`, or `None`).
+    pub fn set_active_watch_scanner(&self, kind: Option<&str>) -> Result<(), IpcError> {
+        let mut guard = self.active_watch_scanner.lock().map_err(|err| {
+            IpcError::new(
+                "STATE_LOCK_POISONED",
+                format!("active_watch_scanner mutex poisoned: {err}"),
+            )
+        })?;
+        *guard = kind.map(str::to_string);
+        Ok(())
+    }
+
+    /// Atomically checks and reserves the passive scanner worker slot under a single lock,
+    /// recording the active scanner kind (`"echoes"` or `"roster"`) when provided.
+    pub fn try_reserve_scanner_stop_for(
+        &self,
+        kind: &str,
+    ) -> Result<Option<Arc<AtomicBool>>, IpcError> {
+        let mut stop_guard = self.scanner_stop.lock().map_err(|err| {
+            IpcError::new(
+                "STATE_LOCK_POISONED",
+                format!("scanner_stop mutex poisoned: {err}"),
+            )
+        })?;
+        if stop_guard.is_some() {
+            return Ok(None);
+        }
+        let flag = Arc::new(AtomicBool::new(false));
+        *stop_guard = Some(Arc::clone(&flag));
+        if let Ok(mut kind_guard) = self.active_watch_scanner.lock() {
+            *kind_guard = Some(kind.to_string());
+        }
+        Ok(Some(flag))
     }
 
     /// Atomically checks and reserves the passive Echo scanner worker slot under a single lock.
@@ -852,6 +962,9 @@ impl AppState {
                 .is_some_and(|cur| Arc::ptr_eq(cur, expected_stop))
             {
                 let _ = stop_guard.take();
+                if let Ok(mut kind_guard) = self.active_watch_scanner.lock() {
+                    *kind_guard = None;
+                }
             }
         }
     }
@@ -912,6 +1025,9 @@ impl AppState {
                     format!("scanner_worker mutex poisoned: {err}"),
                 )
             })?;
+            if let Ok(mut kind_guard) = self.active_watch_scanner.lock() {
+                *kind_guard = None;
+            }
             (stop_guard.take(), worker_guard.take())
         };
 
@@ -950,6 +1066,9 @@ impl Drop for AppState {
                 .lock()
                 .ok()
                 .and_then(|mut guard| guard.take());
+            if let Ok(mut kind_guard) = self.active_watch_scanner.lock() {
+                *kind_guard = None;
+            }
             if let Some(flag) = stop_flag {
                 flag.store(true, Ordering::SeqCst);
             }

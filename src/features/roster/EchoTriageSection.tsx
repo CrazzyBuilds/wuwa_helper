@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   type Echo,
   type EchoTriageItem,
@@ -39,6 +39,7 @@ const VERDICT_META: Record<
 
 export interface EchoTriageSectionProps {
   echoes: ReadonlyArray<Echo>;
+  resonatorCount?: number;
   defaultExpanded?: boolean;
   onTriageEchoInventory: () => Promise<EchoTriageSummary>;
   onDeleteEcho: (id: string) => Promise<boolean>;
@@ -48,6 +49,7 @@ export interface EchoTriageSectionProps {
 
 export function EchoTriageSection({
   echoes,
+  resonatorCount,
   defaultExpanded = true,
   onTriageEchoInventory,
   onDeleteEcho,
@@ -60,6 +62,20 @@ export function EchoTriageSection({
   const [triageError, setTriageError] = useState<IpcError | null>(null);
   const [activeFilter, setActiveFilter] = useState<TriageFilter>("ALL");
   const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+
+  const prevEchoesLengthRef = useRef<number>(echoes.length);
+  const isInternalDeleteRefreshRef = useRef<boolean>(false);
+
+  useEffect(() => {
+    if (prevEchoesLengthRef.current !== echoes.length) {
+      prevEchoesLengthRef.current = echoes.length;
+      if (!isInternalDeleteRefreshRef.current) {
+        setSummary(null);
+        setConfirmDeleteId(null);
+      }
+    }
+  }, [echoes.length]);
 
   const echoById = useMemo(() => indexEchoesById(echoes), [echoes]);
 
@@ -80,6 +96,7 @@ export function EchoTriageSection({
   const handleQuickDelete = async (item: EchoTriageItem) => {
     setDeletingId(item.echo_id);
     setTriageError(null);
+    isInternalDeleteRefreshRef.current = true;
     try {
       const deleted = await onDeleteEcho(item.echo_id);
       if (deleted) {
@@ -91,7 +108,9 @@ export function EchoTriageSection({
     } catch (err) {
       setTriageError(parseIpcError(err));
     } finally {
+      isInternalDeleteRefreshRef.current = false;
       setDeletingId(null);
+      setConfirmDeleteId(null);
     }
   };
 
@@ -157,9 +176,9 @@ export function EchoTriageSection({
             Triage Intelligent &amp; Compatibilité Résonateurs (Data Merge)
           </h2>
           <p className="card-description">
-            Évalue la cohérence Stat principale / Set Sonata et la qualité de chaque Écho face aux
-            43 Résonateurs du catalogue pour identifier les pièces à garder, tester ou recycler au
-            Data Merge.
+            Évalue la cohérence Stat principale / Set Sonata et la qualité de chaque Écho face aux{" "}
+            {resonatorCount && resonatorCount > 0 ? `${resonatorCount} Résonateurs` : "Résonateurs"}{" "}
+            du catalogue pour identifier les pièces à garder, tester ou recycler au Data Merge.
           </p>
         </div>
 
@@ -300,16 +319,44 @@ export function EchoTriageSection({
 
                         {item.verdict === "Discard" && (
                           <div className="triage-card-footer">
-                            <button
-                              type="button"
-                              className="btn btn-danger btn-sm"
-                              aria-label={`Supprimer ${item.echo_name} (Data Merge)`}
-                              onClick={() => void handleQuickDelete(item)}
-                              disabled={deletingId === item.echo_id}
-                              data-testid={`triage-delete-${item.echo_id}`}
-                            >
-                              {deletingId === item.echo_id ? "Suppression..." : "Supprimer"}
-                            </button>
+                            {confirmDeleteId === item.echo_id ? (
+                              <div
+                                className="echo-delete-confirm"
+                                data-testid={`triage-confirm-delete-${item.echo_id}`}
+                              >
+                                <button
+                                  type="button"
+                                  className="btn btn-danger btn-sm"
+                                  aria-label={`Confirmer la suppression de ${item.echo_name} (Data Merge)`}
+                                  onClick={() => void handleQuickDelete(item)}
+                                  disabled={deletingId === item.echo_id}
+                                  data-testid={`triage-confirm-delete-btn-${item.echo_id}`}
+                                >
+                                  {deletingId === item.echo_id ? "Suppression..." : "Confirmer"}
+                                </button>
+                                <button
+                                  type="button"
+                                  className="btn btn-sm"
+                                  aria-label={`Annuler la suppression de ${item.echo_name}`}
+                                  onClick={() => setConfirmDeleteId(null)}
+                                  disabled={deletingId === item.echo_id}
+                                  data-testid={`triage-cancel-delete-btn-${item.echo_id}`}
+                                >
+                                  Annuler
+                                </button>
+                              </div>
+                            ) : (
+                              <button
+                                type="button"
+                                className="btn btn-danger btn-sm"
+                                aria-label={`Supprimer ${item.echo_name} (Data Merge)`}
+                                onClick={() => setConfirmDeleteId(item.echo_id)}
+                                disabled={deletingId === item.echo_id}
+                                data-testid={`triage-delete-${item.echo_id}`}
+                              >
+                                Supprimer
+                              </button>
+                            )}
                           </div>
                         )}
                       </article>

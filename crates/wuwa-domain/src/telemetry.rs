@@ -73,15 +73,20 @@ const BOSS_HP_MEDIAN_WINDOW: usize = 3;
 /// Maximum single-frame boss HP drop (%) accepted immediately before 3-sample median confirmation.
 const BOSS_HP_MAX_SINGLE_STEP_DROP_PCT: f64 = 25.0;
 
-/// Maximum upward boss HP jump (%) tolerated on a 2-sample window before anti-glitch rejection.
-const BOSS_HP_MAX_TWO_SAMPLE_UP_JUMP_PCT: f64 = 8.0;
-
 /// Minimum inter-sample gap (ms) before offline timeline analysis relaxes single-step downward
 /// boss HP drop clamping for sparse synthetic/replay timelines.
 const BOSS_HP_SPARSE_DT_MS: u64 = 5_000;
 
+/// Consecutive upward frames required before [`smooth_boss_hp_sample`] accepts a boss HP
+/// increase (blocks 1-2 frame VFX flashes and small upward jitter while allowing Wave 2 spawns).
+const BOSS_HP_UPWARD_CONFIRM_STREAK: u8 = 4;
+
 /// Maximum lookback window (ms) before a team swap to evaluate the outgoing Concerto percentage.
 const CONCERTO_SWAP_LOOKBACK_MS: u64 = 1_500;
+
+/// Minimum interval (ms) between distinct swap inputs for Concerto Outro evaluation
+/// (suppresses rapid double-tap swap spam).
+const CONCERTO_SWAP_SPAM_DEBOUNCE_MS: u64 = 250;
 
 /// Inter-frame interval (ms) at or below which live visual-only slot changes require 2
 /// consecutive agreeing frames to prevent 1-frame VFX/cutscene slot blips.
@@ -105,8 +110,33 @@ const FLOAT_EPSILON: f64 = 1e-9;
 /// Minimum upward jump in stage countdown timer (seconds) that signals a run reset / retry.
 const AUTO_RUN_TIMER_RESET_JUMP_SECS: f64 = 5.0;
 
-/// Minimum upward jump in boss HP percentage that signals a run reset / retry.
+/// Consecutive mutually consistent upward timer frames required to trigger `ResetPreviousAndWaiting`.
+const AUTO_RUN_UPWARD_RESET_STREAK: u8 = 3;
+
+/// Consecutive valid downward timer ticks required in `Waiting` to transition into `Running`.
+const AUTO_RUN_WAITING_DOWNWARD_STREAK: u8 = 2;
+
+/// Consecutive consistent upward timer frames required in `Waiting` to raise the baseline anchor.
+const AUTO_RUN_WAITING_UPWARD_LATCH_STREAK: u8 = 3;
+
+/// Maximum duration (ms) a pending `Waiting` downward tick is retained across identical readings.
+const AUTO_RUN_WAITING_DOWNWARD_STALE_MS: u64 = 1_500;
+
+/// Countdown timer value (`<= 0.05s`) treated as stage timer expiration.
+const AUTO_RUN_TIMER_EXPIRED_THRESHOLD_SECS: f64 = 0.05;
+
+/// Consecutive frames at `<= 0.05s` required to complete a run on timer expiration.
+const AUTO_RUN_TIMER_EXPIRED_STREAK_COMPLETE: u8 = 3;
+
+/// Minimum span (ms) across `>= 2` frames at `<= 0.05s` that also completes a run on timer expiration.
+const AUTO_RUN_TIMER_EXPIRED_SPAN_MS: u64 = 500;
+
+/// Minimum upward jump in boss HP percentage that signals a run reset / retry (only when no
+/// timer OCR is available in ToA mode).
 const AUTO_RUN_HP_RESET_JUMP_PCT: f64 = 40.0;
+
+/// Consecutive frames of `>= 40%` boss HP jump required when no timer OCR is available in ToA.
+const AUTO_RUN_HP_RESET_STREAK: u8 = 3;
 
 /// Minimum countdown timer drop (seconds) from `Waiting` to transition into `Running`.
 const AUTO_RUN_START_TIMER_DROP_SECS: f64 = 0.02;
@@ -114,12 +144,20 @@ const AUTO_RUN_START_TIMER_DROP_SECS: f64 = 0.02;
 /// Minimum countdown timer drop (seconds) from `Paused` to transition back into `Running`.
 const AUTO_RUN_RESUME_TIMER_DROP_SECS: f64 = 0.02;
 
+/// Minimum per-tick countdown decrement (seconds) indicating the stage timer is still actively
+/// ticking down (blocks premature Wave 1 -> Wave 2 `zero_hp_streak` completion in ToA).
+const AUTO_RUN_ACTIVE_TIMER_DECREMENT_SECS: f64 = 0.05;
+
 /// Continuous duration (ms) a missing timer is tolerated during `Waiting` before clearing
 /// the baseline `last_timer_secs` (prevents 1-frame OCR blinks from blocking Auto-Start).
 const AUTO_RUN_WAITING_TIMER_MISSING_MS: u64 = 1_500;
 
 /// Continuous duration (ms) a missing timer triggers Auto-Stop (`Completed`) in `Running` phase.
 const AUTO_RUN_TIMER_MISSING_COMPLETE_MS: u64 = 4_000;
+
+/// Maximum continuous duration (ms) `whiwa_hud_visible` keeps a WhiWa run alive without a
+/// timer reading during VFX occlusion (prevents runs from locking open infinitely on end screens).
+const WHIWA_TIMER_MISSING_MAX_GRACE_MS: u64 = 8_000;
 
 /// Minimum consecutive missing-timer frames required for normal Auto-Stop (`Completed`).
 const AUTO_RUN_TIMER_MISSING_STREAK_COMPLETE: u8 = 4;
@@ -134,8 +172,17 @@ const AUTO_RUN_MODAL_MISSING_STREAK_COMPLETE: u8 = 3;
 /// Recency window (ms) after seeing the Escape/Leave modal during which Leave/Abandon fast stop applies.
 const AUTO_RUN_MODAL_RECENT_WINDOW_MS: u64 = 10_000;
 
-/// Consecutive frames at `<= 0.5%` boss HP required to trigger Auto-Stop (`Completed`).
-const AUTO_RUN_ZERO_HP_STREAK_COMPLETE: u8 = 2;
+/// Consecutive frames at `<= 0.5%` boss HP (with timer stopped/missing) required to trigger
+/// Boss-Killed Auto-Stop (`Completed`) in ToA mode.
+const AUTO_RUN_ZERO_HP_STREAK_COMPLETE: u8 = 3;
+
+/// Consecutive frames at `<= 0.5%` boss HP required to complete a ToA run when no timer OCR
+/// has ever been available.
+const AUTO_RUN_ZERO_HP_NO_TIMER_STREAK_COMPLETE: u8 = 8;
+
+/// Minimum elapsed span (ms) at `<= 0.5%` boss HP required to complete a ToA run when no timer
+/// OCR has ever been available.
+const AUTO_RUN_ZERO_HP_NO_TIMER_SPAN_MS: u64 = 800;
 
 /// Minimum observed boss HP percentage (`> 5.0%`) required before a `<= 0.5%` boss HP streak
 /// can trigger Boss-Killed Auto-Stop (prevents dark sky/water on mob-wave arenas from falsely
@@ -157,8 +204,19 @@ const DEFAULT_WHIWA_TARGET_SSS_SCORE: u32 = 3_250;
 /// Default Whimpering Wastes stage time limit in seconds when unspecified.
 const DEFAULT_WHIWA_STAGE_SECS: u32 = 120;
 
-/// Maximum instantaneous WhiWa score jump accepted without 2-frame confirmation.
-const WHIWA_MAX_UNCONFIRMED_JUMP: u32 = 2_500;
+/// Maximum instantaneous WhiWa score jump accepted immediately without 3-frame monotonic quorum.
+const WHIWA_MAX_UNCONFIRMED_JUMP: u32 = 400;
+
+/// Consecutive monotonically non-decreasing frames required to confirm a WhiWa score jump
+/// exceeding [`WHIWA_MAX_UNCONFIRMED_JUMP`].
+const WHIWA_QUORUM_FRAMES: u8 = 3;
+
+/// Maximum spread (pts) allowed between the 1st and 3rd frames of a WhiWa score quorum.
+const WHIWA_QUORUM_MAX_SPREAD: u32 = 500;
+
+/// Minimum WhiWa run duration (seconds) required before extrapolating `projected_score` for
+/// `SkillIssueClearable` verdicts.
+const WHIWA_MIN_PROJECTION_DURATION_SECS: f64 = 15.0;
 
 /// Maximum plausible WhiWa score accepted from telemetry samples (filters 6-digit damage hits).
 const WHIWA_MAX_PLAUSIBLE_SCORE: u32 = 50_000;
@@ -225,6 +283,9 @@ pub struct AutoRunController {
     pub phase: AutoRunPhase,
     /// Last observed finite stage countdown timer value in seconds.
     pub last_timer_secs: Option<f64>,
+    /// Timestamp (ms) of the last validated stage countdown timer observation.
+    #[serde(default)]
+    pub last_timer_ts_ms: Option<u64>,
     /// Timestamp (ms) when `last_timer_secs` was first observed unchanged.
     pub timer_stuck_since_ms: Option<u64>,
     /// Timestamp (ms) when the stage countdown timer first disappeared during a run.
@@ -232,6 +293,12 @@ pub struct AutoRunController {
     /// Count of consecutive missing-timer frames during `Running` (anti-flaky OCR blink guard).
     #[serde(default)]
     pub missing_timer_streak: u8,
+    /// Timestamp (ms) when a WhiWa run's timer first disappeared while `whiwa_hud_visible` was true.
+    #[serde(default)]
+    pub whiwa_timer_missing_since_ms: Option<u64>,
+    /// Count of consecutive missing-timer frames during capped WhiWa HUD VFX grace.
+    #[serde(default)]
+    pub whiwa_missing_timer_streak: u8,
     /// Last timestamp (ms) when the Escape / Leave confirmation modal was observed during `Running`.
     #[serde(default)]
     pub last_pause_modal_ms: Option<u64>,
@@ -243,10 +310,59 @@ pub struct AutoRunController {
     pub saw_active_boss_hp: bool,
     /// Count of consecutive frames with `boss_hp_pct <= 0.5`.
     pub zero_hp_streak: u8,
+    /// Timestamp (ms) when the current `zero_hp_streak` began.
+    #[serde(default)]
+    pub zero_hp_first_ts_ms: Option<u64>,
     /// Timestamp (ms) when the current pause interval began.
     pub paused_started_ms: Option<u64>,
     /// Total accumulated pause duration (ms) excised from the active combat clock.
     pub accumulated_pause_ms: u64,
+    /// Count of consecutive valid downward timer ticks observed during `Waiting`.
+    #[serde(default)]
+    pub waiting_downward_streak: u8,
+    /// Pending downward timer cursor during `Waiting` (requires 2 consecutive ticks to Start).
+    #[serde(default)]
+    pub waiting_downward_secs: Option<f64>,
+    /// Timestamp (ms) of `waiting_downward_secs`.
+    #[serde(default)]
+    pub waiting_downward_ts_ms: Option<u64>,
+    /// Unconfirmed upward timer candidate during `Waiting` (prevents 1-frame upward latch).
+    #[serde(default)]
+    pub waiting_upward_candidate: Option<f64>,
+    /// Consecutive agreeing upward frames during `Waiting`.
+    #[serde(default)]
+    pub waiting_upward_streak: u8,
+    /// Consecutive mutually consistent upward timer jump frames during `Running`/`Paused`.
+    #[serde(default)]
+    pub upward_reset_streak: u8,
+    /// First timestamp (ms) of the current upward timer reset quorum.
+    #[serde(default)]
+    pub upward_reset_first_ts_ms: Option<u64>,
+    /// Latest timer reading in the current upward timer reset quorum.
+    #[serde(default)]
+    pub upward_reset_anchor: Option<f64>,
+    /// Timestamp (ms) of `upward_reset_anchor`.
+    #[serde(default)]
+    pub upward_reset_last_ts_ms: Option<u64>,
+    /// Pending steep downward timer plunge held for 2-frame trajectory confirmation.
+    #[serde(default)]
+    pub pending_downward_timer: Option<f64>,
+    /// Timestamp (ms) of `pending_downward_timer`.
+    #[serde(default)]
+    pub pending_downward_ts_ms: Option<u64>,
+    /// Consecutive frames with countdown timer `<= 0.05s` during `Running`.
+    #[serde(default)]
+    pub timer_expired_streak: u8,
+    /// First timestamp (ms) when countdown timer reached `<= 0.05s` during `Running`.
+    #[serde(default)]
+    pub timer_expired_first_ts_ms: Option<u64>,
+    /// Consecutive frames with boss HP jump `>= 40%` when no timer OCR is available (ToA only).
+    #[serde(default)]
+    pub hp_reset_streak: u8,
+    /// Timestamp (ms) of the last active combat tick with valid telemetry (preserved across
+    /// `Completed` so callers can trim the post-fight missing-timer tail).
+    #[serde(default)]
+    pub last_active_combat_ts_ms: Option<u64>,
 }
 
 impl AutoRunController {
@@ -256,15 +372,34 @@ impl AutoRunController {
         Self {
             phase: AutoRunPhase::Waiting,
             last_timer_secs: None,
+            last_timer_ts_ms: None,
             timer_stuck_since_ms: None,
             timer_missing_since_ms: None,
             missing_timer_streak: 0,
+            whiwa_timer_missing_since_ms: None,
+            whiwa_missing_timer_streak: 0,
             last_pause_modal_ms: None,
             last_boss_hp_pct: None,
             saw_active_boss_hp: false,
             zero_hp_streak: 0,
+            zero_hp_first_ts_ms: None,
             paused_started_ms: None,
             accumulated_pause_ms: 0,
+            waiting_downward_streak: 0,
+            waiting_downward_secs: None,
+            waiting_downward_ts_ms: None,
+            waiting_upward_candidate: None,
+            waiting_upward_streak: 0,
+            upward_reset_streak: 0,
+            upward_reset_first_ts_ms: None,
+            upward_reset_anchor: None,
+            upward_reset_last_ts_ms: None,
+            pending_downward_timer: None,
+            pending_downward_ts_ms: None,
+            timer_expired_streak: 0,
+            timer_expired_first_ts_ms: None,
+            hp_reset_streak: 0,
+            last_active_combat_ts_ms: None,
         }
     }
 
@@ -274,6 +409,22 @@ impl AutoRunController {
         self.phase
     }
 
+    /// Returns the timestamp (ms) of the last active combat frame with valid telemetry.
+    ///
+    /// Preserved across [`AutoRunTransition::Completed`] so callers can trim the trailing
+    /// missing-timer window (`+2.5s..+8.0s`) from recorded samples and inputs.
+    #[must_use]
+    pub const fn last_active_combat_ts_ms(&self) -> Option<u64> {
+        self.last_active_combat_ts_ms
+    }
+
+    /// Returns the timestamp (ms) when the stage countdown timer first went missing in the
+    /// current run, if currently missing.
+    #[must_use]
+    pub const fn timer_missing_since_ms(&self) -> Option<u64> {
+        self.timer_missing_since_ms
+    }
+
     /// Returns `raw_timestamp_ms` with accumulated pause durations subtracted so paused
     /// wall-clock time is cleanly excluded from combat duration, DPS, and downtime metrics.
     #[must_use]
@@ -281,7 +432,7 @@ impl AutoRunController {
         raw_timestamp_ms.saturating_sub(self.accumulated_pause_ms)
     }
 
-    /// Advances the auto-run state machine with the latest frame observations.
+    /// Advances the auto-run state machine with the latest frame observations (ToA defaults).
     pub fn update(
         &mut self,
         timestamp_ms: u64,
@@ -289,18 +440,19 @@ impl AutoRunController {
         boss_hp_pct: Option<f64>,
         pause_modal_visible: bool,
     ) -> AutoRunTransition {
-        self.update_with_whiwa(
+        self.update_for_mode(
             timestamp_ms,
             timer_secs,
             boss_hp_pct,
             pause_modal_visible,
             false,
+            EndgameMode::Toa,
         )
     }
 
     /// Advances the auto-run state machine with the latest frame observations, additionally
-    /// keeping active Whimpering Wastes runs alive when `whiwa_hud_visible` is `true` and
-    /// combat VFX temporarily obscures the countdown timer.
+    /// keeping active Whimpering Wastes runs alive (up to `8_000ms`) when `whiwa_hud_visible`
+    /// is `true` and combat VFX temporarily obscures the countdown timer.
     pub fn update_with_whiwa(
         &mut self,
         timestamp_ms: u64,
@@ -309,20 +461,94 @@ impl AutoRunController {
         pause_modal_visible: bool,
         whiwa_hud_visible: bool,
     ) -> AutoRunTransition {
+        let mode = if whiwa_hud_visible {
+            EndgameMode::WhiWa
+        } else {
+            EndgameMode::Toa
+        };
+        self.update_for_mode(
+            timestamp_ms,
+            timer_secs,
+            boss_hp_pct,
+            pause_modal_visible,
+            whiwa_hud_visible,
+            mode,
+        )
+    }
+
+    /// Mode-aware auto-run state machine with monotonic `-1.0 s/s` timer velocity filtering,
+    /// multi-frame quorum reset/start confirmation, multi-wave ToA boss HP protection,
+    /// WhiWa elite-kill protection, and capped missing-timer grace.
+    pub fn update_for_mode(
+        &mut self,
+        timestamp_ms: u64,
+        timer_secs: Option<f64>,
+        boss_hp_pct: Option<f64>,
+        pause_modal_visible: bool,
+        whiwa_hud_visible: bool,
+        mode: EndgameMode,
+    ) -> AutoRunTransition {
         let timer_secs = timer_secs.filter(|t| t.is_finite() && *t >= 0.0);
         let boss_hp_pct = boss_hp_pct
             .filter(|hp| hp.is_finite())
             .map(|hp| hp.clamp(0.0, 100.0));
 
-        // Reset detection takes priority whenever a run is active or paused.
+        // Reset detection with multi-frame quorum takes priority whenever a run is active or paused.
         if matches!(self.phase, AutoRunPhase::Running | AutoRunPhase::Paused) {
-            let timer_jumped_up = match (self.last_timer_secs, timer_secs) {
-                (Some(prev), Some(curr)) => {
-                    curr - prev + FLOAT_EPSILON >= AUTO_RUN_TIMER_RESET_JUMP_SECS
+            if let (Some(prev), Some(curr)) = (self.last_timer_secs, timer_secs) {
+                if curr - prev + FLOAT_EPSILON >= AUTO_RUN_TIMER_RESET_JUMP_SECS {
+                    self.pending_downward_timer = None;
+                    self.pending_downward_ts_ms = None;
+                    self.timer_expired_streak = 0;
+                    self.timer_expired_first_ts_ms = None;
+                    self.hp_reset_streak = 0;
+
+                    let is_consistent_upward = if self.upward_reset_streak > 0 {
+                        let prev_up = self.upward_reset_anchor.unwrap_or(curr);
+                        let dt_up = self.upward_reset_last_ts_ms.map_or(0.0, |u_ts| {
+                            timestamp_ms.saturating_sub(u_ts) as f64 / 1000.0
+                        });
+                        curr <= prev_up + 0.5 + FLOAT_EPSILON
+                            && curr >= prev_up - (dt_up + 1.0) - FLOAT_EPSILON
+                    } else {
+                        false
+                    };
+
+                    if is_consistent_upward {
+                        self.upward_reset_streak = self.upward_reset_streak.saturating_add(1);
+                        self.upward_reset_anchor = Some(curr);
+                        self.upward_reset_last_ts_ms = Some(timestamp_ms);
+                    } else {
+                        self.upward_reset_streak = 1;
+                        self.upward_reset_first_ts_ms = Some(timestamp_ms);
+                        self.upward_reset_anchor = Some(curr);
+                        self.upward_reset_last_ts_ms = Some(timestamp_ms);
+                    }
+
+                    if self.upward_reset_streak >= AUTO_RUN_UPWARD_RESET_STREAK {
+                        self.reset_internal();
+                        self.last_timer_secs = Some(curr);
+                        self.last_timer_ts_ms = Some(timestamp_ms);
+                        self.last_boss_hp_pct = boss_hp_pct;
+                        return AutoRunTransition::ResetPreviousAndWaiting;
+                    }
+                    // Unconfirmed upward OCR spike (frames 1..2): ignore without mutating baseline.
+                    return AutoRunTransition::None;
                 }
-                _ => false,
-            };
-            let hp_jumped_up = self.saw_active_boss_hp
+            }
+            self.upward_reset_streak = 0;
+            self.upward_reset_first_ts_ms = None;
+            self.upward_reset_anchor = None;
+            self.upward_reset_last_ts_ms = None;
+
+            // Boss HP upward reset is strictly ToA-only AND forbidden whenever timer OCR is present
+            // (multi-wave ToA spawns Wave 2 at 100% HP while the stage timer keeps ticking down).
+            let timer_present_non_upward =
+                timer_secs.is_some_and(|t| self.last_timer_secs.is_none_or(|prev| t <= prev + 0.5));
+            let hp_jumped_up = mode == EndgameMode::Toa
+                && timer_secs.is_none()
+                && !timer_present_non_upward
+                && self.saw_active_boss_hp
                 && match (self.last_boss_hp_pct, boss_hp_pct) {
                     (Some(prev), Some(curr)) => {
                         curr - prev + FLOAT_EPSILON >= AUTO_RUN_HP_RESET_JUMP_PCT
@@ -330,11 +556,17 @@ impl AutoRunController {
                     _ => false,
                 };
 
-            if timer_jumped_up || hp_jumped_up {
-                self.reset_internal();
-                self.last_timer_secs = timer_secs;
-                self.last_boss_hp_pct = boss_hp_pct;
-                return AutoRunTransition::ResetPreviousAndWaiting;
+            if hp_jumped_up {
+                self.hp_reset_streak = self.hp_reset_streak.saturating_add(1);
+                if self.hp_reset_streak >= AUTO_RUN_HP_RESET_STREAK {
+                    self.reset_internal();
+                    self.last_timer_secs = timer_secs;
+                    self.last_timer_ts_ms = None;
+                    self.last_boss_hp_pct = boss_hp_pct;
+                    return AutoRunTransition::ResetPreviousAndWaiting;
+                }
+            } else {
+                self.hp_reset_streak = 0;
             }
         }
 
@@ -350,32 +582,142 @@ impl AutoRunController {
                 if let Some(t) = timer_secs {
                     self.timer_missing_since_ms = None;
                     match self.last_timer_secs {
-                        Some(prev)
-                            if prev - t + FLOAT_EPSILON >= AUTO_RUN_START_TIMER_DROP_SECS =>
-                        {
-                            self.phase = AutoRunPhase::Running;
-                            self.last_timer_secs = Some(t);
-                            self.timer_stuck_since_ms = Some(timestamp_ms);
-                            self.timer_missing_since_ms = None;
-                            self.missing_timer_streak = 0;
-                            self.last_pause_modal_ms = None;
-                            self.saw_active_boss_hp = boss_hp_pct
-                                .is_some_and(|hp| hp > AUTO_RUN_ACTIVE_BOSS_HP_THRESHOLD_PCT)
-                                || self
-                                    .last_boss_hp_pct
-                                    .is_some_and(|hp| hp > AUTO_RUN_ACTIVE_BOSS_HP_THRESHOLD_PCT);
-                            self.zero_hp_streak = 0;
-                            self.paused_started_ms = None;
-                            self.accumulated_pause_ms = 0;
-                            return AutoRunTransition::Started;
-                        }
-                        Some(prev) if t > prev => {
-                            self.last_timer_secs = Some(t);
-                        }
                         None => {
                             self.last_timer_secs = Some(t);
+                            self.last_timer_ts_ms = Some(timestamp_ms);
+                            self.waiting_downward_streak = 0;
+                            self.waiting_downward_secs = None;
+                            self.waiting_downward_ts_ms = None;
+                            self.waiting_upward_candidate = None;
+                            self.waiting_upward_streak = 0;
                         }
-                        Some(_) => {}
+                        Some(anchor) => {
+                            let (ref_timer, ref_ts) = if self.waiting_downward_streak > 0 {
+                                (
+                                    self.waiting_downward_secs.unwrap_or(anchor),
+                                    self.waiting_downward_ts_ms.unwrap_or_else(|| {
+                                        self.last_timer_ts_ms.unwrap_or(timestamp_ms)
+                                    }),
+                                )
+                            } else {
+                                (anchor, self.last_timer_ts_ms.unwrap_or(timestamp_ms))
+                            };
+                            let dt = timestamp_ms.saturating_sub(ref_ts) as f64 / 1000.0;
+                            let drop = ref_timer - t;
+
+                            if drop + FLOAT_EPSILON >= AUTO_RUN_START_TIMER_DROP_SECS {
+                                self.waiting_upward_candidate = None;
+                                self.waiting_upward_streak = 0;
+
+                                let is_integer_tick = (ref_timer - ref_timer.round()).abs() < 1e-6
+                                    && (t - t.round()).abs() < 1e-6;
+                                let max_drop =
+                                    if self.waiting_downward_streak == 0 && is_integer_tick {
+                                        dt + 1.05
+                                    } else {
+                                        dt + 0.75
+                                    };
+
+                                if drop <= max_drop + FLOAT_EPSILON {
+                                    self.waiting_downward_streak =
+                                        self.waiting_downward_streak.saturating_add(1);
+                                    self.waiting_downward_secs = Some(t);
+                                    self.waiting_downward_ts_ms = Some(timestamp_ms);
+
+                                    if self.waiting_downward_streak
+                                        >= AUTO_RUN_WAITING_DOWNWARD_STREAK
+                                    {
+                                        self.phase = AutoRunPhase::Running;
+                                        self.last_timer_secs = Some(t);
+                                        self.last_timer_ts_ms = Some(timestamp_ms);
+                                        self.timer_stuck_since_ms = Some(timestamp_ms);
+                                        self.timer_missing_since_ms = None;
+                                        self.missing_timer_streak = 0;
+                                        self.whiwa_timer_missing_since_ms = None;
+                                        self.whiwa_missing_timer_streak = 0;
+                                        self.last_pause_modal_ms = None;
+                                        self.saw_active_boss_hp =
+                                            boss_hp_pct.is_some_and(|hp| {
+                                                hp > AUTO_RUN_ACTIVE_BOSS_HP_THRESHOLD_PCT
+                                            }) || self.last_boss_hp_pct.is_some_and(|hp| {
+                                                hp > AUTO_RUN_ACTIVE_BOSS_HP_THRESHOLD_PCT
+                                            });
+                                        self.zero_hp_streak = 0;
+                                        self.zero_hp_first_ts_ms = None;
+                                        self.paused_started_ms = None;
+                                        self.accumulated_pause_ms = 0;
+                                        self.waiting_downward_streak = 0;
+                                        self.waiting_downward_secs = None;
+                                        self.waiting_downward_ts_ms = None;
+                                        self.waiting_upward_candidate = None;
+                                        self.waiting_upward_streak = 0;
+                                        self.upward_reset_streak = 0;
+                                        self.upward_reset_first_ts_ms = None;
+                                        self.upward_reset_anchor = None;
+                                        self.upward_reset_last_ts_ms = None;
+                                        self.pending_downward_timer = None;
+                                        self.pending_downward_ts_ms = None;
+                                        self.timer_expired_streak = 0;
+                                        self.timer_expired_first_ts_ms = None;
+                                        self.hp_reset_streak = 0;
+                                        self.last_active_combat_ts_ms = Some(timestamp_ms);
+                                        return AutoRunTransition::Started;
+                                    }
+                                } else {
+                                    // Implausibly steep downward plunge in Waiting: reject without latching.
+                                    self.waiting_downward_streak = 0;
+                                    self.waiting_downward_secs = None;
+                                    self.waiting_downward_ts_ms = None;
+                                }
+                            } else if t > anchor + FLOAT_EPSILON {
+                                // Never latch an unconfirmed single-frame upward spike in Waiting.
+                                self.waiting_downward_streak = 0;
+                                self.waiting_downward_secs = None;
+                                self.waiting_downward_ts_ms = None;
+                                if self
+                                    .waiting_upward_candidate
+                                    .is_some_and(|cand| (t - cand).abs() <= 1.0 + FLOAT_EPSILON)
+                                {
+                                    self.waiting_upward_streak =
+                                        self.waiting_upward_streak.saturating_add(1);
+                                    self.waiting_upward_candidate = Some(t);
+                                } else {
+                                    self.waiting_upward_candidate = Some(t);
+                                    self.waiting_upward_streak = 1;
+                                }
+                                if self.waiting_upward_streak
+                                    >= AUTO_RUN_WAITING_UPWARD_LATCH_STREAK
+                                {
+                                    self.last_timer_secs = Some(t);
+                                    self.last_timer_ts_ms = Some(timestamp_ms);
+                                    self.waiting_upward_candidate = None;
+                                    self.waiting_upward_streak = 0;
+                                }
+                            } else {
+                                self.waiting_upward_candidate = None;
+                                self.waiting_upward_streak = 0;
+                                if self.waiting_downward_streak > 0 {
+                                    if t > ref_timer + FLOAT_EPSILON {
+                                        // Rebounded back up toward static anchor (e.g. 1-frame downward glitch).
+                                        self.waiting_downward_streak = 0;
+                                        self.waiting_downward_secs = None;
+                                        self.waiting_downward_ts_ms = None;
+                                        self.last_timer_ts_ms = Some(timestamp_ms);
+                                    } else if timestamp_ms.saturating_sub(ref_ts)
+                                        > AUTO_RUN_WAITING_DOWNWARD_STALE_MS
+                                    {
+                                        // Held static too long after 1 downward step: rebase anchor.
+                                        self.last_timer_secs = Some(t);
+                                        self.last_timer_ts_ms = Some(timestamp_ms);
+                                        self.waiting_downward_streak = 0;
+                                        self.waiting_downward_secs = None;
+                                        self.waiting_downward_ts_ms = None;
+                                    }
+                                } else {
+                                    self.last_timer_ts_ms = Some(timestamp_ms);
+                                }
+                            }
+                        }
                     }
                 } else if self.last_timer_secs.is_some() {
                     let missing_since = *self.timer_missing_since_ms.get_or_insert(timestamp_ms);
@@ -383,7 +725,13 @@ impl AutoRunController {
                         >= AUTO_RUN_WAITING_TIMER_MISSING_MS
                     {
                         self.last_timer_secs = None;
+                        self.last_timer_ts_ms = None;
                         self.timer_missing_since_ms = None;
+                        self.waiting_downward_streak = 0;
+                        self.waiting_downward_secs = None;
+                        self.waiting_downward_ts_ms = None;
+                        self.waiting_upward_candidate = None;
+                        self.waiting_upward_streak = 0;
                     }
                 }
 
@@ -397,55 +745,184 @@ impl AutoRunController {
                     self.last_pause_modal_ms = Some(timestamp_ms);
                 }
 
-                if let Some(hp) = boss_hp_pct {
-                    self.last_boss_hp_pct = Some(hp);
+                // Evaluate whether the countdown timer actively ticked down on this frame
+                // BEFORE updating `last_timer_secs` (blocks premature Wave 1 -> Wave 2 ToA stops).
+                let timer_decremented_this_tick = match (self.last_timer_secs, timer_secs) {
+                    (Some(prev), Some(t)) => {
+                        let dt = self.last_timer_ts_ms.map_or(0.0, |prev_ts| {
+                            timestamp_ms.saturating_sub(prev_ts) as f64 / 1000.0
+                        });
+                        let expected = (prev - dt).max(0.0);
+                        let is_plunge = t < expected - (1.5 + 0.2 * dt) - FLOAT_EPSILON;
+                        !is_plunge
+                            && (prev - t + FLOAT_EPSILON >= AUTO_RUN_ACTIVE_TIMER_DECREMENT_SECS)
+                    }
+                    _ => false,
+                };
+
+                if mode == EndgameMode::WhiWa {
+                    // WhiWa runs are strictly timer-driven; killing an elite mob can NEVER end a run.
+                    self.zero_hp_streak = 0;
+                    self.zero_hp_first_ts_ms = None;
+                    if let Some(hp) = boss_hp_pct {
+                        self.last_boss_hp_pct = Some(hp);
+                    }
+                } else if let Some(hp) = boss_hp_pct {
+                    if self.hp_reset_streak == 0 {
+                        self.last_boss_hp_pct = Some(hp);
+                    }
                     if hp > AUTO_RUN_ACTIVE_BOSS_HP_THRESHOLD_PCT {
                         self.saw_active_boss_hp = true;
                     }
                     if hp <= BOSS_CLEARED_HP_PCT + FLOAT_EPSILON {
-                        if self.saw_active_boss_hp {
+                        if self.saw_active_boss_hp && !timer_decremented_this_tick {
                             self.zero_hp_streak = self.zero_hp_streak.saturating_add(1);
-                            if self.zero_hp_streak >= AUTO_RUN_ZERO_HP_STREAK_COMPLETE {
+                            let first_ts = *self.zero_hp_first_ts_ms.get_or_insert(timestamp_ms);
+                            let zero_hp_complete = if self.last_timer_secs.is_some() {
+                                self.zero_hp_streak >= AUTO_RUN_ZERO_HP_STREAK_COMPLETE
+                            } else {
+                                self.zero_hp_streak >= AUTO_RUN_ZERO_HP_NO_TIMER_STREAK_COMPLETE
+                                    || (self.zero_hp_streak >= 2
+                                        && timestamp_ms.saturating_sub(first_ts)
+                                            >= AUTO_RUN_ZERO_HP_NO_TIMER_SPAN_MS)
+                            };
+                            if zero_hp_complete {
+                                self.last_active_combat_ts_ms = Some(timestamp_ms);
                                 self.reset_internal();
                                 return AutoRunTransition::Completed;
                             }
                         } else {
                             self.zero_hp_streak = 0;
+                            self.zero_hp_first_ts_ms = None;
                         }
                     } else {
                         self.zero_hp_streak = 0;
+                        self.zero_hp_first_ts_ms = None;
                     }
                 } else {
                     self.zero_hp_streak = 0;
+                    self.zero_hp_first_ts_ms = None;
                 }
 
                 match timer_secs {
                     Some(t) => {
                         self.timer_missing_since_ms = None;
                         self.missing_timer_streak = 0;
-                        match self.last_timer_secs {
-                            Some(prev) if t < prev - FLOAT_EPSILON => {
-                                self.last_timer_secs = Some(t);
-                                self.timer_stuck_since_ms = Some(timestamp_ms);
+                        self.whiwa_timer_missing_since_ms = None;
+                        self.whiwa_missing_timer_streak = 0;
+
+                        // Deterministic timer expiration (`<= 0.05s`) completion trigger.
+                        if t <= AUTO_RUN_TIMER_EXPIRED_THRESHOLD_SECS + FLOAT_EPSILON {
+                            self.timer_expired_streak = self.timer_expired_streak.saturating_add(1);
+                            let first_ts =
+                                *self.timer_expired_first_ts_ms.get_or_insert(timestamp_ms);
+                            let expired_span = timestamp_ms.saturating_sub(first_ts);
+                            if self.timer_expired_streak >= AUTO_RUN_TIMER_EXPIRED_STREAK_COMPLETE
+                                || (self.timer_expired_streak >= 2
+                                    && expired_span >= AUTO_RUN_TIMER_EXPIRED_SPAN_MS)
+                            {
+                                self.last_active_combat_ts_ms = Some(first_ts);
+                                self.reset_internal();
+                                return AutoRunTransition::Completed;
                             }
-                            Some(_) => {
-                                // Stay Running even if OCR reads the same second twice or during VFX.
-                                let _ = self.timer_stuck_since_ms.get_or_insert(timestamp_ms);
+                        } else {
+                            self.timer_expired_streak = 0;
+                            self.timer_expired_first_ts_ms = None;
+                        }
+
+                        match self.last_timer_secs {
+                            Some(prev) => {
+                                let dt = self.last_timer_ts_ms.map_or(0.0, |prev_ts| {
+                                    timestamp_ms.saturating_sub(prev_ts) as f64 / 1000.0
+                                });
+                                let expected = (prev - dt).max(0.0);
+                                let is_plunge = t < expected - (1.5 + 0.2 * dt) - FLOAT_EPSILON;
+
+                                if is_plunge {
+                                    // Hold steep downward plunge for 2-frame trajectory confirmation.
+                                    let confirmed = match (
+                                        self.pending_downward_timer,
+                                        self.pending_downward_ts_ms,
+                                    ) {
+                                        (Some(pending), Some(pending_ts)) => {
+                                            let dt_p = timestamp_ms.saturating_sub(pending_ts)
+                                                as f64
+                                                / 1000.0;
+                                            let exp_p = (pending - dt_p).max(0.0);
+                                            t <= pending + 0.5 + FLOAT_EPSILON
+                                                && t >= exp_p - (1.5 + 0.2 * dt_p) - FLOAT_EPSILON
+                                        }
+                                        _ => false,
+                                    };
+                                    if confirmed {
+                                        self.last_timer_secs = Some(t);
+                                        self.last_timer_ts_ms = Some(timestamp_ms);
+                                        self.timer_stuck_since_ms = Some(timestamp_ms);
+                                        self.last_active_combat_ts_ms = Some(timestamp_ms);
+                                        self.pending_downward_timer = None;
+                                        self.pending_downward_ts_ms = None;
+                                    } else {
+                                        self.pending_downward_timer = Some(t);
+                                        self.pending_downward_ts_ms = Some(timestamp_ms);
+                                    }
+                                } else if t < prev - FLOAT_EPSILON {
+                                    self.pending_downward_timer = None;
+                                    self.pending_downward_ts_ms = None;
+                                    self.last_timer_secs = Some(t);
+                                    self.last_timer_ts_ms = Some(timestamp_ms);
+                                    self.timer_stuck_since_ms = Some(timestamp_ms);
+                                    self.last_active_combat_ts_ms = Some(timestamp_ms);
+                                } else {
+                                    // Stay Running during Ultimate timestop pauses or unchanged ticks.
+                                    self.pending_downward_timer = None;
+                                    self.pending_downward_ts_ms = None;
+                                    let _ = self.timer_stuck_since_ms.get_or_insert(timestamp_ms);
+                                    if t <= prev + 0.5 + FLOAT_EPSILON {
+                                        self.last_timer_ts_ms = Some(timestamp_ms);
+                                        self.last_active_combat_ts_ms = Some(timestamp_ms);
+                                    }
+                                }
                             }
                             None => {
+                                self.pending_downward_timer = None;
+                                self.pending_downward_ts_ms = None;
                                 self.last_timer_secs = Some(t);
+                                self.last_timer_ts_ms = Some(timestamp_ms);
                                 self.timer_stuck_since_ms = Some(timestamp_ms);
+                                self.last_active_combat_ts_ms = Some(timestamp_ms);
                             }
                         }
                     }
                     None => {
                         self.timer_stuck_since_ms = None;
+                        self.pending_downward_timer = None;
+                        self.pending_downward_ts_ms = None;
+                        self.timer_expired_streak = 0;
+                        self.timer_expired_first_ts_ms = None;
+
                         if whiwa_hud_visible && !pause_modal_visible {
                             // Combat VFX hid the WhiWa timer while `Total Points` is still visible:
-                            // keep the active run alive cleanly without accumulating missing-timer streaks.
+                            // keep the active run alive up to the capped `8_000ms` grace period so
+                            // WhiWa runs can never lock open infinitely on end screens.
+                            let grace_since = *self
+                                .whiwa_timer_missing_since_ms
+                                .get_or_insert(timestamp_ms);
+                            self.whiwa_missing_timer_streak =
+                                self.whiwa_missing_timer_streak.saturating_add(1);
                             self.timer_missing_since_ms = None;
                             self.missing_timer_streak = 0;
+                            if self.last_timer_secs.is_some()
+                                && timestamp_ms.saturating_sub(grace_since)
+                                    >= WHIWA_TIMER_MISSING_MAX_GRACE_MS
+                                && self.whiwa_missing_timer_streak
+                                    >= AUTO_RUN_TIMER_MISSING_STREAK_COMPLETE
+                            {
+                                self.reset_internal();
+                                return AutoRunTransition::Completed;
+                            }
                         } else {
+                            self.whiwa_timer_missing_since_ms = None;
+                            self.whiwa_missing_timer_streak = 0;
                             self.missing_timer_streak = self.missing_timer_streak.saturating_add(1);
                             if self.last_timer_secs.is_some() {
                                 let missing_since =
@@ -489,9 +966,13 @@ impl AutoRunController {
                         }
                         self.phase = AutoRunPhase::Running;
                         self.last_timer_secs = Some(t);
+                        self.last_timer_ts_ms = Some(timestamp_ms);
                         self.timer_stuck_since_ms = Some(timestamp_ms);
                         self.timer_missing_since_ms = None;
                         self.missing_timer_streak = 0;
+                        self.whiwa_timer_missing_since_ms = None;
+                        self.whiwa_missing_timer_streak = 0;
+                        self.last_active_combat_ts_ms = Some(timestamp_ms);
                         if let Some(hp) = boss_hp_pct {
                             self.last_boss_hp_pct = Some(hp);
                             if hp > AUTO_RUN_ACTIVE_BOSS_HP_THRESHOLD_PCT {
@@ -499,6 +980,7 @@ impl AutoRunController {
                             }
                         }
                         self.zero_hp_streak = 0;
+                        self.zero_hp_first_ts_ms = None;
                         return AutoRunTransition::Resumed;
                     }
                 }
@@ -511,15 +993,35 @@ impl AutoRunController {
     fn reset_internal(&mut self) {
         self.phase = AutoRunPhase::Waiting;
         self.last_timer_secs = None;
+        self.last_timer_ts_ms = None;
         self.timer_stuck_since_ms = None;
         self.timer_missing_since_ms = None;
         self.missing_timer_streak = 0;
+        self.whiwa_timer_missing_since_ms = None;
+        self.whiwa_missing_timer_streak = 0;
         self.last_pause_modal_ms = None;
         self.last_boss_hp_pct = None;
         self.saw_active_boss_hp = false;
         self.zero_hp_streak = 0;
+        self.zero_hp_first_ts_ms = None;
         self.paused_started_ms = None;
         self.accumulated_pause_ms = 0;
+        self.waiting_downward_streak = 0;
+        self.waiting_downward_secs = None;
+        self.waiting_downward_ts_ms = None;
+        self.waiting_upward_candidate = None;
+        self.waiting_upward_streak = 0;
+        self.upward_reset_streak = 0;
+        self.upward_reset_first_ts_ms = None;
+        self.upward_reset_anchor = None;
+        self.upward_reset_last_ts_ms = None;
+        self.pending_downward_timer = None;
+        self.pending_downward_ts_ms = None;
+        self.timer_expired_streak = 0;
+        self.timer_expired_first_ts_ms = None;
+        self.hp_reset_streak = 0;
+        // Preserve `last_active_combat_ts_ms` across `Completed` / `ResetPreviousAndWaiting`
+        // so callers can trim the trailing missing-timer tail right after transition.
     }
 }
 
@@ -889,6 +1391,9 @@ pub struct RunDiagnosticReport {
     /// Summary of Concerto Energy & Outro trigger discipline across team swaps.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub concerto_summary: Option<ConcertoExecutionSummary>,
+    /// Optional persisted SQLite run identifier attached by the backend upon storage.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_id: Option<String>,
 }
 
 /// Configuration for the streaming [`LiveOverlayTracker`].
@@ -1048,12 +1553,15 @@ fn compute_pace_delta_secs(
     Some(expected_elapsed_for_hp - elapsed_secs)
 }
 
-/// Applies 3-sample rolling median smoothing and anti-glitch guarding to incoming
-/// `boss_hp_pct` readings so 1-frame VFX flashes (spiking up or plunging sharply)
-/// do not corrupt live or post-run HP%, rolling DPS, or pace delta while steady
-/// combat drops remain zero-lag.
+/// Applies monotonic anti-glitch smoothing to incoming `boss_hp_pct` readings:
+/// - Single-frame downward plunges (`> 25%`) require 3-sample median confirmation.
+/// - Upward jumps (`raw > prev`) are strictly suppressed (`hp_out <= prev`) unless
+///   [`BOSS_HP_UPWARD_CONFIRM_STREAK`] (4) consecutive frames corroborate an upward value
+///   (blocks 1-2 frame VFX flashes such as `[50, 95, 95, 55]` while still allowing genuine
+///   multi-wave Wave 2 spawns).
 fn smooth_boss_hp_sample(
     window: &mut VecDeque<f64>,
+    upward_streak: &mut u8,
     last_hp: Option<f64>,
     raw_clamped: f64,
 ) -> f64 {
@@ -1062,35 +1570,35 @@ fn smooth_boss_hp_sample(
     }
     window.push_back(raw_clamped);
 
-    match window.len() {
-        0 | 1 => raw_clamped,
-        2 => {
-            let Some(prev_hp) = last_hp else {
-                return raw_clamped;
-            };
-            if raw_clamped > prev_hp + BOSS_HP_MAX_TWO_SAMPLE_UP_JUMP_PCT
-                || prev_hp - raw_clamped > BOSS_HP_MAX_SINGLE_STEP_DROP_PCT
-            {
-                prev_hp
-            } else {
-                raw_clamped
-            }
-        }
-        _ => {
+    let Some(prev_hp) = last_hp else {
+        *upward_streak = 0;
+        return raw_clamped;
+    };
+
+    if raw_clamped > prev_hp + FLOAT_EPSILON {
+        *upward_streak = upward_streak.saturating_add(1);
+        if *upward_streak >= BOSS_HP_UPWARD_CONFIRM_STREAK && window.len() >= BOSS_HP_MEDIAN_WINDOW
+        {
             let mut sorted = [window[0], window[1], window[2]];
             sorted.sort_by(f64::total_cmp);
             let median = sorted[1];
-            match last_hp {
-                Some(prev_hp) if raw_clamped > prev_hp + FLOAT_EPSILON => {
-                    if window[0] > prev_hp + 5.0 {
-                        median
-                    } else {
-                        median.min(prev_hp)
-                    }
-                }
-                Some(prev_hp) if prev_hp - raw_clamped > BOSS_HP_MAX_SINGLE_STEP_DROP_PCT => median,
-                _ => raw_clamped,
+            *upward_streak = 0;
+            median.min(raw_clamped)
+        } else {
+            prev_hp
+        }
+    } else {
+        *upward_streak = 0;
+        if prev_hp - raw_clamped > BOSS_HP_MAX_SINGLE_STEP_DROP_PCT {
+            if window.len() < BOSS_HP_MEDIAN_WINDOW {
+                prev_hp
+            } else {
+                let mut sorted = [window[0], window[1], window[2]];
+                sorted.sort_by(f64::total_cmp);
+                sorted[1].min(prev_hp)
             }
+        } else {
+            raw_clamped.min(prev_hp)
         }
     }
 }
@@ -1106,6 +1614,7 @@ fn build_timeline(
     let mut timeline = Vec::with_capacity(confident_samples.len());
     let mut damage_points: Vec<(f64, f64)> = Vec::with_capacity(confident_samples.len());
     let mut boss_hp_window: VecDeque<f64> = VecDeque::with_capacity(BOSS_HP_MEDIAN_WINDOW);
+    let mut boss_hp_upward_streak: u8 = 0;
     let mut last_boss_hp_pct: Option<f64> = None;
     let mut last_hp_ts_ms: Option<u64> = None;
 
@@ -1127,7 +1636,12 @@ fn build_timeline(
         } else {
             last_boss_hp_pct
         };
-        let boss_hp_pct = smooth_boss_hp_sample(&mut boss_hp_window, smoothing_prev, raw_clamped);
+        let boss_hp_pct = smooth_boss_hp_sample(
+            &mut boss_hp_window,
+            &mut boss_hp_upward_streak,
+            smoothing_prev,
+            raw_clamped,
+        );
         last_boss_hp_pct = Some(boss_hp_pct);
         last_hp_ts_ms = Some(sample.timestamp_ms);
 
@@ -1188,9 +1702,68 @@ enum SlotObservationSource {
     SwapInput,
 }
 
-/// Reconstructs contiguous field-time segments and per-slot shares by prioritizing explicit
-/// `Swap(1..=3)` inputs and falling back to visual `active_slot` samples only when no swaps
-/// were recorded in the run window.
+/// Infers the opening team slot from the consensus of up to the first 3 pre-swap confident
+/// visual `active_slot` readings (`ts in [start_ts_ms, first_swap_ts_ms)`).
+///
+/// Requires unanimity for 2 readings or strict majority (`>= 2/3`) for 3 readings so noisy
+/// `[1, 2, 3]` VFX flickers safely fall back to `None` (caller defaults to slot `1`), while
+/// genuine openings on Slot 3 (e.g. Shorekeeper/Verina) are attributed accurately.
+fn infer_pre_swap_initial_slot(
+    confident_samples: &[&FrameTelemetrySample],
+    start_ts_ms: u64,
+    first_swap_ts_ms: u64,
+) -> Option<u8> {
+    let mut pre_swap_slots: [u8; 3] = [0; 3];
+    let mut count = 0usize;
+    for sample in confident_samples {
+        if sample.timestamp_ms < start_ts_ms {
+            continue;
+        }
+        if sample.timestamp_ms >= first_swap_ts_ms {
+            break;
+        }
+        if let Some(slot) = sample.active_slot.filter(|&s| is_valid_slot(s)) {
+            pre_swap_slots[count] = slot;
+            count += 1;
+            if count == 3 {
+                break;
+            }
+        }
+    }
+
+    match count {
+        0 => None,
+        1 => Some(pre_swap_slots[0]),
+        2 => (pre_swap_slots[0] == pre_swap_slots[1]).then_some(pre_swap_slots[0]),
+        _ => {
+            if pre_swap_slots[0] == pre_swap_slots[1] || pre_swap_slots[0] == pre_swap_slots[2] {
+                Some(pre_swap_slots[0])
+            } else if pre_swap_slots[1] == pre_swap_slots[2] {
+                Some(pre_swap_slots[1])
+            } else {
+                None
+            }
+        }
+    }
+}
+
+/// Returns `true` when returning to slot 1 after `elapsed_rot_secs` with `unique_slots_visited`
+/// distinct team slots counts as a full rotation cycle (unified across live and offline analysis).
+fn is_complete_rotation_return(elapsed_rot_secs: f64, unique_slots_visited: usize) -> bool {
+    if unique_slots_visited < 2 {
+        return false;
+    }
+    let min_secs = if unique_slots_visited >= 3 {
+        MIN_ROTATION_RETURN_SECS
+    } else {
+        MIN_TWO_SLOT_ROTATION_RETURN_SECS
+    };
+    elapsed_rot_secs + FLOAT_EPSILON >= min_secs
+}
+
+/// Reconstructs contiguous field-time segments, per-slot shares, and the inferred opening slot
+/// by prioritizing explicit `Swap(1..=3)` inputs and falling back to visual `active_slot` samples
+/// only when no swaps were recorded in the run window.
 ///
 /// In live combat, VFX flashes frequently brighten team portrait ROIs across multiple slots,
 /// so whenever `Swap(1..=3)` keystrokes/D-pad events exist in the window they are treated as
@@ -1201,7 +1774,7 @@ fn reconstruct_field_time(
     start_ts_ms: u64,
     end_ts_ms: u64,
     member_names: &[String; 3],
-) -> (Vec<FieldTimeSegment>, Vec<SlotFieldShare>) {
+) -> (Vec<FieldTimeSegment>, Vec<SlotFieldShare>, u8) {
     let swap_inputs_in_window: Vec<(u64, u8)> = sorted_inputs
         .iter()
         .filter(|e| e.timestamp_ms >= start_ts_ms && e.timestamp_ms <= end_ts_ms)
@@ -1226,7 +1799,12 @@ fn reconstruct_field_time(
         });
 
     let initial_slot = if use_swap_authoritative {
-        pre_start_swap_slot.unwrap_or(1)
+        let first_swap_ts = swap_inputs_in_window
+            .first()
+            .map_or(end_ts_ms, |&(ts, _)| ts);
+        pre_start_swap_slot
+            .or_else(|| infer_pre_swap_initial_slot(confident_samples, start_ts_ms, first_swap_ts))
+            .unwrap_or(1)
     } else {
         confident_samples
             .first()
@@ -1359,78 +1937,84 @@ fn reconstruct_field_time(
         })
         .collect();
 
-    (field_segments, field_shares)
+    (field_segments, field_shares, initial_slot)
 }
 
 /// Extracts detailed summaries for every genuine completed rotation cycle returning to slot 1
-/// (after visiting at least one other slot and lasting `>= MIN_ROTATION_RETURN_SECS` = `8.0s`).
+/// using the unified live/offline 2-slot rule (`>= 14.0s` when `< 3` unique slots visited,
+/// `>= 8.0s` when `>= 3` unique slots visited) and half-open `[anchor, end_secs)` input bounds
+/// (with the final cycle inclusive of `end_secs`) so boundary `Swap(1)` events are never
+/// double-counted across consecutive cycles.
 fn extract_rotation_cycles(
     field_segments: &[FieldTimeSegment],
-    sorted_inputs: &[InputEvent],
+    window_inputs: &[InputEvent],
     start_ts_ms: u64,
 ) -> Vec<RotationCycleSummary> {
     let mut last_anchor_secs: Option<f64> = None;
-    let mut visited_other_slot = false;
     let mut slots_visited: Vec<u8> = Vec::new();
-    let mut cycles: Vec<RotationCycleSummary> = Vec::new();
+    let mut raw_cycles: Vec<(f64, f64, Vec<u8>)> = Vec::new();
 
     for seg in field_segments {
         if seg.slot != 1 {
-            if last_anchor_secs.is_some() {
-                visited_other_slot = true;
-                if !slots_visited.contains(&seg.slot) {
-                    slots_visited.push(seg.slot);
-                }
+            if last_anchor_secs.is_some() && !slots_visited.contains(&seg.slot) {
+                slots_visited.push(seg.slot);
             }
             continue;
         }
         match last_anchor_secs {
             None => {
                 last_anchor_secs = Some(seg.start_secs);
-                visited_other_slot = false;
                 slots_visited.clear();
                 slots_visited.push(1);
             }
             Some(anchor) => {
                 let interval = seg.start_secs - anchor;
-                if visited_other_slot && interval + FLOAT_EPSILON >= MIN_ROTATION_RETURN_SECS {
-                    let end_secs = seg.start_secs;
-                    let mut input_count: u32 = 0;
-                    let mut liberation_count: u32 = 0;
-
-                    for ev in sorted_inputs {
-                        if ev.timestamp_ms < start_ts_ms {
-                            continue;
-                        }
-                        let ev_secs = (ev.timestamp_ms - start_ts_ms) as f64 / 1000.0;
-                        if ev_secs + FLOAT_EPSILON >= anchor && ev_secs <= end_secs + FLOAT_EPSILON
-                        {
-                            input_count = input_count.saturating_add(1);
-                            if ev.action == CombatAction::Liberation {
-                                liberation_count = liberation_count.saturating_add(1);
-                            }
-                        }
-                    }
-
-                    let cycle_index =
-                        u32::try_from(cycles.len().saturating_add(1)).unwrap_or(u32::MAX);
-                    cycles.push(RotationCycleSummary {
-                        cycle_index,
-                        start_secs: anchor,
-                        end_secs,
-                        duration_secs: interval.max(0.0),
-                        slots_visited: slots_visited.clone(),
-                        input_count,
-                        liberation_count,
-                    });
+                if is_complete_rotation_return(interval, slots_visited.len()) {
+                    raw_cycles.push((anchor, seg.start_secs, slots_visited.clone()));
 
                     last_anchor_secs = Some(seg.start_secs);
-                    visited_other_slot = false;
                     slots_visited.clear();
                     slots_visited.push(1);
                 }
             }
         }
+    }
+
+    let total_cycles = raw_cycles.len();
+    let mut cycles = Vec::with_capacity(total_cycles);
+    for (idx, (anchor, end_secs, visited)) in raw_cycles.into_iter().enumerate() {
+        let is_final_cycle = idx + 1 == total_cycles;
+        let mut input_count: u32 = 0;
+        let mut liberation_count: u32 = 0;
+
+        for ev in window_inputs {
+            if ev.timestamp_ms < start_ts_ms {
+                continue;
+            }
+            let ev_secs = (ev.timestamp_ms - start_ts_ms) as f64 / 1000.0;
+            let in_cycle = if is_final_cycle {
+                ev_secs + FLOAT_EPSILON >= anchor && ev_secs <= end_secs + FLOAT_EPSILON
+            } else {
+                ev_secs + FLOAT_EPSILON >= anchor && ev_secs < end_secs - FLOAT_EPSILON
+            };
+            if in_cycle {
+                input_count = input_count.saturating_add(1);
+                if ev.action == CombatAction::Liberation {
+                    liberation_count = liberation_count.saturating_add(1);
+                }
+            }
+        }
+
+        let cycle_index = u32::try_from(idx.saturating_add(1)).unwrap_or(u32::MAX);
+        cycles.push(RotationCycleSummary {
+            cycle_index,
+            start_secs: anchor,
+            end_secs,
+            duration_secs: (end_secs - anchor).max(0.0),
+            slots_visited: visited,
+            input_count,
+            liberation_count,
+        });
     }
 
     cycles
@@ -1439,13 +2023,16 @@ fn extract_rotation_cycles(
 /// Evaluates Concerto Energy & Outro trigger discipline across team swaps.
 ///
 /// Prefers explicit `CombatAction::Swap` inputs in `[start_ts_ms, end_ts_ms]` when present,
-/// falling back to `field_segments.windows(2)` slot transitions when no explicit swaps were logged.
+/// filtering out same-slot no-op swap spam (`target == current_slot` or `< 250ms` repeat) and
+/// clamping the Concerto lookback window to `max(swap_ts - 1500ms, prev_swap_ts + 300ms)` so
+/// quickswaps never borrow the previous character's Concerto reading.
 fn build_concerto_summary(
     confident_samples: &[&FrameTelemetrySample],
     field_segments: &[FieldTimeSegment],
     sorted_inputs: &[InputEvent],
     start_ts_ms: u64,
     end_ts_ms: u64,
+    initial_slot: u8,
 ) -> Option<ConcertoExecutionSummary> {
     let concerto_samples: Vec<(u64, Option<u8>, f64)> = confident_samples
         .iter()
@@ -1475,7 +2062,23 @@ fn build_concerto_summary(
         .collect();
 
     let swap_events: Vec<(u64, u8)> = if !explicit_swaps.is_empty() {
-        explicit_swaps
+        let mut filtered = Vec::with_capacity(explicit_swaps.len());
+        let mut current_slot = initial_slot;
+        let mut prev_swap_ts: Option<u64> = None;
+        for (swap_ts, target_slot) in explicit_swaps {
+            if target_slot == current_slot {
+                continue;
+            }
+            if prev_swap_ts
+                .is_some_and(|prev| swap_ts.saturating_sub(prev) < CONCERTO_SWAP_SPAM_DEBOUNCE_MS)
+            {
+                continue;
+            }
+            filtered.push((swap_ts, target_slot));
+            current_slot = target_slot;
+            prev_swap_ts = Some(swap_ts);
+        }
+        filtered
     } else {
         field_segments
             .windows(2)
@@ -1489,16 +2092,26 @@ fn build_concerto_summary(
     let mut total_swaps: u32 = 0;
     let mut outro_ready_swaps: u32 = 0;
     let mut concerto_sum = 0.0_f64;
+    let mut prev_swap_ts: Option<u64> = None;
 
     for (swap_ts, target_slot) in swap_events {
         let end_idx = concerto_samples.partition_point(|&(ts, _, _)| ts <= swap_ts);
-        let min_ts = swap_ts.saturating_sub(CONCERTO_SWAP_LOOKBACK_MS);
-        let reading = concerto_samples[..end_idx]
-            .iter()
-            .rev()
-            .take_while(|&&(ts, _, _)| ts >= min_ts)
-            .find(|&&(ts, active_slot, _)| !(ts == swap_ts && active_slot == Some(target_slot)))
-            .map(|&(_, _, pct)| pct);
+        let mut min_ts = swap_ts.saturating_sub(CONCERTO_SWAP_LOOKBACK_MS);
+        if let Some(prev_ts) = prev_swap_ts {
+            min_ts = min_ts.max(prev_ts.saturating_add(SWAP_VISUAL_SETTLE_MS));
+        }
+        let reading = if min_ts <= swap_ts {
+            concerto_samples[..end_idx]
+                .iter()
+                .rev()
+                .take_while(|&&(ts, _, _)| ts >= min_ts)
+                .find(|&&(ts, active_slot, _)| !(ts == swap_ts && active_slot == Some(target_slot)))
+                .map(|&(_, _, pct)| pct)
+        } else {
+            None
+        };
+
+        prev_swap_ts = Some(swap_ts);
 
         if let Some(concerto) = reading {
             total_swaps = total_swaps.saturating_add(1);
@@ -1538,13 +2151,13 @@ struct InputCadenceMetrics {
 }
 
 /// Builds the per-action counts, APM, and chronological input timeline (capped at 200 entries)
-/// relative to `start_ts_ms`.
+/// relative to `start_ts_ms` for inputs clamped to the analyzed run window.
 fn build_input_action_summary(
-    sorted_inputs: &[InputEvent],
+    window_inputs: &[InputEvent],
     start_ts_ms: u64,
     duration_secs: f64,
 ) -> InputActionSummary {
-    let total_inputs = u32::try_from(sorted_inputs.len()).unwrap_or(u32::MAX);
+    let total_inputs = u32::try_from(window_inputs.len()).unwrap_or(u32::MAX);
     let actions_per_minute = if duration_secs.is_finite() && duration_secs > 0.0 {
         f64::from(total_inputs) / (duration_secs / 60.0)
     } else {
@@ -1553,11 +2166,11 @@ fn build_input_action_summary(
     let mut summary = InputActionSummary {
         total_inputs,
         actions_per_minute,
-        action_log: Vec::with_capacity(sorted_inputs.len().min(MAX_RECORDED_INPUT_LOG_ENTRIES)),
+        action_log: Vec::with_capacity(window_inputs.len().min(MAX_RECORDED_INPUT_LOG_ENTRIES)),
         ..InputActionSummary::default()
     };
 
-    for event in sorted_inputs {
+    for event in window_inputs {
         match event.action {
             CombatAction::Swap(_) => summary.swap_count = summary.swap_count.saturating_add(1),
             CombatAction::BasicAttack => {
@@ -1588,10 +2201,14 @@ fn build_input_action_summary(
     summary
 }
 
-/// Computes combat downtime (sum of gaps `> 1.5s` between consecutive offensive inputs),
-/// total offensive input count, dodge count, and maximum interval between consecutive
-/// Liberation casts.
-fn analyze_input_cadence(sorted_inputs: &[InputEvent], dodge_count: u32) -> InputCadenceMetrics {
+/// Computes combat downtime (sum of gaps `> 1.5s` between consecutive offensive inputs, clamped
+/// to `<= duration_secs`), total offensive input count, dodge count, and maximum interval between
+/// consecutive Liberation casts for inputs inside `[start_ts_ms, end_ts_ms]`.
+fn analyze_input_cadence(
+    window_inputs: &[InputEvent],
+    dodge_count: u32,
+    duration_secs: f64,
+) -> InputCadenceMetrics {
     let mut downtime_secs = 0.0;
     let mut total_offensive_inputs: usize = 0;
     let mut prev_offensive_ms: Option<u64> = None;
@@ -1599,7 +2216,7 @@ fn analyze_input_cadence(sorted_inputs: &[InputEvent], dodge_count: u32) -> Inpu
     let mut prev_liberation_ms: Option<u64> = None;
     let mut max_liberation_gap_secs: Option<f64> = None;
 
-    for event in sorted_inputs {
+    for event in window_inputs {
         if event.action.is_offensive() {
             total_offensive_inputs += 1;
             if let Some(prev_ms) = prev_offensive_ms {
@@ -1622,7 +2239,7 @@ fn analyze_input_cadence(sorted_inputs: &[InputEvent], dodge_count: u32) -> Inpu
     }
 
     InputCadenceMetrics {
-        downtime_secs,
+        downtime_secs: downtime_secs.min(duration_secs.max(0.0)),
         total_offensive_inputs,
         dodge_count,
         max_liberation_gap_secs,
@@ -1758,6 +2375,117 @@ fn resolve_whiwa_targets(whiwa_target_s_score: Option<u32>) -> (u32, u32, u32) {
     }
 }
 
+/// Monotonic Whimpering Wastes score anti-poison filter shared between live
+/// [`LiveOverlayTracker`] and offline [`build_whiwa_score_summary_and_timeline`].
+///
+/// - Rejects scores `> WHIWA_MAX_PLAUSIBLE_SCORE` (`50_000`) and downward regressions.
+/// - Accepts single-frame increases immediately up to [`WHIWA_MAX_UNCONFIRMED_JUMP`] (`400` pts,
+///   with sparse-dt scaling only for offline sparse timelines).
+/// - Requires [`WHIWA_QUORUM_FRAMES`] (3) consecutive monotonically non-decreasing frames
+///   (`pending_1 <= pending_2 <= pending_3`) within [`WHIWA_QUORUM_MAX_SPREAD`] (`500` pts)
+///   before raising the high-water mark on any larger jump.
+#[derive(Debug, Clone, Default)]
+struct WhiwaScoreFilter {
+    accepted_score: Option<u32>,
+    last_accepted_ts_ms: Option<u64>,
+    pending_first: Option<u32>,
+    pending_last: Option<u32>,
+    pending_streak: u8,
+}
+
+impl WhiwaScoreFilter {
+    const fn new() -> Self {
+        Self {
+            accepted_score: None,
+            last_accepted_ts_ms: None,
+            pending_first: None,
+            pending_last: None,
+            pending_streak: 0,
+        }
+    }
+
+    const fn current_score(&self) -> Option<u32> {
+        self.accepted_score
+    }
+
+    fn reset(&mut self) {
+        self.accepted_score = None;
+        self.last_accepted_ts_ms = None;
+        self.clear_pending();
+    }
+
+    fn clear_pending(&mut self) {
+        self.pending_first = None;
+        self.pending_last = None;
+        self.pending_streak = 0;
+    }
+
+    /// Ingests an optional raw WhiWa score at `timestamp_ms`. Returns `Some(score)` when the
+    /// score is accepted into the monotonic high-water timeline on this sample.
+    fn ingest(
+        &mut self,
+        score: Option<u32>,
+        timestamp_ms: u64,
+        allow_sparse_scaling: bool,
+    ) -> Option<u32> {
+        let Some(score) = score else {
+            self.clear_pending();
+            return None;
+        };
+        if score > WHIWA_MAX_PLAUSIBLE_SCORE {
+            self.clear_pending();
+            return None;
+        }
+
+        let baseline = self.accepted_score.unwrap_or(0);
+        if score < baseline {
+            self.clear_pending();
+            return None;
+        }
+
+        let dt_ms = self
+            .last_accepted_ts_ms
+            .map_or(0, |prev_ts| timestamp_ms.saturating_sub(prev_ts));
+        let max_unconfirmed_jump = if allow_sparse_scaling && dt_ms > WHIWA_SPARSE_DT_MS {
+            let extra = u32::try_from((dt_ms / 1_000).saturating_mul(WHIWA_SPARSE_MAX_PTS_PER_SEC))
+                .unwrap_or(u32::MAX);
+            WHIWA_MAX_UNCONFIRMED_JUMP.saturating_add(extra)
+        } else {
+            WHIWA_MAX_UNCONFIRMED_JUMP
+        };
+
+        let jump = score - baseline;
+        if jump <= max_unconfirmed_jump {
+            self.accepted_score = Some(score);
+            self.last_accepted_ts_ms = Some(timestamp_ms);
+            self.clear_pending();
+            return Some(score);
+        }
+
+        match (self.pending_first, self.pending_last) {
+            (Some(first), Some(prev))
+                if score >= prev && score.saturating_sub(first) <= WHIWA_QUORUM_MAX_SPREAD =>
+            {
+                self.pending_last = Some(score);
+                self.pending_streak = self.pending_streak.saturating_add(1);
+                if self.pending_streak >= WHIWA_QUORUM_FRAMES {
+                    self.accepted_score = Some(score);
+                    self.last_accepted_ts_ms = Some(timestamp_ms);
+                    self.clear_pending();
+                    return Some(score);
+                }
+            }
+            _ => {
+                self.pending_first = Some(score);
+                self.pending_last = Some(score);
+                self.pending_streak = 1;
+            }
+        }
+
+        None
+    }
+}
+
 /// Computes the [`WhiwaScoreSummary`] and monotonic [`WhiwaTimelinePoint`] progression curve
 /// when `mode == EndgameMode::WhiWa` and at least one confident sample carries a plausible
 /// monotonic `whiwa_score` reading.
@@ -1771,52 +2499,17 @@ fn build_whiwa_score_summary_and_timeline(
         return (None, Vec::new());
     }
 
-    let mut accepted_score: Option<u32> = None;
-    let mut last_accepted_ts_ms: Option<u64> = None;
-    let mut pending_spike: Option<u32> = None;
+    let mut score_filter = WhiwaScoreFilter::new();
     let mut accepted_points: Vec<(f64, u32)> = Vec::new();
 
     for sample in confident_samples {
-        let Some(score) = sample.whiwa_score else {
-            pending_spike = None;
-            continue;
-        };
-        if score > WHIWA_MAX_PLAUSIBLE_SCORE {
-            pending_spike = None;
-            continue;
-        }
-
-        let baseline = accepted_score.unwrap_or(0);
-        if score < baseline {
-            pending_spike = None;
-            continue;
-        }
-
-        let dt_ms =
-            last_accepted_ts_ms.map_or(0, |prev_ts| sample.timestamp_ms.saturating_sub(prev_ts));
-        let max_unconfirmed_jump = if dt_ms > WHIWA_SPARSE_DT_MS {
-            let extra = u32::try_from((dt_ms / 1_000).saturating_mul(WHIWA_SPARSE_MAX_PTS_PER_SEC))
-                .unwrap_or(u32::MAX);
-            WHIWA_MAX_UNCONFIRMED_JUMP.saturating_add(extra)
-        } else {
-            WHIWA_MAX_UNCONFIRMED_JUMP
-        };
-
-        let jump = score - baseline;
-        let confirmed_spike = pending_spike
-            .is_some_and(|pending| score.abs_diff(pending) <= WHIWA_MAX_UNCONFIRMED_JUMP);
-        if jump <= max_unconfirmed_jump || confirmed_spike {
+        if let Some(score) = score_filter.ingest(sample.whiwa_score, sample.timestamp_ms, true) {
             let elapsed_secs = sample.timestamp_ms.saturating_sub(start_ts_ms) as f64 / 1000.0;
             accepted_points.push((elapsed_secs, score));
-            accepted_score = Some(score);
-            last_accepted_ts_ms = Some(sample.timestamp_ms);
-            pending_spike = None;
-        } else {
-            pending_spike = Some(score);
         }
     }
 
-    let Some(final_score) = accepted_score else {
+    let Some(final_score) = score_filter.current_score() else {
         return (None, Vec::new());
     };
 
@@ -2095,11 +2788,25 @@ pub fn analyze_combat_run(input: &RunAnalysisInput) -> Result<RunDiagnosticRepor
             whiwa_timeline: Vec::new(),
             rotation_cycles: Vec::new(),
             concerto_summary: None,
+            run_id: None,
         });
     };
 
     let duration_secs = end_ts_ms.saturating_sub(start_ts_ms) as f64 / 1000.0;
-    let input_summary = build_input_action_summary(&sorted_inputs, start_ts_ms, duration_secs);
+    let window_inputs: Vec<InputEvent> = sorted_inputs
+        .iter()
+        .copied()
+        .filter(|e| e.timestamp_ms >= start_ts_ms && e.timestamp_ms <= end_ts_ms)
+        .collect();
+    let total_inputs = u32::try_from(window_inputs.len()).unwrap_or(u32::MAX);
+    let dodge_count = u32::try_from(
+        window_inputs
+            .iter()
+            .filter(|e| e.action == CombatAction::Dodge)
+            .count(),
+    )
+    .unwrap_or(u32::MAX);
+    let input_summary = build_input_action_summary(&window_inputs, start_ts_ms, duration_secs);
     if duration_secs <= 0.0 {
         let boss_hp_remaining_pct = confident_samples
             .last()
@@ -2143,6 +2850,7 @@ pub fn analyze_combat_run(input: &RunAnalysisInput) -> Result<RunDiagnosticRepor
             whiwa_timeline: Vec::new(),
             rotation_cycles: Vec::new(),
             concerto_summary: None,
+            run_id: None,
         });
     }
 
@@ -2180,7 +2888,7 @@ pub fn analyze_combat_run(input: &RunAnalysisInput) -> Result<RunDiagnosticRepor
         _ => None,
     };
 
-    let (field_segments, field_shares) = reconstruct_field_time(
+    let (field_segments, field_shares, initial_slot) = reconstruct_field_time(
         &confident_samples,
         &sorted_inputs,
         start_ts_ms,
@@ -2188,7 +2896,7 @@ pub fn analyze_combat_run(input: &RunAnalysisInput) -> Result<RunDiagnosticRepor
         &input.member_names,
     );
 
-    let rotation_cycles = extract_rotation_cycles(&field_segments, &sorted_inputs, start_ts_ms);
+    let rotation_cycles = extract_rotation_cycles(&field_segments, &window_inputs, start_ts_ms);
     let measured_avg_rotation_secs = if rotation_cycles.is_empty() {
         None
     } else {
@@ -2201,8 +2909,9 @@ pub fn analyze_combat_run(input: &RunAnalysisInput) -> Result<RunDiagnosticRepor
         &sorted_inputs,
         start_ts_ms,
         end_ts_ms,
+        initial_slot,
     );
-    let cadence = analyze_input_cadence(&sorted_inputs, dodge_count);
+    let cadence = analyze_input_cadence(&window_inputs, dodge_count, duration_secs);
 
     let findings = collect_execution_findings(
         input.target_rotation_secs,
@@ -2223,49 +2932,79 @@ pub fn analyze_combat_run(input: &RunAnalysisInput) -> Result<RunDiagnosticRepor
         .three_star_time_limit_secs
         .is_none_or(|limit| duration_secs <= f64::from(limit) + FLOAT_EPSILON);
 
-    let (verdict, summary_message) = if let Some(ref summary) = whiwa_summary {
-        let whiwa_verdict = if summary.final_score >= summary.target_s_score {
-            DiagnosticVerdict::Cleared
-        } else if summary.projected_score >= summary.target_s_score || !findings.is_empty() {
-            DiagnosticVerdict::SkillIssueClearable
-        } else {
-            DiagnosticVerdict::BuildGap
-        };
-        let msg = build_whiwa_summary_message(&input.floor_name, whiwa_verdict, summary, &findings);
-        (whiwa_verdict, msg)
-    } else {
-        let toa_verdict = if !timeline.is_empty()
-            && boss_hp_remaining_pct <= BOSS_CLEARED_HP_PCT + FLOAT_EPSILON
-            && within_time_limit
-        {
-            DiagnosticVerdict::Cleared
-        } else if !timeline.is_empty() {
-            if let (Some(req), Some(theo)) = (required_dps, input.theoretical_team_dps) {
-                if theo + FLOAT_EPSILON < req {
-                    DiagnosticVerdict::BuildGap
-                } else if observed_dps + FLOAT_EPSILON < req {
-                    DiagnosticVerdict::SkillIssueClearable
-                } else {
+    let (verdict, summary_message) = match input.mode {
+        EndgameMode::WhiWa => {
+            if let Some(ref summary) = whiwa_summary {
+                let can_project =
+                    duration_secs + FLOAT_EPSILON >= WHIWA_MIN_PROJECTION_DURATION_SECS;
+                let whiwa_verdict = if summary.final_score >= summary.target_s_score {
                     DiagnosticVerdict::Cleared
+                } else if (can_project && summary.projected_score >= summary.target_s_score)
+                    || !findings.is_empty()
+                {
+                    DiagnosticVerdict::SkillIssueClearable
+                } else if !can_project {
+                    DiagnosticVerdict::InsufficientData
+                } else {
+                    DiagnosticVerdict::BuildGap
+                };
+                let msg = build_whiwa_summary_message(
+                    &input.floor_name,
+                    whiwa_verdict,
+                    summary,
+                    &findings,
+                );
+                (whiwa_verdict, msg)
+            } else {
+                // WhiWa run with 0 OCR score reads MUST return InsufficientData, never ToA Cleared.
+                let msg = build_summary_message(
+                    &input.floor_name,
+                    DiagnosticVerdict::InsufficientData,
+                    observed_dps,
+                    input.theoretical_team_dps,
+                    required_dps,
+                    execution_efficiency_pct,
+                    &findings,
+                    duration_secs,
+                    total_inputs,
+                );
+                (DiagnosticVerdict::InsufficientData, msg)
+            }
+        }
+        EndgameMode::Toa => {
+            let toa_verdict = if !timeline.is_empty()
+                && boss_hp_remaining_pct <= BOSS_CLEARED_HP_PCT + FLOAT_EPSILON
+                && within_time_limit
+            {
+                DiagnosticVerdict::Cleared
+            } else if !timeline.is_empty() {
+                if let (Some(req), Some(theo)) = (required_dps, input.theoretical_team_dps) {
+                    if theo + FLOAT_EPSILON < req {
+                        DiagnosticVerdict::BuildGap
+                    } else if observed_dps + FLOAT_EPSILON < req {
+                        DiagnosticVerdict::SkillIssueClearable
+                    } else {
+                        DiagnosticVerdict::Cleared
+                    }
+                } else {
+                    DiagnosticVerdict::InsufficientData
                 }
             } else {
                 DiagnosticVerdict::InsufficientData
-            }
-        } else {
-            DiagnosticVerdict::InsufficientData
-        };
-        let msg = build_summary_message(
-            &input.floor_name,
-            toa_verdict,
-            observed_dps,
-            input.theoretical_team_dps,
-            required_dps,
-            execution_efficiency_pct,
-            &findings,
-            duration_secs,
-            total_inputs,
-        );
-        (toa_verdict, msg)
+            };
+            let msg = build_summary_message(
+                &input.floor_name,
+                toa_verdict,
+                observed_dps,
+                input.theoretical_team_dps,
+                required_dps,
+                execution_efficiency_pct,
+                &findings,
+                duration_secs,
+                total_inputs,
+            );
+            (toa_verdict, msg)
+        }
     };
 
     Ok(RunDiagnosticReport {
@@ -2295,6 +3034,7 @@ pub fn analyze_combat_run(input: &RunAnalysisInput) -> Result<RunDiagnosticRepor
         whiwa_timeline,
         rotation_cycles,
         concerto_summary,
+        run_id: None,
     })
 }
 
@@ -2314,11 +3054,18 @@ pub struct LiveOverlayTracker {
     pending_visual_slot_streak: u8,
     last_swap_input_ms: Option<u64>,
     last_concerto_pct: Option<f64>,
+    last_concerto_ts_ms: Option<u64>,
     outro_expires_at_ms: Option<u64>,
     boss_hp_window: VecDeque<f64>,
+    boss_hp_upward_streak: u8,
+    initial_boss_hp_pct: Option<f64>,
     last_boss_hp_pct: Option<f64>,
-    last_whiwa_score: Option<u32>,
-    pending_whiwa_spike: Option<u32>,
+    whiwa_score_filter: WhiwaScoreFilter,
+    last_valid_timer_secs: Option<f64>,
+    last_valid_timer_ts_ms: Option<u64>,
+    pending_timer_outlier: Option<f64>,
+    pending_timer_outlier_ts_ms: Option<u64>,
+    pending_timer_outlier_streak: u8,
     rolling_window: VecDeque<(f64, f64)>,
     last_rolling_dps: f64,
     last_cumulative_dps: f64,
@@ -2364,11 +3111,18 @@ impl LiveOverlayTracker {
             pending_visual_slot_streak: 0,
             last_swap_input_ms: None,
             last_concerto_pct: None,
+            last_concerto_ts_ms: None,
             outro_expires_at_ms: None,
             boss_hp_window: VecDeque::with_capacity(BOSS_HP_MEDIAN_WINDOW),
+            boss_hp_upward_streak: 0,
+            initial_boss_hp_pct: None,
             last_boss_hp_pct: None,
-            last_whiwa_score: None,
-            pending_whiwa_spike: None,
+            whiwa_score_filter: WhiwaScoreFilter::new(),
+            last_valid_timer_secs: None,
+            last_valid_timer_ts_ms: None,
+            pending_timer_outlier: None,
+            pending_timer_outlier_ts_ms: None,
+            pending_timer_outlier_streak: 0,
             rolling_window: VecDeque::new(),
             last_rolling_dps: 0.0,
             last_cumulative_dps: 0.0,
@@ -2393,8 +3147,8 @@ impl LiveOverlayTracker {
     /// Processes a read-only combat input event.
     ///
     /// Valid `CombatAction::Swap(1..=3)` transitions update the active slot, trigger the
-    /// Outro buff countdown when Concerto was `>= 90%`, and reset the rotation timer on
-    /// returns to slot 1 after `>= 8.0s`.
+    /// Outro buff countdown when Concerto was `>= 90%` within the last `1_500ms`, and reset
+    /// the rotation timer on returns to slot 1 using the unified 2-slot / 3-slot rule.
     pub fn ingest_input(&mut self, event: InputEvent) {
         self.input_count = self.input_count.saturating_add(1);
         self.last_action = Some(event.action.label());
@@ -2416,9 +3170,9 @@ impl LiveOverlayTracker {
     /// [`LiveOverlaySnapshot`].
     ///
     /// Frames with non-finite confidence or `confidence < 0.5` are ignored without mutating
-    /// DPS, HP, or buff state and return `status = "DEGRADED"`.
+    /// DPS, HP, timer, or buff state and return `status = "DEGRADED"`.
     pub fn ingest_sample(&mut self, sample: FrameTelemetrySample) -> LiveOverlaySnapshot {
-        let timer_remaining_secs = sample
+        let raw_timer_secs = sample
             .timer_remaining_secs
             .filter(|t| t.is_finite() && *t >= 0.0);
 
@@ -2442,8 +3196,8 @@ impl LiveOverlayTracker {
                 confidence: safe_confidence,
                 input_count: self.input_count,
                 last_action: self.last_action.clone(),
-                whiwa_score: self.last_whiwa_score,
-                timer_remaining_secs,
+                whiwa_score: self.whiwa_score_filter.current_score(),
+                timer_remaining_secs: self.last_valid_timer_secs,
                 raw_timer_ocr: None,
                 concerto_pct: self.last_concerto_pct,
                 mode: self.config.mode,
@@ -2463,6 +3217,15 @@ impl LiveOverlayTracker {
                     self.active_slot = slot;
                     self.visited_slots_mask |= 1u8 << slot;
                 }
+            }
+        }
+
+        // Expire stale Concerto readings after `CONCERTO_SWAP_LOOKBACK_MS` (1_500ms) so live
+        // Outro triggers match offline Concerto discipline.
+        if let Some(c_ts) = self.last_concerto_ts_ms {
+            if now_ms.saturating_sub(c_ts) > CONCERTO_SWAP_LOOKBACK_MS {
+                self.last_concerto_pct = None;
+                self.last_concerto_ts_ms = None;
             }
         }
 
@@ -2530,38 +3293,19 @@ impl LiveOverlayTracker {
                     .is_some_and(|s| is_valid_slot(s) && s != self.active_slot);
             if !stale_post_swap_frame {
                 self.last_concerto_pct = Some(clamped);
+                self.last_concerto_ts_ms = Some(now_ms);
             }
         }
 
         if self.config.mode != Some(EndgameMode::Toa) {
-            if let Some(score) = sample.whiwa_score {
-                if score <= WHIWA_MAX_PLAUSIBLE_SCORE {
-                    let baseline = self.last_whiwa_score.unwrap_or(0);
-                    if score < baseline {
-                        // Score never regresses downward during a WhiWa run; ignore transient OCR drops.
-                        self.pending_whiwa_spike = None;
-                    } else {
-                        let jump = score - baseline;
-                        let confirmed_spike = self.pending_whiwa_spike.is_some_and(|pending| {
-                            score.abs_diff(pending) <= WHIWA_MAX_UNCONFIRMED_JUMP
-                        });
-                        if jump <= WHIWA_MAX_UNCONFIRMED_JUMP || confirmed_spike {
-                            self.last_whiwa_score = Some(score);
-                            self.pending_whiwa_spike = None;
-                        } else {
-                            self.pending_whiwa_spike = Some(score);
-                        }
-                    }
-                } else {
-                    self.pending_whiwa_spike = None;
-                }
-            } else {
-                self.pending_whiwa_spike = None;
-            }
+            let _ = self
+                .whiwa_score_filter
+                .ingest(sample.whiwa_score, now_ms, false);
         } else {
-            self.last_whiwa_score = None;
-            self.pending_whiwa_spike = None;
+            self.whiwa_score_filter.reset();
         }
+
+        let validated_timer_secs = self.filter_live_timer(raw_timer_secs, now_ms);
 
         let effective_ts = self
             .last_valid_ts_ms
@@ -2573,11 +3317,16 @@ impl LiveOverlayTracker {
         if let Some(raw_hp) = sample.boss_hp_pct.filter(|hp| hp.is_finite()) {
             let boss_hp_pct = self.smooth_boss_hp(raw_hp.clamp(0.0, 100.0));
             self.last_boss_hp_pct = Some(boss_hp_pct);
+            let _ = self.initial_boss_hp_pct.get_or_insert(boss_hp_pct);
+        }
 
-            let damage_dealt = self
-                .config
-                .total_boss_hp
-                .map_or(0.0, |hp| hp * (100.0 - boss_hp_pct) / 100.0);
+        // Recompute cumulative DPS, rolling DPS (evicting entries strictly older than 5.0s),
+        // and pace delta on EVERY confident tick, even when `sample.boss_hp_pct` is `None`.
+        if let Some(boss_hp_pct) = self.last_boss_hp_pct {
+            let baseline_hp_pct = self.initial_boss_hp_pct.unwrap_or(100.0);
+            let damage_dealt = self.config.total_boss_hp.map_or(0.0, |hp| {
+                hp * (baseline_hp_pct - boss_hp_pct).max(0.0) / 100.0
+            });
 
             self.last_cumulative_dps = if elapsed_secs > 0.0 {
                 damage_dealt / elapsed_secs
@@ -2586,7 +3335,7 @@ impl LiveOverlayTracker {
             };
 
             let updated_window = match self.rolling_window.back_mut() {
-                Some((last_t, last_dmg)) if elapsed_secs == *last_t => {
+                Some((last_t, last_dmg)) if (elapsed_secs - *last_t).abs() <= FLOAT_EPSILON => {
                     *last_dmg = damage_dealt;
                     true
                 }
@@ -2598,7 +3347,7 @@ impl LiveOverlayTracker {
             };
             if updated_window {
                 let cutoff = elapsed_secs - ROLLING_WINDOW_SECS - FLOAT_EPSILON;
-                while self.rolling_window.len() > 2
+                while self.rolling_window.len() > 1
                     && self
                         .rolling_window
                         .front()
@@ -2613,7 +3362,8 @@ impl LiveOverlayTracker {
                 (Some(&(anchor_t, anchor_dmg)), Some(&(cur_t, cur_dmg))) => {
                     let dt = cur_t - anchor_t;
                     if dt > 0.0 {
-                        ((cur_dmg - anchor_dmg).max(0.0)) / dt
+                        let denom = if dt < 0.5 { dt.max(1.0) } else { dt };
+                        ((cur_dmg - anchor_dmg).max(0.0)) / denom
                     } else {
                         0.0
                     }
@@ -2642,29 +3392,110 @@ impl LiveOverlayTracker {
             confidence: sample.confidence.clamp(0.0, 1.0),
             input_count: self.input_count,
             last_action: self.last_action.clone(),
-            whiwa_score: self.last_whiwa_score,
-            timer_remaining_secs,
+            whiwa_score: self.whiwa_score_filter.current_score(),
+            timer_remaining_secs: validated_timer_secs,
             raw_timer_ocr: None,
             concerto_pct: self.last_concerto_pct,
             mode: self.config.mode,
         }
     }
 
-    /// Applies 3-sample rolling median smoothing and anti-glitch guarding to incoming
-    /// `boss_hp_pct` readings so 1-frame VFX flashes (spiking up or plunging sharply)
-    /// do not corrupt live HP%, rolling DPS, or pace delta while steady combat drops remain
-    /// zero-lag.
+    /// Validates incoming `timer_remaining_secs` against `-1.0 s/s` monotonic bounds so single-frame
+    /// upward OCR spikes (`280s -> 530s`) and steep downward plunges (`280s -> 100s`) are never
+    /// surfaced on the live overlay HUD.
+    fn filter_live_timer(&mut self, raw_timer_secs: Option<f64>, now_ms: u64) -> Option<f64> {
+        let Some(t) = raw_timer_secs else {
+            self.pending_timer_outlier = None;
+            self.pending_timer_outlier_ts_ms = None;
+            self.pending_timer_outlier_streak = 0;
+            return None;
+        };
+
+        let Some(prev) = self.last_valid_timer_secs else {
+            self.last_valid_timer_secs = Some(t);
+            self.last_valid_timer_ts_ms = Some(now_ms);
+            return Some(t);
+        };
+
+        let dt = self.last_valid_timer_ts_ms.map_or(0.0, |prev_ts| {
+            now_ms.saturating_sub(prev_ts) as f64 / 1000.0
+        });
+        let expected = (prev - dt).max(0.0);
+        let is_upward_outlier = t > prev + 0.5 + FLOAT_EPSILON;
+        let is_downward_plunge = t < expected - (1.5 + 0.2 * dt) - FLOAT_EPSILON;
+
+        if !is_upward_outlier && !is_downward_plunge {
+            self.last_valid_timer_secs = Some(t);
+            self.last_valid_timer_ts_ms = Some(now_ms);
+            self.pending_timer_outlier = None;
+            self.pending_timer_outlier_ts_ms = None;
+            self.pending_timer_outlier_streak = 0;
+            return Some(t);
+        }
+
+        let required_streak = if is_upward_outlier {
+            AUTO_RUN_UPWARD_RESET_STREAK
+        } else {
+            2
+        };
+
+        let consistent = match (self.pending_timer_outlier, self.pending_timer_outlier_ts_ms) {
+            (Some(pending), Some(pending_ts)) => {
+                let dt_p = now_ms.saturating_sub(pending_ts) as f64 / 1000.0;
+                let exp_p = (pending - dt_p).max(0.0);
+                t <= pending + 0.5 + FLOAT_EPSILON
+                    && t >= exp_p - (1.5 + 0.2 * dt_p) - FLOAT_EPSILON
+            }
+            _ => false,
+        };
+
+        if consistent {
+            self.pending_timer_outlier_streak = self.pending_timer_outlier_streak.saturating_add(1);
+            self.pending_timer_outlier = Some(t);
+            self.pending_timer_outlier_ts_ms = Some(now_ms);
+        } else {
+            self.pending_timer_outlier = Some(t);
+            self.pending_timer_outlier_ts_ms = Some(now_ms);
+            self.pending_timer_outlier_streak = 1;
+        }
+
+        if self.pending_timer_outlier_streak >= required_streak {
+            self.last_valid_timer_secs = Some(t);
+            self.last_valid_timer_ts_ms = Some(now_ms);
+            self.pending_timer_outlier = None;
+            self.pending_timer_outlier_ts_ms = None;
+            self.pending_timer_outlier_streak = 0;
+            Some(t)
+        } else {
+            // Suppress unconfirmed outlier; keep surfacing the last validated timer value.
+            self.last_valid_timer_secs
+        }
+    }
+
+    /// Applies monotonic anti-glitch smoothing to incoming `boss_hp_pct` readings so 1-2 frame
+    /// VFX flashes (spiking up or plunging sharply) do not corrupt live HP%, rolling DPS, or
+    /// pace delta while steady combat drops remain zero-lag.
     fn smooth_boss_hp(&mut self, raw_clamped: f64) -> f64 {
-        smooth_boss_hp_sample(&mut self.boss_hp_window, self.last_boss_hp_pct, raw_clamped)
+        smooth_boss_hp_sample(
+            &mut self.boss_hp_window,
+            &mut self.boss_hp_upward_streak,
+            self.last_boss_hp_pct,
+            raw_clamped,
+        )
     }
 
     fn apply_slot_transition(&mut self, new_slot: u8, ts_ms: u64) {
-        if self
-            .last_concerto_pct
-            .is_some_and(|c| c + FLOAT_EPSILON >= OUTRO_CONCERTO_THRESHOLD_PCT)
+        let concerto_fresh = self
+            .last_concerto_ts_ms
+            .is_some_and(|c_ts| ts_ms.saturating_sub(c_ts) <= CONCERTO_SWAP_LOOKBACK_MS);
+        if concerto_fresh
+            && self
+                .last_concerto_pct
+                .is_some_and(|c| c + FLOAT_EPSILON >= OUTRO_CONCERTO_THRESHOLD_PCT)
         {
             self.outro_expires_at_ms = Some(ts_ms.saturating_add(self.outro_duration_ms));
             self.last_concerto_pct = Some(0.0);
+            self.last_concerto_ts_ms = Some(ts_ms);
         }
 
         self.visited_slots_mask |= 1u8 << new_slot;
@@ -2672,10 +3503,10 @@ impl LiveOverlayTracker {
         if new_slot == 1 {
             if let Some(rot_start) = self.rotation_start_ts_ms {
                 let elapsed_rot = ts_ms.saturating_sub(rot_start) as f64 / 1000.0;
-                if elapsed_rot + FLOAT_EPSILON >= MIN_ROTATION_RETURN_SECS
-                    && (self.visited_slots_mask.count_ones() >= 3
-                        || elapsed_rot + FLOAT_EPSILON >= MIN_TWO_SLOT_ROTATION_RETURN_SECS)
-                {
+                if is_complete_rotation_return(
+                    elapsed_rot,
+                    self.visited_slots_mask.count_ones() as usize,
+                ) {
                     self.rotation_start_ts_ms = Some(ts_ms);
                     self.visited_slots_mask = 1u8 << 1;
                 }
@@ -3144,14 +3975,15 @@ mod tests {
         let s0 = tracker.ingest_sample(sample(0, Some(100.0), Some(1), Some(92.0), 0.95));
         assert_eq!(s0.outro_buff_remaining_secs, 0.0);
 
-        // Visual swap 1 -> 2 without input event triggers 14s Outro and consumes Concerto.
-        let s1 = tracker.ingest_sample(sample(2_000, Some(95.0), Some(2), None, 0.95));
+        // Visual swap 1 -> 2 within 1500ms Concerto lookback (> 500ms visual debounce) triggers
+        // 14s Outro and consumes Concerto.
+        let s1 = tracker.ingest_sample(sample(1_000, Some(95.0), Some(2), None, 0.95));
         assert_eq!(s1.active_slot, 2);
         assert!((s1.outro_buff_remaining_secs - 14.0).abs() < 1e-6);
 
-        // Subsequent visual swap 2 -> 3 at t = 6_000 with `concerto_pct: None` must NOT
+        // Subsequent visual swap 2 -> 3 at t = 5_000 with `concerto_pct: None` must NOT
         // re-trigger Outro back to 14s; it should continue counting down to 10s.
-        let s2 = tracker.ingest_sample(sample(6_000, Some(90.0), Some(3), None, 0.95));
+        let s2 = tracker.ingest_sample(sample(5_000, Some(90.0), Some(3), None, 0.95));
         assert_eq!(s2.active_slot, 3);
         assert!((s2.outro_buff_remaining_secs - 10.0).abs() < 1e-6);
     }
@@ -3516,13 +4348,20 @@ mod tests {
         );
         assert_eq!(ctrl.phase(), AutoRunPhase::Waiting);
 
-        // Timer actively decrements >= 0.02s from baseline => Started!
+        // First valid downward step arms streak=1 (requires 2 consecutive downward steps to Start).
         assert_eq!(
             ctrl.update(700, Some(299.90), Some(100.0), false),
+            AutoRunTransition::None
+        );
+        assert_eq!(ctrl.phase(), AutoRunPhase::Waiting);
+
+        // Second consecutive downward step => Started!
+        assert_eq!(
+            ctrl.update(800, Some(299.80), Some(100.0), false),
             AutoRunTransition::Started
         );
         assert_eq!(ctrl.phase(), AutoRunPhase::Running);
-        assert_eq!(ctrl.active_timestamp_ms(700), 700);
+        assert_eq!(ctrl.active_timestamp_ms(800), 800);
     }
 
     #[test]
@@ -3534,6 +4373,10 @@ mod tests {
         );
         assert_eq!(
             ctrl.update(1_100, Some(299.90), Some(100.0), false),
+            AutoRunTransition::None
+        );
+        assert_eq!(
+            ctrl.update(1_200, Some(299.80), Some(100.0), false),
             AutoRunTransition::Started
         );
 
@@ -3577,8 +4420,9 @@ mod tests {
     fn auto_run_resets_when_timer_or_boss_hp_jumps_back_up() {
         let mut ctrl = AutoRunController::new();
         let _ = ctrl.update(0, Some(300.0), Some(100.0), false);
+        let _ = ctrl.update(200, Some(299.8), Some(100.0), false);
         assert_eq!(
-            ctrl.update(200, Some(299.8), Some(100.0), false),
+            ctrl.update(400, Some(299.6), Some(100.0), false),
             AutoRunTransition::Started
         );
         assert_eq!(
@@ -3586,17 +4430,29 @@ mod tests {
             AutoRunTransition::None
         );
 
-        // Player retries floor: timer jumps 220s -> 300s!
+        // Player retries floor: timer jumps 220s -> 300s across 3 mutually consistent frames!
         assert_eq!(
             ctrl.update(82_000, Some(300.0), Some(100.0), false),
+            AutoRunTransition::None
+        );
+        assert_eq!(
+            ctrl.update(82_100, Some(300.0), Some(100.0), false),
+            AutoRunTransition::None
+        );
+        assert_eq!(
+            ctrl.update(82_200, Some(300.0), Some(100.0), false),
             AutoRunTransition::ResetPreviousAndWaiting
         );
         assert_eq!(ctrl.phase(), AutoRunPhase::Waiting);
         assert_eq!(ctrl.accumulated_pause_ms, 0);
 
-        // Next decrement immediately starts the fresh attempt.
+        // Two consecutive decrements start the fresh attempt.
         assert_eq!(
-            ctrl.update(82_200, Some(299.8), Some(100.0), false),
+            ctrl.update(82_400, Some(299.8), Some(100.0), false),
+            AutoRunTransition::None
+        );
+        assert_eq!(
+            ctrl.update(82_600, Some(299.6), Some(100.0), false),
             AutoRunTransition::Started
         );
         assert_eq!(ctrl.phase(), AutoRunPhase::Running);
@@ -3605,13 +4461,22 @@ mod tests {
             AutoRunTransition::None
         );
 
-        // Even while Escape modal is open, a boss HP jump >= 40% (30% -> 100%) triggers ResetPreviousAndWaiting.
+        // When no timer OCR is available, a sustained 3-frame boss HP jump >= 40% (30% -> 100%)
+        // triggers ResetPreviousAndWaiting in ToA mode.
         assert_eq!(
             ctrl.update(101_000, Some(281.0), Some(30.0), true),
             AutoRunTransition::None
         );
         assert_eq!(
             ctrl.update(103_000, None, Some(100.0), false),
+            AutoRunTransition::None
+        );
+        assert_eq!(
+            ctrl.update(103_100, None, Some(100.0), false),
+            AutoRunTransition::None
+        );
+        assert_eq!(
+            ctrl.update(103_200, None, Some(100.0), false),
             AutoRunTransition::ResetPreviousAndWaiting
         );
         assert_eq!(ctrl.phase(), AutoRunPhase::Waiting);
@@ -3619,11 +4484,12 @@ mod tests {
 
     #[test]
     fn auto_run_completes_on_zero_hp_streak_or_anti_flaky_missing_timer_and_leave_modal() {
-        // Case 1: Boss HP <= 0.5% for 2 consecutive frames.
+        // Case 1: Boss HP <= 0.5% for 3 consecutive frames with stage timer stopped.
         let mut ctrl = AutoRunController::new();
         let _ = ctrl.update(0, Some(300.0), Some(100.0), false);
+        let _ = ctrl.update(200, Some(299.8), Some(99.5), false);
         assert_eq!(
-            ctrl.update(200, Some(299.8), Some(99.0), false),
+            ctrl.update(400, Some(299.6), Some(99.0), false),
             AutoRunTransition::Started
         );
         // Single 0% frame (could be transient glitch) does not complete yet.
@@ -3636,13 +4502,21 @@ mod tests {
             ctrl.update(60_100, Some(239.9), Some(2.0), false),
             AutoRunTransition::None
         );
+        // Boss dies: timer stops at 239.0 while boss HP stays <= 0.5% for 3 consecutive frames.
         assert_eq!(
             ctrl.update(61_000, Some(239.0), Some(0.0), false),
             AutoRunTransition::None
         );
-        // Second consecutive <= 0.5% frame completes the run!
         assert_eq!(
             ctrl.update(61_100, Some(239.0), Some(0.0), false),
+            AutoRunTransition::None
+        );
+        assert_eq!(
+            ctrl.update(61_200, Some(239.0), Some(0.0), false),
+            AutoRunTransition::None
+        );
+        assert_eq!(
+            ctrl.update(61_300, Some(239.0), Some(0.0), false),
             AutoRunTransition::Completed
         );
         assert_eq!(ctrl.phase(), AutoRunPhase::Waiting);
@@ -3650,8 +4524,9 @@ mod tests {
         // Case 2: Normal end/abandon requires BOTH >= 4000 ms AND >= 4 consecutive missing frames.
         let mut whiwa = AutoRunController::new();
         let _ = whiwa.update(0, Some(120.0), None, false);
+        let _ = whiwa.update(100, Some(119.9), None, false);
         assert_eq!(
-            whiwa.update(100, Some(119.9), None, false),
+            whiwa.update(200, Some(119.8), None, false),
             AutoRunTransition::Started
         );
         // Only 2 frames spanning 4500 ms (e.g. lag spike) must NOT complete (streak < 4).
@@ -3691,12 +4566,14 @@ mod tests {
             AutoRunTransition::Completed
         );
         assert_eq!(whiwa.phase(), AutoRunPhase::Waiting);
+        assert_eq!(whiwa.last_active_combat_ts_ms(), Some(54_600));
 
         // Case 3: Escape/Leave modal recently seen -> >= 2500 ms AND >= 3 consecutive missing frames completes cleanly.
         let mut leave = AutoRunController::new();
         let _ = leave.update(0, Some(300.0), Some(100.0), false);
+        let _ = leave.update(200, Some(299.8), Some(99.0), false);
         assert_eq!(
-            leave.update(200, Some(299.8), Some(98.0), false),
+            leave.update(400, Some(299.6), Some(98.0), false),
             AutoRunTransition::Started
         );
         // Player opens Escape modal while timer still ticks -> stays Running.
@@ -3813,12 +4690,12 @@ mod tests {
             timer_remaining_secs: Some(120.0),
             active_slot: Some(1),
             concerto_pct: None,
-            whiwa_score: Some(640),
+            whiwa_score: Some(340),
             confidence: 0.9,
         });
         assert_eq!(s0.elapsed_secs, 0.0);
         assert_eq!(s0.last_action, None);
-        assert_eq!(s0.whiwa_score, Some(640));
+        assert_eq!(s0.whiwa_score, Some(340));
 
         tracker.ingest_input(InputEvent {
             timestamp_ms: 7_500,
@@ -3830,13 +4707,13 @@ mod tests {
             timer_remaining_secs: Some(115.0),
             active_slot: Some(1),
             concerto_pct: None,
-            whiwa_score: Some(1_840),
+            whiwa_score: Some(720),
             confidence: 0.9,
         });
         assert!((s1.elapsed_secs - 5.0).abs() < 1e-6);
         assert_eq!(s1.input_count, 1);
         assert_eq!(s1.last_action.as_deref(), Some("Echo"));
-        assert_eq!(s1.whiwa_score, Some(1_840));
+        assert_eq!(s1.whiwa_score, Some(720));
     }
 
     #[test]
@@ -3953,9 +4830,13 @@ mod tests {
         assert_eq!(ctrl.phase(), AutoRunPhase::Waiting);
         assert_eq!(ctrl.last_timer_secs, Some(300.00));
 
-        // Next tick sees 0.03s decrement (>= 0.02s) -> immediately starts!
+        // Next two consecutive decrements >= 0.02s -> cleanly starts!
         assert_eq!(
             ctrl.update(1_200, Some(299.97), None, false),
+            AutoRunTransition::None
+        );
+        assert_eq!(
+            ctrl.update(1_300, Some(299.90), None, false),
             AutoRunTransition::Started
         );
         assert_eq!(ctrl.phase(), AutoRunPhase::Running);
@@ -3981,68 +4862,80 @@ mod tests {
             confidence: 0.9,
         };
 
-        // Steady monotonic climb accepted immediately.
+        // Steady monotonic climb (<= 400 pts per tick) accepted immediately.
         assert_eq!(
             tracker
-                .ingest_sample(make_whiwa(1_000, Some(1_200)))
+                .ingest_sample(make_whiwa(1_000, Some(350)))
                 .whiwa_score,
-            Some(1_200)
+            Some(350)
         );
         assert_eq!(
             tracker
-                .ingest_sample(make_whiwa(2_000, Some(2_450)))
+                .ingest_sample(make_whiwa(2_000, Some(700)))
                 .whiwa_score,
-            Some(2_450)
-        );
-
-        // Transient downward OCR drop (e.g. clipped leading digit 2450 -> 450) must NOT regress.
-        assert_eq!(
-            tracker
-                .ingest_sample(make_whiwa(2_100, Some(450)))
-                .whiwa_score,
-            Some(2_450)
+            Some(700)
         );
 
-        // Single-frame stray spike (> +2500 pts) is held back; returning to normal clears pending.
+        // Transient downward OCR drop (e.g. clipped leading digit 700 -> 200) must NOT regress.
+        assert_eq!(
+            tracker
+                .ingest_sample(make_whiwa(2_100, Some(200)))
+                .whiwa_score,
+            Some(700)
+        );
+
+        // Single-frame stray spike (> +400 pts) is held back; returning to normal clears pending.
         assert_eq!(
             tracker
                 .ingest_sample(make_whiwa(2_200, Some(8_900)))
                 .whiwa_score,
-            Some(2_450)
+            Some(700)
         );
         assert_eq!(
             tracker
-                .ingest_sample(make_whiwa(2_300, Some(2_520)))
+                .ingest_sample(make_whiwa(2_300, Some(770)))
                 .whiwa_score,
-            Some(2_520)
+            Some(770)
         );
 
-        // Implausible > 50_000 reading is always ignored even on 2 consecutive frames.
+        // Implausible > 50_000 reading is always ignored even on 3 consecutive frames.
         assert_eq!(
             tracker
                 .ingest_sample(make_whiwa(2_400, Some(124_580)))
                 .whiwa_score,
-            Some(2_520)
+            Some(770)
         );
         assert_eq!(
             tracker
                 .ingest_sample(make_whiwa(2_500, Some(124_580)))
                 .whiwa_score,
-            Some(2_520)
+            Some(770)
+        );
+        assert_eq!(
+            tracker
+                .ingest_sample(make_whiwa(2_600, Some(124_580)))
+                .whiwa_score,
+            Some(770)
         );
 
-        // Large jump > +2500 confirmed on 2 consecutive frames is accepted!
+        // Large jump > +400 requires 3 consecutive monotonically non-decreasing frames within 500 pts!
         assert_eq!(
             tracker
                 .ingest_sample(make_whiwa(3_000, Some(5_500)))
                 .whiwa_score,
-            Some(2_520)
+            Some(770)
         );
         assert_eq!(
             tracker
                 .ingest_sample(make_whiwa(3_100, Some(5_550)))
                 .whiwa_score,
-            Some(5_550)
+            Some(770)
+        );
+        assert_eq!(
+            tracker
+                .ingest_sample(make_whiwa(3_200, Some(5_600)))
+                .whiwa_score,
+            Some(5_600)
         );
 
         // Offline analyze_combat_run also rejects a single-frame spike in 10 Hz samples.
@@ -4056,10 +4949,10 @@ mod tests {
             member_names: default_members(),
             samples: vec![
                 make_whiwa(0, Some(0)),
-                make_whiwa(10_000, Some(2_450)),
-                make_whiwa(10_100, Some(9_900)), // single-frame stray damage spike!
-                make_whiwa(10_200, Some(450)),   // transient clipped leading digit!
-                make_whiwa(10_300, Some(2_520)),
+                make_whiwa(30_000, Some(2_450)),
+                make_whiwa(30_100, Some(9_900)), // single-frame stray damage spike!
+                make_whiwa(30_200, Some(450)),   // transient clipped leading digit!
+                make_whiwa(30_300, Some(2_520)),
             ],
             inputs: vec![],
             whiwa_target_s_score: Some(2_250),
@@ -4272,13 +5165,17 @@ mod tests {
         );
         assert_eq!(
             ctrl.update(200, Some(119.8), Some(0.0), false),
+            AutoRunTransition::None
+        );
+        assert_eq!(
+            ctrl.update(400, Some(119.6), Some(0.0), false),
             AutoRunTransition::Started
         );
         assert!(!ctrl.saw_active_boss_hp);
 
         for tick in 1..=10u64 {
-            let ts = 200 + tick * 200;
-            let timer = 119.8 - (tick as f64) * 0.2;
+            let ts = 400 + tick * 200;
+            let timer = 119.6 - (tick as f64) * 0.2;
             assert_eq!(
                 ctrl.update(ts, Some(timer), Some(0.0), false),
                 AutoRunTransition::None,
@@ -4288,7 +5185,8 @@ mod tests {
             assert_eq!(ctrl.zero_hp_streak, 0);
         }
 
-        // Once an actual boss spawns (boss HP > 5.0%), subsequent 0.0% streak cleanly completes.
+        // Once an actual boss spawns (boss HP > 5.0%), subsequent 0.0% streak with stopped timer
+        // (3 consecutive frames) cleanly completes.
         assert_eq!(
             ctrl.update(10_000, Some(110.0), Some(42.0), false),
             AutoRunTransition::None
@@ -4299,7 +5197,15 @@ mod tests {
             AutoRunTransition::None
         );
         assert_eq!(
-            ctrl.update(20_100, Some(99.9), Some(0.0), false),
+            ctrl.update(20_100, Some(100.0), Some(0.0), false),
+            AutoRunTransition::None
+        );
+        assert_eq!(
+            ctrl.update(20_200, Some(100.0), Some(0.0), false),
+            AutoRunTransition::None
+        );
+        assert_eq!(
+            ctrl.update(20_300, Some(100.0), Some(0.0), false),
             AutoRunTransition::Completed
         );
         assert_eq!(ctrl.phase(), AutoRunPhase::Waiting);
@@ -4478,17 +5384,21 @@ mod tests {
         );
         assert_eq!(
             ctrl.update_with_whiwa(200, Some(119.8), None, false, true),
+            AutoRunTransition::None
+        );
+        assert_eq!(
+            ctrl.update_with_whiwa(400, Some(119.6), None, false, true),
             AutoRunTransition::Started
         );
         assert_eq!(ctrl.phase(), AutoRunPhase::Running);
 
-        // Timer disappears for 6 full seconds (30 frames at 200ms) while WhiWa Total Points is still visible.
+        // Timer disappears for 6 full seconds (< 8_000ms capped grace) while WhiWa Total Points is still visible.
         for tick in 1..=30u64 {
-            let ts = 200 + tick * 200;
+            let ts = 400 + tick * 200;
             assert_eq!(
                 ctrl.update_with_whiwa(ts, None, None, false, true),
                 AutoRunTransition::None,
-                "active WhiWa run must not stop while whiwa_hud_visible is true (tick {tick})"
+                "active WhiWa run must not stop during <= 6s VFX occlusion while whiwa_hud_visible is true (tick {tick})"
             );
             assert_eq!(ctrl.phase(), AutoRunPhase::Running);
             assert_eq!(ctrl.missing_timer_streak, 0);
@@ -4839,7 +5749,7 @@ mod tests {
         assert!((c1.end_secs - 20.0).abs() < 1e-6);
         assert!((c1.duration_secs - 20.0).abs() < 1e-6);
         assert_eq!(c1.slots_visited, vec![1, 3, 2]);
-        assert_eq!(c1.input_count, 6);
+        assert_eq!(c1.input_count, 5); // half-open [0, 20): boundary Swap(1) at 20.0s belongs to Cycle 2 only
         assert_eq!(c1.liberation_count, 2);
 
         let c2 = &report.rotation_cycles[1];
@@ -4848,7 +5758,7 @@ mod tests {
         assert!((c2.end_secs - 46.0).abs() < 1e-6);
         assert!((c2.duration_secs - 26.0).abs() < 1e-6);
         assert_eq!(c2.slots_visited, vec![1, 2]);
-        assert_eq!(c2.input_count, 6); // includes boundary Swap(1) at 20.0s + 5 inputs in (20..=46]
+        assert_eq!(c2.input_count, 6); // final cycle [20, 46] includes boundary Swap(1) at 20.0s + 5 inputs in (20..=46]
         assert_eq!(c2.liberation_count, 1);
 
         assert!((report.measured_avg_rotation_secs.expect("avg rot") - 23.0).abs() < 1e-6);
@@ -4952,5 +5862,701 @@ mod tests {
         })
         .expect("no concerto analysis");
         assert!(no_concerto_report.concerto_summary.is_none());
+    }
+
+    // -------------------------------------------------------------------------
+    // Lot 24B CI Synthetic Torture Tests
+    // -------------------------------------------------------------------------
+
+    #[test]
+    fn torture_single_frame_upward_spike_and_downward_plunge_never_trigger_false_reset() {
+        let mut ctrl = AutoRunController::new();
+        assert_eq!(
+            ctrl.update_for_mode(0, Some(300.0), Some(100.0), false, false, EndgameMode::Toa),
+            AutoRunTransition::None
+        );
+        assert_eq!(
+            ctrl.update_for_mode(500, Some(299.5), Some(99.0), false, false, EndgameMode::Toa),
+            AutoRunTransition::None
+        );
+        assert_eq!(
+            ctrl.update_for_mode(
+                1_000,
+                Some(299.0),
+                Some(98.0),
+                false,
+                false,
+                EndgameMode::Toa
+            ),
+            AutoRunTransition::Started
+        );
+
+        // Steady combat down to 280.0s at t=20_000ms.
+        assert_eq!(
+            ctrl.update_for_mode(
+                20_000,
+                Some(280.0),
+                Some(70.0),
+                false,
+                false,
+                EndgameMode::Toa
+            ),
+            AutoRunTransition::None
+        );
+        assert_eq!(ctrl.last_timer_secs, Some(280.0));
+
+        // 1. Single-frame upward OCR spike: 280s -> 530s -> 279s MUST NOT trigger Reset!
+        assert_eq!(
+            ctrl.update_for_mode(
+                20_500,
+                Some(530.0),
+                Some(69.0),
+                false,
+                false,
+                EndgameMode::Toa
+            ),
+            AutoRunTransition::None
+        );
+        assert_eq!(ctrl.phase(), AutoRunPhase::Running);
+        assert_eq!(ctrl.last_timer_secs, Some(280.0));
+        assert_eq!(
+            ctrl.update_for_mode(
+                21_000,
+                Some(279.0),
+                Some(68.0),
+                false,
+                false,
+                EndgameMode::Toa
+            ),
+            AutoRunTransition::None
+        );
+        assert_eq!(ctrl.phase(), AutoRunPhase::Running);
+        assert_eq!(ctrl.last_timer_secs, Some(279.0));
+
+        // 2. Single-frame downward plunge: 279s -> 100s -> 278.5s MUST NOT overwrite baseline
+        // or cause the next valid 278.5s frame to look like an upward reset!
+        assert_eq!(
+            ctrl.update_for_mode(
+                21_200,
+                Some(100.0),
+                Some(67.0),
+                false,
+                false,
+                EndgameMode::Toa
+            ),
+            AutoRunTransition::None
+        );
+        assert_eq!(ctrl.phase(), AutoRunPhase::Running);
+        assert_eq!(ctrl.last_timer_secs, Some(279.0));
+        assert_eq!(
+            ctrl.update_for_mode(
+                21_500,
+                Some(278.5),
+                Some(66.0),
+                false,
+                false,
+                EndgameMode::Toa
+            ),
+            AutoRunTransition::None
+        );
+        assert_eq!(ctrl.phase(), AutoRunPhase::Running);
+        assert_eq!(ctrl.last_timer_secs, Some(278.5));
+
+        // LiveOverlayTracker also suppresses single-frame timer outliers on the HUD snapshot.
+        let mut tracker = LiveOverlayTracker::new(LiveOverlayConfig {
+            mode: Some(EndgameMode::Toa),
+            ..LiveOverlayConfig::default()
+        });
+        let make_t = |ts_ms: u64, timer: f64| FrameTelemetrySample {
+            timestamp_ms: ts_ms,
+            boss_hp_pct: Some(70.0),
+            timer_remaining_secs: Some(timer),
+            active_slot: Some(1),
+            concerto_pct: None,
+            whiwa_score: None,
+            confidence: 0.95,
+        };
+        assert_eq!(
+            tracker
+                .ingest_sample(make_t(20_000, 280.0))
+                .timer_remaining_secs,
+            Some(280.0)
+        );
+        // Upward spike 530.0 suppressed (keeps 280.0).
+        assert_eq!(
+            tracker
+                .ingest_sample(make_t(20_500, 530.0))
+                .timer_remaining_secs,
+            Some(280.0)
+        );
+        // Downward plunge 100.0 suppressed (keeps 280.0).
+        assert_eq!(
+            tracker
+                .ingest_sample(make_t(20_700, 100.0))
+                .timer_remaining_secs,
+            Some(280.0)
+        );
+        // Normal tick 279.0 accepted.
+        assert_eq!(
+            tracker
+                .ingest_sample(make_t(21_000, 279.0))
+                .timer_remaining_secs,
+            Some(279.0)
+        );
+    }
+
+    #[test]
+    fn torture_waiting_upward_glitch_never_starts_while_clean_two_tick_countdown_starts() {
+        let mut ctrl = AutoRunController::new();
+        assert_eq!(
+            ctrl.update(0, Some(300.0), Some(100.0), false),
+            AutoRunTransition::None
+        );
+        // 1-frame upward OCR glitch 300s -> 305s -> 300s MUST NOT latch 305s or trigger Start!
+        assert_eq!(
+            ctrl.update(100, Some(305.0), Some(100.0), false),
+            AutoRunTransition::None
+        );
+        assert_eq!(ctrl.last_timer_secs, Some(300.0));
+        assert_eq!(
+            ctrl.update(200, Some(300.0), Some(100.0), false),
+            AutoRunTransition::None
+        );
+        assert_eq!(ctrl.phase(), AutoRunPhase::Waiting);
+
+        // 1-frame downward glitch 300s -> 299.5s -> 300s MUST NOT trigger Start!
+        assert_eq!(
+            ctrl.update(300, Some(299.5), Some(100.0), false),
+            AutoRunTransition::None
+        );
+        assert_eq!(
+            ctrl.update(400, Some(300.0), Some(100.0), false),
+            AutoRunTransition::None
+        );
+        assert_eq!(ctrl.phase(), AutoRunPhase::Waiting);
+
+        // Legitimate clean 2-step countdown 300.0 -> 299.5 -> 299.0 DOES Start!
+        assert_eq!(
+            ctrl.update(1_000, Some(299.5), Some(100.0), false),
+            AutoRunTransition::None
+        );
+        assert_eq!(
+            ctrl.update(1_500, Some(299.0), Some(100.0), false),
+            AutoRunTransition::Started
+        );
+        assert_eq!(ctrl.phase(), AutoRunPhase::Running);
+    }
+
+    #[test]
+    fn torture_multi_wave_toa_hp_zero_then_respawn_never_splits_or_stops_run() {
+        let mut ctrl = AutoRunController::new();
+        let _ = ctrl.update_for_mode(0, Some(300.0), Some(100.0), false, false, EndgameMode::Toa);
+        let _ = ctrl.update_for_mode(500, Some(299.5), Some(99.0), false, false, EndgameMode::Toa);
+        assert_eq!(
+            ctrl.update_for_mode(
+                1_000,
+                Some(299.0),
+                Some(98.0),
+                false,
+                false,
+                EndgameMode::Toa
+            ),
+            AutoRunTransition::Started
+        );
+
+        // Wave 1 drops to 10%, then dies (0%) across multiple frames while timer ticks 240s -> 238s,
+        // then Wave 2 spawns at 100% HP while timer continues ticking down!
+        let wave_sequence = [
+            (60_000, 240.0, 10.0),
+            (60_200, 239.8, 0.0),
+            (60_400, 239.6, 0.0),
+            (60_600, 239.4, 0.0),
+            (60_800, 239.2, 0.0),
+            (61_000, 239.0, 100.0), // Wave 2 spawns at 100% HP!
+            (61_200, 238.8, 100.0),
+            (61_400, 238.6, 100.0),
+            (61_600, 238.4, 96.0),
+            (62_000, 238.0, 92.0),
+        ];
+        for (ts_ms, timer, hp) in wave_sequence {
+            assert_eq!(
+                ctrl.update_for_mode(ts_ms, Some(timer), Some(hp), false, false, EndgameMode::Toa),
+                AutoRunTransition::None,
+                "multi-wave ToA transition at t={ts_ms} (timer={timer}, hp={hp}) must not split or stop run"
+            );
+            assert_eq!(ctrl.phase(), AutoRunPhase::Running);
+        }
+    }
+
+    #[test]
+    fn torture_whiwa_elite_kill_never_stops_and_timer_zero_or_capped_grace_completes() {
+        // Part A: WhiWa elite kill (HP 15% -> 0% -> 100%) never stops or resets;
+        // timer hitting 00:00:00 for 3 consecutive frames cleanly completes!
+        let mut ctrl = AutoRunController::new();
+        let _ = ctrl.update_for_mode(0, Some(120.0), Some(15.0), false, true, EndgameMode::WhiWa);
+        let _ = ctrl.update_for_mode(
+            500,
+            Some(119.5),
+            Some(15.0),
+            false,
+            true,
+            EndgameMode::WhiWa,
+        );
+        assert_eq!(
+            ctrl.update_for_mode(
+                1_000,
+                Some(119.0),
+                Some(12.0),
+                false,
+                true,
+                EndgameMode::WhiWa
+            ),
+            AutoRunTransition::Started
+        );
+
+        // Elite mob dies (HP 15% -> 0% for 5 frames even with unchanged timer!) -> MUST stay Running!
+        for i in 0..5u64 {
+            assert_eq!(
+                ctrl.update_for_mode(
+                    10_000 + i * 100,
+                    Some(110.0),
+                    Some(0.0),
+                    false,
+                    true,
+                    EndgameMode::WhiWa
+                ),
+                AutoRunTransition::None
+            );
+            assert_eq!(ctrl.phase(), AutoRunPhase::Running);
+        }
+        // Next elite spawns at 100% HP even with timer=None -> MUST NOT reset in WhiWa!
+        for i in 0..4u64 {
+            assert_eq!(
+                ctrl.update_for_mode(
+                    11_000 + i * 100,
+                    None,
+                    Some(100.0),
+                    false,
+                    true,
+                    EndgameMode::WhiWa
+                ),
+                AutoRunTransition::None
+            );
+            assert_eq!(ctrl.phase(), AutoRunPhase::Running);
+        }
+
+        // Timer approaches 00:00:00 and holds <= 0.05s for 3 consecutive frames -> Completed!
+        assert_eq!(
+            ctrl.update_for_mode(119_500, Some(0.5), None, false, true, EndgameMode::WhiWa),
+            AutoRunTransition::None
+        );
+        assert_eq!(
+            ctrl.update_for_mode(120_000, Some(0.0), None, false, true, EndgameMode::WhiWa),
+            AutoRunTransition::None
+        );
+        assert_eq!(
+            ctrl.update_for_mode(120_100, Some(0.0), None, false, true, EndgameMode::WhiWa),
+            AutoRunTransition::None
+        );
+        assert_eq!(
+            ctrl.update_for_mode(120_200, Some(0.0), None, false, true, EndgameMode::WhiWa),
+            AutoRunTransition::Completed
+        );
+        assert_eq!(ctrl.phase(), AutoRunPhase::Waiting);
+        assert_eq!(ctrl.last_active_combat_ts_ms(), Some(120_000));
+
+        // Part B: Capped 8_000ms whiwa_hud_visible missing-timer grace prevents infinite open runs.
+        let mut grace = AutoRunController::new();
+        let _ = grace.update_for_mode(0, Some(120.0), None, false, true, EndgameMode::WhiWa);
+        let _ = grace.update_for_mode(200, Some(119.8), None, false, true, EndgameMode::WhiWa);
+        assert_eq!(
+            grace.update_for_mode(400, Some(119.6), None, false, true, EndgameMode::WhiWa),
+            AutoRunTransition::Started
+        );
+        assert_eq!(
+            grace.update_for_mode(10_000, Some(110.0), None, false, true, EndgameMode::WhiWa),
+            AutoRunTransition::None
+        );
+        // Missing timer with whiwa_hud_visible=true stays Running through 7.5s, then completes at 8.0s!
+        let mut completed_at = None;
+        for step in 0..=20u64 {
+            let ts = 10_500 + step * 500;
+            let tr = grace.update_for_mode(ts, None, None, false, true, EndgameMode::WhiWa);
+            if tr == AutoRunTransition::Completed {
+                completed_at = Some(ts);
+                break;
+            }
+        }
+        assert_eq!(completed_at, Some(18_500));
+        // `last_active_combat_ts_ms` points to the last active timer frame (10_000), trimming the 8.5s tail!
+        assert_eq!(grace.last_active_combat_ts_ms(), Some(10_000));
+    }
+
+    #[test]
+    fn torture_whiwa_score_anti_poison_quorum_and_mode_strict_verdicts() {
+        let make_whiwa = |ts_ms: u64, score: Option<u32>| FrameTelemetrySample {
+            timestamp_ms: ts_ms,
+            boss_hp_pct: None,
+            timer_remaining_secs: Some(120.0 - (ts_ms as f64 / 1000.0)),
+            active_slot: Some(1),
+            concerto_pct: None,
+            whiwa_score: score,
+            confidence: 0.95,
+        };
+
+        // Establish baseline 1040 via steady <= 400 increments (340 -> 700 -> 1040).
+        let mut tracker = LiveOverlayTracker::new(LiveOverlayConfig {
+            mode: Some(EndgameMode::WhiWa),
+            ..LiveOverlayConfig::default()
+        });
+        assert_eq!(
+            tracker
+                .ingest_sample(make_whiwa(1_000, Some(340)))
+                .whiwa_score,
+            Some(340)
+        );
+        assert_eq!(
+            tracker
+                .ingest_sample(make_whiwa(2_000, Some(700)))
+                .whiwa_score,
+            Some(700)
+        );
+        assert_eq!(
+            tracker
+                .ingest_sample(make_whiwa(3_000, Some(1_040)))
+                .whiwa_score,
+            Some(1_040)
+        );
+
+        // Single-frame poison spike: 1040 -> 3040 -> 1090 MUST reject 3040 and accept 1090!
+        assert_eq!(
+            tracker
+                .ingest_sample(make_whiwa(3_100, Some(3_040)))
+                .whiwa_score,
+            Some(1_040)
+        );
+        assert_eq!(
+            tracker
+                .ingest_sample(make_whiwa(3_200, Some(1_090)))
+                .whiwa_score,
+            Some(1_090)
+        );
+
+        // Non-monotonic two-spike poison: 1090 -> 20000 -> 18000 -> 1120 MUST reject both spikes!
+        assert_eq!(
+            tracker
+                .ingest_sample(make_whiwa(3_300, Some(20_000)))
+                .whiwa_score,
+            Some(1_090)
+        );
+        assert_eq!(
+            tracker
+                .ingest_sample(make_whiwa(3_400, Some(18_000)))
+                .whiwa_score,
+            Some(1_090)
+        );
+        assert_eq!(
+            tracker
+                .ingest_sample(make_whiwa(3_500, Some(1_120)))
+                .whiwa_score,
+            Some(1_120)
+        );
+
+        // Genuine 3-frame monotonically non-decreasing jump within 500 pts: 1120 -> 1600 -> 1650 -> 1700 IS accepted!
+        assert_eq!(
+            tracker
+                .ingest_sample(make_whiwa(4_000, Some(1_600)))
+                .whiwa_score,
+            Some(1_120)
+        );
+        assert_eq!(
+            tracker
+                .ingest_sample(make_whiwa(4_100, Some(1_650)))
+                .whiwa_score,
+            Some(1_120)
+        );
+        assert_eq!(
+            tracker
+                .ingest_sample(make_whiwa(4_200, Some(1_700)))
+                .whiwa_score,
+            Some(1_700)
+        );
+
+        // Offline analyze_combat_run enforces the exact same monotonic anti-poison quorum!
+        let offline_samples = vec![
+            make_whiwa(0, Some(340)),
+            make_whiwa(1_000, Some(700)),
+            make_whiwa(2_000, Some(1_040)),
+            make_whiwa(2_100, Some(3_040)), // single-frame poison -> rejected
+            make_whiwa(2_200, Some(1_090)), // accepted
+            make_whiwa(2_300, Some(20_000)), // non-monotonic poison #1 -> rejected
+            make_whiwa(2_400, Some(18_000)), // non-monotonic poison #2 -> rejected
+            make_whiwa(2_500, Some(1_120)), // accepted
+            make_whiwa(3_000, Some(1_600)), // quorum 1/3
+            make_whiwa(3_100, Some(1_650)), // quorum 2/3
+            make_whiwa(3_200, Some(1_700)), // quorum 3/3 -> accepted!
+            make_whiwa(20_000, Some(1_700)),
+        ];
+        let offline = analyze_combat_run(&RunAnalysisInput {
+            mode: EndgameMode::WhiWa,
+            floor_name: "WhiWa Anti-Poison Offline".to_string(),
+            total_boss_hp: None,
+            three_star_time_limit_secs: Some(120),
+            theoretical_team_dps: None,
+            target_rotation_secs: 25.0,
+            member_names: default_members(),
+            samples: offline_samples,
+            inputs: vec![],
+            whiwa_target_s_score: Some(2_250),
+        })
+        .expect("offline anti-poison");
+        assert_eq!(offline.whiwa_summary.expect("summary").final_score, 1_700);
+
+        // WhiWa run with 0 OCR score reads MUST return InsufficientData even if boss_hp_pct hit 0%!
+        let zero_score_whiwa = analyze_combat_run(&RunAnalysisInput {
+            mode: EndgameMode::WhiWa,
+            floor_name: "WhiWa No Score".to_string(),
+            total_boss_hp: Some(1_000_000.0),
+            three_star_time_limit_secs: Some(120),
+            theoretical_team_dps: Some(30_000.0),
+            target_rotation_secs: 25.0,
+            member_names: default_members(),
+            samples: vec![
+                sample(0, Some(100.0), Some(1), None, 0.95),
+                sample(20_000, Some(0.0), Some(1), None, 0.95),
+            ],
+            inputs: vec![],
+            whiwa_target_s_score: Some(2_250),
+        })
+        .expect("whiwa zero score");
+        assert_eq!(
+            zero_score_whiwa.verdict,
+            DiagnosticVerdict::InsufficientData
+        );
+
+        // WhiWa run shorter than 15.0s MUST NOT extrapolate projected_score into SkillIssueClearable!
+        let short_whiwa = analyze_combat_run(&RunAnalysisInput {
+            mode: EndgameMode::WhiWa,
+            floor_name: "Short WhiWa".to_string(),
+            total_boss_hp: None,
+            three_star_time_limit_secs: Some(120),
+            theoretical_team_dps: None,
+            target_rotation_secs: 25.0,
+            member_names: default_members(),
+            samples: vec![make_whiwa(0, Some(0)), make_whiwa(5_000, Some(300))],
+            inputs: vec![],
+            whiwa_target_s_score: Some(2_250),
+        })
+        .expect("short whiwa");
+        assert_ne!(short_whiwa.verdict, DiagnosticVerdict::SkillIssueClearable);
+        assert_eq!(short_whiwa.verdict, DiagnosticVerdict::InsufficientData);
+    }
+
+    #[test]
+    fn torture_smooth_boss_hp_sample_rejects_two_frame_vfx_flash_and_accepts_four_frame_wave_spawn()
+    {
+        // Regression for [50, 95, 95, 55]: MUST NEVER jump to 95%!
+        let mut window = VecDeque::with_capacity(BOSS_HP_MEDIAN_WINDOW);
+        let mut upward_streak = 0u8;
+        let mut last_hp: Option<f64> = None;
+
+        let raw_seq = [50.0, 95.0, 95.0, 55.0, 48.0];
+        let mut out_seq = Vec::new();
+        for raw in raw_seq {
+            let hp = smooth_boss_hp_sample(&mut window, &mut upward_streak, last_hp, raw);
+            last_hp = Some(hp);
+            out_seq.push(hp);
+        }
+        assert_eq!(out_seq, vec![50.0, 50.0, 50.0, 50.0, 48.0]);
+
+        // Genuine 4-frame Wave 2 spawn [10, 100, 100, 100, 100] DOES transition on frame 4!
+        let mut w2 = VecDeque::with_capacity(BOSS_HP_MEDIAN_WINDOW);
+        let mut streak2 = 0u8;
+        let mut last2: Option<f64> = None;
+        let mut out2 = Vec::new();
+        for raw in [10.0, 100.0, 100.0, 100.0, 100.0] {
+            let hp = smooth_boss_hp_sample(&mut w2, &mut streak2, last2, raw);
+            last2 = Some(hp);
+            out2.push(hp);
+        }
+        assert_eq!(out2, vec![10.0, 10.0, 10.0, 10.0, 100.0]);
+    }
+
+    #[test]
+    fn torture_concerto_swap_spam_and_quickswap_lookback_clamp_and_live_expiry() {
+        // Spamming Swap(2), Swap(2), Swap(2) at 95% Concerto must count as 1 Outro-ready swap (100%),
+        // NOT 3 swaps (33%)!
+        // Also: quickswap to Slot 3 at 10_400ms (400ms after Swap(2)) has no fresh Concerto reading
+        // after `10_000 + 300 = 10_300ms`, so it must NOT borrow Slot 1's 95% Concerto from 9_800ms!
+        let samples = vec![
+            sample(0, Some(100.0), Some(1), Some(20.0), 0.95),
+            sample(9_800, Some(90.0), Some(1), Some(95.0), 0.95),
+            sample(10_000, Some(89.0), Some(2), Some(10.0), 0.95),
+            sample(10_400, Some(88.0), Some(3), None, 0.95),
+            sample(20_000, Some(75.0), Some(3), Some(30.0), 0.95),
+        ];
+        let inputs = vec![
+            InputEvent {
+                timestamp_ms: 10_000,
+                action: CombatAction::Swap(2),
+            },
+            InputEvent {
+                timestamp_ms: 10_080,
+                action: CombatAction::Swap(2),
+            },
+            InputEvent {
+                timestamp_ms: 10_160,
+                action: CombatAction::Swap(2),
+            },
+            InputEvent {
+                timestamp_ms: 10_400,
+                action: CombatAction::Swap(3),
+            },
+        ];
+
+        let report = analyze_combat_run(&RunAnalysisInput {
+            mode: EndgameMode::Toa,
+            floor_name: "Concerto Spam Test".to_string(),
+            total_boss_hp: Some(2_000_000.0),
+            three_star_time_limit_secs: Some(120),
+            theoretical_team_dps: Some(35_000.0),
+            target_rotation_secs: 25.0,
+            member_names: default_members(),
+            samples,
+            inputs,
+            whiwa_target_s_score: None,
+        })
+        .expect("concerto spam analysis");
+
+        let concerto = report.concerto_summary.expect("concerto summary");
+        assert_eq!(concerto.total_swaps, 1);
+        assert_eq!(concerto.outro_ready_swaps, 1);
+        assert!((concerto.outro_efficiency_pct - 100.0).abs() < 1e-6);
+
+        // LiveOverlayTracker expires stale Concerto after 1_500ms.
+        let mut tracker = LiveOverlayTracker::new(LiveOverlayConfig::default());
+        let _ = tracker.ingest_sample(sample(0, Some(100.0), Some(1), Some(98.0), 0.95));
+        let s_expired = tracker.ingest_sample(sample(2_000, Some(95.0), Some(1), None, 0.95));
+        assert_eq!(s_expired.concerto_pct, None);
+        tracker.ingest_input(InputEvent {
+            timestamp_ms: 2_050,
+            action: CombatAction::Swap(2),
+        });
+        let s_after = tracker.ingest_sample(sample(2_100, Some(94.0), Some(2), None, 0.95));
+        assert_eq!(s_after.outro_buff_remaining_secs, 0.0);
+    }
+
+    #[test]
+    fn torture_opening_on_slot_three_rotation_parity_input_bounds_and_live_dps_decay() {
+        // 1. Opening on Slot 3 (Shorekeeper -> Slot 2 -> Slot 1) attributes 0..8s to Slot 3!
+        // Also include out-of-window inputs (before start_ts and after end_ts) to verify clamping.
+        let samples = vec![
+            sample(10_000, Some(100.0), Some(3), Some(10.0), 0.95),
+            sample(10_500, Some(99.0), Some(3), Some(20.0), 0.95),
+            sample(11_000, Some(98.0), Some(3), Some(30.0), 0.95),
+            sample(25_000, Some(70.0), Some(2), Some(80.0), 0.95),
+            sample(40_000, Some(40.0), Some(1), Some(50.0), 0.95),
+        ];
+        let inputs = vec![
+            // Out-of-window pre-start offensive input (must be ignored by input summary & cadence!)
+            InputEvent {
+                timestamp_ms: 1_000,
+                action: CombatAction::BasicAttack,
+            },
+            InputEvent {
+                timestamp_ms: 18_000, // 8s on Slot 3 -> Swap to Slot 2
+                action: CombatAction::Swap(2),
+            },
+            InputEvent {
+                timestamp_ms: 25_000, // 7s on Slot 2 -> Swap to Slot 1
+                action: CombatAction::Swap(1),
+            },
+            // Out-of-window post-end input (must be ignored!)
+            InputEvent {
+                timestamp_ms: 90_000,
+                action: CombatAction::BasicAttack,
+            },
+        ];
+
+        let report = analyze_combat_run(&RunAnalysisInput {
+            mode: EndgameMode::Toa,
+            floor_name: "Slot 3 Opener".to_string(),
+            total_boss_hp: Some(3_000_000.0),
+            three_star_time_limit_secs: Some(120),
+            theoretical_team_dps: Some(40_000.0),
+            target_rotation_secs: 25.0,
+            member_names: default_members(),
+            samples,
+            inputs,
+            whiwa_target_s_score: None,
+        })
+        .expect("slot 3 opener analysis");
+
+        assert_eq!(report.run_id, None);
+        assert_eq!(report.total_inputs, 2);
+        assert_eq!(report.input_summary.total_inputs, 2);
+        assert!(report.downtime_secs <= report.duration_secs + FLOAT_EPSILON);
+        assert_eq!(report.field_segments.len(), 3);
+        assert_eq!(report.field_segments[0].slot, 3);
+        assert!((report.field_segments[0].duration_secs - 8.0).abs() < 1e-6);
+        assert_eq!(report.field_segments[1].slot, 2);
+        assert!((report.field_segments[1].duration_secs - 7.0).abs() < 1e-6);
+        assert_eq!(report.field_segments[2].slot, 1);
+        assert!((report.field_segments[2].duration_secs - 15.0).abs() < 1e-6);
+
+        // 2. Offline 2-slot rotation parity: 10s 2-slot return (< 14s) must NOT count as a cycle,
+        // matching LiveOverlayTracker!
+        let two_slot_short = analyze_combat_run(&RunAnalysisInput {
+            mode: EndgameMode::Toa,
+            floor_name: "2-Slot Short Return".to_string(),
+            total_boss_hp: Some(1_000_000.0),
+            three_star_time_limit_secs: Some(120),
+            theoretical_team_dps: Some(30_000.0),
+            target_rotation_secs: 25.0,
+            member_names: default_members(),
+            samples: vec![
+                sample(0, Some(100.0), Some(1), None, 0.95),
+                sample(15_000, Some(80.0), Some(1), None, 0.95),
+            ],
+            inputs: vec![
+                InputEvent {
+                    timestamp_ms: 5_000,
+                    action: CombatAction::Swap(2),
+                },
+                InputEvent {
+                    timestamp_ms: 10_000, // 10s 2-slot return (< 14s) -> quickswap, NOT a cycle!
+                    action: CombatAction::Swap(1),
+                },
+            ],
+            whiwa_target_s_score: None,
+        })
+        .expect("2-slot short return");
+        assert!(two_slot_short.rotation_cycles.is_empty());
+        assert_eq!(two_slot_short.measured_avg_rotation_secs, None);
+
+        // 3. LiveOverlayTracker: mid-fight manual HP anchor, sub-second rolling guard, and DPS decay on None HP.
+        let mut tracker = LiveOverlayTracker::new(LiveOverlayConfig {
+            total_boss_hp: Some(1_000_000.0),
+            three_star_time_limit_secs: Some(100),
+            target_rotation_secs: 25.0,
+            outro_buff_duration_secs: 14.0,
+            mode: Some(EndgameMode::Toa),
+        });
+        // Start mid-fight at 60% HP.
+        let s0 = tracker.ingest_sample(sample(0, Some(60.0), Some(1), None, 0.95));
+        assert_eq!(s0.cumulative_dps, 0.0);
+        // 100ms later, HP drops 1% (10k dmg): sub-second guard uses denom = 1.0s => rolling_dps = 10_000 (not 100_000!).
+        let s1 = tracker.ingest_sample(sample(100, Some(59.0), Some(1), None, 0.95));
+        assert!((s1.rolling_dps - 10_000.0).abs() < 1e-3);
+        // 2s later, HP drops to 50% (100k dmg since 60% anchor over 2s => 50k cumulative DPS!).
+        // 3-star pace still anchored to full boss HP (50% HP remaining = 50s expected - 2s elapsed = +48s ahead).
+        let s2 = tracker.ingest_sample(sample(2_000, Some(50.0), Some(1), None, 0.95));
+        assert!((s2.cumulative_dps - 50_000.0).abs() < 1e-3);
+        assert!((s2.pace_delta_secs.expect("pace") - 48.0).abs() < 1e-6);
+        // Boss invulnerable / HP OCR None for 6s -> rolling DPS decays to 0 and cumulative DPS decays!
+        let s3 = tracker.ingest_sample(sample(8_000, None, Some(1), None, 0.95));
+        assert_eq!(s3.rolling_dps, 0.0);
+        assert!((s3.cumulative_dps - (100_000.0 / 8.0)).abs() < 1e-3);
+        assert!((s3.pace_delta_secs.expect("pace") - 42.0).abs() < 1e-6);
     }
 }

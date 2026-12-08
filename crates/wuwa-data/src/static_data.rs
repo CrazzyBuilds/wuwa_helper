@@ -2,12 +2,13 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ffi::OsStr;
+use std::fmt;
 use std::fs;
 use std::path::Path;
 
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
-use wuwa_domain::echo::SubstatKind;
+use wuwa_domain::echo::{EchoCost, SubstatKind};
 use wuwa_domain::error::DomainError;
 use wuwa_domain::model::{DamageKind, Element, ResonatorStats, ScalingStat, WeaponStats};
 use wuwa_domain::stats::ActiveBuffs;
@@ -18,6 +19,68 @@ const SONATA_SETS_FILE: &str = "sonata_sets.json";
 const RESONATORS_FILE: &str = "resonators.json";
 const WEAPONS_FILE: &str = "weapons.json";
 const TOA_FLOORS_FILE: &str = "toa_floors.json";
+const ECHOES_FILE: &str = "echoes.json";
+
+/// Canonical Wuthering Waves weapon class.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum WeaponType {
+    /// Broadblade.
+    Broadblade,
+    /// Sword.
+    Sword,
+    /// Pistols.
+    Pistols,
+    /// Gauntlets.
+    Gauntlets,
+    /// Rectifier.
+    Rectifier,
+}
+
+impl WeaponType {
+    /// Returns the canonical display label matching `weapons.json` (e.g. `"Broadblade"`).
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Broadblade => "Broadblade",
+            Self::Sword => "Sword",
+            Self::Pistols => "Pistols",
+            Self::Gauntlets => "Gauntlets",
+            Self::Rectifier => "Rectifier",
+        }
+    }
+}
+
+impl fmt::Display for WeaponType {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// Static definition of a Wuthering Waves Echo species.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EchoSpeciesDefinition {
+    /// Stable unique identifier (e.g., `"reminiscence_fenrico"`).
+    pub id: String,
+    /// Canonical display name (e.g., `"Reminiscence: Fenrico"`).
+    pub name: String,
+    /// Equip cost tier (`1`, `3`, or `4`).
+    pub cost: u8,
+    /// Legal Sonata set IDs this Echo species can drop with (must exist in `sonata_sets.json`).
+    pub sonata_set_ids: Vec<String>,
+}
+
+impl EchoSpeciesDefinition {
+    /// Converts the numeric `cost` field (`1`, `3`, or `4`) into [`EchoCost`].
+    #[must_use]
+    pub const fn echo_cost(&self) -> Option<EchoCost> {
+        match self.cost {
+            1 => Some(EchoCost::Cost1),
+            3 => Some(EchoCost::Cost3),
+            4 => Some(EchoCost::Cost4),
+            _ => None,
+        }
+    }
+}
 
 /// Static definition of a Wuthering Waves Echo Sonata set.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -65,6 +128,9 @@ pub struct ResonatorDefinition {
     pub element: Element,
     /// Star rarity (`1..=5`, typically 4 or 5).
     pub rarity: u8,
+    /// Canonical weapon class wielded by this Resonator (e.g., `Broadblade`, `Rectifier`).
+    #[serde(default)]
+    pub weapon_type: Option<WeaponType>,
     /// Level-90 base statistics used by the damage engine.
     pub base_stats_lvl90: ResonatorStats,
     /// Named skill motion values / multipliers as non-negative decimals.
@@ -211,7 +277,7 @@ impl ToaFloorDefinition {
 }
 
 /// Complete validated static game dataset loaded from a versioned directory (e.g., `data/v1/`).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct StaticDataset {
     /// Version label derived from the dataset directory name (e.g., `"v1"`).
     pub schema_version: String,
@@ -223,6 +289,9 @@ pub struct StaticDataset {
     pub weapons: Vec<WeaponDefinition>,
     /// All Tower of Adversity floor definitions.
     pub toa_floors: Vec<ToaFloorDefinition>,
+    /// All canonical Echo species definitions (loaded from `echoes.json` when present).
+    #[serde(default)]
+    pub echoes: Vec<EchoSpeciesDefinition>,
 }
 
 impl StaticDataset {
@@ -245,6 +314,12 @@ impl StaticDataset {
         let resonators: Vec<ResonatorDefinition> = read_json_file(&dir.join(RESONATORS_FILE))?;
         let weapons: Vec<WeaponDefinition> = read_json_file(&dir.join(WEAPONS_FILE))?;
         let toa_floors: Vec<ToaFloorDefinition> = read_json_file(&dir.join(TOA_FLOORS_FILE))?;
+        let echoes_path = dir.join(ECHOES_FILE);
+        let echoes: Vec<EchoSpeciesDefinition> = if echoes_path.exists() {
+            read_json_file(&echoes_path)?
+        } else {
+            Vec::new()
+        };
 
         let dataset = Self {
             schema_version,
@@ -252,6 +327,7 @@ impl StaticDataset {
             resonators,
             weapons,
             toa_floors,
+            echoes,
         };
         dataset.validate()?;
         Ok(dataset)
@@ -264,6 +340,7 @@ impl StaticDataset {
         validate_resonators(&self.resonators, &self.sonata_sets)?;
         validate_weapons(&self.weapons)?;
         validate_toa_floors(&self.toa_floors)?;
+        validate_echoes(&self.echoes, &self.sonata_sets)?;
         Ok(())
     }
 
@@ -289,6 +366,12 @@ impl StaticDataset {
     #[must_use]
     pub fn toa_floor(&self, id: &str) -> Option<&ToaFloorDefinition> {
         self.toa_floors.iter().find(|entry| entry.id == id)
+    }
+
+    /// Looks up an Echo species by stable ID.
+    #[must_use]
+    pub fn echo_species(&self, id: &str) -> Option<&EchoSpeciesDefinition> {
+        self.echoes.iter().find(|entry| entry.id == id)
     }
 
     /// Looks up a Resonator by ID or returns [`DataError::NotFound`].
@@ -319,6 +402,14 @@ impl StaticDataset {
     pub fn require_toa_floor(&self, id: &str) -> Result<&ToaFloorDefinition, DataError> {
         self.toa_floor(id).ok_or_else(|| DataError::NotFound {
             entity: "toa_floor",
+            id: id.to_owned(),
+        })
+    }
+
+    /// Looks up an Echo species by ID or returns [`DataError::NotFound`].
+    pub fn require_echo_species(&self, id: &str) -> Result<&EchoSpeciesDefinition, DataError> {
+        self.echo_species(id).ok_or_else(|| DataError::NotFound {
+            entity: "echo_species",
             id: id.to_owned(),
         })
     }
@@ -616,6 +707,47 @@ fn validate_toa_floors(floors: &[ToaFloorDefinition]) -> Result<(), DataError> {
     Ok(())
 }
 
+fn validate_echoes(
+    echoes: &[EchoSpeciesDefinition],
+    sonata_sets: &[SonataSetDefinition],
+) -> Result<(), DataError> {
+    let sonata_ids: HashSet<&str> = sonata_sets.iter().map(|set| set.id.as_str()).collect();
+    let mut seen_ids = HashSet::with_capacity(echoes.len());
+    for echo in echoes {
+        validate_non_empty("echo_species", "id", &echo.id)?;
+        validate_unique_id(&mut seen_ids, "echo_species", &echo.id)?;
+        validate_non_empty(&echo.id, "name", &echo.name)?;
+        if echo.echo_cost().is_none() {
+            return Err(DataError::Validation(format!(
+                "echo_species '{}': cost must be 1, 3, or 4 (got {})",
+                echo.id, echo.cost
+            )));
+        }
+        if echo.sonata_set_ids.is_empty() {
+            return Err(DataError::Validation(format!(
+                "echo_species '{}': sonata_set_ids must not be empty",
+                echo.id
+            )));
+        }
+        let mut seen_sonatas = HashSet::with_capacity(echo.sonata_set_ids.len());
+        for sonata_id in &echo.sonata_set_ids {
+            if !sonata_ids.contains(sonata_id.as_str()) {
+                return Err(DataError::Validation(format!(
+                    "echo_species '{}': unknown sonata_set_id '{sonata_id}'",
+                    echo.id
+                )));
+            }
+            if !seen_sonatas.insert(sonata_id.as_str()) {
+                return Err(DataError::Validation(format!(
+                    "echo_species '{}': duplicate sonata_set_id '{sonata_id}'",
+                    echo.id
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;
@@ -665,6 +797,7 @@ mod tests {
             RESONATORS_FILE,
             WEAPONS_FILE,
             TOA_FLOORS_FILE,
+            ECHOES_FILE,
         ] {
             fs::copy(src.join(file), guard.path().join(file)).expect("copy seed json");
         }
@@ -677,10 +810,32 @@ mod tests {
             StaticDataset::load_from_dir(&real_v1_dir()).expect("real data/v1 should load cleanly");
 
         assert_eq!(dataset.schema_version, "v1");
-        assert_eq!(dataset.sonata_sets.len(), 24);
+        assert_eq!(dataset.sonata_sets.len(), 25);
         assert_eq!(dataset.resonators.len(), 43);
         assert_eq!(dataset.weapons.len(), 40);
         assert_eq!(dataset.toa_floors.len(), 6);
+        assert!(
+            dataset.echoes.len() >= 100,
+            "expected >= 100 echo species, got {}",
+            dataset.echoes.len()
+        );
+        assert!(dataset.sonata_set("lingering_tunes").is_some());
+        for res in &dataset.resonators {
+            assert!(
+                res.weapon_type.is_some(),
+                "resonator '{}' missing weapon_type",
+                res.id
+            );
+        }
+        let fenrico = dataset
+            .require_echo_species("reminiscence_fenrico")
+            .expect("reminiscence_fenrico exists");
+        assert_eq!(fenrico.cost, 4);
+        assert_eq!(fenrico.echo_cost(), Some(EchoCost::Cost4));
+        assert!(fenrico
+            .sonata_set_ids
+            .iter()
+            .any(|id| id == "dream_of_the_lost"));
 
         let jinhsi = dataset.resonator("jinhsi").expect("jinhsi exists");
         assert_eq!(jinhsi.element, Element::Spectro);
@@ -757,12 +912,13 @@ mod tests {
             phrolova.outro_buff_note.as_deref(),
             Some("+20% Havoc / +25% Heavy Amp")
         );
-        assert!((phrolova.outro_buffs.heavy_dmg_bonus - 0.25).abs() < 1e-9);
+        assert!((phrolova.outro_buffs.elemental_amp - 0.20).abs() < 1e-9);
+        assert!((phrolova.outro_buffs.heavy_amp - 0.25).abs() < 1e-9);
         assert!(!phrolova.outro_is_teamwide);
 
         let sanhua = dataset.resonator("sanhua").expect("sanhua exists");
         assert_eq!(sanhua.outro_buff_note.as_deref(), Some("+38% Basic Amp"));
-        assert!((sanhua.outro_buffs.basic_dmg_bonus - 0.38).abs() < 1e-9);
+        assert!((sanhua.outro_buffs.basic_amp - 0.38).abs() < 1e-9);
 
         let shorekeeper = dataset
             .resonator("shorekeeper")
@@ -825,6 +981,56 @@ mod tests {
                 entity: "toa_floor",
                 ..
             })
+        ));
+        assert!(matches!(
+            dataset.require_echo_species("nonexistent"),
+            Err(DataError::NotFound {
+                entity: "echo_species",
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn loads_gracefully_without_echoes_file_and_rejects_invalid_echo_species() {
+        let temp_no_echoes = copy_v1_to_temp("no_echoes");
+        fs::remove_file(temp_no_echoes.path().join(ECHOES_FILE)).expect("remove echoes.json");
+        let loaded = StaticDataset::load_from_dir(temp_no_echoes.path())
+            .expect("dataset without echoes.json should load gracefully");
+        assert!(loaded.echoes.is_empty());
+
+        let temp_bad_cost = copy_v1_to_temp("bad_echo_cost");
+        let mut echoes: Vec<EchoSpeciesDefinition> = serde_json::from_str(
+            &fs::read_to_string(temp_bad_cost.path().join(ECHOES_FILE)).expect("read echoes"),
+        )
+        .expect("parse echoes");
+        echoes[0].cost = 2;
+        fs::write(
+            temp_bad_cost.path().join(ECHOES_FILE),
+            serde_json::to_string_pretty(&echoes).expect("serialize echoes"),
+        )
+        .expect("write bad echo cost");
+        assert!(matches!(
+            StaticDataset::load_from_dir(temp_bad_cost.path()),
+            Err(DataError::Validation(msg)) if msg.contains("cost must be 1, 3, or 4")
+        ));
+
+        let temp_bad_sonata = copy_v1_to_temp("bad_echo_sonata");
+        let mut echoes: Vec<EchoSpeciesDefinition> = serde_json::from_str(
+            &fs::read_to_string(temp_bad_sonata.path().join(ECHOES_FILE)).expect("read echoes"),
+        )
+        .expect("parse echoes");
+        echoes[0]
+            .sonata_set_ids
+            .push("nonexistent_sonata".to_string());
+        fs::write(
+            temp_bad_sonata.path().join(ECHOES_FILE),
+            serde_json::to_string_pretty(&echoes).expect("serialize echoes"),
+        )
+        .expect("write bad echo sonata");
+        assert!(matches!(
+            StaticDataset::load_from_dir(temp_bad_sonata.path()),
+            Err(DataError::Validation(msg)) if msg.contains("unknown sonata_set_id")
         ));
     }
 

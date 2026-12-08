@@ -4,6 +4,8 @@ use std::collections::{HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 use tauri::State;
+use wuwa_data::static_data::ResonatorDefinition;
+use wuwa_data::storage::SavedResonatorBuild;
 use wuwa_domain::damage::{calculate_direct_hit, DamageResult, DirectHitInput};
 use wuwa_domain::echo::{
     analyze_weak_links, canonical_lv25_main_stat_value, evaluate_echo_tuning_advice,
@@ -12,13 +14,17 @@ use wuwa_domain::echo::{
 };
 use wuwa_domain::model::{EnemyProfile, ResonatorStats, WeaponStats};
 use wuwa_domain::rotation::{
-    compare_weapon_options_extended, estimate_refarm_gains, evaluate_team_rotation,
-    optimize_echoes_for_dps, optimize_team_echoes_conflict_free, DpsOptimizeEchoesInput,
-    DpsOptimizeEchoesResult, RefarmSlotEstimate, RotationStep, RotationSummary,
-    TeamEchoAllocationInput, TeamEchoAllocationMemberInput, TeamEchoAllocationResult,
-    TeamMemberBuild, TeamRotationInput, ToaClearTarget, WeaponComparisonResult, WeaponOption,
+    apply_build_scaling_to_rotation_steps, compare_weapon_options_extended, estimate_refarm_gains,
+    evaluate_team_rotation, optimize_echoes_for_dps, optimize_team_echoes_conflict_free,
+    DpsOptimizeEchoesInput, DpsOptimizeEchoesResult, RefarmSlotEstimate, RotationStep,
+    RotationSummary, TeamEchoAllocationInput, TeamEchoAllocationMemberInput,
+    TeamEchoAllocationResult, TeamMemberBuild, TeamRotationInput, ToaClearTarget,
+    WeaponComparisonResult, WeaponOption,
 };
-use wuwa_domain::stats::ActiveBuffs;
+use wuwa_domain::stats::{
+    forte_bonus_nodes_buffs, forte_level_for_damage_kind, forte_skill_level_multiplier,
+    scale_resonator_stats_for_level, scale_weapon_stats_for_level, ActiveBuffs,
+};
 
 use super::{default_top_n, default_true, validate_sequence_node};
 use crate::error::IpcError;
@@ -252,14 +258,15 @@ pub fn optimize_echo_loadout_impl(
         let mut inner_constraints = request.constraints.clone();
         inner_constraints.project_unmaxed_to_25 = false;
 
-        optimize_echoes(&upgraded_inventory, &inner_constraints, |loadout| {
-            if request.desired_substats.is_empty() {
-                return 0.0;
-            }
-            loadout
+        // Precompute projected Roll Value per Echo ONCE in O(N) before DFS instead of recomputing
+        // combinatorial tuning expectations inside the hot DFS scoring closure.
+        let projected_rv_by_id: HashMap<String, f64> = if request.desired_substats.is_empty() {
+            HashMap::new()
+        } else {
+            upgraded_inventory
                 .iter()
                 .map(|echo| {
-                    if echo.substats.len() < 5 {
+                    let rv = if echo.substats.len() < 5 {
                         evaluate_echo_tuning_advice(&EchoTuningAdviceInput {
                             current_substats: echo.substats.clone(),
                             desired_substats: request.desired_substats.clone(),
@@ -272,8 +279,19 @@ pub fn optimize_echo_loadout_impl(
                         )
                     } else {
                         echo.roll_value_score(&request.desired_substats)
-                    }
+                    };
+                    (echo.id.clone(), rv)
                 })
+                .collect()
+        };
+
+        optimize_echoes(&upgraded_inventory, &inner_constraints, |loadout| {
+            if request.desired_substats.is_empty() {
+                return 0.0;
+            }
+            loadout
+                .iter()
+                .map(|echo| projected_rv_by_id.get(&echo.id).copied().unwrap_or(0.0))
                 .sum()
         })?
     } else {
@@ -315,8 +333,51 @@ pub fn optimize_echo_loadout(
     optimize_echo_loadout_impl(state.inner(), &request)
 }
 
+/// Applies an optional persisted [`SavedResonatorBuild`] to optimizer base stats and buffs,
+/// returning `(scaled_resonator, scaled_weapon, merged_buffs, primary_forte_multiplier)`.
+fn apply_saved_build_to_optimizer_inputs(
+    resonator_def: &ResonatorDefinition,
+    base_weapon_stats: &WeaponStats,
+    base_buffs: &ActiveBuffs,
+    saved_build: Option<&SavedResonatorBuild>,
+) -> (ResonatorStats, WeaponStats, ActiveBuffs, f64) {
+    let mut resonator = resonator_def.base_stats_lvl90.clone();
+    let mut weapon = base_weapon_stats.clone();
+    let mut buffs = base_buffs.clone();
+    let mut forte_mult = 1.0;
+
+    if let Some(build) = saved_build {
+        resonator = scale_resonator_stats_for_level(&resonator_def.base_stats_lvl90, build.level);
+        weapon = scale_weapon_stats_for_level(base_weapon_stats, build.weapon_level);
+
+        if build.sequence_node > 0 {
+            let mut seq_buffs = resonator_def.cumulative_sequence_buffs(build.sequence_node);
+            if seq_buffs.energy_regen.abs() > 0.0 {
+                resonator.base_energy_regen += seq_buffs.energy_regen;
+                seq_buffs.energy_regen = 0.0;
+            }
+            buffs.merge_add(&seq_buffs);
+        }
+
+        if build.forte_bonus_nodes_unlocked > 0 {
+            let node_buffs = forte_bonus_nodes_buffs(
+                build.forte_bonus_nodes_unlocked,
+                resonator_def.scaling_stat,
+            );
+            buffs.merge_add(&node_buffs);
+        }
+
+        let primary_lv =
+            forte_level_for_damage_kind(build.forte_levels, resonator_def.primary_damage_kind);
+        forte_mult = forte_skill_level_multiplier(primary_lv);
+    }
+
+    (resonator, weapon, buffs, forte_mult)
+}
+
 /// Pure implementation for real expected-DPS Echo optimization using the Resonator's static
-/// scaling stat and primary damage kind, returning full stat sheets and substat sensitivity.
+/// scaling stat, primary damage kind, and any saved [`SavedResonatorBuild`] scaling from SQLite
+/// (level, weapon level, sequence node, Forte levels, and unlocked Forte bonus nodes).
 pub fn optimize_echoes_dps_impl(
     state: &AppState,
     request: &OptimizeEchoesDpsRequest,
@@ -340,23 +401,41 @@ pub fn optimize_echoes_dps_impl(
             ))
         })?;
 
-    let inventory = {
+    let (inventory, saved_build) = {
         let repo = state.lock_repo()?;
-        repo.list_echoes()?
+        let echoes = repo.list_echoes()?;
+        let build = repo
+            .list_resonator_builds()?
+            .into_iter()
+            .find(|b| b.resonator_id.eq_ignore_ascii_case(&resonator_def.id));
+        (echoes, build)
     };
 
+    let (resonator, weapon, active_buffs, forte_mult) = apply_saved_build_to_optimizer_inputs(
+        resonator_def,
+        weapon_stats,
+        &request.active_buffs,
+        saved_build.as_ref(),
+    );
+
     let domain_input = DpsOptimizeEchoesInput {
-        resonator: resonator_def.base_stats_lvl90.clone(),
-        weapon: weapon_stats.clone(),
+        resonator,
+        weapon,
         scaling_stat: resonator_def.scaling_stat,
         primary_damage_kind: resonator_def.primary_damage_kind,
-        active_buffs: request.active_buffs.clone(),
+        active_buffs,
         constraints: request.constraints.clone(),
         apply_loadout_passives: request.apply_loadout_passives,
         top_n: request.top_n,
     };
 
-    optimize_echoes_for_dps(&inventory, &domain_input).map_err(IpcError::from)
+    let mut result = optimize_echoes_for_dps(&inventory, &domain_input).map_err(IpcError::from)?;
+    if (forte_mult - 1.0).abs() > f64::EPSILON {
+        for loadout in &mut result.loadouts {
+            loadout.expected_damage *= forte_mult;
+        }
+    }
+    Ok(result)
 }
 
 /// Tauri command wrapper for real expected-DPS Echo optimization.
@@ -368,7 +447,8 @@ pub fn optimize_echoes_dps(
     optimize_echoes_dps_impl(state.inner(), &request)
 }
 
-/// Pure implementation for conflict-free multi-character team Echo allocation over stored inventory.
+/// Pure implementation for conflict-free multi-character team Echo allocation over stored inventory,
+/// applying each member's saved [`SavedResonatorBuild`] scaling from SQLite when present.
 pub fn optimize_team_echoes_impl(
     state: &AppState,
     request: &OptimizeTeamEchoesRequest,
@@ -380,8 +460,20 @@ pub fn optimize_team_echoes_impl(
         )));
     }
 
+    let (inventory, builds_by_id) = {
+        let repo = state.lock_repo()?;
+        let echoes = repo.list_echoes()?;
+        let builds: HashMap<String, SavedResonatorBuild> = repo
+            .list_resonator_builds()?
+            .into_iter()
+            .map(|b| (b.resonator_id.to_ascii_lowercase(), b))
+            .collect();
+        (echoes, builds)
+    };
+
     let dataset = state.dataset();
     let mut domain_members = Vec::with_capacity(request.members.len());
+    let mut member_forte_mults = Vec::with_capacity(request.members.len());
 
     for member_req in &request.members {
         if !(1..=5).contains(&member_req.weapon_rank) {
@@ -402,20 +494,24 @@ pub fn optimize_team_echoes_impl(
                 ))
             })?;
 
+        let saved_build = builds_by_id.get(&resonator_def.id.to_ascii_lowercase());
+        let (resonator, weapon, active_buffs, forte_mult) = apply_saved_build_to_optimizer_inputs(
+            resonator_def,
+            weapon_stats,
+            &member_req.active_buffs,
+            saved_build,
+        );
+        member_forte_mults.push(forte_mult);
+
         domain_members.push(TeamEchoAllocationMemberInput {
-            resonator: resonator_def.base_stats_lvl90.clone(),
-            weapon: weapon_stats.clone(),
+            resonator,
+            weapon,
             scaling_stat: resonator_def.scaling_stat,
             primary_damage_kind: resonator_def.primary_damage_kind,
             constraints: member_req.constraints.clone(),
-            active_buffs: member_req.active_buffs.clone(),
+            active_buffs,
         });
     }
-
-    let inventory = {
-        let repo = state.lock_repo()?;
-        repo.list_echoes()?
-    };
 
     let domain_input = TeamEchoAllocationInput {
         members: domain_members,
@@ -423,7 +519,16 @@ pub fn optimize_team_echoes_impl(
         ignore_existing_team_locks: request.ignore_existing_team_locks,
     };
 
-    optimize_team_echoes_conflict_free(&inventory, &domain_input).map_err(IpcError::from)
+    let mut result =
+        optimize_team_echoes_conflict_free(&inventory, &domain_input).map_err(IpcError::from)?;
+    for (alloc, forte_mult) in result.allocations.iter_mut().zip(member_forte_mults) {
+        if (forte_mult - 1.0).abs() > f64::EPSILON {
+            if let Some(ref mut loadout) = alloc.loadout {
+                loadout.expected_damage *= forte_mult;
+            }
+        }
+    }
+    Ok(result)
 }
 
 /// Tauri command wrapper for conflict-free multi-character team Echo allocation.
@@ -490,6 +595,27 @@ pub fn evaluate_team_rotation_request_impl(
                     step.step_buffs.merge_add(seq_buffs);
                 }
             }
+        }
+    }
+
+    let saved_builds_by_id: HashMap<String, SavedResonatorBuild> = {
+        let repo = state.lock_repo()?;
+        repo.list_resonator_builds()?
+            .into_iter()
+            .map(|b| (b.resonator_id.to_ascii_lowercase(), b))
+            .collect()
+    };
+
+    for member in &domain_input.members {
+        if let Some(build) =
+            saved_builds_by_id.get(&member.resonator.id.trim().to_ascii_lowercase())
+        {
+            domain_input.steps = apply_build_scaling_to_rotation_steps(
+                &domain_input.steps,
+                &member.resonator.id,
+                Some(build.forte_levels),
+                Some(build.forte_bonus_nodes_unlocked),
+            );
         }
     }
 
