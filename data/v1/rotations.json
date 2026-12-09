@@ -4,8 +4,8 @@
     "archetype_tags": ["main_dps"],
     "base_field_time_secs": 12.5,
     "quickswap_field_time_secs": 11.5,
-    "quickswap_mv_multiplier": 1.0,
-    "er_requirement_base_pct": 120.0,
+    "quickswap_mv_multiplier": 1,
+    "er_requirement_base_pct": 120,
     "self_passives": {
       "elemental_dmg_bonus": 0.2
     },
@@ -13,10 +13,10 @@
     "outro_rule": {
       "is_teamwide": false,
       "target_element": null,
-      "element_amp": 0.0,
+      "element_amp": 0,
       "target_damage_kind": null,
-      "damage_kind_amp": 0.0,
-      "all_dmg_amp": 0.0
+      "damage_kind_amp": 0,
+      "all_dmg_amp": 0
     },
     "negative_status": null,
     "actions": [
@@ -80,10 +80,10 @@
   {
     "resonator_id": "camellya",
     "archetype_tags": ["main_dps"],
-    "base_field_time_secs": 14.0,
+    "base_field_time_secs": 14,
     "quickswap_field_time_secs": 13.6,
-    "quickswap_mv_multiplier": 1.0,
-    "er_requirement_base_pct": 120.0,
+    "quickswap_mv_multiplier": 1,
+    "er_requirement_base_pct": 120,
     "self_passives": {
       "basic_dmg_bonus": 0.25,
       "elemental_dmg_bonus": 0.15
@@ -92,10 +92,10 @@
     "outro_rule": {
       "is_teamwide": false,
       "target_element": null,
-      "element_amp": 0.0,
+      "element_amp": 0,
       "target_damage_kind": null,
-      "damage_kind_amp": 0.0,
-      "all_dmg_amp": 0.0
+      "damage_kind_amp": 0,
+      "all_dmg_amp": 0
     },
     "negative_status": null,
     "actions": [
@@ -148,16 +148,16 @@
     "resonator_id": "shorekeeper",
     "archetype_tags": ["support", "healer"],
     "base_field_time_secs": 5.5,
-    "quickswap_field_time_secs": 5.0,
-    "quickswap_mv_multiplier": 1.0,
-    "er_requirement_base_pct": 250.0,
+    "quickswap_field_time_secs": 5,
+    "quickswap_mv_multiplier": 1,
+    "er_requirement_base_pct": 250,
     "self_passives": {
       "energy_regen": 0.1
     },
     "stat_conversions": [
       {
         "kind": "er_to_team_crit",
-        "min_er": 0.0,
+        "min_er": 0,
         "max_er": 2.5,
         "max_crit_rate": 0.125,
         "max_crit_dmg": 0.25
@@ -166,9 +166,9 @@
     "outro_rule": {
       "is_teamwide": true,
       "target_element": null,
-      "element_amp": 0.0,
+      "element_amp": 0,
       "target_damage_kind": null,
-      "damage_kind_amp": 0.0,
+      "damage_kind_amp": 0,
       "all_dmg_amp": 0.15
     },
     "negative_status": null,
@@ -181,7 +181,7 @@
         "mv_lvl10": 0.9,
         "hits": 3,
         "self_buffs": {
-          "crit_rate": 1.0
+          "crit_rate": 1
         }
       },
       {
@@ -208,7 +208,7 @@
     "base_field_time_secs": 4.2,
     "quickswap_field_time_secs": 3.6,
     "quickswap_mv_multiplier": 1.02,
-    "er_requirement_base_pct": 130.0,
+    "er_requirement_base_pct": 130,
     "self_passives": {
       "atk_pct": 0.15
     },
@@ -216,10 +216,10 @@
     "outro_rule": {
       "is_teamwide": false,
       "target_element": null,
-      "element_amp": 0.0,
+      "element_amp": 0,
       "target_damage_kind": "Basic",
       "damage_kind_amp": 0.38,
-      "all_dmg_amp": 0.0
+      "all_dmg_amp": 0
     },
     "negative_status": null,
     "actions": [
@@ -260,10 +260,10 @@
   {
     "resonator_id": "carlotta",
     "archetype_tags": ["main_dps", "quickswap_friendly"],
-    "base_field_time_secs": 12.0,
+    "base_field_time_secs": 12,
     "quickswap_field_time_secs": 10.2,
     "quickswap_mv_multiplier": 1.05,
-    "er_requirement_base_pct": 120.0,
+    "er_requirement_base_pct": 120,
     "self_passives": {
       "skill_dmg_bonus": 0.2,
       "crit_dmg": 0.12
@@ -272,10 +272,10 @@
     "outro_rule": {
       "is_teamwide": false,
       "target_element": null,
-      "element_amp": 0.0,
+      "element_amp": 0,
       "target_damage_kind": null,
-      "damage_kind_amp": 0.0,
-      "all_dmg_amp": 0.0
+      "damage_kind_amp": 0,
+      "all_dmg_amp": 0
     },
     "negative_status": null,
     "actions": [
@@ -330,10 +330,10 @@
   {
     "resonator_id": "changli",
     "archetype_tags": ["sub_dps", "quickswap_friendly"],
-    "base_field_time_secs": 9.0,
-    "quickswap_field_time_secs": 7.0,
+    "base_field_time_secs": 9,
+    "quickswap_field_time_secs": 7,
     "quickswap_mv_multiplier": 1.08,
-    "er_requirement_base_pct": 125.0,
+    "er_requirement_base_pct": 125,
     "self_passives": {
       "elemental_dmg_bonus": 0.2,
       "def_ignore": 0.15
@@ -345,7 +345,7 @@
       "element_amp": 0.2,
       "target_damage_kind": "Liberation",
       "damage_kind_amp": 0.25,
-      "all_dmg_amp": 0.0
+      "all_dmg_amp": 0
     },
     "negative_status": null,
     "actions": [
@@ -389,10 +389,10 @@
   {
     "resonator_id": "jiyan",
     "archetype_tags": ["main_dps"],
-    "base_field_time_secs": 14.0,
+    "base_field_time_secs": 14,
     "quickswap_field_time_secs": 13.5,
-    "quickswap_mv_multiplier": 1.0,
-    "er_requirement_base_pct": 130.0,
+    "quickswap_mv_multiplier": 1,
+    "er_requirement_base_pct": 130,
     "self_passives": {
       "atk_pct": 0.1,
       "crit_dmg": 0.12
@@ -401,10 +401,10 @@
     "outro_rule": {
       "is_teamwide": false,
       "target_element": null,
-      "element_amp": 0.0,
+      "element_amp": 0,
       "target_damage_kind": null,
-      "damage_kind_amp": 0.0,
-      "all_dmg_amp": 0.0
+      "damage_kind_amp": 0,
+      "all_dmg_amp": 0
     },
     "negative_status": null,
     "actions": [
@@ -413,7 +413,7 @@
         "damage_kind": "Heavy",
         "forte_tree": 3,
         "scaling_stat": "Atk",
-        "mv_lvl10": 64.0,
+        "mv_lvl10": 64,
         "hits": 24
       },
       {
@@ -437,10 +437,10 @@
   {
     "resonator_id": "xiangli_yao",
     "archetype_tags": ["main_dps", "quickswap_friendly"],
-    "base_field_time_secs": 12.0,
-    "quickswap_field_time_secs": 10.0,
+    "base_field_time_secs": 12,
+    "quickswap_field_time_secs": 10,
     "quickswap_mv_multiplier": 1.05,
-    "er_requirement_base_pct": 125.0,
+    "er_requirement_base_pct": 125,
     "self_passives": {
       "elemental_dmg_bonus": 0.2
     },
@@ -448,10 +448,10 @@
     "outro_rule": {
       "is_teamwide": false,
       "target_element": null,
-      "element_amp": 0.0,
+      "element_amp": 0,
       "target_damage_kind": null,
-      "damage_kind_amp": 0.0,
-      "all_dmg_amp": 0.0
+      "damage_kind_amp": 0,
+      "all_dmg_amp": 0
     },
     "negative_status": null,
     "actions": [
@@ -495,7 +495,7 @@
     "base_field_time_secs": 6.5,
     "quickswap_field_time_secs": 5.2,
     "quickswap_mv_multiplier": 1.03,
-    "er_requirement_base_pct": 130.0,
+    "er_requirement_base_pct": 130,
     "self_passives": {
       "crit_rate": 0.15,
       "atk_pct": 0.1
@@ -507,7 +507,7 @@
       "element_amp": 0.2,
       "target_damage_kind": "Liberation",
       "damage_kind_amp": 0.25,
-      "all_dmg_amp": 0.0
+      "all_dmg_amp": 0
     },
     "negative_status": null,
     "actions": [
@@ -548,10 +548,10 @@
   {
     "resonator_id": "zhezhi",
     "archetype_tags": ["sub_dps", "coordinated_attacker", "battery"],
-    "base_field_time_secs": 6.0,
+    "base_field_time_secs": 6,
     "quickswap_field_time_secs": 5.4,
-    "quickswap_mv_multiplier": 1.0,
-    "er_requirement_base_pct": 130.0,
+    "quickswap_mv_multiplier": 1,
+    "er_requirement_base_pct": 130,
     "self_passives": {
       "atk_pct": 0.18
     },
@@ -562,7 +562,7 @@
       "element_amp": 0.2,
       "target_damage_kind": "Skill",
       "damage_kind_amp": 0.25,
-      "all_dmg_amp": 0.0
+      "all_dmg_amp": 0
     },
     "negative_status": null,
     "actions": [
@@ -597,16 +597,16 @@
     "archetype_tags": ["support", "healer", "coordinated_attacker"],
     "base_field_time_secs": 4.2,
     "quickswap_field_time_secs": 3.8,
-    "quickswap_mv_multiplier": 1.0,
-    "er_requirement_base_pct": 200.0,
+    "quickswap_mv_multiplier": 1,
+    "er_requirement_base_pct": 200,
     "self_passives": {},
     "stat_conversions": [],
     "outro_rule": {
       "is_teamwide": true,
       "target_element": null,
-      "element_amp": 0.0,
+      "element_amp": 0,
       "target_damage_kind": null,
-      "damage_kind_amp": 0.0,
+      "damage_kind_amp": 0,
       "all_dmg_amp": 0.15,
       "extra_buffs": {
         "atk_pct": 0.2
@@ -635,10 +635,10 @@
   {
     "resonator_id": "mortefi",
     "archetype_tags": ["sub_dps", "coordinated_attacker"],
-    "base_field_time_secs": 5.0,
+    "base_field_time_secs": 5,
     "quickswap_field_time_secs": 4.6,
-    "quickswap_mv_multiplier": 1.0,
-    "er_requirement_base_pct": 140.0,
+    "quickswap_mv_multiplier": 1,
+    "er_requirement_base_pct": 140,
     "self_passives": {
       "atk_pct": 0.15
     },
@@ -646,10 +646,10 @@
     "outro_rule": {
       "is_teamwide": false,
       "target_element": null,
-      "element_amp": 0.0,
+      "element_amp": 0,
       "target_damage_kind": "Heavy",
       "damage_kind_amp": 0.38,
-      "all_dmg_amp": 0.0
+      "all_dmg_amp": 0
     },
     "negative_status": null,
     "actions": [
@@ -682,10 +682,10 @@
   {
     "resonator_id": "phoebe",
     "archetype_tags": ["sub_dps", "spectro_frazzle_applier", "spectro_frazzle_detonator"],
-    "base_field_time_secs": 7.0,
+    "base_field_time_secs": 7,
     "quickswap_field_time_secs": 6.4,
-    "quickswap_mv_multiplier": 1.0,
-    "er_requirement_base_pct": 120.0,
+    "quickswap_mv_multiplier": 1,
+    "er_requirement_base_pct": 120,
     "self_passives": {
       "elemental_dmg_bonus": 0.12
     },
@@ -693,10 +693,10 @@
     "outro_rule": {
       "is_teamwide": false,
       "target_element": "Spectro",
-      "element_amp": 0.0,
+      "element_amp": 0,
       "target_damage_kind": null,
-      "damage_kind_amp": 0.0,
-      "all_dmg_amp": 0.0,
+      "damage_kind_amp": 0,
+      "all_dmg_amp": 0,
       "extra_buffs": {
         "res_shred": 0.1
       }
@@ -705,7 +705,7 @@
       "status": "SpectroFrazzle",
       "applied_stacks": 10,
       "detonation_procs": 4,
-      "detonation_amp_bonus": 1.0
+      "detonation_amp_bonus": 1
     },
     "actions": [
       {
@@ -740,7 +740,7 @@
     "base_field_time_secs": 12.5,
     "quickswap_field_time_secs": 10.6,
     "quickswap_mv_multiplier": 1.05,
-    "er_requirement_base_pct": 125.0,
+    "er_requirement_base_pct": 125,
     "self_passives": {
       "elemental_dmg_bonus": 0.2
     },
@@ -748,10 +748,10 @@
     "outro_rule": {
       "is_teamwide": false,
       "target_element": null,
-      "element_amp": 0.0,
+      "element_amp": 0,
       "target_damage_kind": null,
-      "damage_kind_amp": 0.0,
-      "all_dmg_amp": 0.0
+      "damage_kind_amp": 0,
+      "all_dmg_amp": 0
     },
     "negative_status": null,
     "actions": [
@@ -760,7 +760,7 @@
         "damage_kind": "Basic",
         "forte_tree": 3,
         "scaling_stat": "Atk",
-        "mv_lvl10": 48.0,
+        "mv_lvl10": 48,
         "hits": 18
       },
       {
@@ -794,8 +794,8 @@
     "archetype_tags": ["main_dps", "echo_skill_dps"],
     "base_field_time_secs": 11.5,
     "quickswap_field_time_secs": 10.8,
-    "quickswap_mv_multiplier": 1.0,
-    "er_requirement_base_pct": 100.0,
+    "quickswap_mv_multiplier": 1,
+    "er_requirement_base_pct": 100,
     "self_passives": {
       "crit_dmg": 0.24,
       "echo_dmg_bonus": 0.2
@@ -807,7 +807,7 @@
       "element_amp": 0.2,
       "target_damage_kind": "Heavy",
       "damage_kind_amp": 0.25,
-      "all_dmg_amp": 0.0
+      "all_dmg_amp": 0
     },
     "negative_status": null,
     "actions": [
@@ -816,7 +816,7 @@
         "damage_kind": "Echo",
         "forte_tree": 3,
         "scaling_stat": "Atk",
-        "mv_lvl10": 29.64,
+        "mv_lvl10": 26.2,
         "hits": 10,
         "self_buffs": {
           "echo_dmg_bonus": 0.2
@@ -827,23 +827,23 @@
         "damage_kind": "Skill",
         "forte_tree": 1,
         "scaling_stat": "Atk",
-        "mv_lvl10": 20.67,
+        "mv_lvl10": 23,
         "hits": 8
       },
       {
-        "label": "Scarlet Coda (Forte Heavy)",
+        "label": "Scarlet Coda (Forte Skill Burst)",
         "damage_kind": "Skill",
         "forte_tree": 2,
         "scaling_stat": "Atk",
-        "mv_lvl10": 11.076,
+        "mv_lvl10": 14,
         "hits": 3
       },
       {
-        "label": "Waltz of Forsaken Depths (Liberation)",
+        "label": "Waltz of Forsaken Depths (Liberation Echo)",
         "damage_kind": "Echo",
         "forte_tree": 3,
         "scaling_stat": "Atk",
-        "mv_lvl10": 9.984,
+        "mv_lvl10": 8.4,
         "hits": 2
       },
       {
@@ -851,7 +851,7 @@
         "damage_kind": "Echo",
         "forte_tree": null,
         "scaling_stat": "Atk",
-        "mv_lvl10": 4.056,
+        "mv_lvl10": 4,
         "hits": 2
       }
     ]
@@ -862,7 +862,7 @@
     "base_field_time_secs": 11.5,
     "quickswap_field_time_secs": 9.5,
     "quickswap_mv_multiplier": 1.03,
-    "er_requirement_base_pct": 120.0,
+    "er_requirement_base_pct": 120,
     "self_passives": {
       "elemental_dmg_bonus": 0.2
     },
@@ -870,10 +870,10 @@
     "outro_rule": {
       "is_teamwide": false,
       "target_element": null,
-      "element_amp": 0.0,
+      "element_amp": 0,
       "target_damage_kind": null,
-      "damage_kind_amp": 0.0,
-      "all_dmg_amp": 0.0
+      "damage_kind_amp": 0,
+      "all_dmg_amp": 0
     },
     "negative_status": null,
     "actions": [
@@ -917,7 +917,7 @@
     "base_field_time_secs": 6.5,
     "quickswap_field_time_secs": 5.5,
     "quickswap_mv_multiplier": 1.02,
-    "er_requirement_base_pct": 130.0,
+    "er_requirement_base_pct": 130,
     "self_passives": {
       "atk_pct": 0.15
     },
@@ -925,10 +925,10 @@
     "outro_rule": {
       "is_teamwide": false,
       "target_element": "Spectro",
-      "element_amp": 0.0,
+      "element_amp": 0,
       "target_damage_kind": null,
-      "damage_kind_amp": 0.0,
-      "all_dmg_amp": 0.0,
+      "damage_kind_amp": 0,
+      "all_dmg_amp": 0,
       "extra_buffs": {
         "res_shred": 0.1
       }
@@ -937,7 +937,7 @@
       "status": "SpectroFrazzle",
       "applied_stacks": 6,
       "detonation_procs": 3,
-      "detonation_amp_bonus": 0.0
+      "detonation_amp_bonus": 0
     },
     "actions": [
       {
@@ -969,10 +969,10 @@
   {
     "resonator_id": "brant",
     "archetype_tags": ["sub_dps", "healer", "quickswap_friendly"],
-    "base_field_time_secs": 8.0,
+    "base_field_time_secs": 8,
     "quickswap_field_time_secs": 6.2,
     "quickswap_mv_multiplier": 1.05,
-    "er_requirement_base_pct": 250.0,
+    "er_requirement_base_pct": 250,
     "self_passives": {
       "elemental_dmg_bonus": 0.15
     },
@@ -981,8 +981,8 @@
         "kind": "er_to_self_flat_atk",
         "min_er": 1.5,
         "max_er": 2.8,
-        "atk_per_pct_er": 16.0,
-        "cap_flat_atk": 2080.0
+        "atk_per_pct_er": 16,
+        "cap_flat_atk": 2080
       }
     ],
     "outro_rule": {
@@ -991,7 +991,7 @@
       "element_amp": 0.2,
       "target_damage_kind": "Skill",
       "damage_kind_amp": 0.25,
-      "all_dmg_amp": 0.0
+      "all_dmg_amp": 0
     },
     "negative_status": null,
     "actions": [
@@ -1008,7 +1008,7 @@
         "damage_kind": "Basic",
         "forte_tree": 0,
         "scaling_stat": "Atk",
-        "mv_lvl10": 21.0,
+        "mv_lvl10": 21,
         "hits": 12
       },
       {
@@ -1033,9 +1033,9 @@
     "resonator_id": "cantarella",
     "archetype_tags": ["sub_dps", "healer", "coordinated_attacker", "echo_skill_dps"],
     "base_field_time_secs": 6.8,
-    "quickswap_field_time_secs": 6.0,
-    "quickswap_mv_multiplier": 1.0,
-    "er_requirement_base_pct": 130.0,
+    "quickswap_field_time_secs": 6,
+    "quickswap_mv_multiplier": 1,
+    "er_requirement_base_pct": 130,
     "self_passives": {
       "elemental_dmg_bonus": 0.12
     },
@@ -1046,7 +1046,7 @@
       "element_amp": 0.2,
       "target_damage_kind": "Skill",
       "damage_kind_amp": 0.25,
-      "all_dmg_amp": 0.0
+      "all_dmg_amp": 0
     },
     "negative_status": null,
     "actions": [
@@ -1087,10 +1087,10 @@
   {
     "resonator_id": "roccia",
     "archetype_tags": ["sub_dps", "echo_skill_dps"],
-    "base_field_time_secs": 6.0,
+    "base_field_time_secs": 6,
     "quickswap_field_time_secs": 5.5,
-    "quickswap_mv_multiplier": 1.0,
-    "er_requirement_base_pct": 125.0,
+    "quickswap_mv_multiplier": 1,
+    "er_requirement_base_pct": 125,
     "self_passives": {
       "heavy_dmg_bonus": 0.15
     },
@@ -1101,9 +1101,9 @@
       "element_amp": 0.2,
       "target_damage_kind": "Basic",
       "damage_kind_amp": 0.25,
-      "all_dmg_amp": 0.0,
+      "all_dmg_amp": 0,
       "extra_buffs": {
-        "flat_atk": 200.0
+        "flat_atk": 200
       }
     },
     "negative_status": null,
@@ -1138,9 +1138,9 @@
     "resonator_id": "zani",
     "archetype_tags": ["main_dps", "spectro_frazzle_detonator"],
     "base_field_time_secs": 12.5,
-    "quickswap_field_time_secs": 12.0,
-    "quickswap_mv_multiplier": 1.0,
-    "er_requirement_base_pct": 120.0,
+    "quickswap_field_time_secs": 12,
+    "quickswap_mv_multiplier": 1,
+    "er_requirement_base_pct": 120,
     "self_passives": {
       "heavy_dmg_bonus": 0.2,
       "elemental_dmg_bonus": 0.12
@@ -1149,10 +1149,10 @@
     "outro_rule": {
       "is_teamwide": false,
       "target_element": null,
-      "element_amp": 0.0,
+      "element_amp": 0,
       "target_damage_kind": null,
-      "damage_kind_amp": 0.0,
-      "all_dmg_amp": 0.0
+      "damage_kind_amp": 0,
+      "all_dmg_amp": 0
     },
     "negative_status": {
       "status": "SpectroFrazzle",
@@ -1203,8 +1203,8 @@
     "archetype_tags": ["sub_dps", "aero_erosion_applier"],
     "base_field_time_secs": 6.5,
     "quickswap_field_time_secs": 5.8,
-    "quickswap_mv_multiplier": 1.0,
-    "er_requirement_base_pct": 130.0,
+    "quickswap_mv_multiplier": 1,
+    "er_requirement_base_pct": 130,
     "self_passives": {
       "elemental_dmg_bonus": 0.15
     },
@@ -1212,10 +1212,10 @@
     "outro_rule": {
       "is_teamwide": true,
       "target_element": "Aero",
-      "element_amp": 0.0,
+      "element_amp": 0,
       "target_damage_kind": null,
-      "damage_kind_amp": 0.0,
-      "all_dmg_amp": 0.0,
+      "damage_kind_amp": 0,
+      "all_dmg_amp": 0,
       "extra_buffs": {
         "elemental_dmg_bonus": 0.24
       }
@@ -1224,7 +1224,7 @@
       "status": "AeroErosion",
       "applied_stacks": 4,
       "detonation_procs": 5,
-      "detonation_amp_bonus": 1.0
+      "detonation_amp_bonus": 1
     },
     "actions": [
       {
@@ -1257,9 +1257,9 @@
     "resonator_id": "cartethyia",
     "archetype_tags": ["main_dps", "aero_erosion_applier", "aero_erosion_detonator"],
     "base_field_time_secs": 12.5,
-    "quickswap_field_time_secs": 12.0,
-    "quickswap_mv_multiplier": 1.0,
-    "er_requirement_base_pct": 120.0,
+    "quickswap_field_time_secs": 12,
+    "quickswap_mv_multiplier": 1,
+    "er_requirement_base_pct": 120,
     "self_passives": {
       "elemental_dmg_bonus": 0.2,
       "basic_dmg_bonus": 0.15
@@ -1268,10 +1268,10 @@
     "outro_rule": {
       "is_teamwide": false,
       "target_element": null,
-      "element_amp": 0.0,
+      "element_amp": 0,
       "target_damage_kind": null,
-      "damage_kind_amp": 0.0,
-      "all_dmg_amp": 0.0
+      "damage_kind_amp": 0,
+      "all_dmg_amp": 0
     },
     "negative_status": {
       "status": "AeroErosion",
@@ -1331,7 +1331,7 @@
     "base_field_time_secs": 12.5,
     "quickswap_field_time_secs": 10.5,
     "quickswap_mv_multiplier": 1.07,
-    "er_requirement_base_pct": 125.0,
+    "er_requirement_base_pct": 125,
     "self_passives": {
       "liberation_dmg_bonus": 0.15
     },
@@ -1339,10 +1339,10 @@
     "outro_rule": {
       "is_teamwide": false,
       "target_element": null,
-      "element_amp": 0.0,
+      "element_amp": 0,
       "target_damage_kind": null,
-      "damage_kind_amp": 0.0,
-      "all_dmg_amp": 0.0
+      "damage_kind_amp": 0,
+      "all_dmg_amp": 0
     },
     "negative_status": null,
     "actions": [
@@ -1375,10 +1375,10 @@
   {
     "resonator_id": "lupa",
     "archetype_tags": ["sub_dps", "quickswap_friendly"],
-    "base_field_time_secs": 7.0,
+    "base_field_time_secs": 7,
     "quickswap_field_time_secs": 5.5,
     "quickswap_mv_multiplier": 1.05,
-    "er_requirement_base_pct": 130.0,
+    "er_requirement_base_pct": 130,
     "self_passives": {
       "elemental_dmg_bonus": 0.15,
       "liberation_dmg_bonus": 0.15
@@ -1390,7 +1390,7 @@
       "element_amp": 0.2,
       "target_damage_kind": "Basic",
       "damage_kind_amp": 0.25,
-      "all_dmg_amp": 0.0,
+      "all_dmg_amp": 0,
       "extra_buffs": {
         "atk_pct": 0.12
       }
@@ -1428,8 +1428,8 @@
     "archetype_tags": ["main_dps"],
     "base_field_time_secs": 12.5,
     "quickswap_field_time_secs": 11.8,
-    "quickswap_mv_multiplier": 1.0,
-    "er_requirement_base_pct": 120.0,
+    "quickswap_mv_multiplier": 1,
+    "er_requirement_base_pct": 120,
     "self_passives": {
       "heavy_dmg_bonus": 0.2,
       "crit_dmg": 0.16
@@ -1438,10 +1438,10 @@
     "outro_rule": {
       "is_teamwide": false,
       "target_element": null,
-      "element_amp": 0.0,
+      "element_amp": 0,
       "target_damage_kind": null,
-      "damage_kind_amp": 0.0,
-      "all_dmg_amp": 0.0
+      "damage_kind_amp": 0,
+      "all_dmg_amp": 0
     },
     "negative_status": null,
     "actions": [
@@ -1484,8 +1484,8 @@
     "archetype_tags": ["sub_dps", "healer"],
     "base_field_time_secs": 6.8,
     "quickswap_field_time_secs": 6.2,
-    "quickswap_mv_multiplier": 1.0,
-    "er_requirement_base_pct": 135.0,
+    "quickswap_mv_multiplier": 1,
+    "er_requirement_base_pct": 135,
     "self_passives": {
       "liberation_dmg_bonus": 0.15
     },
@@ -1493,7 +1493,7 @@
     "outro_rule": {
       "is_teamwide": false,
       "target_element": null,
-      "element_amp": 0.0,
+      "element_amp": 0,
       "target_damage_kind": "Heavy",
       "damage_kind_amp": 0.25,
       "all_dmg_amp": 0.15
@@ -1529,10 +1529,10 @@
   {
     "resonator_id": "galbrena",
     "archetype_tags": ["main_dps", "echo_skill_dps"],
-    "base_field_time_secs": 12.0,
+    "base_field_time_secs": 12,
     "quickswap_field_time_secs": 11.2,
     "quickswap_mv_multiplier": 1.02,
-    "er_requirement_base_pct": 115.0,
+    "er_requirement_base_pct": 115,
     "self_passives": {
       "heavy_dmg_bonus": 0.18,
       "echo_dmg_bonus": 0.2
@@ -1541,10 +1541,10 @@
     "outro_rule": {
       "is_teamwide": false,
       "target_element": null,
-      "element_amp": 0.0,
+      "element_amp": 0,
       "target_damage_kind": null,
-      "damage_kind_amp": 0.0,
-      "all_dmg_amp": 0.0
+      "damage_kind_amp": 0,
+      "all_dmg_amp": 0
     },
     "negative_status": null,
     "actions": [
@@ -1588,7 +1588,7 @@
     "base_field_time_secs": 6.5,
     "quickswap_field_time_secs": 5.5,
     "quickswap_mv_multiplier": 1.03,
-    "er_requirement_base_pct": 130.0,
+    "er_requirement_base_pct": 130,
     "self_passives": {
       "heavy_dmg_bonus": 0.15
     },
@@ -1596,13 +1596,12 @@
     "outro_rule": {
       "is_teamwide": true,
       "target_element": null,
-      "element_amp": 0.0,
+      "element_amp": 0,
       "target_damage_kind": "Echo",
-      "damage_kind_amp": 0.2,
-      "all_dmg_amp": 0.0,
+      "damage_kind_amp": 0.5,
+      "all_dmg_amp": 0,
       "extra_buffs": {
-        "crit_dmg": 0.25,
-        "skill_amp": 0.2
+        "crit_dmg": 0.3
       }
     },
     "negative_status": null,
@@ -1612,7 +1611,7 @@
         "damage_kind": "Liberation",
         "forte_tree": 3,
         "scaling_stat": "Atk",
-        "mv_lvl10": 12.5,
+        "mv_lvl10": 11,
         "hits": 2
       },
       {
@@ -1620,7 +1619,7 @@
         "damage_kind": "Heavy",
         "forte_tree": 2,
         "scaling_stat": "Atk",
-        "mv_lvl10": 16.8,
+        "mv_lvl10": 14.8,
         "hits": 6
       },
       {
@@ -1628,7 +1627,7 @@
         "damage_kind": "Skill",
         "forte_tree": 1,
         "scaling_stat": "Atk",
-        "mv_lvl10": 7.2,
+        "mv_lvl10": 6.4,
         "hits": 3
       }
     ]
@@ -1637,9 +1636,9 @@
     "resonator_id": "chisa",
     "archetype_tags": ["sub_dps", "havoc_bane_applier"],
     "base_field_time_secs": 6.8,
-    "quickswap_field_time_secs": 6.0,
+    "quickswap_field_time_secs": 6,
     "quickswap_mv_multiplier": 1.02,
-    "er_requirement_base_pct": 130.0,
+    "er_requirement_base_pct": 130,
     "self_passives": {
       "liberation_dmg_bonus": 0.15
     },
@@ -1649,8 +1648,8 @@
       "target_element": "Havoc",
       "element_amp": 0.2,
       "target_damage_kind": null,
-      "damage_kind_amp": 0.0,
-      "all_dmg_amp": 0.0,
+      "damage_kind_amp": 0,
+      "all_dmg_amp": 0,
       "extra_buffs": {
         "def_ignore": 0.12
       }
@@ -1692,9 +1691,9 @@
     "resonator_id": "rover_aero",
     "archetype_tags": ["support", "healer", "aero_erosion_applier"],
     "base_field_time_secs": 5.5,
-    "quickswap_field_time_secs": 5.0,
-    "quickswap_mv_multiplier": 1.0,
-    "er_requirement_base_pct": 150.0,
+    "quickswap_field_time_secs": 5,
+    "quickswap_mv_multiplier": 1,
+    "er_requirement_base_pct": 150,
     "self_passives": {
       "elemental_dmg_bonus": 0.1
     },
@@ -1702,10 +1701,10 @@
     "outro_rule": {
       "is_teamwide": true,
       "target_element": "Aero",
-      "element_amp": 0.0,
+      "element_amp": 0,
       "target_damage_kind": null,
-      "damage_kind_amp": 0.0,
-      "all_dmg_amp": 0.0,
+      "damage_kind_amp": 0,
+      "all_dmg_amp": 0,
       "extra_buffs": {
         "elemental_dmg_bonus": 0.15
       }
@@ -1748,25 +1747,25 @@
     "archetype_tags": ["support", "healer"],
     "base_field_time_secs": 5.8,
     "quickswap_field_time_secs": 5.2,
-    "quickswap_mv_multiplier": 1.0,
-    "er_requirement_base_pct": 240.0,
+    "quickswap_mv_multiplier": 1,
+    "er_requirement_base_pct": 240,
     "self_passives": {
       "def_pct": 0.15
     },
     "stat_conversions": [
       {
         "kind": "def_to_team_crit_dmg",
-        "min_def": 1400.0,
-        "max_def": 3400.0,
+        "min_def": 1400,
+        "max_def": 3400,
         "max_crit_dmg": 0.25
       }
     ],
     "outro_rule": {
       "is_teamwide": true,
       "target_element": null,
-      "element_amp": 0.0,
+      "element_amp": 0,
       "target_damage_kind": null,
-      "damage_kind_amp": 0.0,
+      "damage_kind_amp": 0,
       "all_dmg_amp": 0.15
     },
     "negative_status": null,
@@ -1795,7 +1794,7 @@
     "base_field_time_secs": 6.5,
     "quickswap_field_time_secs": 5.4,
     "quickswap_mv_multiplier": 1.04,
-    "er_requirement_base_pct": 135.0,
+    "er_requirement_base_pct": 135,
     "self_passives": {
       "basic_dmg_bonus": 0.15
     },
@@ -1803,10 +1802,10 @@
     "outro_rule": {
       "is_teamwide": true,
       "target_element": null,
-      "element_amp": 0.0,
+      "element_amp": 0,
       "target_damage_kind": null,
-      "damage_kind_amp": 0.0,
-      "all_dmg_amp": 0.0,
+      "damage_kind_amp": 0,
+      "all_dmg_amp": 0,
       "extra_buffs": {
         "elemental_dmg_bonus": 0.24,
         "atk_pct": 0.15
@@ -1843,10 +1842,10 @@
   {
     "resonator_id": "aemeath",
     "archetype_tags": ["main_dps", "fusion_burst_applier"],
-    "base_field_time_secs": 12.0,
+    "base_field_time_secs": 12,
     "quickswap_field_time_secs": 11.2,
     "quickswap_mv_multiplier": 1.02,
-    "er_requirement_base_pct": 125.0,
+    "er_requirement_base_pct": 125,
     "self_passives": {
       "liberation_dmg_bonus": 0.22,
       "elemental_dmg_bonus": 0.12
@@ -1855,10 +1854,10 @@
     "outro_rule": {
       "is_teamwide": false,
       "target_element": null,
-      "element_amp": 0.0,
+      "element_amp": 0,
       "target_damage_kind": null,
-      "damage_kind_amp": 0.0,
-      "all_dmg_amp": 0.0
+      "damage_kind_amp": 0,
+      "all_dmg_amp": 0
     },
     "negative_status": {
       "status": "FusionBurst",
@@ -1906,8 +1905,8 @@
     "archetype_tags": ["main_dps"],
     "base_field_time_secs": 12.5,
     "quickswap_field_time_secs": 11.8,
-    "quickswap_mv_multiplier": 1.0,
-    "er_requirement_base_pct": 120.0,
+    "quickswap_mv_multiplier": 1,
+    "er_requirement_base_pct": 120,
     "self_passives": {
       "basic_dmg_bonus": 0.24,
       "crit_dmg": 0.12
@@ -1916,10 +1915,10 @@
     "outro_rule": {
       "is_teamwide": false,
       "target_element": null,
-      "element_amp": 0.0,
+      "element_amp": 0,
       "target_damage_kind": null,
-      "damage_kind_amp": 0.0,
-      "all_dmg_amp": 0.0
+      "damage_kind_amp": 0,
+      "all_dmg_amp": 0
     },
     "negative_status": null,
     "actions": [
@@ -1960,10 +1959,10 @@
   {
     "resonator_id": "danjin",
     "archetype_tags": ["sub_dps", "quickswap_friendly"],
-    "base_field_time_secs": 8.0,
-    "quickswap_field_time_secs": 6.2,
+    "base_field_time_secs": 7.5,
+    "quickswap_field_time_secs": 5.8,
     "quickswap_mv_multiplier": 1.04,
-    "er_requirement_base_pct": 115.0,
+    "er_requirement_base_pct": 115,
     "self_passives": {
       "elemental_dmg_bonus": 0.2,
       "heavy_dmg_bonus": 0.2
@@ -1974,8 +1973,8 @@
       "target_element": "Havoc",
       "element_amp": 0.23,
       "target_damage_kind": null,
-      "damage_kind_amp": 0.0,
-      "all_dmg_amp": 0.0
+      "damage_kind_amp": 0,
+      "all_dmg_amp": 0
     },
     "negative_status": null,
     "actions": [
@@ -1984,7 +1983,7 @@
         "damage_kind": "Heavy",
         "forte_tree": 2,
         "scaling_stat": "Atk",
-        "mv_lvl10": 21.5,
+        "mv_lvl10": 11.2,
         "hits": 5
       },
       {
@@ -1992,7 +1991,7 @@
         "damage_kind": "Liberation",
         "forte_tree": 3,
         "scaling_stat": "Atk",
-        "mv_lvl10": 10.5,
+        "mv_lvl10": 5.8,
         "hits": 2
       },
       {
@@ -2000,7 +1999,7 @@
         "damage_kind": "Skill",
         "forte_tree": 1,
         "scaling_stat": "Atk",
-        "mv_lvl10": 16.5,
+        "mv_lvl10": 8.2,
         "hits": 10
       }
     ]
@@ -2010,16 +2009,16 @@
     "archetype_tags": ["support", "healer", "coordinated_attacker"],
     "base_field_time_secs": 5.5,
     "quickswap_field_time_secs": 5.2,
-    "quickswap_mv_multiplier": 1.0,
-    "er_requirement_base_pct": 210.0,
+    "quickswap_mv_multiplier": 1,
+    "er_requirement_base_pct": 210,
     "self_passives": {},
     "stat_conversions": [],
     "outro_rule": {
       "is_teamwide": true,
       "target_element": null,
-      "element_amp": 0.0,
+      "element_amp": 0,
       "target_damage_kind": null,
-      "damage_kind_amp": 0.0,
+      "damage_kind_amp": 0,
       "all_dmg_amp": 0.15,
       "extra_buffs": {
         "atk_pct": 0.15
@@ -2050,8 +2049,8 @@
     "archetype_tags": ["sub_dps", "support", "healer"],
     "base_field_time_secs": 7.5,
     "quickswap_field_time_secs": 6.8,
-    "quickswap_mv_multiplier": 1.0,
-    "er_requirement_base_pct": 145.0,
+    "quickswap_mv_multiplier": 1,
+    "er_requirement_base_pct": 145,
     "self_passives": {
       "liberation_dmg_bonus": 0.2
     },
@@ -2059,10 +2058,10 @@
     "outro_rule": {
       "is_teamwide": false,
       "target_element": null,
-      "element_amp": 0.0,
+      "element_amp": 0,
       "target_damage_kind": "Liberation",
       "damage_kind_amp": 0.38,
-      "all_dmg_amp": 0.0
+      "all_dmg_amp": 0
     },
     "negative_status": null,
     "actions": [
@@ -2098,7 +2097,7 @@
     "base_field_time_secs": 5.5,
     "quickswap_field_time_secs": 4.5,
     "quickswap_mv_multiplier": 1.02,
-    "er_requirement_base_pct": 140.0,
+    "er_requirement_base_pct": 140,
     "self_passives": {
       "elemental_dmg_bonus": 0.08
     },
@@ -2106,10 +2105,10 @@
     "outro_rule": {
       "is_teamwide": false,
       "target_element": null,
-      "element_amp": 0.0,
+      "element_amp": 0,
       "target_damage_kind": null,
-      "damage_kind_amp": 0.0,
-      "all_dmg_amp": 0.0,
+      "damage_kind_amp": 0,
+      "all_dmg_amp": 0,
       "extra_buffs": {
         "energy_regen": 0.2
       }
@@ -2148,7 +2147,7 @@
     "base_field_time_secs": 11.5,
     "quickswap_field_time_secs": 9.8,
     "quickswap_mv_multiplier": 1.03,
-    "er_requirement_base_pct": 125.0,
+    "er_requirement_base_pct": 125,
     "self_passives": {
       "atk_pct": 0.15,
       "skill_dmg_bonus": 0.2
@@ -2157,10 +2156,10 @@
     "outro_rule": {
       "is_teamwide": false,
       "target_element": null,
-      "element_amp": 0.0,
+      "element_amp": 0,
       "target_damage_kind": null,
-      "damage_kind_amp": 0.0,
-      "all_dmg_amp": 0.0
+      "damage_kind_amp": 0,
+      "all_dmg_amp": 0
     },
     "negative_status": null,
     "actions": [
@@ -2194,9 +2193,9 @@
     "resonator_id": "taoqi",
     "archetype_tags": ["support"],
     "base_field_time_secs": 6.5,
-    "quickswap_field_time_secs": 6.0,
-    "quickswap_mv_multiplier": 1.0,
-    "er_requirement_base_pct": 160.0,
+    "quickswap_field_time_secs": 6,
+    "quickswap_mv_multiplier": 1,
+    "er_requirement_base_pct": 160,
     "self_passives": {
       "def_pct": 0.15
     },
@@ -2204,10 +2203,10 @@
     "outro_rule": {
       "is_teamwide": false,
       "target_element": null,
-      "element_amp": 0.0,
+      "element_amp": 0,
       "target_damage_kind": "Skill",
       "damage_kind_amp": 0.38,
-      "all_dmg_amp": 0.0
+      "all_dmg_amp": 0
     },
     "negative_status": null,
     "actions": [
@@ -2242,8 +2241,8 @@
     "archetype_tags": ["sub_dps", "coordinated_attacker"],
     "base_field_time_secs": 3.2,
     "quickswap_field_time_secs": 2.8,
-    "quickswap_mv_multiplier": 1.0,
-    "er_requirement_base_pct": 130.0,
+    "quickswap_mv_multiplier": 1,
+    "er_requirement_base_pct": 130,
     "self_passives": {
       "def_pct": 0.1
     },
@@ -2251,10 +2250,10 @@
     "outro_rule": {
       "is_teamwide": false,
       "target_element": null,
-      "element_amp": 0.0,
+      "element_amp": 0,
       "target_damage_kind": null,
-      "damage_kind_amp": 0.0,
-      "all_dmg_amp": 0.0
+      "damage_kind_amp": 0,
+      "all_dmg_amp": 0
     },
     "negative_status": null,
     "actions": [
@@ -2280,9 +2279,9 @@
     "resonator_id": "lingyang",
     "archetype_tags": ["main_dps"],
     "base_field_time_secs": 12.5,
-    "quickswap_field_time_secs": 12.0,
-    "quickswap_mv_multiplier": 1.0,
-    "er_requirement_base_pct": 125.0,
+    "quickswap_field_time_secs": 12,
+    "quickswap_mv_multiplier": 1,
+    "er_requirement_base_pct": 125,
     "self_passives": {
       "elemental_dmg_bonus": 0.25
     },
@@ -2290,10 +2289,10 @@
     "outro_rule": {
       "is_teamwide": false,
       "target_element": null,
-      "element_amp": 0.0,
+      "element_amp": 0,
       "target_damage_kind": null,
-      "damage_kind_amp": 0.0,
-      "all_dmg_amp": 0.0
+      "damage_kind_amp": 0,
+      "all_dmg_amp": 0
     },
     "negative_status": null,
     "actions": [
@@ -2302,7 +2301,7 @@
         "damage_kind": "Basic",
         "forte_tree": 2,
         "scaling_stat": "Atk",
-        "mv_lvl10": 48.0,
+        "mv_lvl10": 48,
         "hits": 18
       },
       {
@@ -2328,8 +2327,8 @@
     "archetype_tags": ["support", "healer", "glacio_chafe_applier"],
     "base_field_time_secs": 5.2,
     "quickswap_field_time_secs": 4.8,
-    "quickswap_mv_multiplier": 1.0,
-    "er_requirement_base_pct": 220.0,
+    "quickswap_mv_multiplier": 1,
+    "er_requirement_base_pct": 220,
     "self_passives": {
       "hp_pct": 0.12
     },
@@ -2337,9 +2336,9 @@
     "outro_rule": {
       "is_teamwide": true,
       "target_element": null,
-      "element_amp": 0.0,
+      "element_amp": 0,
       "target_damage_kind": null,
-      "damage_kind_amp": 0.0,
+      "damage_kind_amp": 0,
       "all_dmg_amp": 0.15,
       "extra_buffs": {
         "atk_pct": 0.18
@@ -2373,10 +2372,10 @@
   {
     "resonator_id": "yangyang_xuanling",
     "archetype_tags": ["main_dps", "havoc_bane_applier", "quickswap_friendly"],
-    "base_field_time_secs": 12.0,
+    "base_field_time_secs": 12,
     "quickswap_field_time_secs": 9.8,
     "quickswap_mv_multiplier": 1.04,
-    "er_requirement_base_pct": 120.0,
+    "er_requirement_base_pct": 120,
     "self_passives": {
       "heavy_dmg_bonus": 0.2,
       "elemental_dmg_bonus": 0.15
@@ -2385,10 +2384,10 @@
     "outro_rule": {
       "is_teamwide": false,
       "target_element": null,
-      "element_amp": 0.0,
+      "element_amp": 0,
       "target_damage_kind": null,
-      "damage_kind_amp": 0.0,
-      "all_dmg_amp": 0.0
+      "damage_kind_amp": 0,
+      "all_dmg_amp": 0
     },
     "negative_status": {
       "status": "HavocBane",
@@ -2427,6 +2426,776 @@
         "forte_tree": 1,
         "scaling_stat": "Atk",
         "mv_lvl10": 8.428,
+        "hits": 4
+      }
+    ]
+  },
+  {
+    "resonator_id": "aalto",
+    "archetype_tags": ["sub_dps", "quickswap_friendly"],
+    "base_field_time_secs": 5.5,
+    "quickswap_field_time_secs": 4.5,
+    "quickswap_mv_multiplier": 1.04,
+    "er_requirement_base_pct": 130,
+    "self_passives": {
+      "elemental_dmg_bonus": 0.12
+    },
+    "stat_conversions": [],
+    "outro_rule": {
+      "is_teamwide": false,
+      "target_element": "Aero",
+      "element_amp": 0.23,
+      "target_damage_kind": null,
+      "damage_kind_amp": 0,
+      "all_dmg_amp": 0
+    },
+    "negative_status": null,
+    "actions": [
+      {
+        "label": "Flower in the Mist (Liberation)",
+        "damage_kind": "Liberation",
+        "forte_tree": 3,
+        "scaling_stat": "Atk",
+        "mv_lvl10": 8.5,
+        "hits": 2
+      },
+      {
+        "label": "Gate of Quandary & Mist Bullets (Basic)",
+        "damage_kind": "Basic",
+        "forte_tree": 0,
+        "scaling_stat": "Atk",
+        "mv_lvl10": 11.2,
+        "hits": 8
+      },
+      {
+        "label": "Shift Trick & Mist Avatar (Skill)",
+        "damage_kind": "Skill",
+        "forte_tree": 1,
+        "scaling_stat": "Atk",
+        "mv_lvl10": 6.8,
+        "hits": 4
+      }
+    ]
+  },
+  {
+    "resonator_id": "lumi",
+    "archetype_tags": ["sub_dps", "quickswap_friendly"],
+    "base_field_time_secs": 5.8,
+    "quickswap_field_time_secs": 4.8,
+    "quickswap_mv_multiplier": 1.04,
+    "er_requirement_base_pct": 135,
+    "self_passives": {
+      "elemental_dmg_bonus": 0.1,
+      "atk_pct": 0.1
+    },
+    "stat_conversions": [],
+    "outro_rule": {
+      "is_teamwide": false,
+      "target_element": null,
+      "element_amp": 0,
+      "target_damage_kind": "Skill",
+      "damage_kind_amp": 0.38,
+      "all_dmg_amp": 0
+    },
+    "negative_status": null,
+    "actions": [
+      {
+        "label": "Squeakie Express (Liberation)",
+        "damage_kind": "Liberation",
+        "forte_tree": 3,
+        "scaling_stat": "Atk",
+        "mv_lvl10": 8.8,
+        "hits": 2
+      },
+      {
+        "label": "Yellow/Red Light Laser & Basics (Forte)",
+        "damage_kind": "Basic",
+        "forte_tree": 2,
+        "scaling_stat": "Atk",
+        "mv_lvl10": 12.4,
+        "hits": 8
+      },
+      {
+        "label": "Energized Pounce & Rebound (Skill)",
+        "damage_kind": "Skill",
+        "forte_tree": 1,
+        "scaling_stat": "Atk",
+        "mv_lvl10": 6.2,
+        "hits": 3
+      }
+    ]
+  },
+  {
+    "resonator_id": "youhu",
+    "archetype_tags": ["support", "healer"],
+    "base_field_time_secs": 5,
+    "quickswap_field_time_secs": 4.6,
+    "quickswap_mv_multiplier": 1,
+    "er_requirement_base_pct": 160,
+    "self_passives": {
+      "elemental_dmg_bonus": 0.15
+    },
+    "stat_conversions": [],
+    "outro_rule": {
+      "is_teamwide": false,
+      "target_element": null,
+      "element_amp": 0,
+      "target_damage_kind": "Coordinated",
+      "damage_kind_amp": 1,
+      "all_dmg_amp": 0
+    },
+    "negative_status": null,
+    "actions": [
+      {
+        "label": "Fortune's Favor (Liberation)",
+        "damage_kind": "Liberation",
+        "forte_tree": 3,
+        "scaling_stat": "Atk",
+        "mv_lvl10": 5.4,
+        "hits": 2
+      },
+      {
+        "label": "Poetic Essence & Scroll Divination (Skill/Forte)",
+        "damage_kind": "Skill",
+        "forte_tree": 2,
+        "scaling_stat": "Atk",
+        "mv_lvl10": 7.2,
+        "hits": 4
+      },
+      {
+        "label": "Frosty Punch Basics",
+        "damage_kind": "Basic",
+        "forte_tree": 0,
+        "scaling_stat": "Atk",
+        "mv_lvl10": 3.4,
+        "hits": 4
+      }
+    ]
+  },
+  {
+    "resonator_id": "buling",
+    "archetype_tags": ["support", "healer", "electro_flare_applier"],
+    "base_field_time_secs": 5,
+    "quickswap_field_time_secs": 4.6,
+    "quickswap_mv_multiplier": 1,
+    "er_requirement_base_pct": 180,
+    "self_passives": {
+      "energy_regen": 0.1
+    },
+    "stat_conversions": [],
+    "outro_rule": {
+      "is_teamwide": true,
+      "target_element": null,
+      "element_amp": 0,
+      "target_damage_kind": null,
+      "damage_kind_amp": 0,
+      "all_dmg_amp": 0.15,
+      "extra_buffs": {
+        "skill_dmg_bonus": 0.15
+      }
+    },
+    "negative_status": {
+      "status": "ElectroFlare",
+      "applied_stacks": 4,
+      "detonation_procs": 2,
+      "detonation_amp_bonus": 0.15
+    },
+    "actions": [
+      {
+        "label": "Voltaic Sanctuary (Liberation)",
+        "damage_kind": "Liberation",
+        "forte_tree": 3,
+        "scaling_stat": "Atk",
+        "mv_lvl10": 6.2,
+        "hits": 2
+      },
+      {
+        "label": "Ward Talisman & Spark Mending (Skill)",
+        "damage_kind": "Skill",
+        "forte_tree": 1,
+        "scaling_stat": "Atk",
+        "mv_lvl10": 5.8,
+        "hits": 4
+      },
+      {
+        "label": "Thunder Charm Basics",
+        "damage_kind": "Basic",
+        "forte_tree": 0,
+        "scaling_stat": "Atk",
+        "mv_lvl10": 2.8,
+        "hits": 3
+      }
+    ]
+  },
+  {
+    "resonator_id": "rover_electro",
+    "archetype_tags": ["sub_dps", "electro_flare_applier", "quickswap_friendly"],
+    "base_field_time_secs": 6.5,
+    "quickswap_field_time_secs": 5.2,
+    "quickswap_mv_multiplier": 1.06,
+    "er_requirement_base_pct": 130,
+    "self_passives": {
+      "skill_dmg_bonus": 0.15,
+      "crit_rate": 0.08
+    },
+    "stat_conversions": [],
+    "outro_rule": {
+      "is_teamwide": false,
+      "target_element": "Electro",
+      "element_amp": 0.2,
+      "target_damage_kind": null,
+      "damage_kind_amp": 0,
+      "all_dmg_amp": 0
+    },
+    "negative_status": {
+      "status": "ElectroFlare",
+      "applied_stacks": 5,
+      "detonation_procs": 2,
+      "detonation_amp_bonus": 0.2
+    },
+    "actions": [
+      {
+        "label": "Tempest Verdict (Liberation)",
+        "damage_kind": "Liberation",
+        "forte_tree": 3,
+        "scaling_stat": "Atk",
+        "mv_lvl10": 13.5,
+        "hits": 2
+      },
+      {
+        "label": "Fulmination Riposte & Storm Counter (Skill/Forte)",
+        "damage_kind": "Skill",
+        "forte_tree": 2,
+        "scaling_stat": "Atk",
+        "mv_lvl10": 16.2,
+        "hits": 5
+      },
+      {
+        "label": "Arc Blade Basics & Intro",
+        "damage_kind": "Basic",
+        "forte_tree": 0,
+        "scaling_stat": "Atk",
+        "mv_lvl10": 6.4,
+        "hits": 5
+      }
+    ]
+  },
+  {
+    "resonator_id": "lucilla",
+    "archetype_tags": ["sub_dps", "coordinated_attacker", "echo_skill_dps", "battery"],
+    "base_field_time_secs": 6,
+    "quickswap_field_time_secs": 5.4,
+    "quickswap_mv_multiplier": 1,
+    "er_requirement_base_pct": 135,
+    "self_passives": {
+      "coordinated_dmg_bonus": 0.2,
+      "energy_regen": 0.1
+    },
+    "stat_conversions": [],
+    "outro_rule": {
+      "is_teamwide": false,
+      "target_element": "Glacio",
+      "element_amp": 0.2,
+      "target_damage_kind": "Echo",
+      "damage_kind_amp": 0.25,
+      "all_dmg_amp": 0
+    },
+    "negative_status": null,
+    "actions": [
+      {
+        "label": "Glacial Aria (Liberation)",
+        "damage_kind": "Liberation",
+        "forte_tree": 3,
+        "scaling_stat": "Atk",
+        "mv_lvl10": 10.8,
+        "hits": 2
+      },
+      {
+        "label": "Frost Echo Coordinated Attacks",
+        "damage_kind": "Coordinated",
+        "forte_tree": 2,
+        "scaling_stat": "Atk",
+        "mv_lvl10": 16.4,
+        "hits": 12
+      },
+      {
+        "label": "Astral Chime Skill & Echo Cast",
+        "damage_kind": "Echo",
+        "forte_tree": 1,
+        "scaling_stat": "Atk",
+        "mv_lvl10": 9.2,
+        "hits": 4
+      }
+    ]
+  },
+  {
+    "resonator_id": "rebecca",
+    "archetype_tags": ["sub_dps", "quickswap_friendly"],
+    "base_field_time_secs": 7,
+    "quickswap_field_time_secs": 5.2,
+    "quickswap_mv_multiplier": 1.08,
+    "er_requirement_base_pct": 125,
+    "self_passives": {
+      "heavy_dmg_bonus": 0.2,
+      "crit_dmg": 0.16
+    },
+    "stat_conversions": [],
+    "outro_rule": {
+      "is_teamwide": false,
+      "target_element": "Electro",
+      "element_amp": 0.2,
+      "target_damage_kind": "Heavy",
+      "damage_kind_amp": 0.25,
+      "all_dmg_amp": 0
+    },
+    "negative_status": null,
+    "actions": [
+      {
+        "label": "Guts Overdrive (Liberation)",
+        "damage_kind": "Liberation",
+        "forte_tree": 3,
+        "scaling_stat": "Atk",
+        "mv_lvl10": 13.8,
+        "hits": 3
+      },
+      {
+        "label": "Dual-Stance Heavy Barrage (Forte)",
+        "damage_kind": "Heavy",
+        "forte_tree": 2,
+        "scaling_stat": "Atk",
+        "mv_lvl10": 19.2,
+        "hits": 8
+      },
+      {
+        "label": "Night City Salvo Skill & Basics",
+        "damage_kind": "Skill",
+        "forte_tree": 1,
+        "scaling_stat": "Atk",
+        "mv_lvl10": 8.5,
+        "hits": 5
+      }
+    ]
+  },
+  {
+    "resonator_id": "lucy",
+    "archetype_tags": ["main_dps", "quickswap_friendly"],
+    "base_field_time_secs": 11.5,
+    "quickswap_field_time_secs": 8.6,
+    "quickswap_mv_multiplier": 1.08,
+    "er_requirement_base_pct": 120,
+    "self_passives": {
+      "basic_dmg_bonus": 0.2,
+      "elemental_dmg_bonus": 0.15
+    },
+    "stat_conversions": [],
+    "outro_rule": {
+      "is_teamwide": false,
+      "target_element": "Spectro",
+      "element_amp": 0.2,
+      "target_damage_kind": null,
+      "damage_kind_amp": 0,
+      "all_dmg_amp": 0
+    },
+    "negative_status": null,
+    "actions": [
+      {
+        "label": "Netrunner Monowire Basics",
+        "damage_kind": "Basic",
+        "forte_tree": 0,
+        "scaling_stat": "Atk",
+        "mv_lvl10": 31.5,
+        "hits": 16
+      },
+      {
+        "label": "Quickhack Overload & Monowire Breach (Skill/Forte)",
+        "damage_kind": "Skill",
+        "forte_tree": 2,
+        "scaling_stat": "Atk",
+        "mv_lvl10": 24.5,
+        "hits": 8
+      },
+      {
+        "label": "Deep Dive (Liberation)",
+        "damage_kind": "Liberation",
+        "forte_tree": 3,
+        "scaling_stat": "Atk",
+        "mv_lvl10": 15.8,
+        "hits": 3
+      }
+    ]
+  },
+  {
+    "resonator_id": "sigrika",
+    "archetype_tags": ["main_dps", "echo_skill_dps"],
+    "base_field_time_secs": 11.8,
+    "quickswap_field_time_secs": 10.8,
+    "quickswap_mv_multiplier": 1,
+    "er_requirement_base_pct": 120,
+    "self_passives": {
+      "echo_dmg_bonus": 0.25,
+      "crit_rate": 0.08
+    },
+    "stat_conversions": [],
+    "outro_rule": {
+      "is_teamwide": false,
+      "target_element": null,
+      "element_amp": 0,
+      "target_damage_kind": null,
+      "damage_kind_amp": 0,
+      "all_dmg_amp": 0
+    },
+    "negative_status": null,
+    "actions": [
+      {
+        "label": "Echo Tempest & Resonant Gale (Forte Echo)",
+        "damage_kind": "Echo",
+        "forte_tree": 2,
+        "scaling_stat": "Atk",
+        "mv_lvl10": 37.5,
+        "hits": 10,
+        "self_buffs": {
+          "echo_dmg_bonus": 0.15
+        }
+      },
+      {
+        "label": "Skybreaker Liberation (Echo Burst)",
+        "damage_kind": "Echo",
+        "forte_tree": 3,
+        "scaling_stat": "Atk",
+        "mv_lvl10": 16,
+        "hits": 3
+      },
+      {
+        "label": "Zephyr Gauntlet Heavy Chains",
+        "damage_kind": "Heavy",
+        "forte_tree": 0,
+        "scaling_stat": "Atk",
+        "mv_lvl10": 16.5,
+        "hits": 8
+      },
+      {
+        "label": "Gale Resonance Skill & Echo Cast",
+        "damage_kind": "Skill",
+        "forte_tree": 1,
+        "scaling_stat": "Atk",
+        "mv_lvl10": 10,
+        "hits": 4
+      }
+    ]
+  },
+  {
+    "resonator_id": "denia",
+    "archetype_tags": ["sub_dps", "support", "fusion_burst_applier", "quickswap_friendly"],
+    "base_field_time_secs": 6.4,
+    "quickswap_field_time_secs": 5.3,
+    "quickswap_mv_multiplier": 1.04,
+    "er_requirement_base_pct": 135,
+    "self_passives": {
+      "skill_dmg_bonus": 0.18,
+      "elemental_dmg_bonus": 0.12
+    },
+    "stat_conversions": [],
+    "outro_rule": {
+      "is_teamwide": true,
+      "target_element": "Fusion",
+      "element_amp": 0.2,
+      "target_damage_kind": "Skill",
+      "damage_kind_amp": 0.2,
+      "all_dmg_amp": 0,
+      "extra_buffs": {
+        "atk_pct": 0.15
+      }
+    },
+    "negative_status": {
+      "status": "FusionBurst",
+      "applied_stacks": 5,
+      "detonation_procs": 2,
+      "detonation_amp_bonus": 0.2
+    },
+    "actions": [
+      {
+        "label": "Breakdown Finale (Liberation)",
+        "damage_kind": "Liberation",
+        "forte_tree": 3,
+        "scaling_stat": "Atk",
+        "mv_lvl10": 12.6,
+        "hits": 2
+      },
+      {
+        "label": "Stagecraft Flare & Off-Field Curtain Blaze (Skill/Forte)",
+        "damage_kind": "Skill",
+        "forte_tree": 2,
+        "scaling_stat": "Atk",
+        "mv_lvl10": 17.8,
+        "hits": 8
+      },
+      {
+        "label": "Encore Ember Basics",
+        "damage_kind": "Basic",
+        "forte_tree": 0,
+        "scaling_stat": "Atk",
+        "mv_lvl10": 6.4,
+        "hits": 5
+      }
+    ]
+  },
+  {
+    "resonator_id": "hiyuki",
+    "archetype_tags": ["main_dps", "glacio_chafe_applier"],
+    "base_field_time_secs": 12,
+    "quickswap_field_time_secs": 11.2,
+    "quickswap_mv_multiplier": 1,
+    "er_requirement_base_pct": 125,
+    "self_passives": {
+      "liberation_dmg_bonus": 0.25,
+      "crit_dmg": 0.2,
+      "elemental_dmg_bonus": 0.12
+    },
+    "stat_conversions": [],
+    "outro_rule": {
+      "is_teamwide": false,
+      "target_element": null,
+      "element_amp": 0,
+      "target_damage_kind": null,
+      "damage_kind_amp": 0,
+      "all_dmg_amp": 0
+    },
+    "negative_status": {
+      "status": "GlacioChafe",
+      "applied_stacks": 6,
+      "detonation_procs": 3,
+      "detonation_amp_bonus": 0.3
+    },
+    "actions": [
+      {
+        "label": "Winter Eclipse & Frozen Finale (Liberation)",
+        "damage_kind": "Liberation",
+        "forte_tree": 3,
+        "scaling_stat": "Atk",
+        "mv_lvl10": 46.5,
+        "hits": 6
+      },
+      {
+        "label": "Blizzard Iaijutsu & Glacio Chafe Skill (Forte/Skill)",
+        "damage_kind": "Skill",
+        "forte_tree": 2,
+        "scaling_stat": "Atk",
+        "mv_lvl10": 24.5,
+        "hits": 6
+      },
+      {
+        "label": "Frostfall Sword Chains (Basic)",
+        "damage_kind": "Basic",
+        "forte_tree": 0,
+        "scaling_stat": "Atk",
+        "mv_lvl10": 13.8,
+        "hits": 8
+      }
+    ]
+  },
+  {
+    "resonator_id": "qingxiao",
+    "archetype_tags": ["main_dps", "quickswap_friendly"],
+    "base_field_time_secs": 11.5,
+    "quickswap_field_time_secs": 8.2,
+    "quickswap_mv_multiplier": 1.1,
+    "er_requirement_base_pct": 120,
+    "self_passives": {
+      "basic_dmg_bonus": 0.18,
+      "skill_dmg_bonus": 0.15
+    },
+    "stat_conversions": [],
+    "outro_rule": {
+      "is_teamwide": false,
+      "target_element": "Aero",
+      "element_amp": 0.2,
+      "target_damage_kind": "Skill",
+      "damage_kind_amp": 0.2,
+      "all_dmg_amp": 0
+    },
+    "negative_status": null,
+    "actions": [
+      {
+        "label": "Swift Bamboo Swordplay (Basic)",
+        "damage_kind": "Basic",
+        "forte_tree": 0,
+        "scaling_stat": "Atk",
+        "mv_lvl10": 29.8,
+        "hits": 14
+      },
+      {
+        "label": "Cloud Piercer & Windstep (Skill/Forte)",
+        "damage_kind": "Skill",
+        "forte_tree": 2,
+        "scaling_stat": "Atk",
+        "mv_lvl10": 25.4,
+        "hits": 8
+      },
+      {
+        "label": "Emerald Gale (Liberation)",
+        "damage_kind": "Liberation",
+        "forte_tree": 3,
+        "scaling_stat": "Atk",
+        "mv_lvl10": 15.8,
+        "hits": 3
+      }
+    ]
+  },
+  {
+    "resonator_id": "hsin",
+    "archetype_tags": ["main_dps", "coordinated_attacker", "electro_flare_applier"],
+    "base_field_time_secs": 11.8,
+    "quickswap_field_time_secs": 10.8,
+    "quickswap_mv_multiplier": 1,
+    "er_requirement_base_pct": 125,
+    "self_passives": {
+      "coordinated_dmg_bonus": 0.3,
+      "crit_rate": 0.08
+    },
+    "stat_conversions": [],
+    "outro_rule": {
+      "is_teamwide": false,
+      "target_element": null,
+      "element_amp": 0,
+      "target_damage_kind": null,
+      "damage_kind_amp": 0,
+      "all_dmg_amp": 0
+    },
+    "negative_status": {
+      "status": "ElectroFlare",
+      "applied_stacks": 6,
+      "detonation_procs": 3,
+      "detonation_amp_bonus": 0.35
+    },
+    "actions": [
+      {
+        "label": "Lightning Chorus & Arc Strikes (Coordinated)",
+        "damage_kind": "Coordinated",
+        "forte_tree": 2,
+        "scaling_stat": "Atk",
+        "mv_lvl10": 39.2,
+        "hits": 18
+      },
+      {
+        "label": "Thunder Apotheosis (Liberation)",
+        "damage_kind": "Liberation",
+        "forte_tree": 3,
+        "scaling_stat": "Atk",
+        "mv_lvl10": 23.4,
+        "hits": 4
+      },
+      {
+        "label": "Arc Lattice Skill & Electro Flare Procs",
+        "damage_kind": "Skill",
+        "forte_tree": 1,
+        "scaling_stat": "Atk",
+        "mv_lvl10": 18.8,
+        "hits": 6
+      }
+    ]
+  },
+  {
+    "resonator_id": "jingran",
+    "archetype_tags": ["main_dps", "fusion_burst_applier"],
+    "base_field_time_secs": 12.2,
+    "quickswap_field_time_secs": 11.4,
+    "quickswap_mv_multiplier": 1,
+    "er_requirement_base_pct": 120,
+    "self_passives": {
+      "skill_dmg_bonus": 0.22,
+      "liberation_dmg_bonus": 0.18
+    },
+    "stat_conversions": [],
+    "outro_rule": {
+      "is_teamwide": false,
+      "target_element": null,
+      "element_amp": 0,
+      "target_damage_kind": null,
+      "damage_kind_amp": 0,
+      "all_dmg_amp": 0
+    },
+    "negative_status": {
+      "status": "FusionBurst",
+      "applied_stacks": 5,
+      "detonation_procs": 2,
+      "detonation_amp_bonus": 0.25
+    },
+    "actions": [
+      {
+        "label": "Phoenix Verdict & Solar Cinder (Skill/Forte)",
+        "damage_kind": "Skill",
+        "forte_tree": 2,
+        "scaling_stat": "Atk",
+        "mv_lvl10": 41,
+        "hits": 10
+      },
+      {
+        "label": "Crimson Dominion (Liberation)",
+        "damage_kind": "Liberation",
+        "forte_tree": 3,
+        "scaling_stat": "Atk",
+        "mv_lvl10": 27.6,
+        "hits": 4
+      },
+      {
+        "label": "Ember Dance Sword Chains (Basic)",
+        "damage_kind": "Basic",
+        "forte_tree": 0,
+        "scaling_stat": "Atk",
+        "mv_lvl10": 14.4,
+        "hits": 8
+      }
+    ]
+  },
+  {
+    "resonator_id": "suoming",
+    "archetype_tags": ["sub_dps", "electro_flare_applier", "quickswap_friendly"],
+    "base_field_time_secs": 7,
+    "quickswap_field_time_secs": 5.5,
+    "quickswap_mv_multiplier": 1.08,
+    "er_requirement_base_pct": 125,
+    "self_passives": {
+      "basic_dmg_bonus": 0.18,
+      "liberation_dmg_bonus": 0.15
+    },
+    "stat_conversions": [],
+    "outro_rule": {
+      "is_teamwide": false,
+      "target_element": "Electro",
+      "element_amp": 0.2,
+      "target_damage_kind": "Coordinated",
+      "damage_kind_amp": 0.25,
+      "all_dmg_amp": 0
+    },
+    "negative_status": {
+      "status": "ElectroFlare",
+      "applied_stacks": 4,
+      "detonation_procs": 2,
+      "detonation_amp_bonus": 0.2
+    },
+    "actions": [
+      {
+        "label": "Lightning Cadence & Voltaic Edge (Basic/Forte)",
+        "damage_kind": "Basic",
+        "forte_tree": 2,
+        "scaling_stat": "Atk",
+        "mv_lvl10": 21.8,
+        "hits": 10
+      },
+      {
+        "label": "Storm Overture (Liberation)",
+        "damage_kind": "Liberation",
+        "forte_tree": 3,
+        "scaling_stat": "Atk",
+        "mv_lvl10": 14.2,
+        "hits": 3
+      },
+      {
+        "label": "Arc Sever Skill & Intro",
+        "damage_kind": "Skill",
+        "forte_tree": 1,
+        "scaling_stat": "Atk",
+        "mv_lvl10": 7,
         "hits": 4
       }
     ]

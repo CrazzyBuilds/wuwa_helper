@@ -837,7 +837,7 @@
       "heavy_amp": 0.25
     },
     "scaling_stat": "Atk",
-    "primary_damage_kind": "Skill",
+    "primary_damage_kind": "Echo",
     "role": "Main DPS",
     "recommended_er_pct": 100,
     "recommended_layout": "4-3-3-1-1",
@@ -1647,11 +1647,10 @@
       "mist_blade_skill": 3.75,
       "tranquil_tempest_liberation": 9.86
     },
-    "outro_buff_note": "+25% Crit DMG / +20% Echo/Skill Amp",
+    "outro_buff_note": "+50% Echo Skill Amp / +30% Crit DMG (équipe)",
     "outro_buffs": {
-      "crit_dmg": 0.25,
-      "skill_amp": 0.2,
-      "echo_amp": 0.2
+      "echo_amp": 0.5,
+      "crit_dmg": 0.3
     },
     "scaling_stat": "Atk",
     "primary_damage_kind": "Heavy",
@@ -2600,6 +2599,893 @@
       "2": "+35% Heavy Attack DMG",
       "3": "+25% ATK après Circuit Forte",
       "6": "Ignore 20% DEF & +30% Amp"
+    }
+  },
+  {
+    "id": "aalto",
+    "name": "Aalto",
+    "element": "Aero",
+    "rarity": 4,
+    "weapon_type": "Pistols",
+    "base_stats_lvl90": {
+      "id": "aalto",
+      "name": "Aalto",
+      "element": "Aero",
+      "level": 90,
+      "base_atk": 262.5,
+      "base_hp": 9850,
+      "base_def": 1075,
+      "base_crit_rate": 0.05,
+      "base_crit_dmg": 1.5,
+      "base_energy_regen": 1
+    },
+    "skill_multipliers": {
+      "flower_in_the_mist_liberation": 5.96,
+      "gate_of_quandary_basic": 3.12,
+      "mist_avatar_skill": 3.45,
+      "misty_cover_forte": 4.18
+    },
+    "outro_buff_note": "+23% Aero Amp",
+    "outro_buffs": {
+      "elemental_amp": 0.23
+    },
+    "scaling_stat": "Atk",
+    "primary_damage_kind": "Basic",
+    "role": "Sub-DPS",
+    "recommended_er_pct": 130,
+    "recommended_layout": "4-3-3-1-1",
+    "recommended_sonata_id": "moonlit_clouds",
+    "recommended_sonata_pieces": 5,
+    "recommended_substats": ["CritRate", "CritDmg", "AtkPct", "BasicDmgPct", "EnergyRegen"],
+    "outro_is_teamwide": false,
+    "sequence_bonuses": {
+      "2": {
+        "atk_pct": 0.15
+      },
+      "4": {
+        "skill_dmg_bonus": 0.3
+      },
+      "5": {
+        "elemental_dmg_bonus": 0.25
+      },
+      "6": {
+        "crit_rate": 0.08
+      }
+    },
+    "sequence_notes": {
+      "2": "+15% ATK contre cibles provoquées par Mist Avatar",
+      "4": "+30% Mist Bullet DMG",
+      "5": "+25% Aero DMG en passant à travers la brume",
+      "6": "+8% Crit Rate après Libération"
+    }
+  },
+  {
+    "id": "lumi",
+    "name": "Lumi",
+    "element": "Electro",
+    "rarity": 4,
+    "weapon_type": "Broadblade",
+    "base_stats_lvl90": {
+      "id": "lumi",
+      "name": "Lumi",
+      "element": "Electro",
+      "level": 90,
+      "base_atk": 337.5,
+      "base_hp": 8500,
+      "base_def": 892,
+      "base_crit_rate": 0.05,
+      "base_crit_dmg": 1.5,
+      "base_energy_regen": 1
+    },
+    "skill_multipliers": {
+      "energized_pounce_skill": 4.35,
+      "laser_forte_basic": 5.42,
+      "squeakie_express_liberation": 7.12,
+      "yellow_light_basic": 3.24
+    },
+    "outro_buff_note": "+38% Skill Amp",
+    "outro_buffs": {
+      "skill_amp": 0.38
+    },
+    "scaling_stat": "Atk",
+    "primary_damage_kind": "Basic",
+    "role": "Sub-DPS",
+    "recommended_er_pct": 135,
+    "recommended_layout": "4-3-3-1-1",
+    "recommended_sonata_id": "moonlit_clouds",
+    "recommended_sonata_pieces": 5,
+    "recommended_substats": ["CritRate", "CritDmg", "AtkPct", "BasicDmgPct", "EnergyRegen"],
+    "outro_is_teamwide": false,
+    "sequence_bonuses": {
+      "2": {
+        "def_ignore": 0.2
+      },
+      "3": {
+        "liberation_dmg_bonus": 0.3
+      },
+      "4": {
+        "basic_dmg_bonus": 0.3
+      },
+      "6": {
+        "atk_pct": 0.2
+      }
+    },
+    "sequence_notes": {
+      "2": "Ignore 20% DEF sur Pounce/Rebound",
+      "3": "+30% Liberation DMG",
+      "4": "+30% Basic Attack DMG",
+      "6": "+20% ATK équipe après Libération"
+    }
+  },
+  {
+    "id": "youhu",
+    "name": "Youhu",
+    "element": "Glacio",
+    "rarity": 4,
+    "weapon_type": "Gauntlets",
+    "base_stats_lvl90": {
+      "id": "youhu",
+      "name": "Youhu",
+      "element": "Glacio",
+      "level": 90,
+      "base_atk": 262.5,
+      "base_hp": 9975,
+      "base_def": 1051,
+      "base_crit_rate": 0.05,
+      "base_crit_dmg": 1.5,
+      "base_energy_regen": 1
+    },
+    "skill_multipliers": {
+      "antique_appraisal_forte": 3.85,
+      "fortune_favor_liberation": 5.12,
+      "poetic_essence_basic": 2.65,
+      "scroll_divination_skill": 3.15
+    },
+    "outro_buff_note": "+100% Coordinated Attack DMG Amp",
+    "outro_buffs": {
+      "coordinated_amp": 1
+    },
+    "scaling_stat": "Atk",
+    "primary_damage_kind": "Skill",
+    "role": "Support / Healer",
+    "recommended_er_pct": 160,
+    "recommended_layout": "4-3-3-1-1",
+    "recommended_sonata_id": "rejuvenating_glow",
+    "recommended_sonata_pieces": 5,
+    "recommended_substats": ["EnergyRegen", "AtkPct", "CritRate", "CritDmg", "SkillDmgPct"],
+    "outro_is_teamwide": false,
+    "sequence_bonuses": {
+      "2": {
+        "skill_dmg_bonus": 0.25
+      },
+      "3": {
+        "atk_pct": 0.2
+      },
+      "5": {
+        "crit_rate": 0.15
+      },
+      "6": {
+        "crit_dmg": 0.45
+      }
+    },
+    "sequence_notes": {
+      "2": "Double les effets d'Auspice",
+      "3": "+20% ATK",
+      "5": "+15% Crit Rate après Intro",
+      "6": "Jusqu'à +45% Crit DMG sur Antiques"
+    }
+  },
+  {
+    "id": "buling",
+    "name": "Buling",
+    "element": "Electro",
+    "rarity": 4,
+    "weapon_type": "Rectifier",
+    "base_stats_lvl90": {
+      "id": "buling",
+      "name": "Buling",
+      "element": "Electro",
+      "level": 90,
+      "base_atk": 275,
+      "base_hp": 10375,
+      "base_def": 1087,
+      "base_crit_rate": 0.05,
+      "base_crit_dmg": 1.5,
+      "base_energy_regen": 1
+    },
+    "skill_multipliers": {
+      "spark_mending_skill": 2.95,
+      "thunder_charm_basic": 2.15,
+      "voltaic_sanctuary_liberation": 4.85,
+      "ward_talisman_forte": 3.45
+    },
+    "outro_buff_note": "+15% All-DMG Amp / +15% Skill DMG (équipe)",
+    "outro_buffs": {
+      "amplification_bonus": 0.15,
+      "skill_dmg_bonus": 0.15
+    },
+    "scaling_stat": "Atk",
+    "primary_damage_kind": "Skill",
+    "role": "Support / Healer",
+    "recommended_er_pct": 180,
+    "recommended_layout": "4-3-3-1-1",
+    "recommended_sonata_id": "rejuvenating_glow",
+    "recommended_sonata_pieces": 5,
+    "recommended_substats": ["EnergyRegen", "AtkPct", "CritRate", "CritDmg", "SkillDmgPct"],
+    "outro_is_teamwide": true,
+    "sequence_bonuses": {
+      "1": {
+        "energy_regen": 0.15
+      },
+      "2": {
+        "atk_pct": 0.15
+      },
+      "4": {
+        "skill_dmg_bonus": 0.2
+      },
+      "6": {
+        "elemental_dmg_bonus": 0.2
+      }
+    },
+    "sequence_notes": {
+      "1": "+15% ER & meilleure application Electro Flare",
+      "2": "+15% ATK après soin",
+      "4": "+20% Skill DMG équipe prolongé",
+      "6": "+20% Electro DMG"
+    }
+  },
+  {
+    "id": "rover_electro",
+    "name": "Rover (Electro)",
+    "element": "Electro",
+    "rarity": 5,
+    "weapon_type": "Sword",
+    "base_stats_lvl90": {
+      "id": "rover_electro",
+      "name": "Rover (Electro)",
+      "element": "Electro",
+      "level": 90,
+      "base_atk": 437.5,
+      "base_hp": 10775,
+      "base_def": 1136,
+      "base_crit_rate": 0.05,
+      "base_crit_dmg": 1.5,
+      "base_energy_regen": 1
+    },
+    "skill_multipliers": {
+      "arc_blade_basic": 3.85,
+      "fulmination_riposte_forte": 7.45,
+      "storm_counter_skill": 5.62,
+      "tempest_verdict_liberation": 10.65
+    },
+    "outro_buff_note": "+20% Electro Amp",
+    "outro_buffs": {
+      "elemental_amp": 0.2
+    },
+    "scaling_stat": "Atk",
+    "primary_damage_kind": "Skill",
+    "role": "Sub-DPS",
+    "recommended_er_pct": 130,
+    "recommended_layout": "4-3-3-1-1",
+    "recommended_sonata_id": "void_thunder",
+    "recommended_sonata_pieces": 5,
+    "recommended_substats": ["CritRate", "CritDmg", "AtkPct", "SkillDmgPct", "EnergyRegen"],
+    "outro_is_teamwide": false,
+    "sequence_bonuses": {
+      "1": {
+        "crit_rate": 0.12
+      },
+      "2": {
+        "elemental_dmg_bonus": 0.15
+      },
+      "4": {
+        "skill_dmg_bonus": 0.25
+      },
+      "6": {
+        "res_shred": 0.1,
+        "crit_dmg": 0.25
+      }
+    },
+    "sequence_notes": {
+      "1": "+12% Crit Rate après parade/riposte",
+      "2": "+15% Electro DMG",
+      "4": "+25% Skill DMG sur Riposte",
+      "6": "-10% Electro RES & +25% Crit DMG"
+    }
+  },
+  {
+    "id": "lucilla",
+    "name": "Lucilla",
+    "element": "Glacio",
+    "rarity": 5,
+    "weapon_type": "Rectifier",
+    "base_stats_lvl90": {
+      "id": "lucilla",
+      "name": "Lucilla",
+      "element": "Glacio",
+      "level": 90,
+      "base_atk": 387.5,
+      "base_hp": 11650,
+      "base_def": 1148,
+      "base_crit_rate": 0.05,
+      "base_crit_dmg": 1.5,
+      "base_energy_regen": 1
+    },
+    "skill_multipliers": {
+      "astral_chime_skill": 4.15,
+      "frost_echo_coordinated": 6.42,
+      "glacial_aria_liberation": 9.24,
+      "resonance_cadence_forte": 5.85
+    },
+    "outro_buff_note": "+20% Glacio / +25% Echo Skill Amp",
+    "outro_buffs": {
+      "elemental_amp": 0.2,
+      "echo_amp": 0.25
+    },
+    "scaling_stat": "Atk",
+    "primary_damage_kind": "Coordinated",
+    "role": "Sub-DPS",
+    "recommended_er_pct": 135,
+    "recommended_layout": "4-3-3-1-1",
+    "recommended_sonata_id": "empyrean_anthem",
+    "recommended_sonata_pieces": 5,
+    "recommended_substats": ["CritRate", "CritDmg", "AtkPct", "EnergyRegen", "SkillDmgPct"],
+    "outro_is_teamwide": false,
+    "sequence_bonuses": {
+      "1": {
+        "energy_regen": 0.15,
+        "crit_rate": 0.12
+      },
+      "2": {
+        "echo_dmg_bonus": 0.25,
+        "coordinated_dmg_bonus": 0.25
+      },
+      "3": {
+        "atk_pct": 0.25
+      },
+      "6": {
+        "crit_dmg": 0.45,
+        "amplification_bonus": 0.15
+      }
+    },
+    "sequence_notes": {
+      "1": "+15% ER & +12% Crit Rate (batterie Concerto accélérée)",
+      "2": "+25% Echo & Coordinated DMG",
+      "3": "+25% ATK",
+      "6": "+45% Crit DMG & +15% All-DMG Amp"
+    }
+  },
+  {
+    "id": "rebecca",
+    "name": "Rebecca",
+    "element": "Electro",
+    "rarity": 5,
+    "weapon_type": "Pistols",
+    "base_stats_lvl90": {
+      "id": "rebecca",
+      "name": "Rebecca",
+      "element": "Electro",
+      "level": 90,
+      "base_atk": 412.5,
+      "base_hp": 10950,
+      "base_def": 1124,
+      "base_crit_rate": 0.05,
+      "base_crit_dmg": 1.5,
+      "base_energy_regen": 1
+    },
+    "skill_multipliers": {
+      "dual_stance_barrage_heavy": 7.28,
+      "guts_overdrive_liberation": 10.45,
+      "night_city_salvo_skill": 5.15,
+      "recoil_burst_basic": 3.92
+    },
+    "outro_buff_note": "+20% Electro / +25% Heavy Amp",
+    "outro_buffs": {
+      "elemental_amp": 0.2,
+      "heavy_amp": 0.25
+    },
+    "scaling_stat": "Atk",
+    "primary_damage_kind": "Heavy",
+    "role": "Sub-DPS",
+    "recommended_er_pct": 125,
+    "recommended_layout": "4-3-3-1-1",
+    "recommended_sonata_id": "void_thunder",
+    "recommended_sonata_pieces": 5,
+    "recommended_substats": ["CritRate", "CritDmg", "AtkPct", "HeavyDmgPct", "EnergyRegen"],
+    "outro_is_teamwide": false,
+    "sequence_bonuses": {
+      "1": {
+        "crit_rate": 0.15
+      },
+      "2": {
+        "heavy_dmg_bonus": 0.3
+      },
+      "3": {
+        "atk_pct": 0.25
+      },
+      "6": {
+        "crit_dmg": 0.5,
+        "def_ignore": 0.15
+      }
+    },
+    "sequence_notes": {
+      "1": "+15% Crit Rate en changement de posture",
+      "2": "+30% Heavy Attack DMG",
+      "3": "+25% ATK en Dual-Stance",
+      "6": "+50% Crit DMG & ignore 15% DEF"
+    }
+  },
+  {
+    "id": "lucy",
+    "name": "Lucy",
+    "element": "Spectro",
+    "rarity": 5,
+    "weapon_type": "Pistols",
+    "base_stats_lvl90": {
+      "id": "lucy",
+      "name": "Lucy",
+      "element": "Spectro",
+      "level": 90,
+      "base_atk": 437.5,
+      "base_hp": 10650,
+      "base_def": 1136,
+      "base_crit_rate": 0.05,
+      "base_crit_dmg": 1.5,
+      "base_energy_regen": 1
+    },
+    "skill_multipliers": {
+      "deep_dive_liberation": 11.45,
+      "monowire_breach_skill": 6.45,
+      "netrunner_combo_basic": 7.82,
+      "quickhack_overload_forte": 8.65
+    },
+    "outro_buff_note": "+20% Spectro Amp",
+    "outro_buffs": {
+      "elemental_amp": 0.2
+    },
+    "scaling_stat": "Atk",
+    "primary_damage_kind": "Basic",
+    "role": "Main DPS",
+    "recommended_er_pct": 120,
+    "recommended_layout": "4-3-3-1-1",
+    "recommended_sonata_id": "rite_of_gilded_revelation",
+    "recommended_sonata_pieces": 5,
+    "recommended_substats": ["CritRate", "CritDmg", "AtkPct", "BasicDmgPct", "EnergyRegen"],
+    "outro_is_teamwide": false,
+    "sequence_bonuses": {
+      "1": {
+        "crit_rate": 0.15
+      },
+      "2": {
+        "basic_dmg_bonus": 0.3,
+        "skill_dmg_bonus": 0.2
+      },
+      "3": {
+        "atk_pct": 0.25
+      },
+      "6": {
+        "crit_dmg": 0.55,
+        "def_ignore": 0.18
+      }
+    },
+    "sequence_notes": {
+      "1": "+15% Crit Rate sous Quickhack",
+      "2": "+30% Basic DMG & +20% Skill DMG",
+      "3": "+25% ATK",
+      "6": "+55% Crit DMG & ignore 18% DEF"
+    }
+  },
+  {
+    "id": "sigrika",
+    "name": "Sigrika",
+    "element": "Aero",
+    "rarity": 5,
+    "weapon_type": "Gauntlets",
+    "base_stats_lvl90": {
+      "id": "sigrika",
+      "name": "Sigrika",
+      "element": "Aero",
+      "level": 90,
+      "base_atk": 450,
+      "base_hp": 10825,
+      "base_def": 1160,
+      "base_crit_rate": 0.05,
+      "base_crit_dmg": 1.5,
+      "base_energy_regen": 1
+    },
+    "skill_multipliers": {
+      "echo_tempest_forte": 11.85,
+      "gale_resonance_skill": 6.24,
+      "skybreaker_liberation": 12.65,
+      "zephyr_gauntlet_heavy": 7.42
+    },
+    "scaling_stat": "Atk",
+    "primary_damage_kind": "Echo",
+    "role": "Main DPS",
+    "recommended_er_pct": 120,
+    "recommended_layout": "4-3-3-1-1",
+    "recommended_sonata_id": "law_of_harmony",
+    "recommended_secondary_sonata_id": "sierra_gale",
+    "recommended_sonata_pieces": 3,
+    "recommended_substats": ["CritRate", "CritDmg", "AtkPct", "HeavyDmgPct", "EnergyRegen"],
+    "outro_is_teamwide": false,
+    "sequence_bonuses": {
+      "1": {
+        "crit_rate": 0.15,
+        "echo_dmg_bonus": 0.2
+      },
+      "2": {
+        "atk_pct": 0.28
+      },
+      "3": {
+        "echo_amp": 0.25
+      },
+      "6": {
+        "crit_dmg": 0.55,
+        "def_ignore": 0.2
+      }
+    },
+    "sequence_notes": {
+      "1": "+15% Crit Rate & +20% Echo Skill DMG",
+      "2": "+28% ATK après déclenchement d'Écho",
+      "3": "+25% Echo Skill Amp personnel",
+      "6": "+55% Crit DMG & ignore 20% DEF"
+    }
+  },
+  {
+    "id": "denia",
+    "name": "Denia",
+    "element": "Fusion",
+    "rarity": 5,
+    "weapon_type": "Rectifier",
+    "base_stats_lvl90": {
+      "id": "denia",
+      "name": "Denia",
+      "element": "Fusion",
+      "level": 90,
+      "base_atk": 387.5,
+      "base_hp": 11525,
+      "base_def": 1136,
+      "base_crit_rate": 0.05,
+      "base_crit_dmg": 1.5,
+      "base_energy_regen": 1
+    },
+    "skill_multipliers": {
+      "breakdown_finale_liberation": 9.65,
+      "curtain_blaze_forte": 6.45,
+      "encore_ember_basic": 3.42,
+      "stagecraft_flare_skill": 5.28
+    },
+    "outro_buff_note": "+20% Fusion / +20% Skill Amp / +15% ATK (équipe)",
+    "outro_buffs": {
+      "elemental_amp": 0.2,
+      "skill_amp": 0.2,
+      "atk_pct": 0.15
+    },
+    "scaling_stat": "Atk",
+    "primary_damage_kind": "Skill",
+    "role": "Sub-DPS",
+    "recommended_er_pct": 135,
+    "recommended_layout": "4-3-3-1-1",
+    "recommended_sonata_id": "flaming_clawprint",
+    "recommended_sonata_pieces": 5,
+    "recommended_substats": ["CritRate", "CritDmg", "AtkPct", "SkillDmgPct", "EnergyRegen"],
+    "outro_is_teamwide": true,
+    "sequence_bonuses": {
+      "1": {
+        "energy_regen": 0.15,
+        "crit_rate": 0.12
+      },
+      "2": {
+        "elemental_dmg_bonus": 0.2,
+        "atk_pct": 0.15
+      },
+      "3": {
+        "skill_dmg_bonus": 0.35
+      },
+      "6": {
+        "crit_dmg": 0.45,
+        "amplification_bonus": 0.18
+      }
+    },
+    "sequence_notes": {
+      "1": "+15% ER & +12% Crit Rate en mode Breakdown",
+      "2": "+20% Fusion DMG & +15% ATK équipe",
+      "3": "+35% Skill DMG",
+      "6": "+45% Crit DMG & +18% All-DMG Amp"
+    }
+  },
+  {
+    "id": "hiyuki",
+    "name": "Hiyuki",
+    "element": "Glacio",
+    "rarity": 5,
+    "weapon_type": "Sword",
+    "base_stats_lvl90": {
+      "id": "hiyuki",
+      "name": "Hiyuki",
+      "element": "Glacio",
+      "level": 90,
+      "base_atk": 462.5,
+      "base_hp": 10625,
+      "base_def": 1148,
+      "base_crit_rate": 0.05,
+      "base_crit_dmg": 1.5,
+      "base_energy_regen": 1
+    },
+    "skill_multipliers": {
+      "blizzard_iaijutsu_forte": 9.85,
+      "frostfall_slash_basic": 5.12,
+      "glacio_chafe_skill": 6.84,
+      "winter_eclipse_liberation": 15.42
+    },
+    "scaling_stat": "Atk",
+    "primary_damage_kind": "Liberation",
+    "role": "Main DPS",
+    "recommended_er_pct": 125,
+    "recommended_layout": "4-3-3-1-1",
+    "recommended_sonata_id": "frosty_resolve",
+    "recommended_sonata_pieces": 5,
+    "recommended_substats": ["CritRate", "CritDmg", "AtkPct", "LiberationDmgPct", "EnergyRegen"],
+    "outro_is_teamwide": false,
+    "sequence_bonuses": {
+      "1": {
+        "crit_rate": 0.15,
+        "liberation_dmg_bonus": 0.2
+      },
+      "2": {
+        "res_shred": 0.12,
+        "atk_pct": 0.2
+      },
+      "3": {
+        "liberation_amp": 0.28
+      },
+      "6": {
+        "crit_dmg": 0.6,
+        "def_ignore": 0.2
+      }
+    },
+    "sequence_notes": {
+      "1": "+15% Crit Rate & +20% Liberation DMG",
+      "2": "-12% Glacio RES & +20% ATK sur Glacio Chafe",
+      "3": "+28% Liberation Amp personnel",
+      "6": "+60% Crit DMG & ignore 20% DEF"
+    }
+  },
+  {
+    "id": "qingxiao",
+    "name": "Qingxiao",
+    "element": "Aero",
+    "rarity": 5,
+    "weapon_type": "Sword",
+    "base_stats_lvl90": {
+      "id": "qingxiao",
+      "name": "Qingxiao",
+      "element": "Aero",
+      "level": 90,
+      "base_atk": 437.5,
+      "base_hp": 10900,
+      "base_def": 1160,
+      "base_crit_rate": 0.05,
+      "base_crit_dmg": 1.5,
+      "base_energy_regen": 1
+    },
+    "skill_multipliers": {
+      "cloud_piercer_skill": 6.95,
+      "emerald_gale_liberation": 11.24,
+      "swift_bamboo_basic": 7.45,
+      "windstep_forte": 8.15
+    },
+    "outro_buff_note": "+20% Aero / +20% Skill Amp",
+    "outro_buffs": {
+      "elemental_amp": 0.2,
+      "skill_amp": 0.2
+    },
+    "scaling_stat": "Atk",
+    "primary_damage_kind": "Basic",
+    "role": "Main DPS",
+    "recommended_er_pct": 120,
+    "recommended_layout": "4-3-3-1-1",
+    "recommended_sonata_id": "sierra_gale",
+    "recommended_sonata_pieces": 5,
+    "recommended_substats": ["CritRate", "CritDmg", "AtkPct", "BasicDmgPct", "EnergyRegen"],
+    "outro_is_teamwide": false,
+    "sequence_bonuses": {
+      "1": {
+        "crit_rate": 0.15
+      },
+      "2": {
+        "basic_dmg_bonus": 0.28,
+        "skill_dmg_bonus": 0.24
+      },
+      "3": {
+        "atk_pct": 0.25
+      },
+      "6": {
+        "crit_dmg": 0.55,
+        "def_ignore": 0.18
+      }
+    },
+    "sequence_notes": {
+      "1": "+15% Crit Rate en Quickswap",
+      "2": "+28% Basic DMG & +24% Skill DMG",
+      "3": "+25% ATK",
+      "6": "+55% Crit DMG & ignore 18% DEF"
+    }
+  },
+  {
+    "id": "hsin",
+    "name": "Hsin",
+    "element": "Electro",
+    "rarity": 5,
+    "weapon_type": "Rectifier",
+    "base_stats_lvl90": {
+      "id": "hsin",
+      "name": "Hsin",
+      "element": "Electro",
+      "level": 90,
+      "base_atk": 450,
+      "base_hp": 10725,
+      "base_def": 1136,
+      "base_crit_rate": 0.05,
+      "base_crit_dmg": 1.5,
+      "base_energy_regen": 1
+    },
+    "skill_multipliers": {
+      "arc_lattice_skill": 6.85,
+      "electro_flare_forte": 11.42,
+      "lightning_chorus_coordinated": 12.85,
+      "thunder_apotheosis_liberation": 12.15
+    },
+    "scaling_stat": "Atk",
+    "primary_damage_kind": "Coordinated",
+    "role": "Main DPS",
+    "recommended_er_pct": 125,
+    "recommended_layout": "4-3-3-1-1",
+    "recommended_sonata_id": "void_thunder",
+    "recommended_sonata_pieces": 5,
+    "recommended_substats": ["CritRate", "CritDmg", "AtkPct", "SkillDmgPct", "EnergyRegen"],
+    "outro_is_teamwide": false,
+    "sequence_bonuses": {
+      "1": {
+        "crit_rate": 0.15,
+        "coordinated_dmg_bonus": 0.25
+      },
+      "2": {
+        "res_shred": 0.12,
+        "atk_pct": 0.22
+      },
+      "3": {
+        "coordinated_amp": 0.28
+      },
+      "6": {
+        "crit_dmg": 0.6,
+        "def_ignore": 0.2
+      }
+    },
+    "sequence_notes": {
+      "1": "+15% Crit Rate & +25% Coordinated DMG",
+      "2": "-12% Electro RES & +22% ATK sous Electro Flare",
+      "3": "+28% Coordinated Amp personnel",
+      "6": "+60% Crit DMG & ignore 20% DEF"
+    }
+  },
+  {
+    "id": "jingran",
+    "name": "Jingran",
+    "element": "Fusion",
+    "rarity": 5,
+    "weapon_type": "Sword",
+    "base_stats_lvl90": {
+      "id": "jingran",
+      "name": "Jingran",
+      "element": "Fusion",
+      "level": 90,
+      "base_atk": 462.5,
+      "base_hp": 10850,
+      "base_def": 1172,
+      "base_crit_rate": 0.05,
+      "base_crit_dmg": 1.5,
+      "base_energy_regen": 1
+    },
+    "skill_multipliers": {
+      "crimson_dominion_liberation": 13.85,
+      "ember_dance_basic": 5.45,
+      "phoenix_verdict_forte": 11.92,
+      "solar_cinder_skill": 8.64
+    },
+    "scaling_stat": "Atk",
+    "primary_damage_kind": "Skill",
+    "role": "Main DPS",
+    "recommended_er_pct": 120,
+    "recommended_layout": "4-3-3-1-1",
+    "recommended_sonata_id": "molten_rift",
+    "recommended_sonata_pieces": 5,
+    "recommended_substats": ["CritRate", "CritDmg", "AtkPct", "SkillDmgPct", "EnergyRegen"],
+    "outro_is_teamwide": false,
+    "sequence_bonuses": {
+      "1": {
+        "crit_rate": 0.15,
+        "skill_dmg_bonus": 0.22
+      },
+      "2": {
+        "res_shred": 0.12,
+        "atk_pct": 0.22
+      },
+      "3": {
+        "skill_amp": 0.28
+      },
+      "6": {
+        "crit_dmg": 0.6,
+        "def_ignore": 0.2
+      }
+    },
+    "sequence_notes": {
+      "1": "+15% Crit Rate & +22% Skill DMG",
+      "2": "-12% Fusion RES & +22% ATK",
+      "3": "+28% Skill Amp personnel",
+      "6": "+60% Crit DMG & ignore 20% DEF"
+    }
+  },
+  {
+    "id": "suoming",
+    "name": "Suoming",
+    "element": "Electro",
+    "rarity": 5,
+    "weapon_type": "Sword",
+    "base_stats_lvl90": {
+      "id": "suoming",
+      "name": "Suoming",
+      "element": "Electro",
+      "level": 90,
+      "base_atk": 412.5,
+      "base_hp": 11200,
+      "base_def": 1148,
+      "base_crit_rate": 0.05,
+      "base_crit_dmg": 1.5,
+      "base_energy_regen": 1
+    },
+    "skill_multipliers": {
+      "arc_sever_skill": 4.85,
+      "lightning_cadence_basic": 7.12,
+      "storm_overture_liberation": 10.65,
+      "voltaic_edge_forte": 6.45
+    },
+    "outro_buff_note": "+20% Electro / +25% Coordinated Amp",
+    "outro_buffs": {
+      "elemental_amp": 0.2,
+      "coordinated_amp": 0.25
+    },
+    "scaling_stat": "Atk",
+    "primary_damage_kind": "Basic",
+    "role": "Sub-DPS",
+    "recommended_er_pct": 125,
+    "recommended_layout": "4-3-3-1-1",
+    "recommended_sonata_id": "void_thunder",
+    "recommended_sonata_pieces": 5,
+    "recommended_substats": ["CritRate", "CritDmg", "AtkPct", "BasicDmgPct", "EnergyRegen"],
+    "outro_is_teamwide": false,
+    "sequence_bonuses": {
+      "1": {
+        "crit_rate": 0.15
+      },
+      "2": {
+        "basic_dmg_bonus": 0.3,
+        "liberation_dmg_bonus": 0.2
+      },
+      "3": {
+        "atk_pct": 0.25
+      },
+      "6": {
+        "crit_dmg": 0.5,
+        "def_ignore": 0.16
+      }
+    },
+    "sequence_notes": {
+      "1": "+15% Crit Rate & tempo Concerto accéléré",
+      "2": "+30% Basic DMG & +20% Liberation DMG",
+      "3": "+25% ATK",
+      "6": "+50% Crit DMG & ignore 16% DEF"
     }
   }
 ]

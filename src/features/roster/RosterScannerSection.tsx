@@ -208,6 +208,10 @@ export function RosterScannerSection({
   const [diagError, setDiagError] = useState<IpcError | null>(null);
 
   const [captureSettings, setCaptureSettings] = useState<CaptureSettings>(DEFAULT_CAPTURE_SETTINGS);
+  const [roverNicknameDraft, setRoverNicknameDraft] = useState<string>("");
+  const [isSavingRoverNickname, setIsSavingRoverNickname] = useState<boolean>(false);
+  const [roverNicknameStatus, setRoverNicknameStatus] = useState<string | null>(null);
+  const [roverNicknameError, setRoverNicknameError] = useState<IpcError | null>(null);
   const [roiDraft, setRoiDraft] = useState<RoiDraft>(() =>
     rectToRoiDraft(DEFAULT_HUD_ROIS["16:9"].resonator_panel),
   );
@@ -229,6 +233,7 @@ export function RosterScannerSection({
       const loaded = await onGetCaptureSettings();
       const profileKey: HudProfileId = loaded.hud_profile === "21:9" ? "21:9" : "16:9";
       setCaptureSettings(loaded);
+      setRoverNicknameDraft(loaded.rover_nickname ?? "");
       const effectiveRect =
         loaded.roi_overrides?.resonator_panel ?? DEFAULT_HUD_ROIS[profileKey].resonator_panel;
       setRoiDraft(rectToRoiDraft(effectiveRect));
@@ -384,6 +389,32 @@ export function RosterScannerSection({
     setRoiDraft((prev) => ({ ...prev, [field]: value }));
     setRoiError(null);
     setRoiStatus(null);
+  };
+
+  const handleSaveRoverNickname = async () => {
+    setRoverNicknameError(null);
+    setRoverNicknameStatus(null);
+    const trimmed = roverNicknameDraft.trim();
+    const nextNickname = trimmed.length > 0 ? trimmed : null;
+    setIsSavingRoverNickname(true);
+    try {
+      const nextSettings: CaptureSettings = {
+        ...captureSettings,
+        rover_nickname: nextNickname,
+      };
+      const saved = await onUpdateCaptureSettings(nextSettings);
+      setCaptureSettings(saved);
+      setRoverNicknameDraft(saved.rover_nickname ?? "");
+      setRoverNicknameStatus(
+        saved.rover_nickname
+          ? `Pseudo Rover enregistré : « ${saved.rover_nickname} ».`
+          : "Pseudo Rover effacé.",
+      );
+    } catch (err) {
+      setRoverNicknameError(parseIpcError(err));
+    } finally {
+      setIsSavingRoverNickname(false);
+    }
   };
 
   const handleSaveRoiOverride = async () => {
@@ -577,6 +608,68 @@ export function RosterScannerSection({
                 {isTestingDiag ? "Capture ROI..." : "Aperçu Visuel ROI"}
               </button>
             </div>
+
+            <form
+              className="rover-nickname-bar"
+              data-testid="roster-rover-nickname-form"
+              onSubmit={(e) => {
+                e.preventDefault();
+                void handleSaveRoverNickname();
+              }}
+            >
+              <div className="rover-nickname-row">
+                <div className="field rover-nickname-field">
+                  <label htmlFor="roster-rover-nickname">Pseudo Rover en jeu (optionnel)</label>
+                  <input
+                    id="roster-rover-nickname"
+                    type="text"
+                    placeholder="Ex: CrazzyBuilds"
+                    value={roverNicknameDraft}
+                    onChange={(e) => {
+                      setRoverNicknameDraft(e.target.value);
+                      setRoverNicknameStatus(null);
+                      setRoverNicknameError(null);
+                    }}
+                    data-testid="roster-rover-nickname-input"
+                  />
+                </div>
+                <button
+                  type="submit"
+                  className="btn btn-sm"
+                  disabled={isSavingRoverNickname}
+                  data-testid="roster-rover-nickname-save-btn"
+                >
+                  {isSavingRoverNickname ? "Enregistrement..." : "Enregistrer"}
+                </button>
+              </div>
+              <p
+                className="rover-nickname-hint text-muted"
+                data-testid="roster-rover-nickname-hint"
+              >
+                Renseignez votre pseudo en jeu pour reconnaître Rover (Havoc/Spectro/Aero/Electro)
+                sans jamais confondre un autre perso. Pour changer de perso pendant un scan, passez
+                1s sur Aperçu (Overview).
+              </p>
+              {roverNicknameStatus && (
+                <div
+                  className="success-banner"
+                  aria-live="polite"
+                  data-testid="roster-rover-nickname-status"
+                >
+                  {roverNicknameStatus}
+                </div>
+              )}
+              {roverNicknameError && (
+                <div
+                  className="error-banner"
+                  role="alert"
+                  data-testid="roster-rover-nickname-error"
+                >
+                  <span className="error-code">{roverNicknameError.code}</span>
+                  <span>{roverNicknameError.message}</span>
+                </div>
+              )}
+            </form>
 
             {scanStatus && (
               <div className="success-banner" aria-live="polite" data-testid="roster-scan-status">

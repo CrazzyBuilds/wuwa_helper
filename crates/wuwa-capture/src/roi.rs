@@ -2828,14 +2828,463 @@ pub fn parse_forte_level_text(raw: &str) -> Option<u8> {
     None
 }
 
+/// Normalized ROI covering the right-side character portrait strip on Character Menu screens
+/// (`Overview`, `Weapon`, `Echoes`, `Forte`, `Resonance Chain`).
+pub const RIGHT_SIDEBAR_PORTRAIT_ROI: NormalizedRect = NormalizedRect {
+    x: 0.915,
+    y: 0.140,
+    w: 0.070,
+    h: 0.680,
+};
+
+/// Mean absolute luma difference threshold (`0..=255` scale) above which two right-sidebar
+/// portrait strip fingerprints indicate the user switched or scrolled to a different character.
+pub const SIDEBAR_FINGERPRINT_CHANGE_THRESHOLD: f64 = 12.0;
+
+/// Downsamples the right-side character portrait strip (`x: 0.915..0.985, y: 0.14..0.82`)
+/// into an `8x8` Rec.709 luminance grid (`[u8; 64]`) for detecting character switches across
+/// non-Overview Character Menu tabs (`Weapon`, `Forte`, `Resonance Chain`).
+///
+/// Returns `None` if `frame` is too small (`< 64x64`) or the ROI cannot be mapped to at least
+/// `8x8` pixels.
+#[must_use]
+pub fn compute_right_sidebar_fingerprint(frame: &Frame) -> Option<[u8; 64]> {
+    let width = frame.width();
+    let height = frame.height();
+    if width < 64 || height < 64 {
+        return None;
+    }
+
+    let (x0, y0, rw, rh) = RIGHT_SIDEBAR_PORTRAIT_ROI
+        .to_pixel_bounds(width, height)
+        .ok()?;
+    if rw < 8 || rh < 8 {
+        return None;
+    }
+
+    let frame_w = width as usize;
+    let rgba = frame.rgba();
+    let mut grid = [0u8; 64];
+
+    for gy in 0..8u32 {
+        let cy0 = y0 + (gy * rh) / 8;
+        let cy1 = (y0 + ((gy + 1) * rh) / 8).max(cy0 + 1);
+        for gx in 0..8u32 {
+            let cx0 = x0 + (gx * rw) / 8;
+            let cx1 = (x0 + ((gx + 1) * rw) / 8).max(cx0 + 1);
+
+            let mut luma_sum = 0.0f64;
+            let mut count = 0u64;
+            for py in cy0..cy1 {
+                let row_base = py as usize * frame_w;
+                for px in cx0..cx1 {
+                    let idx = (row_base + px as usize) * 4;
+                    let r = f64::from(rgba[idx]);
+                    let g = f64::from(rgba[idx + 1]);
+                    let b = f64::from(rgba[idx + 2]);
+                    luma_sum += 0.2126 * r + 0.7152 * g + 0.0722 * b;
+                    count += 1;
+                }
+            }
+            if count > 0 {
+                grid[(gy * 8 + gx) as usize] =
+                    (luma_sum / count as f64).round().clamp(0.0, 255.0) as u8;
+            }
+        }
+    }
+
+    Some(grid)
+}
+
+/// Returns `true` when the `8x8` right-sidebar portrait strip fingerprint changed by more than
+/// [`SIDEBAR_FINGERPRINT_CHANGE_THRESHOLD`] (`12.0` mean absolute luma difference), indicating
+/// that the user switched or scrolled to another Resonator outside the Overview tab.
+#[must_use]
+pub fn sidebar_fingerprint_changed(prev: &[u8; 64], curr: &[u8; 64]) -> bool {
+    let sum_abs_diff: u32 = prev
+        .iter()
+        .zip(curr.iter())
+        .map(|(&a, &b)| u32::from(a.abs_diff(b)))
+        .sum();
+    (f64::from(sum_abs_diff) / 64.0) > SIDEBAR_FINGERPRINT_CHANGE_THRESHOLD
+}
+
+/// Calibrated 16:9 normalized wide lower Forte strip covering all 5 skill badges and their
+/// labels (`x: 0.14..0.86, y: 0.56..0.95`) for 1-call Pass 0 OCR.
+const FORTE_WIDE_STRIP_ROI_16_9: NormalizedRect = NormalizedRect {
+    x: 0.140,
+    y: 0.560,
+    w: 0.720,
+    h: 0.390,
+};
+
+/// Extracts all explicit Forte skill level tokens (`Lv.1..10`, `Lv.1..10/10`, `Niv.1..10`, or
+/// `<1..10>/10`) from a single wide-strip OCR line in left-to-right order.
+///
+/// Rejects bare digits without `Lv.`/`/10` and bare `/10` denominators so background noise never
+/// produces false positives.
+fn extract_explicit_forte_levels_from_line(line: &str) -> Vec<u8> {
+    let chars: Vec<char> = line.chars().collect();
+    let lower: Vec<char> = chars.iter().map(|ch| ch.to_ascii_lowercase()).collect();
+    let len = chars.len();
+    let mut levels = Vec::new();
+
+    let is_one_like = |ch: char| matches!(ch, '1' | 'l' | 'I' | '|');
+    let is_zero_like = |ch: char| matches!(ch, '0' | 'O' | 'o');
+    let is_slash_like_glyph = |ch: char| matches!(ch, 'l' | 'I' | '|');
+
+    let split_merged_slash_ten = |slice: &[char]| -> Option<Option<u8>> {
+        if slice.len() >= 3
+            && slice.len() <= 5
+            && is_slash_like_glyph(slice[slice.len() - 3])
+            && is_one_like(slice[slice.len() - 2])
+            && is_zero_like(slice[slice.len() - 1])
+        {
+            let prefix = &slice[..slice.len() - 3];
+            if prefix.is_empty() {
+                return Some(None);
+            }
+            let num_str: String = prefix.iter().collect();
+            return Some(parse_normalized_forte_level_token(&num_str));
+        }
+        None
+    };
+
+    let mut i = 0usize;
+    while i < len {
+        let prev_is_alnum = i > 0 && chars[i - 1].is_ascii_alphanumeric();
+
+        // 1. Explicit `Lv.` / `Iv.` / `1v.` / `|v.` / `Niv.` prefix.
+        let after_prefix = if !prev_is_alnum
+            && i + 2 <= len
+            && matches!(lower[i], 'l' | 'i' | '1' | '|')
+            && lower[i + 1] == 'v'
+        {
+            Some(i + 2)
+        } else if !prev_is_alnum
+            && i + 3 <= len
+            && ((matches!(lower[i], 'l' | 'i' | '1' | '|')
+                && chars[i + 1] == ' '
+                && lower[i + 2] == 'v')
+                || (lower[i] == 'n' && lower[i + 1] == 'i' && lower[i + 2] == 'v'))
+        {
+            Some(i + 3)
+        } else {
+            None
+        };
+
+        if let Some(mut pos) = after_prefix {
+            while pos < len && (chars[pos].is_whitespace() || matches!(chars[pos], '.' | ':')) {
+                pos += 1;
+            }
+            let start = pos;
+            while pos < len && is_forte_digit_like(chars[pos]) {
+                pos += 1;
+            }
+            if pos > start {
+                let slice = &chars[start..pos];
+                let parsed = if let Some(merged) = split_merged_slash_ten(slice) {
+                    merged
+                } else if slice.len() == 1
+                    && is_one_like(slice[0])
+                    && pos + 1 < len
+                    && is_timer_horizontal_space(chars[pos])
+                    && is_zero_like(chars[pos + 1])
+                    && (pos + 2 >= len || !is_forte_digit_like(chars[pos + 2]))
+                {
+                    pos += 2;
+                    Some(10)
+                } else {
+                    let token: String = slice.iter().collect();
+                    parse_normalized_forte_level_token(&token)
+                };
+
+                if let Some(level) = parsed {
+                    levels.push(level);
+                    // Skip optional trailing `/10` so it isn't parsed a second time.
+                    let mut tail = pos;
+                    while tail < len && chars[tail].is_whitespace() {
+                        tail += 1;
+                    }
+                    if tail < len && matches!(chars[tail], '/' | '\\') {
+                        tail += 1;
+                        while tail < len && chars[tail].is_whitespace() {
+                            tail += 1;
+                        }
+                        while tail < len && is_forte_digit_like(chars[tail]) {
+                            tail += 1;
+                        }
+                        pos = tail;
+                    }
+                    i = pos;
+                    continue;
+                }
+            }
+        }
+
+        // 2. Explicit `<1..=10>/10` fraction without a preceding `Lv.` prefix.
+        if matches!(chars[i], '/' | '\\') {
+            let mut right = i + 1;
+            while right < len && chars[right].is_whitespace() {
+                right += 1;
+            }
+            let right_start = right;
+            while right < len && is_forte_digit_like(chars[right]) {
+                right += 1;
+            }
+            let right_token: String = chars[right_start..right].iter().collect();
+            if parse_normalized_forte_level_token(&right_token) == Some(10) {
+                let mut left_end = i;
+                while left_end > 0 && chars[left_end - 1].is_whitespace() {
+                    left_end -= 1;
+                }
+                let mut left_start = left_end;
+                while left_start > 0 && is_forte_digit_like(chars[left_start - 1]) {
+                    left_start -= 1;
+                }
+                if left_end > left_start {
+                    let parsed = if left_end - left_start == 1
+                        && is_zero_like(chars[left_start])
+                        && left_start >= 2
+                        && is_timer_horizontal_space(chars[left_start - 1])
+                        && is_one_like(chars[left_start - 2])
+                        && (left_start < 3 || !is_forte_digit_like(chars[left_start - 3]))
+                    {
+                        Some(10)
+                    } else {
+                        let token: String = chars[left_start..left_end].iter().collect();
+                        parse_normalized_forte_level_token(&token)
+                    };
+                    if let Some(level) = parsed {
+                        levels.push(level);
+                        i = right;
+                        continue;
+                    }
+                }
+            }
+        }
+
+        i += 1;
+    }
+
+    levels
+}
+
+/// Finds all unambiguous Forte tree label mentions (`(byte_offset, skill_index)`) inside a single
+/// lowercased ASCII-folded line.
+fn find_forte_tree_labels_in_line(folded_line: &str) -> Vec<(usize, usize)> {
+    const LABEL_PATTERNS: [(&str, usize); 11] = [
+        ("normal attack", 0),
+        ("basic attack", 0),
+        ("attaque normale", 0),
+        ("attaque de base", 0),
+        ("resonance skill", 1),
+        ("competence resonatrice", 1),
+        ("forte circuit", 2),
+        ("circuit de forte", 2),
+        ("resonance liberation", 3),
+        ("liberation resonatrice", 3),
+        ("intro skill", 4),
+    ];
+
+    let mut found: Vec<(usize, usize)> = Vec::new();
+    let mut seen = [false; 5];
+    for &(pat, idx) in &LABEL_PATTERNS {
+        if !seen[idx] {
+            if let Some(pos) = folded_line.find(pat) {
+                seen[idx] = true;
+                found.push((pos, idx));
+            }
+        }
+    }
+    if !seen[4] {
+        for pat in ["competence d'intro", "competence intro"] {
+            if let Some(pos) = folded_line.find(pat) {
+                found.push((pos, 4));
+                break;
+            }
+        }
+    }
+    found.sort_by_key(|&(pos, _)| pos);
+    found
+}
+
+/// Parses Forte skill levels (`[Normal Attack, Resonance Skill, Forte Circuit, Resonance Liberation, Intro Skill]`)
+/// from a single wide-strip OCR read (`x: 0.14..0.86, y: 0.56..0.95`).
+///
+/// Associates explicit `Lv.X/10` tokens using:
+/// 1. Same-line tree labels (`Normal Attack`, `Resonance Skill`, `Forte Circuit`, `Resonance Liberation`, `Intro Skill`),
+/// 2. Arch-layout next-line tree labels directly beneath each badge row,
+/// 3. Unambiguous 5-token layouts (`[1, 2, 2]` WuWa arch rows or a single 5-token row).
+///
+/// Unresolved slots keep `mask[idx] = false` so callers fall back to individual badge crops only
+/// for missing skills.
+#[must_use]
+pub fn parse_forte_wide_strip_ocr(raw_text: &str) -> ([u8; 5], [bool; 5]) {
+    let mut levels = [1u8; 5];
+    let mut mask = [false; 5];
+
+    let lines: Vec<&str> = raw_text
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect();
+    if lines.is_empty() {
+        return (levels, mask);
+    }
+
+    let folded_lines: Vec<String> = lines
+        .iter()
+        .map(|line| line.chars().map(fold_latin_char).collect())
+        .collect();
+    let line_levels: Vec<Vec<u8>> = lines
+        .iter()
+        .map(|line| extract_explicit_forte_levels_from_line(line))
+        .collect();
+    let mut line_consumed = vec![false; lines.len()];
+
+    // Strategy 1: Same-line tree label + explicit level association.
+    for (idx, toks) in line_levels.iter().enumerate() {
+        if toks.is_empty() {
+            continue;
+        }
+        let labels = find_forte_tree_labels_in_line(&folded_lines[idx]);
+        if !labels.is_empty() && labels.len() == toks.len() {
+            for (&(_, skill_idx), &lv) in labels.iter().zip(toks.iter()) {
+                if !mask[skill_idx] {
+                    levels[skill_idx] = lv;
+                    mask[skill_idx] = true;
+                }
+            }
+            line_consumed[idx] = true;
+        }
+    }
+
+    // Strategy 2: Next-line arch label association (WuWa prints the skill name directly below `Lv.X/10`).
+    for (idx, toks) in line_levels.iter().enumerate() {
+        if toks.is_empty() || line_consumed[idx] {
+            continue;
+        }
+        let mut below = String::new();
+        for next_idx in (idx + 1)..lines.len().min(idx + 3) {
+            if !line_levels[next_idx].is_empty() {
+                break;
+            }
+            if !below.is_empty() {
+                below.push(' ');
+            }
+            below.push_str(&folded_lines[next_idx]);
+        }
+        if below.is_empty() {
+            continue;
+        }
+
+        let has_forte = below.contains("forte") || below.contains("circuit");
+        let has_resonance = below.contains("resonance") || below.contains("resonatrice");
+        let has_liberation = below.contains("liberation");
+        let has_normal = below.contains("normal")
+            || below.contains("basic")
+            || below.contains("attaque normale")
+            || below.contains("attaque de base");
+        let has_intro = below.contains("intro");
+        let has_bottom_anchor = has_normal
+            || has_intro
+            || below.contains("attack")
+            || below.contains("attaque")
+            || below.contains("outro")
+            || below.contains("tune");
+
+        if toks.len() == 1 {
+            let matched_slot = if has_forte && !has_normal && !has_intro && !has_liberation {
+                Some(2)
+            } else if has_normal && !has_intro && !has_forte {
+                Some(0)
+            } else if has_intro && !has_normal && !has_forte {
+                Some(4)
+            } else if has_liberation && !below.contains("skill") {
+                Some(3)
+            } else if has_resonance && below.contains("skill") && !has_liberation {
+                Some(1)
+            } else {
+                None
+            };
+            if let Some(slot) = matched_slot {
+                if !mask[slot] {
+                    levels[slot] = toks[0];
+                    mask[slot] = true;
+                }
+                line_consumed[idx] = true;
+            }
+        } else if toks.len() == 2 {
+            if has_resonance || has_liberation {
+                if !mask[1] {
+                    levels[1] = toks[0];
+                    mask[1] = true;
+                }
+                if !mask[3] {
+                    levels[3] = toks[1];
+                    mask[3] = true;
+                }
+                line_consumed[idx] = true;
+            } else if has_bottom_anchor {
+                if !mask[0] {
+                    levels[0] = toks[0];
+                    mask[0] = true;
+                }
+                if !mask[4] {
+                    levels[4] = toks[1];
+                    mask[4] = true;
+                }
+                line_consumed[idx] = true;
+            }
+        }
+    }
+
+    // Strategy 3: Unambiguous 5-token shape fallback (`[1, 2, 2]` arch or single 5-token line).
+    if mask.iter().any(|&ok| !ok) {
+        let non_empty_rows: Vec<&Vec<u8>> = line_levels.iter().filter(|r| !r.is_empty()).collect();
+        let total_tokens: usize = non_empty_rows.iter().map(|r| r.len()).sum();
+        if total_tokens == 5 {
+            if non_empty_rows.len() == 3
+                && non_empty_rows[0].len() == 1
+                && non_empty_rows[1].len() == 2
+                && non_empty_rows[2].len() == 2
+            {
+                let arch_map = [
+                    (2usize, non_empty_rows[0][0]),
+                    (1, non_empty_rows[1][0]),
+                    (3, non_empty_rows[1][1]),
+                    (0, non_empty_rows[2][0]),
+                    (4, non_empty_rows[2][1]),
+                ];
+                for (slot, lv) in arch_map {
+                    if !mask[slot] {
+                        levels[slot] = lv;
+                        mask[slot] = true;
+                    }
+                }
+            } else if non_empty_rows.len() == 1 && non_empty_rows[0].len() == 5 {
+                for (slot, &lv) in non_empty_rows[0].iter().enumerate() {
+                    if !mask[slot] {
+                        levels[slot] = lv;
+                        mask[slot] = true;
+                    }
+                }
+            }
+        }
+    }
+
+    (levels, mask)
+}
+
 /// Extracts all 5 Forte skill levels (`Lv.1..10`) and 10 upper bonus node flags from a 16:9
 /// Character Forte screen frame.
 ///
-/// Immediately returns `None` on non-Forte screens via [`detect_forte_bonus_nodes`]. For each of
-/// the 5 calibrated skill-level ROIs, preprocesses the crop with
-/// [`preprocess_forte_level_crop_for_ocr`] (`20px` white border) and runs `ocr.read_text`,
-/// falling back to the raw crop when preprocessed OCR is empty or unparseable, defaulting
-/// unreadable skills to `1` while recording `parsed_skill_mask[idx] = false`.
+/// Immediately returns `None` on non-Forte screens via [`detect_forte_bonus_nodes`].
+/// Runs a fast 1-call Pass 0 on the wide lower Forte strip (`x: 0.14..0.86, y: 0.56..0.95`),
+/// then falls back to individual per-badge crops (`preprocess_forte_level_crop_for_ocr` + raw)
+/// ONLY for any skill index `0..5` that Pass 0 did not parse, defaulting unreadable skills to `1`
+/// while recording `parsed_skill_mask[idx] = false`.
 #[must_use]
 pub fn extract_forte_screen_with_ocr(
     frame: &Frame,
@@ -2845,7 +3294,26 @@ pub fn extract_forte_screen_with_ocr(
     let mut skill_levels = [1u8; 5];
     let mut parsed_skill_mask = [false; 5];
 
+    // Pass 0: Single-call wide lower Forte strip OCR (faster and far more reliable on Windows.Media.Ocr).
+    if let Ok((sw, sh, srgba)) = crop_roi_rgba(frame, FORTE_WIDE_STRIP_ROI_16_9) {
+        if let Ok(strip_frame) = Frame::try_new(frame.timestamp_ms, sw, sh, srgba) {
+            if let Ok(strip_text) = ocr.read_text(&strip_frame) {
+                let (strip_levels, strip_mask) = parse_forte_wide_strip_ocr(&strip_text);
+                for idx in 0..5 {
+                    if strip_mask[idx] {
+                        skill_levels[idx] = strip_levels[idx];
+                        parsed_skill_mask[idx] = true;
+                    }
+                }
+            }
+        }
+    }
+
+    // Fallback: individual per-badge crops ONLY for skills not yet parsed by Pass 0.
     for (idx, roi) in FORTE_SKILL_LEVEL_ROIS_16_9.iter().enumerate() {
+        if parsed_skill_mask[idx] {
+            continue;
+        }
         let Ok((w, h, rgba)) = crop_roi_rgba(frame, *roi) else {
             continue;
         };
@@ -4389,26 +4857,53 @@ fn parse_weapon_level_from_line(line: &str) -> Option<u8> {
     None
 }
 
+fn has_valid_rank_slash_denominator(after_slash: &str) -> bool {
+    let trimmed = after_slash.trim_start();
+    let digits: String = trimmed.chars().take_while(char::is_ascii_digit).collect();
+    // Accept `/5` or `/4` (and single-digit `1..=5`), rejecting multi-digit level caps like `/40` or `/90`.
+    digits.len() == 1 && matches!(digits.as_bytes()[0], b'1'..=b'5')
+}
+
 fn parse_rank_digit_token(s: &str) -> Option<u8> {
     let trimmed = s.trim_start_matches(|c: char| {
         c == ':' || c == '.' || c == '-' || c == '#' || c.is_whitespace()
     });
+    // Never read a bare `/5` denominator as a rank when the numerator is missing.
+    if trimmed.starts_with('/') {
+        return None;
+    }
     let mut chars = trimmed.chars();
     let first = chars.next()?;
     let next = chars.next();
     match first {
         // Explicit `Rank` / `Rang` / `Syntonization` prefix allows a glued passive title
         // immediately after the digit (e.g., `"Rank 1Underworld Requiem"` from real Tesseract
-        // OCR), while rejecting multi-digit numbers (`"Rank 12"`), decimals (`"Rank 1.5"`), or `%`.
+        // OCR) as well as fraction forms `"Rank 3/5"` / `"Rank 3/4"` (always extracting the
+        // numerator), while rejecting multi-digit numbers (`"Rank 12"`), decimals (`"Rank 1.5"`),
+        // or `%`.
         '1'..='5' => {
-            if next.is_none_or(|c| !c.is_ascii_digit() && c != '%' && c != '.') {
+            if next == Some('/') {
+                let after_slash = chars.as_str();
+                if has_valid_rank_slash_denominator(after_slash) {
+                    Some((first as u8) - b'0')
+                } else {
+                    None
+                }
+            } else if next.is_none_or(|c| !c.is_ascii_digit() && c != '%' && c != '.') {
                 Some((first as u8) - b'0')
             } else {
                 None
             }
         }
         'i' | 'l' | '|' => {
-            if next.is_none_or(|c| !c.is_ascii_alphanumeric() && c != '%') {
+            if next == Some('/') {
+                let after_slash = chars.as_str();
+                if has_valid_rank_slash_denominator(after_slash) {
+                    Some(1)
+                } else {
+                    None
+                }
+            } else if next.is_none_or(|c| !c.is_ascii_alphanumeric() && c != '%') {
                 Some(1)
             } else {
                 None
@@ -4418,11 +4913,11 @@ fn parse_rank_digit_token(s: &str) -> Option<u8> {
     }
 }
 
-fn parse_weapon_rank_from_line(line: &str) -> Option<u8> {
+fn parse_weapon_rank_from_line_with_shorthand(line: &str, allow_standalone_r: bool) -> Option<u8> {
     let lower: String = line.chars().map(fold_latin_char).collect();
     let bytes = lower.as_bytes();
 
-    // 1. "Syntonization Rank X" / "Rang de syntonisation X" / "Rank X" / "Rang X".
+    // 1. "Syntonization Rank X" / "Rang de syntonisation X" / "Rank X" / "Rang X" (including `3/5`, `3/4`).
     for keyword in ["syntonization", "syntonisation", "rank", "rang"] {
         let mut search_from = 0usize;
         while let Some(rel) = lower[search_from..].find(keyword) {
@@ -4451,7 +4946,11 @@ fn parse_weapon_rank_from_line(line: &str) -> Option<u8> {
         }
     }
 
-    // 2. Token-bounded shorthand "R1".."R5" or "R 1".."R 5".
+    if !allow_standalone_r {
+        return None;
+    }
+
+    // 2. Token-bounded shorthand "R1".."R5" or "R 1".."R 5" (only on short weapon header lines).
     for (idx, _) in lower.match_indices('r') {
         let left_ok = idx == 0 || !bytes[idx - 1].is_ascii_alphanumeric();
         if !left_ok {
@@ -4467,7 +4966,11 @@ fn parse_weapon_rank_from_line(line: &str) -> Option<u8> {
         if let Some(digit) = chars.next() {
             if ('1'..='5').contains(&digit) {
                 let next = chars.next();
-                if next.is_none_or(|c| !c.is_ascii_alphanumeric() && c != '%' && c != '.') {
+                if next == Some('/') {
+                    if has_valid_rank_slash_denominator(chars.as_str()) {
+                        return Some((digit as u8) - b'0');
+                    }
+                } else if next.is_none_or(|c| !c.is_ascii_alphanumeric() && c != '%' && c != '.') {
                     return Some((digit as u8) - b'0');
                 }
             }
@@ -4604,9 +5107,18 @@ pub fn parse_weapon_bag_ocr_text(
     let level = lines
         .iter()
         .find_map(|line| parse_weapon_level_from_line(line));
+    // Prefer explicit `Syntonization Rank` / `Rank` / `Rang` anywhere on the card, and allow
+    // standalone `R1..R5` strictly on the short weapon header lines (first 8 lines, `<= 45` chars).
     let rank = lines
         .iter()
-        .find_map(|line| parse_weapon_rank_from_line(line));
+        .find_map(|line| parse_weapon_rank_from_line_with_shorthand(line, false))
+        .or_else(|| {
+            lines
+                .iter()
+                .take(8)
+                .filter(|line| line.len() <= 45)
+                .find_map(|line| parse_weapon_rank_from_line_with_shorthand(line, true))
+        });
     let equipped_by_resonator = parse_weapon_equipped_resonator(&lines, known_resonator_names);
 
     let mut weapon_candidates: Vec<String> = Vec::new();
@@ -6480,12 +6992,17 @@ mod tests {
         let frame = synthesize_forte_frame(1920, 1080, true, false, flags);
 
         let call_idx = std::sync::atomic::AtomicUsize::new(0);
+        // Pass 0 (wide strip): returns empty so fallback per-badge crops execute.
         // Skill 0: preprocessed succeeds ("Lv.10")
         // Skill 1: preprocessed empty -> raw fallback succeeds ("Lv. 8/10")
         // Skill 2: preprocessed succeeds ("Lv.l0")
         // Skill 3: both empty -> defaults to 1
         // Skill 4: preprocessed succeeds ("6/10")
-        let ocr = StubOcrEngine::with_fn(move |_| {
+        let ocr = StubOcrEngine::with_fn(move |crop| {
+            // Wide strip is much taller than individual 4.2%-height skill badge crops.
+            if crop.height() > 150 {
+                return Ok(String::new());
+            }
             let n = call_idx.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             match n {
                 0 => Ok("Lv.10".to_string()),
@@ -7324,5 +7841,122 @@ mod tests {
             resonators,
         );
         assert_eq!(non_rank.rank, None);
+
+        // Lot 31B: "Rank 3/5" and "Rank 3/4" extract the numerator (3), never denominator (5/4),
+        // and bare "Rank /5" extracts None.
+        let frac_r3_5 =
+            parse_weapon_bag_ocr_text("Ages of Harvest\nLv.90/90\nRank 3/5", weapons, resonators);
+        assert_eq!(frac_r3_5.rank, Some(3));
+        let frac_r3_4 = parse_weapon_bag_ocr_text(
+            "Ages of Harvest\nLv.90/90\nSyntonization Rank 3/4",
+            weapons,
+            resonators,
+        );
+        assert_eq!(frac_r3_4.rank, Some(3));
+        let missing_num =
+            parse_weapon_bag_ocr_text("Ages of Harvest\nLv.90/90\nRank /5", weapons, resonators);
+        assert_eq!(missing_num.rank, None);
+
+        // Standalone R1..R5 in long passive prose (>45 chars) or past header line 8 is ignored.
+        let prose_r5 = parse_weapon_bag_ocr_text(
+            "Lethean Elegy\nLv.90/90\nATK 587\nCrit. Rate 24.3%\nUpon casting Resonance Liberation, triggers R5 resonance waves across the arena.",
+            weapons,
+            resonators,
+        );
+        assert_eq!(prose_r5.rank, None);
+    }
+
+    #[test]
+    fn compute_right_sidebar_fingerprint_detects_character_switch_and_stability() {
+        let profile = HudCalibrationProfile::default_16_9();
+        let sidebar_slot_top = NormalizedRect {
+            x: 0.925,
+            y: 0.18,
+            w: 0.050,
+            h: 0.14,
+        };
+        let sidebar_slot_mid = NormalizedRect {
+            x: 0.925,
+            y: 0.44,
+            w: 0.050,
+            h: 0.14,
+        };
+
+        let frame_a = SyntheticHudBuilder::new(1280, 720, profile.clone())
+            .background([24, 28, 36, 255])
+            .fill_rect(sidebar_slot_top, [230, 210, 190, 255])
+            .build()
+            .expect("frame_a");
+        let frame_a_slight_shift = SyntheticHudBuilder::new(1280, 720, profile.clone())
+            .background([26, 30, 38, 255])
+            .fill_rect(sidebar_slot_top, [228, 208, 188, 255])
+            .build()
+            .expect("frame_a_slight_shift");
+        let frame_b = SyntheticHudBuilder::new(1280, 720, profile)
+            .background([24, 28, 36, 255])
+            .fill_rect(sidebar_slot_mid, [235, 220, 200, 255])
+            .build()
+            .expect("frame_b");
+
+        let fp_a = compute_right_sidebar_fingerprint(&frame_a).expect("fp_a");
+        let fp_a2 = compute_right_sidebar_fingerprint(&frame_a_slight_shift).expect("fp_a2");
+        let fp_b = compute_right_sidebar_fingerprint(&frame_b).expect("fp_b");
+
+        assert!(!sidebar_fingerprint_changed(&fp_a, &fp_a2));
+        assert!(sidebar_fingerprint_changed(&fp_a, &fp_b));
+
+        // Tiny frames below 64x64 return None.
+        let tiny = Frame::try_new(0, 32, 32, vec![0u8; 32 * 32 * 4]).expect("tiny");
+        assert_eq!(compute_right_sidebar_fingerprint(&tiny), None);
+    }
+
+    #[test]
+    fn extract_forte_screen_pass0_wide_strip_reads_all_five_in_one_ocr_call() {
+        let flags = [true; 10];
+        let frame = synthesize_forte_frame(1920, 1080, true, false, flags);
+        let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let calls_clone = std::sync::Arc::clone(&calls);
+
+        // Simulated Windows.Media.Ocr output on the wide lower Forte strip in WuWa arch layout:
+        // top: Forte Circuit (Lv.10/10), mid: Resonance Skill (6) + Liberation (7), bottom: Normal (6) + Intro (6).
+        let ocr = StubOcrEngine::with_fn(move |_| {
+            calls_clone.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(
+                "Lv.10/10\nForte Circuit\nLv.6/10  Lv.7/10\nResonance  Resonance\nSkill  Liberation\nLv.6/10  Lv.6/10\nNormal Attack  Outro Skill  Tune Break  Intro Skill"
+                    .to_string(),
+            )
+        });
+
+        let detected =
+            extract_forte_screen_with_ocr(&frame, &ocr).expect("forte screen must be detected");
+        assert_eq!(detected.skill_levels, [6, 6, 10, 7, 6]);
+        assert_eq!(detected.parsed_skill_mask, [true, true, true, true, true]);
+        assert_eq!(
+            calls.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "Pass 0 must resolve all 5 Forte skills in a single OCR call"
+        );
+
+        // Partial Pass 0 (only Forte Circuit + middle row) falls back ONLY for the 2 missing bottom badges.
+        let partial_calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let partial_calls_clone = std::sync::Arc::clone(&partial_calls);
+        let partial_ocr = StubOcrEngine::with_fn(move |crop| {
+            let n = partial_calls_clone.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            if n == 0 {
+                assert!(crop.height() > 150, "first call must be the wide strip");
+                Ok("Lv.10/10\nForte Circuit\nLv.8/10  Lv.9/10\nResonance Skill  Resonance Liberation".to_string())
+            } else {
+                Ok("Lv.7/10".to_string())
+            }
+        });
+        let partial = extract_forte_screen_with_ocr(&frame, &partial_ocr)
+            .expect("partial pass0 forte must succeed");
+        assert_eq!(partial.skill_levels, [7, 8, 10, 9, 7]);
+        assert_eq!(partial.parsed_skill_mask, [true, true, true, true, true]);
+        assert_eq!(
+            partial_calls.load(std::sync::atomic::Ordering::SeqCst),
+            3,
+            "1 wide strip call + 2 missing badge fallback calls"
+        );
     }
 }

@@ -5379,5 +5379,3242 @@
         }
       }
     ]
+  },
+  {
+    "id": "waning_redshift",
+    "name": "Waning Redshift",
+    "weapon_type": "Broadblade",
+    "rarity": 4,
+    "ranks": [
+      {
+        "rank": 1,
+        "stats": {
+          "id": "waning_redshift",
+          "name": "Waning Redshift",
+          "base_atk": 462.5,
+          "atk_pct": 0.2823,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0,
+          "crit_dmg": 0,
+          "energy_regen": 0,
+          "dmg_bonus": 0
+        }
+      },
+      {
+        "rank": 2,
+        "stats": {
+          "id": "waning_redshift",
+          "name": "Waning Redshift",
+          "base_atk": 462.5,
+          "atk_pct": 0.3073,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0,
+          "crit_dmg": 0,
+          "energy_regen": 0,
+          "dmg_bonus": 0
+        }
+      },
+      {
+        "rank": 3,
+        "stats": {
+          "id": "waning_redshift",
+          "name": "Waning Redshift",
+          "base_atk": 462.5,
+          "atk_pct": 0.3323,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0,
+          "crit_dmg": 0,
+          "energy_regen": 0,
+          "dmg_bonus": 0
+        }
+      },
+      {
+        "rank": 4,
+        "stats": {
+          "id": "waning_redshift",
+          "name": "Waning Redshift",
+          "base_atk": 462.5,
+          "atk_pct": 0.3573,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0,
+          "crit_dmg": 0,
+          "energy_regen": 0,
+          "dmg_bonus": 0
+        }
+      },
+      {
+        "rank": 5,
+        "stats": {
+          "id": "waning_redshift",
+          "name": "Waning Redshift",
+          "base_atk": 462.5,
+          "atk_pct": 0.3823,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0,
+          "crit_dmg": 0,
+          "energy_regen": 0,
+          "dmg_bonus": 0
+        }
+      }
+    ]
+  },
+  {
+    "id": "endless_collapse",
+    "name": "Endless Collapse",
+    "weapon_type": "Sword",
+    "rarity": 4,
+    "ranks": [
+      {
+        "rank": 1,
+        "stats": {
+          "id": "endless_collapse",
+          "name": "Endless Collapse",
+          "base_atk": 462.5,
+          "atk_pct": 0.2823,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0,
+          "crit_dmg": 0,
+          "energy_regen": 0,
+          "dmg_bonus": 0
+        }
+      },
+      {
+        "rank": 2,
+        "stats": {
+          "id": "endless_collapse",
+          "name": "Endless Collapse",
+          "base_atk": 462.5,
+          "atk_pct": 0.3073,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0,
+          "crit_dmg": 0,
+          "energy_regen": 0,
+          "dmg_bonus": 0
+        }
+      },
+      {
+        "rank": 3,
+        "stats": {
+          "id": "endless_collapse",
+          "name": "Endless Collapse",
+          "base_atk": 462.5,
+          "atk_pct": 0.3323,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0,
+          "crit_dmg": 0,
+          "energy_regen": 0,
+          "dmg_bonus": 0
+        }
+      },
+      {
+        "rank": 4,
+        "stats": {
+          "id": "endless_collapse",
+          "name": "Endless Collapse",
+          "base_atk": 462.5,
+          "atk_pct": 0.3573,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0,
+          "crit_dmg": 0,
+          "energy_regen": 0,
+          "dmg_bonus": 0
+        }
+      },
+      {
+        "rank": 5,
+        "stats": {
+          "id": "endless_collapse",
+          "name": "Endless Collapse",
+          "base_atk": 462.5,
+          "atk_pct": 0.3823,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0,
+          "crit_dmg": 0,
+          "energy_regen": 0,
+          "dmg_bonus": 0
+        }
+      }
+    ]
+  },
+  {
+    "id": "relativistic_jet",
+    "name": "Relativistic Jet",
+    "weapon_type": "Pistols",
+    "rarity": 4,
+    "ranks": [
+      {
+        "rank": 1,
+        "stats": {
+          "id": "relativistic_jet",
+          "name": "Relativistic Jet",
+          "base_atk": 462.5,
+          "atk_pct": 0.2823,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0,
+          "crit_dmg": 0,
+          "energy_regen": 0,
+          "dmg_bonus": 0
+        }
+      },
+      {
+        "rank": 2,
+        "stats": {
+          "id": "relativistic_jet",
+          "name": "Relativistic Jet",
+          "base_atk": 462.5,
+          "atk_pct": 0.3073,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0,
+          "crit_dmg": 0,
+          "energy_regen": 0,
+          "dmg_bonus": 0
+        }
+      },
+      {
+        "rank": 3,
+        "stats": {
+          "id": "relativistic_jet",
+          "name": "Relativistic Jet",
+          "base_atk": 462.5,
+          "atk_pct": 0.3323,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0,
+          "crit_dmg": 0,
+          "energy_regen": 0,
+          "dmg_bonus": 0
+        }
+      },
+      {
+        "rank": 4,
+        "stats": {
+          "id": "relativistic_jet",
+          "name": "Relativistic Jet",
+          "base_atk": 462.5,
+          "atk_pct": 0.3573,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0,
+          "crit_dmg": 0,
+          "energy_regen": 0,
+          "dmg_bonus": 0
+        }
+      },
+      {
+        "rank": 5,
+        "stats": {
+          "id": "relativistic_jet",
+          "name": "Relativistic Jet",
+          "base_atk": 462.5,
+          "atk_pct": 0.3823,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0,
+          "crit_dmg": 0,
+          "energy_regen": 0,
+          "dmg_bonus": 0
+        }
+      }
+    ]
+  },
+  {
+    "id": "celestial_spiral",
+    "name": "Celestial Spiral",
+    "weapon_type": "Gauntlets",
+    "rarity": 4,
+    "ranks": [
+      {
+        "rank": 1,
+        "stats": {
+          "id": "celestial_spiral",
+          "name": "Celestial Spiral",
+          "base_atk": 462.5,
+          "atk_pct": 0.2823,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0,
+          "crit_dmg": 0,
+          "energy_regen": 0,
+          "dmg_bonus": 0
+        }
+      },
+      {
+        "rank": 2,
+        "stats": {
+          "id": "celestial_spiral",
+          "name": "Celestial Spiral",
+          "base_atk": 462.5,
+          "atk_pct": 0.3073,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0,
+          "crit_dmg": 0,
+          "energy_regen": 0,
+          "dmg_bonus": 0
+        }
+      },
+      {
+        "rank": 3,
+        "stats": {
+          "id": "celestial_spiral",
+          "name": "Celestial Spiral",
+          "base_atk": 462.5,
+          "atk_pct": 0.3323,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0,
+          "crit_dmg": 0,
+          "energy_regen": 0,
+          "dmg_bonus": 0
+        }
+      },
+      {
+        "rank": 4,
+        "stats": {
+          "id": "celestial_spiral",
+          "name": "Celestial Spiral",
+          "base_atk": 462.5,
+          "atk_pct": 0.3573,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0,
+          "crit_dmg": 0,
+          "energy_regen": 0,
+          "dmg_bonus": 0
+        }
+      },
+      {
+        "rank": 5,
+        "stats": {
+          "id": "celestial_spiral",
+          "name": "Celestial Spiral",
+          "base_atk": 462.5,
+          "atk_pct": 0.3823,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0,
+          "crit_dmg": 0,
+          "energy_regen": 0,
+          "dmg_bonus": 0
+        }
+      }
+    ]
+  },
+  {
+    "id": "radiance_cleaver",
+    "name": "Radiance Cleaver",
+    "weapon_type": "Broadblade",
+    "rarity": 5,
+    "ranks": [
+      {
+        "rank": 1,
+        "stats": {
+          "id": "radiance_cleaver",
+          "name": "Radiance Cleaver",
+          "base_atk": 587.5,
+          "atk_pct": 0.12,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0,
+          "crit_dmg": 0.486,
+          "energy_regen": 0,
+          "dmg_bonus": 0.12
+        }
+      },
+      {
+        "rank": 2,
+        "stats": {
+          "id": "radiance_cleaver",
+          "name": "Radiance Cleaver",
+          "base_atk": 587.5,
+          "atk_pct": 0.15,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0,
+          "crit_dmg": 0.486,
+          "energy_regen": 0,
+          "dmg_bonus": 0.15
+        }
+      },
+      {
+        "rank": 3,
+        "stats": {
+          "id": "radiance_cleaver",
+          "name": "Radiance Cleaver",
+          "base_atk": 587.5,
+          "atk_pct": 0.18,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0,
+          "crit_dmg": 0.486,
+          "energy_regen": 0,
+          "dmg_bonus": 0.18
+        }
+      },
+      {
+        "rank": 4,
+        "stats": {
+          "id": "radiance_cleaver",
+          "name": "Radiance Cleaver",
+          "base_atk": 587.5,
+          "atk_pct": 0.21,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0,
+          "crit_dmg": 0.486,
+          "energy_regen": 0,
+          "dmg_bonus": 0.21
+        }
+      },
+      {
+        "rank": 5,
+        "stats": {
+          "id": "radiance_cleaver",
+          "name": "Radiance Cleaver",
+          "base_atk": 587.5,
+          "atk_pct": 0.24,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0,
+          "crit_dmg": 0.486,
+          "energy_regen": 0,
+          "dmg_bonus": 0.24
+        }
+      }
+    ]
+  },
+  {
+    "id": "laser_shearer",
+    "name": "Laser Shearer",
+    "weapon_type": "Sword",
+    "rarity": 5,
+    "ranks": [
+      {
+        "rank": 1,
+        "stats": {
+          "id": "laser_shearer",
+          "name": "Laser Shearer",
+          "base_atk": 500,
+          "atk_pct": 0.12,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0,
+          "crit_dmg": 0,
+          "energy_regen": 0.518,
+          "dmg_bonus": 0.12
+        }
+      },
+      {
+        "rank": 2,
+        "stats": {
+          "id": "laser_shearer",
+          "name": "Laser Shearer",
+          "base_atk": 500,
+          "atk_pct": 0.15,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0,
+          "crit_dmg": 0,
+          "energy_regen": 0.518,
+          "dmg_bonus": 0.15
+        }
+      },
+      {
+        "rank": 3,
+        "stats": {
+          "id": "laser_shearer",
+          "name": "Laser Shearer",
+          "base_atk": 500,
+          "atk_pct": 0.18,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0,
+          "crit_dmg": 0,
+          "energy_regen": 0.518,
+          "dmg_bonus": 0.18
+        }
+      },
+      {
+        "rank": 4,
+        "stats": {
+          "id": "laser_shearer",
+          "name": "Laser Shearer",
+          "base_atk": 500,
+          "atk_pct": 0.21,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0,
+          "crit_dmg": 0,
+          "energy_regen": 0.518,
+          "dmg_bonus": 0.21
+        }
+      },
+      {
+        "rank": 5,
+        "stats": {
+          "id": "laser_shearer",
+          "name": "Laser Shearer",
+          "base_atk": 500,
+          "atk_pct": 0.24,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0,
+          "crit_dmg": 0,
+          "energy_regen": 0.518,
+          "dmg_bonus": 0.24
+        }
+      }
+    ]
+  },
+  {
+    "id": "phasic_homogenizer",
+    "name": "Phasic Homogenizer",
+    "weapon_type": "Pistols",
+    "rarity": 5,
+    "ranks": [
+      {
+        "rank": 1,
+        "stats": {
+          "id": "phasic_homogenizer",
+          "name": "Phasic Homogenizer",
+          "base_atk": 587.5,
+          "atk_pct": 0.12,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0.243,
+          "crit_dmg": 0,
+          "energy_regen": 0,
+          "dmg_bonus": 0.12
+        }
+      },
+      {
+        "rank": 2,
+        "stats": {
+          "id": "phasic_homogenizer",
+          "name": "Phasic Homogenizer",
+          "base_atk": 587.5,
+          "atk_pct": 0.15,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0.243,
+          "crit_dmg": 0,
+          "energy_regen": 0,
+          "dmg_bonus": 0.15
+        }
+      },
+      {
+        "rank": 3,
+        "stats": {
+          "id": "phasic_homogenizer",
+          "name": "Phasic Homogenizer",
+          "base_atk": 587.5,
+          "atk_pct": 0.18,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0.243,
+          "crit_dmg": 0,
+          "energy_regen": 0,
+          "dmg_bonus": 0.18
+        }
+      },
+      {
+        "rank": 4,
+        "stats": {
+          "id": "phasic_homogenizer",
+          "name": "Phasic Homogenizer",
+          "base_atk": 587.5,
+          "atk_pct": 0.21,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0.243,
+          "crit_dmg": 0,
+          "energy_regen": 0,
+          "dmg_bonus": 0.21
+        }
+      },
+      {
+        "rank": 5,
+        "stats": {
+          "id": "phasic_homogenizer",
+          "name": "Phasic Homogenizer",
+          "base_atk": 587.5,
+          "atk_pct": 0.24,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0.243,
+          "crit_dmg": 0,
+          "energy_regen": 0,
+          "dmg_bonus": 0.24
+        }
+      }
+    ]
+  },
+  {
+    "id": "pulsation_bracer",
+    "name": "Pulsation Bracer",
+    "weapon_type": "Gauntlets",
+    "rarity": 5,
+    "ranks": [
+      {
+        "rank": 1,
+        "stats": {
+          "id": "pulsation_bracer",
+          "name": "Pulsation Bracer",
+          "base_atk": 587.5,
+          "atk_pct": 0.12,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0.243,
+          "crit_dmg": 0,
+          "energy_regen": 0,
+          "dmg_bonus": 0.12
+        }
+      },
+      {
+        "rank": 2,
+        "stats": {
+          "id": "pulsation_bracer",
+          "name": "Pulsation Bracer",
+          "base_atk": 587.5,
+          "atk_pct": 0.15,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0.243,
+          "crit_dmg": 0,
+          "energy_regen": 0,
+          "dmg_bonus": 0.15
+        }
+      },
+      {
+        "rank": 3,
+        "stats": {
+          "id": "pulsation_bracer",
+          "name": "Pulsation Bracer",
+          "base_atk": 587.5,
+          "atk_pct": 0.18,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0.243,
+          "crit_dmg": 0,
+          "energy_regen": 0,
+          "dmg_bonus": 0.18
+        }
+      },
+      {
+        "rank": 4,
+        "stats": {
+          "id": "pulsation_bracer",
+          "name": "Pulsation Bracer",
+          "base_atk": 587.5,
+          "atk_pct": 0.21,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0.243,
+          "crit_dmg": 0,
+          "energy_regen": 0,
+          "dmg_bonus": 0.21
+        }
+      },
+      {
+        "rank": 5,
+        "stats": {
+          "id": "pulsation_bracer",
+          "name": "Pulsation Bracer",
+          "base_atk": 587.5,
+          "atk_pct": 0.24,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0.243,
+          "crit_dmg": 0,
+          "energy_regen": 0,
+          "dmg_bonus": 0.24
+        }
+      }
+    ]
+  },
+  {
+    "id": "boson_astrolabe",
+    "name": "Boson Astrolabe",
+    "weapon_type": "Rectifier",
+    "rarity": 5,
+    "ranks": [
+      {
+        "rank": 1,
+        "stats": {
+          "id": "boson_astrolabe",
+          "name": "Boson Astrolabe",
+          "base_atk": 500,
+          "atk_pct": 0.12,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0,
+          "crit_dmg": 0,
+          "energy_regen": 0.518,
+          "dmg_bonus": 0.12
+        }
+      },
+      {
+        "rank": 2,
+        "stats": {
+          "id": "boson_astrolabe",
+          "name": "Boson Astrolabe",
+          "base_atk": 500,
+          "atk_pct": 0.15,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0,
+          "crit_dmg": 0,
+          "energy_regen": 0.518,
+          "dmg_bonus": 0.15
+        }
+      },
+      {
+        "rank": 3,
+        "stats": {
+          "id": "boson_astrolabe",
+          "name": "Boson Astrolabe",
+          "base_atk": 500,
+          "atk_pct": 0.18,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0,
+          "crit_dmg": 0,
+          "energy_regen": 0.518,
+          "dmg_bonus": 0.18
+        }
+      },
+      {
+        "rank": 4,
+        "stats": {
+          "id": "boson_astrolabe",
+          "name": "Boson Astrolabe",
+          "base_atk": 500,
+          "atk_pct": 0.21,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0,
+          "crit_dmg": 0,
+          "energy_regen": 0.518,
+          "dmg_bonus": 0.21
+        }
+      },
+      {
+        "rank": 5,
+        "stats": {
+          "id": "boson_astrolabe",
+          "name": "Boson Astrolabe",
+          "base_atk": 500,
+          "atk_pct": 0.24,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0,
+          "crit_dmg": 0,
+          "energy_regen": 0.518,
+          "dmg_bonus": 0.24
+        }
+      }
+    ]
+  },
+  {
+    "id": "broadblade_41",
+    "name": "Broadblade#41",
+    "weapon_type": "Broadblade",
+    "rarity": 4,
+    "ranks": [
+      {
+        "rank": 1,
+        "stats": {
+          "id": "broadblade_41",
+          "name": "Broadblade#41",
+          "base_atk": 412.5,
+          "atk_pct": 0.12,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0,
+          "crit_dmg": 0,
+          "energy_regen": 0.3237,
+          "dmg_bonus": 0
+        }
+      },
+      {
+        "rank": 2,
+        "stats": {
+          "id": "broadblade_41",
+          "name": "Broadblade#41",
+          "base_atk": 412.5,
+          "atk_pct": 0.15,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0,
+          "crit_dmg": 0,
+          "energy_regen": 0.3237,
+          "dmg_bonus": 0
+        }
+      },
+      {
+        "rank": 3,
+        "stats": {
+          "id": "broadblade_41",
+          "name": "Broadblade#41",
+          "base_atk": 412.5,
+          "atk_pct": 0.18,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0,
+          "crit_dmg": 0,
+          "energy_regen": 0.3237,
+          "dmg_bonus": 0
+        }
+      },
+      {
+        "rank": 4,
+        "stats": {
+          "id": "broadblade_41",
+          "name": "Broadblade#41",
+          "base_atk": 412.5,
+          "atk_pct": 0.21,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0,
+          "crit_dmg": 0,
+          "energy_regen": 0.3237,
+          "dmg_bonus": 0
+        }
+      },
+      {
+        "rank": 5,
+        "stats": {
+          "id": "broadblade_41",
+          "name": "Broadblade#41",
+          "base_atk": 412.5,
+          "atk_pct": 0.24,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0,
+          "crit_dmg": 0,
+          "energy_regen": 0.3237,
+          "dmg_bonus": 0
+        }
+      }
+    ]
+  },
+  {
+    "id": "sword_18",
+    "name": "Sword#18",
+    "weapon_type": "Sword",
+    "rarity": 4,
+    "ranks": [
+      {
+        "rank": 1,
+        "stats": {
+          "id": "sword_18",
+          "name": "Sword#18",
+          "base_atk": 387.5,
+          "atk_pct": 0.3645,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0,
+          "crit_dmg": 0,
+          "energy_regen": 0,
+          "dmg_bonus": 0.1
+        }
+      },
+      {
+        "rank": 2,
+        "stats": {
+          "id": "sword_18",
+          "name": "Sword#18",
+          "base_atk": 387.5,
+          "atk_pct": 0.3645,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0,
+          "crit_dmg": 0,
+          "energy_regen": 0,
+          "dmg_bonus": 0.125
+        }
+      },
+      {
+        "rank": 3,
+        "stats": {
+          "id": "sword_18",
+          "name": "Sword#18",
+          "base_atk": 387.5,
+          "atk_pct": 0.3645,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0,
+          "crit_dmg": 0,
+          "energy_regen": 0,
+          "dmg_bonus": 0.15
+        }
+      },
+      {
+        "rank": 4,
+        "stats": {
+          "id": "sword_18",
+          "name": "Sword#18",
+          "base_atk": 387.5,
+          "atk_pct": 0.3645,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0,
+          "crit_dmg": 0,
+          "energy_regen": 0,
+          "dmg_bonus": 0.175
+        }
+      },
+      {
+        "rank": 5,
+        "stats": {
+          "id": "sword_18",
+          "name": "Sword#18",
+          "base_atk": 387.5,
+          "atk_pct": 0.3645,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0,
+          "crit_dmg": 0,
+          "energy_regen": 0,
+          "dmg_bonus": 0.2
+        }
+      }
+    ]
+  },
+  {
+    "id": "pistols_26",
+    "name": "Pistols#26",
+    "weapon_type": "Pistols",
+    "rarity": 4,
+    "ranks": [
+      {
+        "rank": 1,
+        "stats": {
+          "id": "pistols_26",
+          "name": "Pistols#26",
+          "base_atk": 387.5,
+          "atk_pct": 0.4845,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0,
+          "crit_dmg": 0,
+          "energy_regen": 0,
+          "dmg_bonus": 0
+        }
+      },
+      {
+        "rank": 2,
+        "stats": {
+          "id": "pistols_26",
+          "name": "Pistols#26",
+          "base_atk": 387.5,
+          "atk_pct": 0.5145,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0,
+          "crit_dmg": 0,
+          "energy_regen": 0,
+          "dmg_bonus": 0
+        }
+      },
+      {
+        "rank": 3,
+        "stats": {
+          "id": "pistols_26",
+          "name": "Pistols#26",
+          "base_atk": 387.5,
+          "atk_pct": 0.5445,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0,
+          "crit_dmg": 0,
+          "energy_regen": 0,
+          "dmg_bonus": 0
+        }
+      },
+      {
+        "rank": 4,
+        "stats": {
+          "id": "pistols_26",
+          "name": "Pistols#26",
+          "base_atk": 387.5,
+          "atk_pct": 0.5745,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0,
+          "crit_dmg": 0,
+          "energy_regen": 0,
+          "dmg_bonus": 0
+        }
+      },
+      {
+        "rank": 5,
+        "stats": {
+          "id": "pistols_26",
+          "name": "Pistols#26",
+          "base_atk": 387.5,
+          "atk_pct": 0.6045,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0,
+          "crit_dmg": 0,
+          "energy_regen": 0,
+          "dmg_bonus": 0
+        }
+      }
+    ]
+  },
+  {
+    "id": "gauntlets_21d",
+    "name": "Gauntlets#21D",
+    "weapon_type": "Gauntlets",
+    "rarity": 4,
+    "ranks": [
+      {
+        "rank": 1,
+        "stats": {
+          "id": "gauntlets_21d",
+          "name": "Gauntlets#21D",
+          "base_atk": 387.5,
+          "atk_pct": 0,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0,
+          "crit_dmg": 0,
+          "energy_regen": 0.3885,
+          "dmg_bonus": 0.08
+        }
+      },
+      {
+        "rank": 2,
+        "stats": {
+          "id": "gauntlets_21d",
+          "name": "Gauntlets#21D",
+          "base_atk": 387.5,
+          "atk_pct": 0,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0,
+          "crit_dmg": 0,
+          "energy_regen": 0.3885,
+          "dmg_bonus": 0.1
+        }
+      },
+      {
+        "rank": 3,
+        "stats": {
+          "id": "gauntlets_21d",
+          "name": "Gauntlets#21D",
+          "base_atk": 387.5,
+          "atk_pct": 0,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0,
+          "crit_dmg": 0,
+          "energy_regen": 0.3885,
+          "dmg_bonus": 0.12
+        }
+      },
+      {
+        "rank": 4,
+        "stats": {
+          "id": "gauntlets_21d",
+          "name": "Gauntlets#21D",
+          "base_atk": 387.5,
+          "atk_pct": 0,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0,
+          "crit_dmg": 0,
+          "energy_regen": 0.3885,
+          "dmg_bonus": 0.14
+        }
+      },
+      {
+        "rank": 5,
+        "stats": {
+          "id": "gauntlets_21d",
+          "name": "Gauntlets#21D",
+          "base_atk": 387.5,
+          "atk_pct": 0,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0,
+          "crit_dmg": 0,
+          "energy_regen": 0.3885,
+          "dmg_bonus": 0.16
+        }
+      }
+    ]
+  },
+  {
+    "id": "rectifier_25",
+    "name": "Rectifier#25",
+    "weapon_type": "Rectifier",
+    "rarity": 4,
+    "ranks": [
+      {
+        "rank": 1,
+        "stats": {
+          "id": "rectifier_25",
+          "name": "Rectifier#25",
+          "base_atk": 337.5,
+          "atk_pct": 0.12,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0,
+          "crit_dmg": 0,
+          "energy_regen": 0.518,
+          "dmg_bonus": 0
+        }
+      },
+      {
+        "rank": 2,
+        "stats": {
+          "id": "rectifier_25",
+          "name": "Rectifier#25",
+          "base_atk": 337.5,
+          "atk_pct": 0.15,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0,
+          "crit_dmg": 0,
+          "energy_regen": 0.518,
+          "dmg_bonus": 0
+        }
+      },
+      {
+        "rank": 3,
+        "stats": {
+          "id": "rectifier_25",
+          "name": "Rectifier#25",
+          "base_atk": 337.5,
+          "atk_pct": 0.18,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0,
+          "crit_dmg": 0,
+          "energy_regen": 0.518,
+          "dmg_bonus": 0
+        }
+      },
+      {
+        "rank": 4,
+        "stats": {
+          "id": "rectifier_25",
+          "name": "Rectifier#25",
+          "base_atk": 337.5,
+          "atk_pct": 0.21,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0,
+          "crit_dmg": 0,
+          "energy_regen": 0.518,
+          "dmg_bonus": 0
+        }
+      },
+      {
+        "rank": 5,
+        "stats": {
+          "id": "rectifier_25",
+          "name": "Rectifier#25",
+          "base_atk": 337.5,
+          "atk_pct": 0.24,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0,
+          "crit_dmg": 0,
+          "energy_regen": 0.518,
+          "dmg_bonus": 0
+        }
+      }
+    ]
+  },
+  {
+    "id": "aureate_zenith",
+    "name": "Aureate Zenith",
+    "weapon_type": "Broadblade",
+    "rarity": 4,
+    "ranks": [
+      {
+        "rank": 1,
+        "stats": {
+          "id": "aureate_zenith",
+          "name": "Aureate Zenith",
+          "base_atk": 412.5,
+          "atk_pct": 0.072,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0,
+          "crit_dmg": 0.405,
+          "energy_regen": 0,
+          "dmg_bonus": 0.12
+        }
+      },
+      {
+        "rank": 2,
+        "stats": {
+          "id": "aureate_zenith",
+          "name": "Aureate Zenith",
+          "base_atk": 412.5,
+          "atk_pct": 0.09,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0,
+          "crit_dmg": 0.405,
+          "energy_regen": 0,
+          "dmg_bonus": 0.15
+        }
+      },
+      {
+        "rank": 3,
+        "stats": {
+          "id": "aureate_zenith",
+          "name": "Aureate Zenith",
+          "base_atk": 412.5,
+          "atk_pct": 0.108,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0,
+          "crit_dmg": 0.405,
+          "energy_regen": 0,
+          "dmg_bonus": 0.18
+        }
+      },
+      {
+        "rank": 4,
+        "stats": {
+          "id": "aureate_zenith",
+          "name": "Aureate Zenith",
+          "base_atk": 412.5,
+          "atk_pct": 0.126,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0,
+          "crit_dmg": 0.405,
+          "energy_regen": 0,
+          "dmg_bonus": 0.21
+        }
+      },
+      {
+        "rank": 5,
+        "stats": {
+          "id": "aureate_zenith",
+          "name": "Aureate Zenith",
+          "base_atk": 412.5,
+          "atk_pct": 0.144,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0,
+          "crit_dmg": 0.405,
+          "energy_regen": 0,
+          "dmg_bonus": 0.24
+        }
+      }
+    ]
+  },
+  {
+    "id": "feather_edge",
+    "name": "Feather Edge",
+    "weapon_type": "Sword",
+    "rarity": 4,
+    "ranks": [
+      {
+        "rank": 1,
+        "stats": {
+          "id": "feather_edge",
+          "name": "Feather Edge",
+          "base_atk": 412.5,
+          "atk_pct": 0.072,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0.2025,
+          "crit_dmg": 0,
+          "energy_regen": 0,
+          "dmg_bonus": 0.108
+        }
+      },
+      {
+        "rank": 2,
+        "stats": {
+          "id": "feather_edge",
+          "name": "Feather Edge",
+          "base_atk": 412.5,
+          "atk_pct": 0.09,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0.2025,
+          "crit_dmg": 0,
+          "energy_regen": 0,
+          "dmg_bonus": 0.135
+        }
+      },
+      {
+        "rank": 3,
+        "stats": {
+          "id": "feather_edge",
+          "name": "Feather Edge",
+          "base_atk": 412.5,
+          "atk_pct": 0.108,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0.2025,
+          "crit_dmg": 0,
+          "energy_regen": 0,
+          "dmg_bonus": 0.162
+        }
+      },
+      {
+        "rank": 4,
+        "stats": {
+          "id": "feather_edge",
+          "name": "Feather Edge",
+          "base_atk": 412.5,
+          "atk_pct": 0.126,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0.2025,
+          "crit_dmg": 0,
+          "energy_regen": 0,
+          "dmg_bonus": 0.189
+        }
+      },
+      {
+        "rank": 5,
+        "stats": {
+          "id": "feather_edge",
+          "name": "Feather Edge",
+          "base_atk": 412.5,
+          "atk_pct": 0.144,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0.2025,
+          "crit_dmg": 0,
+          "energy_regen": 0,
+          "dmg_bonus": 0.216
+        }
+      }
+    ]
+  },
+  {
+    "id": "scale_slasher",
+    "name": "Scale: Slasher",
+    "weapon_type": "Sword",
+    "rarity": 4,
+    "ranks": [
+      {
+        "rank": 1,
+        "stats": {
+          "id": "scale_slasher",
+          "name": "Scale: Slasher",
+          "base_atk": 337.5,
+          "atk_pct": 0.08,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0,
+          "crit_dmg": 0,
+          "energy_regen": 0.518,
+          "dmg_bonus": 0
+        }
+      },
+      {
+        "rank": 2,
+        "stats": {
+          "id": "scale_slasher",
+          "name": "Scale: Slasher",
+          "base_atk": 337.5,
+          "atk_pct": 0.1,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0,
+          "crit_dmg": 0,
+          "energy_regen": 0.518,
+          "dmg_bonus": 0
+        }
+      },
+      {
+        "rank": 3,
+        "stats": {
+          "id": "scale_slasher",
+          "name": "Scale: Slasher",
+          "base_atk": 337.5,
+          "atk_pct": 0.12,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0,
+          "crit_dmg": 0,
+          "energy_regen": 0.518,
+          "dmg_bonus": 0
+        }
+      },
+      {
+        "rank": 4,
+        "stats": {
+          "id": "scale_slasher",
+          "name": "Scale: Slasher",
+          "base_atk": 337.5,
+          "atk_pct": 0.14,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0,
+          "crit_dmg": 0,
+          "energy_regen": 0.518,
+          "dmg_bonus": 0
+        }
+      },
+      {
+        "rank": 5,
+        "stats": {
+          "id": "scale_slasher",
+          "name": "Scale: Slasher",
+          "base_atk": 337.5,
+          "atk_pct": 0.16,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0,
+          "crit_dmg": 0,
+          "energy_regen": 0.518,
+          "dmg_bonus": 0
+        }
+      }
+    ]
+  },
+  {
+    "id": "waltz_in_masquerade",
+    "name": "Waltz in Masquerade",
+    "weapon_type": "Sword",
+    "rarity": 4,
+    "ranks": [
+      {
+        "rank": 1,
+        "stats": {
+          "id": "waltz_in_masquerade",
+          "name": "Waltz in Masquerade",
+          "base_atk": 462.5,
+          "atk_pct": 0.2623,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0,
+          "crit_dmg": 0,
+          "energy_regen": 0,
+          "dmg_bonus": 0.08
+        }
+      },
+      {
+        "rank": 2,
+        "stats": {
+          "id": "waltz_in_masquerade",
+          "name": "Waltz in Masquerade",
+          "base_atk": 462.5,
+          "atk_pct": 0.2823,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0,
+          "crit_dmg": 0,
+          "energy_regen": 0,
+          "dmg_bonus": 0.1
+        }
+      },
+      {
+        "rank": 3,
+        "stats": {
+          "id": "waltz_in_masquerade",
+          "name": "Waltz in Masquerade",
+          "base_atk": 462.5,
+          "atk_pct": 0.3023,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0,
+          "crit_dmg": 0,
+          "energy_regen": 0,
+          "dmg_bonus": 0.12
+        }
+      },
+      {
+        "rank": 4,
+        "stats": {
+          "id": "waltz_in_masquerade",
+          "name": "Waltz in Masquerade",
+          "base_atk": 462.5,
+          "atk_pct": 0.3223,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0,
+          "crit_dmg": 0,
+          "energy_regen": 0,
+          "dmg_bonus": 0.14
+        }
+      },
+      {
+        "rank": 5,
+        "stats": {
+          "id": "waltz_in_masquerade",
+          "name": "Waltz in Masquerade",
+          "base_atk": 462.5,
+          "atk_pct": 0.3423,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0,
+          "crit_dmg": 0,
+          "energy_regen": 0,
+          "dmg_bonus": 0.16
+        }
+      }
+    ]
+  },
+  {
+    "id": "somnoire_anchor",
+    "name": "Somnoire Anchor",
+    "weapon_type": "Sword",
+    "rarity": 4,
+    "ranks": [
+      {
+        "rank": 1,
+        "stats": {
+          "id": "somnoire_anchor",
+          "name": "Somnoire Anchor",
+          "base_atk": 462.5,
+          "atk_pct": 0.3823,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0.06,
+          "crit_dmg": 0,
+          "energy_regen": 0,
+          "dmg_bonus": 0
+        }
+      },
+      {
+        "rank": 2,
+        "stats": {
+          "id": "somnoire_anchor",
+          "name": "Somnoire Anchor",
+          "base_atk": 462.5,
+          "atk_pct": 0.4323,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0.075,
+          "crit_dmg": 0,
+          "energy_regen": 0,
+          "dmg_bonus": 0
+        }
+      },
+      {
+        "rank": 3,
+        "stats": {
+          "id": "somnoire_anchor",
+          "name": "Somnoire Anchor",
+          "base_atk": 462.5,
+          "atk_pct": 0.4823,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0.09,
+          "crit_dmg": 0,
+          "energy_regen": 0,
+          "dmg_bonus": 0
+        }
+      },
+      {
+        "rank": 4,
+        "stats": {
+          "id": "somnoire_anchor",
+          "name": "Somnoire Anchor",
+          "base_atk": 462.5,
+          "atk_pct": 0.5323,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0.105,
+          "crit_dmg": 0,
+          "energy_regen": 0,
+          "dmg_bonus": 0
+        }
+      },
+      {
+        "rank": 5,
+        "stats": {
+          "id": "somnoire_anchor",
+          "name": "Somnoire Anchor",
+          "base_atk": 462.5,
+          "atk_pct": 0.5823,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0.12,
+          "crit_dmg": 0,
+          "energy_regen": 0,
+          "dmg_bonus": 0
+        }
+      }
+    ]
+  },
+  {
+    "id": "aether_strike",
+    "name": "Aether Strike",
+    "weapon_type": "Gauntlets",
+    "rarity": 4,
+    "ranks": [
+      {
+        "rank": 1,
+        "stats": {
+          "id": "aether_strike",
+          "name": "Aether Strike",
+          "base_atk": 412.5,
+          "atk_pct": 0.072,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0,
+          "crit_dmg": 0.405,
+          "energy_regen": 0,
+          "dmg_bonus": 0.108
+        }
+      },
+      {
+        "rank": 2,
+        "stats": {
+          "id": "aether_strike",
+          "name": "Aether Strike",
+          "base_atk": 412.5,
+          "atk_pct": 0.09,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0,
+          "crit_dmg": 0.405,
+          "energy_regen": 0,
+          "dmg_bonus": 0.135
+        }
+      },
+      {
+        "rank": 3,
+        "stats": {
+          "id": "aether_strike",
+          "name": "Aether Strike",
+          "base_atk": 412.5,
+          "atk_pct": 0.108,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0,
+          "crit_dmg": 0.405,
+          "energy_regen": 0,
+          "dmg_bonus": 0.162
+        }
+      },
+      {
+        "rank": 4,
+        "stats": {
+          "id": "aether_strike",
+          "name": "Aether Strike",
+          "base_atk": 412.5,
+          "atk_pct": 0.126,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0,
+          "crit_dmg": 0.405,
+          "energy_regen": 0,
+          "dmg_bonus": 0.189
+        }
+      },
+      {
+        "rank": 5,
+        "stats": {
+          "id": "aether_strike",
+          "name": "Aether Strike",
+          "base_atk": 412.5,
+          "atk_pct": 0.144,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0,
+          "crit_dmg": 0.405,
+          "energy_regen": 0,
+          "dmg_bonus": 0.216
+        }
+      }
+    ]
+  },
+  {
+    "id": "amity_accord",
+    "name": "Amity Accord",
+    "weapon_type": "Gauntlets",
+    "rarity": 4,
+    "ranks": [
+      {
+        "rank": 1,
+        "stats": {
+          "id": "amity_accord",
+          "name": "Amity Accord",
+          "base_atk": 337.5,
+          "atk_pct": 0,
+          "hp_pct": 0,
+          "def_pct": 0.615,
+          "crit_rate": 0,
+          "crit_dmg": 0,
+          "energy_regen": 0,
+          "dmg_bonus": 0.2
+        }
+      },
+      {
+        "rank": 2,
+        "stats": {
+          "id": "amity_accord",
+          "name": "Amity Accord",
+          "base_atk": 337.5,
+          "atk_pct": 0,
+          "hp_pct": 0,
+          "def_pct": 0.615,
+          "crit_rate": 0,
+          "crit_dmg": 0,
+          "energy_regen": 0,
+          "dmg_bonus": 0.25
+        }
+      },
+      {
+        "rank": 3,
+        "stats": {
+          "id": "amity_accord",
+          "name": "Amity Accord",
+          "base_atk": 337.5,
+          "atk_pct": 0,
+          "hp_pct": 0,
+          "def_pct": 0.615,
+          "crit_rate": 0,
+          "crit_dmg": 0,
+          "energy_regen": 0,
+          "dmg_bonus": 0.3
+        }
+      },
+      {
+        "rank": 4,
+        "stats": {
+          "id": "amity_accord",
+          "name": "Amity Accord",
+          "base_atk": 337.5,
+          "atk_pct": 0,
+          "hp_pct": 0,
+          "def_pct": 0.615,
+          "crit_rate": 0,
+          "crit_dmg": 0,
+          "energy_regen": 0,
+          "dmg_bonus": 0.35
+        }
+      },
+      {
+        "rank": 5,
+        "stats": {
+          "id": "amity_accord",
+          "name": "Amity Accord",
+          "base_atk": 337.5,
+          "atk_pct": 0,
+          "hp_pct": 0,
+          "def_pct": 0.615,
+          "crit_rate": 0,
+          "crit_dmg": 0,
+          "energy_regen": 0,
+          "dmg_bonus": 0.4
+        }
+      }
+    ]
+  },
+  {
+    "id": "meditations_on_mercy",
+    "name": "Meditations on Mercy",
+    "weapon_type": "Broadblade",
+    "rarity": 4,
+    "ranks": [
+      {
+        "rank": 1,
+        "stats": {
+          "id": "meditations_on_mercy",
+          "name": "Meditations on Mercy",
+          "base_atk": 462.5,
+          "atk_pct": 0.2623,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0,
+          "crit_dmg": 0,
+          "energy_regen": 0,
+          "dmg_bonus": 0.08
+        }
+      },
+      {
+        "rank": 2,
+        "stats": {
+          "id": "meditations_on_mercy",
+          "name": "Meditations on Mercy",
+          "base_atk": 462.5,
+          "atk_pct": 0.2823,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0,
+          "crit_dmg": 0,
+          "energy_regen": 0,
+          "dmg_bonus": 0.1
+        }
+      },
+      {
+        "rank": 3,
+        "stats": {
+          "id": "meditations_on_mercy",
+          "name": "Meditations on Mercy",
+          "base_atk": 462.5,
+          "atk_pct": 0.3023,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0,
+          "crit_dmg": 0,
+          "energy_regen": 0,
+          "dmg_bonus": 0.12
+        }
+      },
+      {
+        "rank": 4,
+        "stats": {
+          "id": "meditations_on_mercy",
+          "name": "Meditations on Mercy",
+          "base_atk": 462.5,
+          "atk_pct": 0.3223,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0,
+          "crit_dmg": 0,
+          "energy_regen": 0,
+          "dmg_bonus": 0.14
+        }
+      },
+      {
+        "rank": 5,
+        "stats": {
+          "id": "meditations_on_mercy",
+          "name": "Meditations on Mercy",
+          "base_atk": 462.5,
+          "atk_pct": 0.3423,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0,
+          "crit_dmg": 0,
+          "energy_regen": 0,
+          "dmg_bonus": 0.16
+        }
+      }
+    ]
+  },
+  {
+    "id": "undying_flame",
+    "name": "Undying Flame",
+    "weapon_type": "Pistols",
+    "rarity": 4,
+    "ranks": [
+      {
+        "rank": 1,
+        "stats": {
+          "id": "undying_flame",
+          "name": "Undying Flame",
+          "base_atk": 412.5,
+          "atk_pct": 0.3037,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0,
+          "crit_dmg": 0,
+          "energy_regen": 0,
+          "dmg_bonus": 0.2
+        }
+      },
+      {
+        "rank": 2,
+        "stats": {
+          "id": "undying_flame",
+          "name": "Undying Flame",
+          "base_atk": 412.5,
+          "atk_pct": 0.3037,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0,
+          "crit_dmg": 0,
+          "energy_regen": 0,
+          "dmg_bonus": 0.25
+        }
+      },
+      {
+        "rank": 3,
+        "stats": {
+          "id": "undying_flame",
+          "name": "Undying Flame",
+          "base_atk": 412.5,
+          "atk_pct": 0.3037,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0,
+          "crit_dmg": 0,
+          "energy_regen": 0,
+          "dmg_bonus": 0.3
+        }
+      },
+      {
+        "rank": 4,
+        "stats": {
+          "id": "undying_flame",
+          "name": "Undying Flame",
+          "base_atk": 412.5,
+          "atk_pct": 0.3037,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0,
+          "crit_dmg": 0,
+          "energy_regen": 0,
+          "dmg_bonus": 0.35
+        }
+      },
+      {
+        "rank": 5,
+        "stats": {
+          "id": "undying_flame",
+          "name": "Undying Flame",
+          "base_atk": 412.5,
+          "atk_pct": 0.3037,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0,
+          "crit_dmg": 0,
+          "energy_regen": 0,
+          "dmg_bonus": 0.4
+        }
+      }
+    ]
+  },
+  {
+    "id": "solar_flame",
+    "name": "Solar Flame",
+    "weapon_type": "Pistols",
+    "rarity": 4,
+    "ranks": [
+      {
+        "rank": 1,
+        "stats": {
+          "id": "solar_flame",
+          "name": "Solar Flame",
+          "base_atk": 412.5,
+          "atk_pct": 0.132,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0.2025,
+          "crit_dmg": 0,
+          "energy_regen": 0,
+          "dmg_bonus": 0.06
+        }
+      },
+      {
+        "rank": 2,
+        "stats": {
+          "id": "solar_flame",
+          "name": "Solar Flame",
+          "base_atk": 412.5,
+          "atk_pct": 0.165,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0.2025,
+          "crit_dmg": 0,
+          "energy_regen": 0,
+          "dmg_bonus": 0.075
+        }
+      },
+      {
+        "rank": 3,
+        "stats": {
+          "id": "solar_flame",
+          "name": "Solar Flame",
+          "base_atk": 412.5,
+          "atk_pct": 0.198,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0.2025,
+          "crit_dmg": 0,
+          "energy_regen": 0,
+          "dmg_bonus": 0.09
+        }
+      },
+      {
+        "rank": 4,
+        "stats": {
+          "id": "solar_flame",
+          "name": "Solar Flame",
+          "base_atk": 412.5,
+          "atk_pct": 0.231,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0.2025,
+          "crit_dmg": 0,
+          "energy_regen": 0,
+          "dmg_bonus": 0.105
+        }
+      },
+      {
+        "rank": 5,
+        "stats": {
+          "id": "solar_flame",
+          "name": "Solar Flame",
+          "base_atk": 412.5,
+          "atk_pct": 0.264,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0.2025,
+          "crit_dmg": 0,
+          "energy_regen": 0,
+          "dmg_bonus": 0.12
+        }
+      }
+    ]
+  },
+  {
+    "id": "originite_type_i",
+    "name": "Originite: Type I",
+    "weapon_type": "Broadblade",
+    "rarity": 3,
+    "ranks": [
+      {
+        "rank": 1,
+        "stats": {
+          "id": "originite_type_i",
+          "name": "Originite: Type I",
+          "base_atk": 300,
+          "atk_pct": 0,
+          "hp_pct": 0,
+          "def_pct": 0.38,
+          "crit_rate": 0,
+          "crit_dmg": 0,
+          "energy_regen": 0,
+          "dmg_bonus": 0
+        }
+      },
+      {
+        "rank": 2,
+        "stats": {
+          "id": "originite_type_i",
+          "name": "Originite: Type I",
+          "base_atk": 300,
+          "atk_pct": 0,
+          "hp_pct": 0,
+          "def_pct": 0.38,
+          "crit_rate": 0,
+          "crit_dmg": 0,
+          "energy_regen": 0,
+          "dmg_bonus": 0
+        }
+      },
+      {
+        "rank": 3,
+        "stats": {
+          "id": "originite_type_i",
+          "name": "Originite: Type I",
+          "base_atk": 300,
+          "atk_pct": 0,
+          "hp_pct": 0,
+          "def_pct": 0.38,
+          "crit_rate": 0,
+          "crit_dmg": 0,
+          "energy_regen": 0,
+          "dmg_bonus": 0
+        }
+      },
+      {
+        "rank": 4,
+        "stats": {
+          "id": "originite_type_i",
+          "name": "Originite: Type I",
+          "base_atk": 300,
+          "atk_pct": 0,
+          "hp_pct": 0,
+          "def_pct": 0.38,
+          "crit_rate": 0,
+          "crit_dmg": 0,
+          "energy_regen": 0,
+          "dmg_bonus": 0
+        }
+      },
+      {
+        "rank": 5,
+        "stats": {
+          "id": "originite_type_i",
+          "name": "Originite: Type I",
+          "base_atk": 300,
+          "atk_pct": 0,
+          "hp_pct": 0,
+          "def_pct": 0.38,
+          "crit_rate": 0,
+          "crit_dmg": 0,
+          "energy_regen": 0,
+          "dmg_bonus": 0
+        }
+      }
+    ]
+  },
+  {
+    "id": "originite_type_ii",
+    "name": "Originite: Type II",
+    "weapon_type": "Sword",
+    "rarity": 3,
+    "ranks": [
+      {
+        "rank": 1,
+        "stats": {
+          "id": "originite_type_ii",
+          "name": "Originite: Type II",
+          "base_atk": 325,
+          "atk_pct": 0.243,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0,
+          "crit_dmg": 0,
+          "energy_regen": 0,
+          "dmg_bonus": 0
+        }
+      },
+      {
+        "rank": 2,
+        "stats": {
+          "id": "originite_type_ii",
+          "name": "Originite: Type II",
+          "base_atk": 325,
+          "atk_pct": 0.243,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0,
+          "crit_dmg": 0,
+          "energy_regen": 0,
+          "dmg_bonus": 0
+        }
+      },
+      {
+        "rank": 3,
+        "stats": {
+          "id": "originite_type_ii",
+          "name": "Originite: Type II",
+          "base_atk": 325,
+          "atk_pct": 0.243,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0,
+          "crit_dmg": 0,
+          "energy_regen": 0,
+          "dmg_bonus": 0
+        }
+      },
+      {
+        "rank": 4,
+        "stats": {
+          "id": "originite_type_ii",
+          "name": "Originite: Type II",
+          "base_atk": 325,
+          "atk_pct": 0.243,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0,
+          "crit_dmg": 0,
+          "energy_regen": 0,
+          "dmg_bonus": 0
+        }
+      },
+      {
+        "rank": 5,
+        "stats": {
+          "id": "originite_type_ii",
+          "name": "Originite: Type II",
+          "base_atk": 325,
+          "atk_pct": 0.243,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0,
+          "crit_dmg": 0,
+          "energy_regen": 0,
+          "dmg_bonus": 0
+        }
+      }
+    ]
+  },
+  {
+    "id": "originite_type_iii",
+    "name": "Originite: Type III",
+    "weapon_type": "Pistols",
+    "rarity": 3,
+    "ranks": [
+      {
+        "rank": 1,
+        "stats": {
+          "id": "originite_type_iii",
+          "name": "Originite: Type III",
+          "base_atk": 325,
+          "atk_pct": 0.243,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0,
+          "crit_dmg": 0,
+          "energy_regen": 0,
+          "dmg_bonus": 0
+        }
+      },
+      {
+        "rank": 2,
+        "stats": {
+          "id": "originite_type_iii",
+          "name": "Originite: Type III",
+          "base_atk": 325,
+          "atk_pct": 0.243,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0,
+          "crit_dmg": 0,
+          "energy_regen": 0,
+          "dmg_bonus": 0
+        }
+      },
+      {
+        "rank": 3,
+        "stats": {
+          "id": "originite_type_iii",
+          "name": "Originite: Type III",
+          "base_atk": 325,
+          "atk_pct": 0.243,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0,
+          "crit_dmg": 0,
+          "energy_regen": 0,
+          "dmg_bonus": 0
+        }
+      },
+      {
+        "rank": 4,
+        "stats": {
+          "id": "originite_type_iii",
+          "name": "Originite: Type III",
+          "base_atk": 325,
+          "atk_pct": 0.243,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0,
+          "crit_dmg": 0,
+          "energy_regen": 0,
+          "dmg_bonus": 0
+        }
+      },
+      {
+        "rank": 5,
+        "stats": {
+          "id": "originite_type_iii",
+          "name": "Originite: Type III",
+          "base_atk": 325,
+          "atk_pct": 0.243,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0,
+          "crit_dmg": 0,
+          "energy_regen": 0,
+          "dmg_bonus": 0
+        }
+      }
+    ]
+  },
+  {
+    "id": "originite_type_iv",
+    "name": "Originite: Type IV",
+    "weapon_type": "Gauntlets",
+    "rarity": 3,
+    "ranks": [
+      {
+        "rank": 1,
+        "stats": {
+          "id": "originite_type_iv",
+          "name": "Originite: Type IV",
+          "base_atk": 300,
+          "atk_pct": 0,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0,
+          "crit_dmg": 0.324,
+          "energy_regen": 0,
+          "dmg_bonus": 0
+        }
+      },
+      {
+        "rank": 2,
+        "stats": {
+          "id": "originite_type_iv",
+          "name": "Originite: Type IV",
+          "base_atk": 300,
+          "atk_pct": 0,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0,
+          "crit_dmg": 0.324,
+          "energy_regen": 0,
+          "dmg_bonus": 0
+        }
+      },
+      {
+        "rank": 3,
+        "stats": {
+          "id": "originite_type_iv",
+          "name": "Originite: Type IV",
+          "base_atk": 300,
+          "atk_pct": 0,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0,
+          "crit_dmg": 0.324,
+          "energy_regen": 0,
+          "dmg_bonus": 0
+        }
+      },
+      {
+        "rank": 4,
+        "stats": {
+          "id": "originite_type_iv",
+          "name": "Originite: Type IV",
+          "base_atk": 300,
+          "atk_pct": 0,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0,
+          "crit_dmg": 0.324,
+          "energy_regen": 0,
+          "dmg_bonus": 0
+        }
+      },
+      {
+        "rank": 5,
+        "stats": {
+          "id": "originite_type_iv",
+          "name": "Originite: Type IV",
+          "base_atk": 300,
+          "atk_pct": 0,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0,
+          "crit_dmg": 0.324,
+          "energy_regen": 0,
+          "dmg_bonus": 0
+        }
+      }
+    ]
+  },
+  {
+    "id": "originite_type_v",
+    "name": "Originite: Type V",
+    "weapon_type": "Rectifier",
+    "rarity": 3,
+    "ranks": [
+      {
+        "rank": 1,
+        "stats": {
+          "id": "originite_type_v",
+          "name": "Originite: Type V",
+          "base_atk": 300,
+          "atk_pct": 0.304,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0,
+          "crit_dmg": 0,
+          "energy_regen": 0,
+          "dmg_bonus": 0
+        }
+      },
+      {
+        "rank": 2,
+        "stats": {
+          "id": "originite_type_v",
+          "name": "Originite: Type V",
+          "base_atk": 300,
+          "atk_pct": 0.304,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0,
+          "crit_dmg": 0,
+          "energy_regen": 0,
+          "dmg_bonus": 0
+        }
+      },
+      {
+        "rank": 3,
+        "stats": {
+          "id": "originite_type_v",
+          "name": "Originite: Type V",
+          "base_atk": 300,
+          "atk_pct": 0.304,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0,
+          "crit_dmg": 0,
+          "energy_regen": 0,
+          "dmg_bonus": 0
+        }
+      },
+      {
+        "rank": 4,
+        "stats": {
+          "id": "originite_type_v",
+          "name": "Originite: Type V",
+          "base_atk": 300,
+          "atk_pct": 0.304,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0,
+          "crit_dmg": 0,
+          "energy_regen": 0,
+          "dmg_bonus": 0
+        }
+      },
+      {
+        "rank": 5,
+        "stats": {
+          "id": "originite_type_v",
+          "name": "Originite: Type V",
+          "base_atk": 300,
+          "atk_pct": 0.304,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0,
+          "crit_dmg": 0,
+          "energy_regen": 0,
+          "dmg_bonus": 0
+        }
+      }
+    ]
+  },
+  {
+    "id": "broadblade_of_voyager",
+    "name": "Broadblade of Voyager",
+    "weapon_type": "Broadblade",
+    "rarity": 3,
+    "ranks": [
+      {
+        "rank": 1,
+        "stats": {
+          "id": "broadblade_of_voyager",
+          "name": "Broadblade of Voyager",
+          "base_atk": 300,
+          "atk_pct": 0,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0,
+          "crit_dmg": 0,
+          "energy_regen": 0.324,
+          "dmg_bonus": 0
+        }
+      },
+      {
+        "rank": 2,
+        "stats": {
+          "id": "broadblade_of_voyager",
+          "name": "Broadblade of Voyager",
+          "base_atk": 300,
+          "atk_pct": 0,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0,
+          "crit_dmg": 0,
+          "energy_regen": 0.324,
+          "dmg_bonus": 0
+        }
+      },
+      {
+        "rank": 3,
+        "stats": {
+          "id": "broadblade_of_voyager",
+          "name": "Broadblade of Voyager",
+          "base_atk": 300,
+          "atk_pct": 0,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0,
+          "crit_dmg": 0,
+          "energy_regen": 0.324,
+          "dmg_bonus": 0
+        }
+      },
+      {
+        "rank": 4,
+        "stats": {
+          "id": "broadblade_of_voyager",
+          "name": "Broadblade of Voyager",
+          "base_atk": 300,
+          "atk_pct": 0,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0,
+          "crit_dmg": 0,
+          "energy_regen": 0.324,
+          "dmg_bonus": 0
+        }
+      },
+      {
+        "rank": 5,
+        "stats": {
+          "id": "broadblade_of_voyager",
+          "name": "Broadblade of Voyager",
+          "base_atk": 300,
+          "atk_pct": 0,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0,
+          "crit_dmg": 0,
+          "energy_regen": 0.324,
+          "dmg_bonus": 0
+        }
+      }
+    ]
+  },
+  {
+    "id": "sword_of_voyager",
+    "name": "Sword of Voyager",
+    "weapon_type": "Sword",
+    "rarity": 3,
+    "ranks": [
+      {
+        "rank": 1,
+        "stats": {
+          "id": "sword_of_voyager",
+          "name": "Sword of Voyager",
+          "base_atk": 300,
+          "atk_pct": 0,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0,
+          "crit_dmg": 0,
+          "energy_regen": 0.324,
+          "dmg_bonus": 0
+        }
+      },
+      {
+        "rank": 2,
+        "stats": {
+          "id": "sword_of_voyager",
+          "name": "Sword of Voyager",
+          "base_atk": 300,
+          "atk_pct": 0,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0,
+          "crit_dmg": 0,
+          "energy_regen": 0.324,
+          "dmg_bonus": 0
+        }
+      },
+      {
+        "rank": 3,
+        "stats": {
+          "id": "sword_of_voyager",
+          "name": "Sword of Voyager",
+          "base_atk": 300,
+          "atk_pct": 0,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0,
+          "crit_dmg": 0,
+          "energy_regen": 0.324,
+          "dmg_bonus": 0
+        }
+      },
+      {
+        "rank": 4,
+        "stats": {
+          "id": "sword_of_voyager",
+          "name": "Sword of Voyager",
+          "base_atk": 300,
+          "atk_pct": 0,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0,
+          "crit_dmg": 0,
+          "energy_regen": 0.324,
+          "dmg_bonus": 0
+        }
+      },
+      {
+        "rank": 5,
+        "stats": {
+          "id": "sword_of_voyager",
+          "name": "Sword of Voyager",
+          "base_atk": 300,
+          "atk_pct": 0,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0,
+          "crit_dmg": 0,
+          "energy_regen": 0.324,
+          "dmg_bonus": 0
+        }
+      }
+    ]
+  },
+  {
+    "id": "pistols_of_voyager",
+    "name": "Pistols of Voyager",
+    "weapon_type": "Pistols",
+    "rarity": 3,
+    "ranks": [
+      {
+        "rank": 1,
+        "stats": {
+          "id": "pistols_of_voyager",
+          "name": "Pistols of Voyager",
+          "base_atk": 300,
+          "atk_pct": 0.304,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0,
+          "crit_dmg": 0,
+          "energy_regen": 0,
+          "dmg_bonus": 0
+        }
+      },
+      {
+        "rank": 2,
+        "stats": {
+          "id": "pistols_of_voyager",
+          "name": "Pistols of Voyager",
+          "base_atk": 300,
+          "atk_pct": 0.304,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0,
+          "crit_dmg": 0,
+          "energy_regen": 0,
+          "dmg_bonus": 0
+        }
+      },
+      {
+        "rank": 3,
+        "stats": {
+          "id": "pistols_of_voyager",
+          "name": "Pistols of Voyager",
+          "base_atk": 300,
+          "atk_pct": 0.304,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0,
+          "crit_dmg": 0,
+          "energy_regen": 0,
+          "dmg_bonus": 0
+        }
+      },
+      {
+        "rank": 4,
+        "stats": {
+          "id": "pistols_of_voyager",
+          "name": "Pistols of Voyager",
+          "base_atk": 300,
+          "atk_pct": 0.304,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0,
+          "crit_dmg": 0,
+          "energy_regen": 0,
+          "dmg_bonus": 0
+        }
+      },
+      {
+        "rank": 5,
+        "stats": {
+          "id": "pistols_of_voyager",
+          "name": "Pistols of Voyager",
+          "base_atk": 300,
+          "atk_pct": 0.304,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0,
+          "crit_dmg": 0,
+          "energy_regen": 0,
+          "dmg_bonus": 0
+        }
+      }
+    ]
+  },
+  {
+    "id": "gauntlets_of_voyager",
+    "name": "Gauntlets of Voyager",
+    "weapon_type": "Gauntlets",
+    "rarity": 3,
+    "ranks": [
+      {
+        "rank": 1,
+        "stats": {
+          "id": "gauntlets_of_voyager",
+          "name": "Gauntlets of Voyager",
+          "base_atk": 300,
+          "atk_pct": 0.304,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0,
+          "crit_dmg": 0,
+          "energy_regen": 0,
+          "dmg_bonus": 0
+        }
+      },
+      {
+        "rank": 2,
+        "stats": {
+          "id": "gauntlets_of_voyager",
+          "name": "Gauntlets of Voyager",
+          "base_atk": 300,
+          "atk_pct": 0.304,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0,
+          "crit_dmg": 0,
+          "energy_regen": 0,
+          "dmg_bonus": 0
+        }
+      },
+      {
+        "rank": 3,
+        "stats": {
+          "id": "gauntlets_of_voyager",
+          "name": "Gauntlets of Voyager",
+          "base_atk": 300,
+          "atk_pct": 0.304,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0,
+          "crit_dmg": 0,
+          "energy_regen": 0,
+          "dmg_bonus": 0
+        }
+      },
+      {
+        "rank": 4,
+        "stats": {
+          "id": "gauntlets_of_voyager",
+          "name": "Gauntlets of Voyager",
+          "base_atk": 300,
+          "atk_pct": 0.304,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0,
+          "crit_dmg": 0,
+          "energy_regen": 0,
+          "dmg_bonus": 0
+        }
+      },
+      {
+        "rank": 5,
+        "stats": {
+          "id": "gauntlets_of_voyager",
+          "name": "Gauntlets of Voyager",
+          "base_atk": 300,
+          "atk_pct": 0.304,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0,
+          "crit_dmg": 0,
+          "energy_regen": 0,
+          "dmg_bonus": 0
+        }
+      }
+    ]
+  },
+  {
+    "id": "rectifier_of_voyager",
+    "name": "Rectifier of Voyager",
+    "weapon_type": "Rectifier",
+    "rarity": 3,
+    "ranks": [
+      {
+        "rank": 1,
+        "stats": {
+          "id": "rectifier_of_voyager",
+          "name": "Rectifier of Voyager",
+          "base_atk": 300,
+          "atk_pct": 0,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0,
+          "crit_dmg": 0,
+          "energy_regen": 0.324,
+          "dmg_bonus": 0
+        }
+      },
+      {
+        "rank": 2,
+        "stats": {
+          "id": "rectifier_of_voyager",
+          "name": "Rectifier of Voyager",
+          "base_atk": 300,
+          "atk_pct": 0,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0,
+          "crit_dmg": 0,
+          "energy_regen": 0.324,
+          "dmg_bonus": 0
+        }
+      },
+      {
+        "rank": 3,
+        "stats": {
+          "id": "rectifier_of_voyager",
+          "name": "Rectifier of Voyager",
+          "base_atk": 300,
+          "atk_pct": 0,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0,
+          "crit_dmg": 0,
+          "energy_regen": 0.324,
+          "dmg_bonus": 0
+        }
+      },
+      {
+        "rank": 4,
+        "stats": {
+          "id": "rectifier_of_voyager",
+          "name": "Rectifier of Voyager",
+          "base_atk": 300,
+          "atk_pct": 0,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0,
+          "crit_dmg": 0,
+          "energy_regen": 0.324,
+          "dmg_bonus": 0
+        }
+      },
+      {
+        "rank": 5,
+        "stats": {
+          "id": "rectifier_of_voyager",
+          "name": "Rectifier of Voyager",
+          "base_atk": 300,
+          "atk_pct": 0,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0,
+          "crit_dmg": 0,
+          "energy_regen": 0.324,
+          "dmg_bonus": 0
+        }
+      }
+    ]
+  },
+  {
+    "id": "broadblade_of_night",
+    "name": "Broadblade of Night",
+    "weapon_type": "Broadblade",
+    "rarity": 3,
+    "ranks": [
+      {
+        "rank": 1,
+        "stats": {
+          "id": "broadblade_of_night",
+          "name": "Broadblade of Night",
+          "base_atk": 325,
+          "atk_pct": 0.323,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0,
+          "crit_dmg": 0,
+          "energy_regen": 0,
+          "dmg_bonus": 0
+        }
+      },
+      {
+        "rank": 2,
+        "stats": {
+          "id": "broadblade_of_night",
+          "name": "Broadblade of Night",
+          "base_atk": 325,
+          "atk_pct": 0.343,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0,
+          "crit_dmg": 0,
+          "energy_regen": 0,
+          "dmg_bonus": 0
+        }
+      },
+      {
+        "rank": 3,
+        "stats": {
+          "id": "broadblade_of_night",
+          "name": "Broadblade of Night",
+          "base_atk": 325,
+          "atk_pct": 0.363,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0,
+          "crit_dmg": 0,
+          "energy_regen": 0,
+          "dmg_bonus": 0
+        }
+      },
+      {
+        "rank": 4,
+        "stats": {
+          "id": "broadblade_of_night",
+          "name": "Broadblade of Night",
+          "base_atk": 325,
+          "atk_pct": 0.383,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0,
+          "crit_dmg": 0,
+          "energy_regen": 0,
+          "dmg_bonus": 0
+        }
+      },
+      {
+        "rank": 5,
+        "stats": {
+          "id": "broadblade_of_night",
+          "name": "Broadblade of Night",
+          "base_atk": 325,
+          "atk_pct": 0.403,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0,
+          "crit_dmg": 0,
+          "energy_regen": 0,
+          "dmg_bonus": 0
+        }
+      }
+    ]
+  },
+  {
+    "id": "sword_of_night",
+    "name": "Sword of Night",
+    "weapon_type": "Sword",
+    "rarity": 3,
+    "ranks": [
+      {
+        "rank": 1,
+        "stats": {
+          "id": "sword_of_night",
+          "name": "Sword of Night",
+          "base_atk": 325,
+          "atk_pct": 0.323,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0,
+          "crit_dmg": 0,
+          "energy_regen": 0,
+          "dmg_bonus": 0
+        }
+      },
+      {
+        "rank": 2,
+        "stats": {
+          "id": "sword_of_night",
+          "name": "Sword of Night",
+          "base_atk": 325,
+          "atk_pct": 0.343,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0,
+          "crit_dmg": 0,
+          "energy_regen": 0,
+          "dmg_bonus": 0
+        }
+      },
+      {
+        "rank": 3,
+        "stats": {
+          "id": "sword_of_night",
+          "name": "Sword of Night",
+          "base_atk": 325,
+          "atk_pct": 0.363,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0,
+          "crit_dmg": 0,
+          "energy_regen": 0,
+          "dmg_bonus": 0
+        }
+      },
+      {
+        "rank": 4,
+        "stats": {
+          "id": "sword_of_night",
+          "name": "Sword of Night",
+          "base_atk": 325,
+          "atk_pct": 0.383,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0,
+          "crit_dmg": 0,
+          "energy_regen": 0,
+          "dmg_bonus": 0
+        }
+      },
+      {
+        "rank": 5,
+        "stats": {
+          "id": "sword_of_night",
+          "name": "Sword of Night",
+          "base_atk": 325,
+          "atk_pct": 0.403,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0,
+          "crit_dmg": 0,
+          "energy_regen": 0,
+          "dmg_bonus": 0
+        }
+      }
+    ]
+  },
+  {
+    "id": "pistols_of_night",
+    "name": "Pistols of Night",
+    "weapon_type": "Pistols",
+    "rarity": 3,
+    "ranks": [
+      {
+        "rank": 1,
+        "stats": {
+          "id": "pistols_of_night",
+          "name": "Pistols of Night",
+          "base_atk": 325,
+          "atk_pct": 0.323,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0,
+          "crit_dmg": 0,
+          "energy_regen": 0,
+          "dmg_bonus": 0
+        }
+      },
+      {
+        "rank": 2,
+        "stats": {
+          "id": "pistols_of_night",
+          "name": "Pistols of Night",
+          "base_atk": 325,
+          "atk_pct": 0.343,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0,
+          "crit_dmg": 0,
+          "energy_regen": 0,
+          "dmg_bonus": 0
+        }
+      },
+      {
+        "rank": 3,
+        "stats": {
+          "id": "pistols_of_night",
+          "name": "Pistols of Night",
+          "base_atk": 325,
+          "atk_pct": 0.363,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0,
+          "crit_dmg": 0,
+          "energy_regen": 0,
+          "dmg_bonus": 0
+        }
+      },
+      {
+        "rank": 4,
+        "stats": {
+          "id": "pistols_of_night",
+          "name": "Pistols of Night",
+          "base_atk": 325,
+          "atk_pct": 0.383,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0,
+          "crit_dmg": 0,
+          "energy_regen": 0,
+          "dmg_bonus": 0
+        }
+      },
+      {
+        "rank": 5,
+        "stats": {
+          "id": "pistols_of_night",
+          "name": "Pistols of Night",
+          "base_atk": 325,
+          "atk_pct": 0.403,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0,
+          "crit_dmg": 0,
+          "energy_regen": 0,
+          "dmg_bonus": 0
+        }
+      }
+    ]
+  },
+  {
+    "id": "gauntlets_of_night",
+    "name": "Gauntlets of Night",
+    "weapon_type": "Gauntlets",
+    "rarity": 3,
+    "ranks": [
+      {
+        "rank": 1,
+        "stats": {
+          "id": "gauntlets_of_night",
+          "name": "Gauntlets of Night",
+          "base_atk": 325,
+          "atk_pct": 0.323,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0,
+          "crit_dmg": 0,
+          "energy_regen": 0,
+          "dmg_bonus": 0
+        }
+      },
+      {
+        "rank": 2,
+        "stats": {
+          "id": "gauntlets_of_night",
+          "name": "Gauntlets of Night",
+          "base_atk": 325,
+          "atk_pct": 0.343,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0,
+          "crit_dmg": 0,
+          "energy_regen": 0,
+          "dmg_bonus": 0
+        }
+      },
+      {
+        "rank": 3,
+        "stats": {
+          "id": "gauntlets_of_night",
+          "name": "Gauntlets of Night",
+          "base_atk": 325,
+          "atk_pct": 0.363,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0,
+          "crit_dmg": 0,
+          "energy_regen": 0,
+          "dmg_bonus": 0
+        }
+      },
+      {
+        "rank": 4,
+        "stats": {
+          "id": "gauntlets_of_night",
+          "name": "Gauntlets of Night",
+          "base_atk": 325,
+          "atk_pct": 0.383,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0,
+          "crit_dmg": 0,
+          "energy_regen": 0,
+          "dmg_bonus": 0
+        }
+      },
+      {
+        "rank": 5,
+        "stats": {
+          "id": "gauntlets_of_night",
+          "name": "Gauntlets of Night",
+          "base_atk": 325,
+          "atk_pct": 0.403,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0,
+          "crit_dmg": 0,
+          "energy_regen": 0,
+          "dmg_bonus": 0
+        }
+      }
+    ]
+  },
+  {
+    "id": "rectifier_of_night",
+    "name": "Rectifier of Night",
+    "weapon_type": "Rectifier",
+    "rarity": 3,
+    "ranks": [
+      {
+        "rank": 1,
+        "stats": {
+          "id": "rectifier_of_night",
+          "name": "Rectifier of Night",
+          "base_atk": 325,
+          "atk_pct": 0.323,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0,
+          "crit_dmg": 0,
+          "energy_regen": 0,
+          "dmg_bonus": 0
+        }
+      },
+      {
+        "rank": 2,
+        "stats": {
+          "id": "rectifier_of_night",
+          "name": "Rectifier of Night",
+          "base_atk": 325,
+          "atk_pct": 0.343,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0,
+          "crit_dmg": 0,
+          "energy_regen": 0,
+          "dmg_bonus": 0
+        }
+      },
+      {
+        "rank": 3,
+        "stats": {
+          "id": "rectifier_of_night",
+          "name": "Rectifier of Night",
+          "base_atk": 325,
+          "atk_pct": 0.363,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0,
+          "crit_dmg": 0,
+          "energy_regen": 0,
+          "dmg_bonus": 0
+        }
+      },
+      {
+        "rank": 4,
+        "stats": {
+          "id": "rectifier_of_night",
+          "name": "Rectifier of Night",
+          "base_atk": 325,
+          "atk_pct": 0.383,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0,
+          "crit_dmg": 0,
+          "energy_regen": 0,
+          "dmg_bonus": 0
+        }
+      },
+      {
+        "rank": 5,
+        "stats": {
+          "id": "rectifier_of_night",
+          "name": "Rectifier of Night",
+          "base_atk": 325,
+          "atk_pct": 0.403,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0,
+          "crit_dmg": 0,
+          "energy_regen": 0,
+          "dmg_bonus": 0
+        }
+      }
+    ]
   }
 ]

@@ -8,7 +8,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
-use wuwa_capture::roi::{HudCalibrationProfile, NormalizedRect};
+use wuwa_capture::roi::{sidebar_fingerprint_changed, HudCalibrationProfile, NormalizedRect};
 use wuwa_data::static_data::{StaticDataset, ToaFloorDefinition};
 use wuwa_data::storage::SqliteRepository;
 use wuwa_domain::stats::ActiveBuffs;
@@ -125,6 +125,9 @@ pub struct CaptureSettings {
     /// Optional user-calibrated ROI overrides applied on top of the active HUD profile.
     #[serde(default)]
     pub roi_overrides: RoiOverrides,
+    /// Optional custom in-game Rover nickname used to recognize Rover on Overview screens.
+    #[serde(default)]
+    pub rover_nickname: Option<String>,
 }
 
 impl Default for CaptureSettings {
@@ -134,6 +137,7 @@ impl Default for CaptureSettings {
             hud_profile: "16:9".to_string(),
             hotkeys: HotkeyConfig::default(),
             roi_overrides: RoiOverrides::default(),
+            rover_nickname: None,
         }
     }
 }
@@ -327,6 +331,10 @@ fn parse_persisted_capture_settings(raw: Option<String>) -> CaptureSettings {
     } else {
         "16:9".to_string()
     };
+    parsed.rover_nickname = parsed
+        .rover_nickname
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
     parsed
 }
 
@@ -461,6 +469,8 @@ pub struct CollectedLiveTelemetry {
     pub recorded_frames: Vec<(u64, Vec<u8>)>,
 }
 
+type LastScannedResonator = (String, Instant, Option<[u8; 64]>);
+
 /// Managed application state shared across Tauri IPC commands.
 pub struct AppState {
     repo: Mutex<SqliteRepository>,
@@ -475,7 +485,7 @@ pub struct AppState {
     scanner_worker: Mutex<Option<JoinHandle<()>>>,
     active_watch_scanner: Mutex<Option<String>>,
     latest_overlay_snapshot: Mutex<Option<LiveOverlaySnapshot>>,
-    last_scanned_resonator_id: Mutex<Option<(String, Instant)>>,
+    last_scanned_resonator_id: Mutex<Option<LastScannedResonator>>,
     dashboard_capture_exclusion_count: Arc<AtomicUsize>,
 }
 
@@ -871,6 +881,21 @@ impl AppState {
     /// `Equipped by <Resonator>`), used to associate subsequent Weapon / Resonance Chain / Forte
     /// scans within [`LAST_SCANNED_RESONATOR_TTL`] (`60s`). Returns `None` once expired.
     pub fn last_scanned_resonator_id(&self) -> Result<Option<String>, IpcError> {
+        let (id, _) = self.last_scanned_resonator_for_sidebar(None)?;
+        Ok(id)
+    }
+
+    /// Resolves the most recently scanned Resonator ID while guarding against character switches
+    /// made on non-Overview Character Menu tabs (`Weapon`, `Forte`, `Resonance Chain`).
+    ///
+    /// Returns `(Some(id), false)` when a fresh entry exists and the right-sidebar portrait strip
+    /// fingerprint matches `curr_fp` (or either fingerprint is absent).
+    /// Returns `(None, true)` and clears the cached Resonator when both stored and current
+    /// fingerprints are present and [`sidebar_fingerprint_changed`] detects a character switch.
+    pub fn last_scanned_resonator_for_sidebar(
+        &self,
+        curr_fp: Option<&[u8; 64]>,
+    ) -> Result<(Option<String>, bool), IpcError> {
         let mut guard = self.last_scanned_resonator_id.lock().map_err(|err| {
             IpcError::new(
                 "STATE_LOCK_POISONED",
@@ -878,14 +903,22 @@ impl AppState {
             )
         })?;
         match guard.as_ref() {
-            Some((id, recorded_at)) if recorded_at.elapsed() <= LAST_SCANNED_RESONATOR_TTL => {
-                Ok(Some(id.clone()))
+            Some((id, recorded_at, stored_fp))
+                if recorded_at.elapsed() <= LAST_SCANNED_RESONATOR_TTL =>
+            {
+                if let (Some(prev), Some(curr)) = (stored_fp.as_ref(), curr_fp) {
+                    if sidebar_fingerprint_changed(prev, curr) {
+                        *guard = None;
+                        return Ok((None, true));
+                    }
+                }
+                Ok((Some(id.clone()), false))
             }
             Some(_) => {
                 *guard = None;
-                Ok(None)
+                Ok((None, false))
             }
-            None => Ok(None),
+            None => Ok((None, false)),
         }
     }
 
@@ -894,13 +927,23 @@ impl AppState {
         &self,
         resonator_id: Option<String>,
     ) -> Result<(), IpcError> {
+        self.set_last_scanned_resonator_with_sidebar(resonator_id, None)
+    }
+
+    /// Records the canonical ID of the most recently scanned Resonator together with its optional
+    /// Overview right-sidebar portrait strip fingerprint (`[u8; 64]`).
+    pub fn set_last_scanned_resonator_with_sidebar(
+        &self,
+        resonator_id: Option<String>,
+        sidebar_fp: Option<[u8; 64]>,
+    ) -> Result<(), IpcError> {
         let mut guard = self.last_scanned_resonator_id.lock().map_err(|err| {
             IpcError::new(
                 "STATE_LOCK_POISONED",
                 format!("last_scanned_resonator_id mutex poisoned: {err}"),
             )
         })?;
-        *guard = resonator_id.map(|id| (id, Instant::now()));
+        *guard = resonator_id.map(|id| (id, Instant::now(), sidebar_fp));
         Ok(())
     }
 
@@ -916,7 +959,7 @@ impl AppState {
                 format!("last_scanned_resonator_id mutex poisoned: {err}"),
             )
         })?;
-        *guard = resonator_id.map(|id| (id, recorded_at));
+        *guard = resonator_id.map(|id| (id, recorded_at, None));
         Ok(())
     }
 
@@ -1535,5 +1578,6 @@ mod tests {
         assert_eq!(loaded.capture_target, "window:101");
         assert_eq!(loaded.hud_profile, "21:9");
         assert_eq!(loaded.roi_overrides, RoiOverrides::default());
+        assert_eq!(loaded.rover_nickname, None);
     }
 }

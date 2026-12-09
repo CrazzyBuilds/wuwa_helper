@@ -13,6 +13,20 @@ use crate::model::Element;
 /// Maximum Vigor points each Resonator can spend across a Tower of Adversity cycle.
 pub const MAX_RESONATOR_VIGOR: u8 = 10;
 
+/// Maps all Rover elemental variants (`"rover"`, `"rover_spectro"`, `"rover_havoc"`,
+/// `"rover_aero"`, `"rover_electro"`, etc.) to the single canonical identity `"rover"`,
+/// because Rover shares one physical entity and one 10-Vigor pool across all elements.
+#[must_use]
+pub fn canonical_vigor_identity(resonator_id: &str) -> String {
+    let trimmed = resonator_id.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    if lower == "rover" || lower.starts_with("rover_") {
+        "rover".to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
 const MAX_RESONATORS_PER_FLOOR: usize = 3;
 const FLOOR_MAX_CRESTS: u8 = 3;
 
@@ -218,15 +232,21 @@ pub fn evaluate_toa_vigor_plan(
             continue;
         };
 
-        let mut seen_on_floor: HashSet<&str> = HashSet::with_capacity(MAX_RESONATORS_PER_FLOOR);
-        let mut distinct_resonators: Vec<&str> = Vec::with_capacity(MAX_RESONATORS_PER_FLOOR);
+        let mut seen_identities_on_floor: HashSet<String> =
+            HashSet::with_capacity(MAX_RESONATORS_PER_FLOOR);
+        let mut distinct_resonators: Vec<(&str, String)> =
+            Vec::with_capacity(MAX_RESONATORS_PER_FLOOR);
 
         for raw_id in &assignment.resonator_ids {
             let trimmed = raw_id.trim();
-            if trimmed.is_empty() || !seen_on_floor.insert(trimmed) {
+            if trimmed.is_empty() {
                 continue;
             }
-            distinct_resonators.push(trimmed);
+            let identity = canonical_vigor_identity(trimmed);
+            if !seen_identities_on_floor.insert(identity.clone()) {
+                continue;
+            }
+            distinct_resonators.push((trimmed, identity));
             if distinct_resonators.len() == MAX_RESONATORS_PER_FLOOR {
                 break;
             }
@@ -239,9 +259,9 @@ pub fn evaluate_toa_vigor_plan(
         total_expected_crests =
             total_expected_crests.saturating_add(assignment.expected_crests.min(slot.max_crests));
 
-        for (slot_idx, res_id) in distinct_resonators.iter().enumerate() {
+        for (slot_idx, (res_id, identity)) in distinct_resonators.iter().enumerate() {
             let entry = usage_map
-                .entry((*res_id).to_string())
+                .entry(identity.clone())
                 .or_insert_with(|| (0, Vec::new()));
             entry.0 = entry.0.saturating_add(slot.vigor_cost);
             entry.1.push(slot.slot_id.clone());
@@ -582,6 +602,78 @@ mod tests {
             c.slot_id == "hazard_f1"
                 && c.resonator_id == "shorekeeper"
                 && c.element == Element::Spectro
+        }));
+    }
+
+    #[test]
+    fn canonical_vigor_identity_unifies_all_rover_variants() {
+        assert_eq!(canonical_vigor_identity("rover"), "rover");
+        assert_eq!(canonical_vigor_identity("rover_spectro"), "rover");
+        assert_eq!(canonical_vigor_identity("rover_havoc"), "rover");
+        assert_eq!(canonical_vigor_identity("rover_aero"), "rover");
+        assert_eq!(canonical_vigor_identity("rover_electro"), "rover");
+        assert_eq!(canonical_vigor_identity("  Rover_Havoc  "), "rover");
+        assert_eq!(canonical_vigor_identity("jinhsi"), "jinhsi");
+    }
+
+    #[test]
+    fn aggregates_vigor_across_all_rover_elements_under_single_10_vigor_pool() {
+        let mut elements = sample_elements();
+        elements.insert("rover_havoc".to_string(), Element::Havoc);
+        elements.insert("rover_aero".to_string(), Element::Aero);
+        elements.insert("rover_spectro".to_string(), Element::Spectro);
+
+        // Within 10 Vigor: rover_havoc on Hazard F1 (5) + rover_aero on Hazard F2 (5) = 10/10
+        let valid_plan = ToaVigorPlan {
+            include_extended_hazard: false,
+            assignments: vec![
+                assignment("hazard_f1", None, &["rover_havoc", "sanhua", "verina"]),
+                assignment("hazard_f2", None, &["cartethyia", "ciaccona", "rover_aero"]),
+            ],
+        };
+        let valid_eval = evaluate_toa_vigor_plan(&valid_plan, &elements, &HashMap::new());
+        assert!(valid_eval.is_valid);
+        let rover_ok = valid_eval
+            .resonator_usage
+            .iter()
+            .find(|u| u.resonator_id == "rover")
+            .expect("shared rover vigor entry");
+        assert_eq!(rover_ok.vigor_used, 10);
+        assert_eq!(rover_ok.vigor_remaining, 0);
+        assert!(!rover_ok.over_budget);
+        assert_eq!(rover_ok.assigned_slots, vec!["hazard_f1", "hazard_f2"]);
+
+        // Over budget: rover_havoc (5) + rover_aero (5) + rover_spectro (4) = 14/10 Vigor!
+        let over_plan = ToaVigorPlan {
+            include_extended_hazard: false,
+            assignments: vec![
+                assignment("resonant_f4", None, &["rover_spectro", "zhezhi", "baizhi"]),
+                assignment("hazard_f1", None, &["rover_havoc", "sanhua", "verina"]),
+                assignment("hazard_f2", None, &["cartethyia", "ciaccona", "rover_aero"]),
+            ],
+        };
+        let slot_resistances = HashMap::from([("hazard_f1".to_string(), vec![Element::Havoc])]);
+        let over_eval = evaluate_toa_vigor_plan(&over_plan, &elements, &slot_resistances);
+
+        assert!(!over_eval.is_valid);
+        assert_eq!(over_eval.over_budget_resonators, vec!["rover".to_string()]);
+        let rover = over_eval
+            .resonator_usage
+            .iter()
+            .find(|u| u.resonator_id == "rover")
+            .expect("over-budget rover entry");
+        assert_eq!(rover.vigor_used, 14);
+        assert_eq!(rover.vigor_remaining, -4);
+        assert!(rover.over_budget);
+        assert_eq!(
+            rover.assigned_slots,
+            vec!["resonant_f4", "hazard_f1", "hazard_f2"]
+        );
+        // Elemental resistance warning still points to the specific deployed Rover element.
+        assert!(over_eval.resistance_conflicts.iter().any(|c| {
+            c.slot_id == "hazard_f1"
+                && c.resonator_id == "rover_havoc"
+                && c.element == Element::Havoc
         }));
     }
 }

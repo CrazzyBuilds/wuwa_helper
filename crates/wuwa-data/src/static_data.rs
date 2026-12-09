@@ -884,10 +884,10 @@ mod tests {
 
         assert_eq!(dataset.schema_version, "v1");
         assert_eq!(dataset.sonata_sets.len(), 26);
-        assert_eq!(dataset.resonators.len(), 45);
-        assert_eq!(dataset.weapons.len(), 67);
+        assert_eq!(dataset.resonators.len(), 60);
+        assert_eq!(dataset.weapons.len(), 106);
         assert_eq!(dataset.toa_floors.len(), 12);
-        assert_eq!(dataset.rotation_profiles().len(), 45);
+        assert_eq!(dataset.rotation_profiles().len(), 60);
         assert!(dataset.rotation_profile("jinhsi").is_some());
         assert!(dataset.require_rotation_profile("cartethyia").is_ok());
         assert!(matches!(

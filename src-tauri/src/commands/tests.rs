@@ -1433,11 +1433,13 @@ fn capture_settings_roundtrip_validation_and_corrupted_fallback() {
             scan_echo: "F10".to_string(),
         },
         roi_overrides: RoiOverrides::default(),
+        rover_nickname: Some("  CrazzyBuilds  ".to_string()),
     };
     let saved = update_capture_settings_impl(&state, custom).expect("save valid settings");
     assert_eq!(saved.capture_target, "window:4242");
     assert_eq!(saved.hud_profile, "21:9");
     assert_eq!(saved.hotkeys.toggle_run, "Ctrl+Shift+F7");
+    assert_eq!(saved.rover_nickname.as_deref(), Some("CrazzyBuilds"));
 
     let reloaded = get_capture_settings_impl(&state).expect("reload persisted settings");
     assert_eq!(reloaded, saved);
@@ -1781,6 +1783,7 @@ fn full_profile_backup_roundtrip_and_atomic_rejection_on_invalid_payloads() {
             resonator_panel: None,
             whiwa_score: None,
         },
+        rover_nickname: Some("CrazzyBuilds".to_string()),
     };
     update_capture_settings_impl(&source_state, capture.clone()).expect("seed capture");
     let overlay = OverlaySettings {
@@ -3669,8 +3672,9 @@ fn merge_scanned_roster_links_overview_then_weapon_tab_and_preserves_fields() {
     assert_eq!(build_after_overview.resonator_id, "jinhsi");
     assert_eq!(build_after_overview.level, 90);
     assert_eq!(build_after_overview.sequence_node, 2);
-    assert!(build_after_overview.weapon_id.is_some());
-    assert_eq!(build_after_overview.weapon_rank, 1);
+    assert_eq!(build_after_overview.weapon_id, None);
+    assert_eq!(build_after_overview.weapon_level, 1);
+    assert_eq!(build_after_overview.weapon_rank, 0);
 
     // Pass 2: Character Menu -> Weapon tab scan (only weapon + rank visible; uses fallback_resonator_id)
     let weapon_scan = wuwa_data::import::parse_roster_screen_ocr(
@@ -4204,7 +4208,9 @@ fn weapon_scan_persists_weapon_level_on_resonator_build() {
     let saved_overview = merge_scanned_roster_into_build(&state, &phrolova_overview, None)
         .expect("merge overview")
         .expect("saved overview build");
-    assert_eq!(saved_overview.weapon_level, 90);
+    assert_eq!(saved_overview.weapon_id, None);
+    assert_eq!(saved_overview.weapon_level, 1);
+    assert_eq!(saved_overview.weapon_rank, 0);
 
     let weapon_scan = wuwa_data::import::parse_roster_screen_ocr(
         "Lethean Elegy\nLv. 80/80\nSyntonize Rank 2",
@@ -8312,4 +8318,398 @@ fn smart_scan_f10_saves_unequipped_and_wrapped_backpack_weapons_and_watch_scan_d
             .expect("black frame watch scan")
             .is_none()
     );
+}
+
+#[test]
+fn lot31b_sidebar_switch_guard_invalidates_last_resonator_on_weapon_and_forte_tabs() {
+    use wuwa_capture::replay::MemoryFrameSource;
+
+    let state = test_state();
+    let profile = HudCalibrationProfile::default_16_9();
+    let (width, height) = (1920u32, 1080u32);
+    let (_, _, res_w, res_h) = profile
+        .resonator_panel
+        .to_pixel_bounds(width, height)
+        .expect("resonator bounds");
+
+    let sidebar_portrait_a = NormalizedRect {
+        x: 0.925,
+        y: 0.18,
+        w: 0.050,
+        h: 0.15,
+    };
+    let sidebar_portrait_b = NormalizedRect {
+        x: 0.925,
+        y: 0.46,
+        w: 0.050,
+        h: 0.15,
+    };
+
+    // Frame A: Phrolova Overview with right-sidebar portrait pattern A.
+    let overview_frame_a = SyntheticHudBuilder::new(width, height, profile.clone())
+        .timestamp_ms(1_000)
+        .background([24, 28, 36, 255])
+        .fill_rect(sidebar_portrait_a, [235, 215, 200, 255])
+        .build()
+        .expect("overview frame A");
+
+    let overview_ocr = StubOcrEngine::with_fn(move |crop| {
+        let is_left = (crop.width() == res_w && crop.height() == res_h)
+            || (crop.width() == res_w + 32 && crop.height() == res_h + 32);
+        if is_left {
+            Ok("Phrolova\nLv. 90/90\nSequence 1".to_string())
+        } else {
+            Ok(String::new())
+        }
+    });
+    let mut src_overview = MemoryFrameSource::new([overview_frame_a]);
+    let overview_out =
+        smart_scan_frame_with_sources(&state, &mut src_overview, &overview_ocr, &profile)
+            .expect("scan overview A");
+    match overview_out {
+        SmartScanOutcome::Roster { result, .. } => {
+            let saved = result.saved_build.expect("saved phrolova build");
+            assert_eq!(saved.resonator_id, "phrolova");
+            assert_eq!(
+                saved.weapon_id, None,
+                "Overview scan must NOT fabricate a weapon"
+            );
+            assert_eq!(saved.weapon_level, 1);
+            assert_eq!(saved.weapon_rank, 0);
+        }
+        other => panic!("expected SmartScanOutcome::Roster for Overview, got {other:?}"),
+    }
+
+    // Frame B (Weapon tab): user switched to another character on the right sidebar (pattern B)
+    // WITHOUT visiting Overview -> must clear `last_scanned_resonator_id`, NOT corrupt Phrolova,
+    // and return the clear French switch-detected warning toast.
+    let weapon_frame_b = SyntheticHudBuilder::new(width, height, profile.clone())
+        .timestamp_ms(2_000)
+        .background([24, 28, 36, 255])
+        .fill_rect(sidebar_portrait_b, [235, 215, 200, 255])
+        .build()
+        .expect("weapon frame B");
+    let weapon_ocr = StubOcrEngine::with_fn(move |crop| {
+        let is_left = (crop.width() == res_w && crop.height() == res_h)
+            || (crop.width() == res_w + 32 && crop.height() == res_h + 32);
+        if is_left {
+            Ok("Lethean Elegy\nLv. 80/80\nSyntonize Rank 2".to_string())
+        } else {
+            Ok(String::new())
+        }
+    });
+    let mut src_weapon_b = MemoryFrameSource::new([weapon_frame_b]);
+    let weapon_switch_out =
+        smart_scan_frame_with_sources(&state, &mut src_weapon_b, &weapon_ocr, &profile)
+            .expect("scan weapon B after switch");
+    match weapon_switch_out {
+        SmartScanOutcome::Roster { result, toast } => {
+            assert!(!result.updated);
+            assert!(result.saved_build.is_none());
+            assert_eq!(toast.status, "partial");
+            assert!(
+                toast
+                    .detail
+                    .contains("Changement de perso détecté hors Aperçu"),
+                "unexpected toast detail: {}",
+                toast.detail
+            );
+        }
+        other => panic!("expected switch warning Roster outcome, got {other:?}"),
+    }
+    assert_eq!(
+        state
+            .last_scanned_resonator_id()
+            .expect("check cleared resonator"),
+        None,
+        "character switch must clear last_scanned_resonator_id"
+    );
+    let stored_after_weapon_switch = list_resonator_builds_impl(&state).expect("list builds");
+    assert_eq!(stored_after_weapon_switch.len(), 1);
+    assert_eq!(
+        stored_after_weapon_switch[0].weapon_id, None,
+        "Phrolova must remain untouched after switch on Weapon tab"
+    );
+
+    // Re-seed Phrolova with sidebar pattern A, then switch character on a Forte tab -> must also
+    // invalidate instead of overwriting Phrolova's Forte levels!
+    let overview_frame_a2 = SyntheticHudBuilder::new(width, height, profile.clone())
+        .timestamp_ms(3_000)
+        .background([24, 28, 36, 255])
+        .fill_rect(sidebar_portrait_a, [235, 215, 200, 255])
+        .build()
+        .expect("overview frame A2");
+    let mut src_overview2 = MemoryFrameSource::new([overview_frame_a2]);
+    let _ = smart_scan_frame_with_sources(&state, &mut src_overview2, &overview_ocr, &profile)
+        .expect("re-scan overview A");
+
+    // Synthesize a Forte screen with sidebar pattern B (different character on right sidebar!).
+    let forte_b = SyntheticHudBuilder::new(width, height, profile.clone())
+        .timestamp_ms(4_000)
+        .background([24, 28, 36, 255])
+        .fill_rect(
+            NormalizedRect {
+                x: 0.024,
+                y: 0.535,
+                w: 0.030,
+                h: 0.060,
+            },
+            [235, 205, 115, 255],
+        )
+        .fill_rect(sidebar_portrait_b, [235, 215, 200, 255])
+        .fill_rect(
+            NormalizedRect {
+                x: 0.232,
+                y: 0.559,
+                w: 0.024,
+                h: 0.040,
+            },
+            [240, 240, 240, 255],
+        )
+        .fill_rect(
+            NormalizedRect {
+                x: 0.348,
+                y: 0.436,
+                w: 0.024,
+                h: 0.040,
+            },
+            [240, 240, 240, 255],
+        )
+        .build()
+        .expect("forte frame B");
+
+    let forte_ocr = StubOcrEngine::fixed(
+        "Lv.10/10\nForte Circuit\nLv.9/10  Lv.8/10\nResonance Skill  Resonance Liberation\nLv.7/10  Lv.6/10\nNormal Attack  Intro Skill",
+    );
+    let mut src_forte_b = MemoryFrameSource::new([forte_b]);
+    let forte_switch_out =
+        smart_scan_frame_with_sources(&state, &mut src_forte_b, &forte_ocr, &profile)
+            .expect("scan forte B after switch");
+    match forte_switch_out {
+        SmartScanOutcome::Roster { result, toast } => {
+            assert!(!result.updated);
+            assert!(result.saved_build.is_none());
+            assert_eq!(toast.status, "partial");
+            assert!(toast
+                .detail
+                .contains("Changement de perso détecté hors Aperçu"));
+        }
+        other => panic!("expected switch warning Roster outcome for Forte, got {other:?}"),
+    }
+    let stored_after_forte_switch = list_resonator_builds_impl(&state).expect("list builds");
+    assert_eq!(
+        stored_after_forte_switch[0].forte_levels,
+        [1, 1, 1, 1, 1],
+        "Phrolova's Forte levels must NOT be corrupted after character switch"
+    );
+    assert_eq!(stored_after_forte_switch[0].forte_bonus_nodes_unlocked, 0);
+}
+
+#[test]
+fn lot31b_forte_unread_levels_toast_warning_and_weapon_level_downgrade_update() {
+    use wuwa_capture::replay::MemoryFrameSource;
+
+    let state = test_state();
+    let profile = HudCalibrationProfile::default_16_9();
+    let (width, height) = (1920u32, 1080u32);
+
+    // 1. Seed Phrolova with weapon Lv.90, then scan weapon Lv.80 -> MUST update to 80 (< 90).
+    let overview = wuwa_data::import::parse_roster_screen_ocr(
+        "Phrolova\nLv. 90/90\nSequence 0",
+        state.dataset(),
+    )
+    .expect("parse overview");
+    let _ = merge_scanned_roster_into_build(&state, &overview, None).expect("merge overview");
+
+    let weapon_lv90 = wuwa_data::import::parse_roster_screen_ocr(
+        "Lethean Elegy\nLv. 90/90\nSyntonize Rank 1",
+        state.dataset(),
+    )
+    .expect("parse weapon lv90");
+    let b1 = merge_scanned_roster_into_build(&state, &weapon_lv90, None)
+        .expect("merge lv90")
+        .expect("build lv90");
+    assert_eq!(b1.weapon_level, 90);
+    assert_eq!(b1.weapon_rank, 1);
+
+    let weapon_lv80 = wuwa_data::import::parse_roster_screen_ocr(
+        "Lethean Elegy\nLv. 80/80\nSyntonize Rank 3",
+        state.dataset(),
+    )
+    .expect("parse weapon lv80");
+    let b2 = merge_scanned_roster_into_build(&state, &weapon_lv80, None)
+        .expect("merge lv80")
+        .expect("build lv80");
+    assert_eq!(
+        b2.weapon_level, 80,
+        "scanning a lower weapon level (80 < 90) must always update prev.weapon_level"
+    );
+    assert_eq!(b2.weapon_rank, 3);
+
+    // 2. Forte screen where nodes are detected but OCR reads zero skill levels -> clear French warning toast.
+    let forte_frame = SyntheticHudBuilder::new(width, height, profile.clone())
+        .timestamp_ms(5_000)
+        .background([24, 28, 36, 255])
+        .fill_rect(
+            NormalizedRect {
+                x: 0.024,
+                y: 0.535,
+                w: 0.030,
+                h: 0.060,
+            },
+            [235, 205, 115, 255],
+        )
+        .build()
+        .expect("forte frame");
+    let empty_ocr = StubOcrEngine::fixed("");
+    let mut src = MemoryFrameSource::new([forte_frame]);
+    let outcome = smart_scan_frame_with_sources(&state, &mut src, &empty_ocr, &profile)
+        .expect("scan forte unread levels");
+    match outcome {
+        SmartScanOutcome::Roster { result, toast } => {
+            assert_eq!(result.scanned.source_screen, "resonator_forte");
+            assert_eq!(result.scanned.forte_levels, None);
+            assert_eq!(toast.status, "partial");
+            assert!(
+                toast
+                    .detail
+                    .contains("Nœuds détectés mais niveaux de compétences non lus"),
+                "expected unread forte levels warning toast, got: {}",
+                toast.detail
+            );
+        }
+        other => panic!("expected SmartScanOutcome::Roster, got {other:?}"),
+    }
+}
+
+#[test]
+fn lot31b_dual_pass_echo_merges_non_conflicting_substats_from_preprocessed_and_raw() {
+    use wuwa_capture::replay::MemoryFrameSource;
+
+    let state = test_state();
+    let profile = HudCalibrationProfile::default_16_9();
+    let frame = SyntheticHudBuilder::new(1920, 1080, profile.clone())
+        .timestamp_ms(1_000)
+        .background([24, 28, 36, 255])
+        .build()
+        .expect("echo frame");
+
+    // Pass 1 (preprocessed) reads 3 substats; Pass 2 (raw) recovers 2 additional non-conflicting
+    // substats + 1 overlapping substat -> dual-pass merge yields all 5 valid substats!
+    let pass_counter = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let pass_counter_clone = std::sync::Arc::clone(&pass_counter);
+    let ocr = StubOcrEngine::with_fn(move |_| {
+        let n = pass_counter_clone.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        if n == 0 {
+            Ok("\
+Havoc Dreadmane
+Cost 3
++25
+Sonata Effect: Sun-sinking Eclipse
+Havoc DMG Bonus 30.0%
+ATK 100
+Crit. Rate 8.1%
+Crit. DMG 16.2%
+ATK 8.6%
+"
+            .to_string())
+        } else {
+            Ok("\
+Havoc Dreadmane
+Cost 3
++25
+Sonata Effect: Sun-sinking Eclipse
+Havoc DMG Bonus 30.0%
+ATK 100
+Crit. Rate 8.1%
+Energy Regen 10.0%
+Resonance Skill DMG Bonus 9.4%
+"
+            .to_string())
+        }
+    });
+
+    let mut source = MemoryFrameSource::new([frame]);
+    let card = scan_screen_echo_with_sources_and_dataset(
+        &mut source,
+        &ocr,
+        &profile,
+        Some(state.dataset()),
+    )
+    .expect("dual-pass merged echo scan");
+
+    assert_eq!(card.echoes.len(), 1);
+    let echo = &card.echoes[0];
+    assert_eq!(echo.name, "Havoc Dreadmane");
+    assert_eq!(echo.sonata_set, "Sun-sinking Eclipse");
+    assert_eq!(
+        echo.substats.len(),
+        5,
+        "dual-pass must merge non-conflicting valid substats up to 5: {:?}",
+        echo.substats
+    );
+    let kinds: Vec<SubstatKind> = echo.substats.iter().map(|s| s.kind).collect();
+    assert!(kinds.contains(&SubstatKind::CritRate));
+    assert!(kinds.contains(&SubstatKind::CritDmg));
+    assert!(kinds.contains(&SubstatKind::AtkPct));
+    assert!(kinds.contains(&SubstatKind::EnergyRegen));
+    assert!(kinds.contains(&SubstatKind::SkillDmgPct));
+}
+
+#[test]
+fn lot31b_rover_nickname_setting_validates_and_drives_live_overview_scan() {
+    use wuwa_capture::replay::MemoryFrameSource;
+
+    let state = test_state();
+    let profile = HudCalibrationProfile::default_16_9();
+
+    // Blank nickname normalizes to None; overly long (>48 chars) is rejected.
+    let saved_blank = update_capture_settings_impl(
+        &state,
+        CaptureSettings {
+            rover_nickname: Some("   ".to_string()),
+            ..CaptureSettings::default()
+        },
+    )
+    .expect("blank rover_nickname normalizes to None");
+    assert_eq!(saved_blank.rover_nickname, None);
+
+    let err_long = update_capture_settings_impl(
+        &state,
+        CaptureSettings {
+            rover_nickname: Some("A".repeat(49)),
+            ..CaptureSettings::default()
+        },
+    )
+    .expect_err("rover_nickname > 48 chars must fail");
+    assert_eq!(err_long.code, "INVALID_INPUT");
+
+    // Configure short custom Rover nickname "Nathan" -> live Overview scan recognizes Rover (Aero).
+    let saved = update_capture_settings_impl(
+        &state,
+        CaptureSettings {
+            rover_nickname: Some("  Nathan ".to_string()),
+            ..CaptureSettings::default()
+        },
+    )
+    .expect("save rover_nickname");
+    assert_eq!(saved.rover_nickname.as_deref(), Some("Nathan"));
+
+    let frame = SyntheticHudBuilder::new(1920, 1080, profile.clone())
+        .timestamp_ms(1_000)
+        .background([24, 28, 36, 255])
+        .build()
+        .expect("overview frame");
+    let ocr = StubOcrEngine::fixed(
+        "Aero\nNathan\nLv. 90/90\nHP 16500\nATK 2100\nDEF 1100\nCrit. Rate 65.0%",
+    );
+    let mut source = MemoryFrameSource::new([frame]);
+    let scan = scan_screen_roster_with_sources(&state, &mut source, &ocr, &profile, None)
+        .expect("live scan with configured rover_nickname");
+    assert_eq!(scan.scanned.resonator_id.as_deref(), Some("rover_aero"));
+    let build = scan.saved_build.expect("saved rover_aero build");
+    assert_eq!(build.resonator_id, "rover_aero");
+    assert_eq!(build.weapon_id, None);
+    assert_eq!(build.weapon_level, 1);
+    assert_eq!(build.weapon_rank, 0);
 }

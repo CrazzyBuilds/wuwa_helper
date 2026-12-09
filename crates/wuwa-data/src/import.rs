@@ -4056,6 +4056,7 @@ struct NameMatchCandidate<'a> {
     key: String,
     id_key: String,
     word_count: usize,
+    allow_leading_il1: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -4091,6 +4092,7 @@ fn build_resonator_candidates(dataset: &StaticDataset) -> Vec<NameMatchCandidate
                 key: normalize_stat_key(&r.name),
                 id_key: normalize_stat_key(&r.id),
                 word_count: words.len().max(1),
+                allow_leading_il1: true,
             }
         })
         .collect()
@@ -4108,9 +4110,22 @@ fn build_weapon_candidates(dataset: &StaticDataset) -> Vec<NameMatchCandidate<'_
                 key: normalize_stat_key(&w.name),
                 id_key: normalize_stat_key(&w.id),
                 word_count: words.len().max(1),
+                allow_leading_il1: false,
             }
         })
         .collect()
+}
+
+/// Returns `true` when `observed` and `expected` are identical except for a leading OCR
+/// `I`/`l`/`1` lookalike glyph confusion (e.g., `"luno"` or `"1uno"` -> `"iuno"`).
+fn matches_leading_il1_lookalike(observed: &str, expected: &str) -> bool {
+    if observed.len() != expected.len() || observed.len() < 4 {
+        return false;
+    }
+    let ob = observed.as_bytes();
+    let eb = expected.as_bytes();
+    let is_il1 = |b: u8| matches!(b, b'i' | b'l' | b'1');
+    is_il1(ob[0]) && is_il1(eb[0]) && ob[0] != eb[0] && ob[1..] == eb[1..]
 }
 
 fn score_line_against_candidate(
@@ -4124,16 +4139,29 @@ fn score_line_against_candidate(
 
     let cand_len = cand.key.chars().count();
 
-    // Tier 0: Exact normalized full-line match on display name or ID.
+    // Tier 0: Exact normalized full-line match on display name or ID (plus leading `I`/`l`/`1`
+    // OCR-lookalike normalization for Resonator names such as `"luno"` / `"1uno"` -> `"Iuno"`).
     // For short 1-word names (`<= 4` chars, e.g. `Lupa`, `Zani`, `Iuno`), require a single word
     // so two-token OCR noise like `"Lu pa"` never collapses into `"lupa"`.
     let short_single_word_split = cand.word_count == 1 && cand_len <= 4 && line_words.len() > 1;
-    if !short_single_word_split && (line_key == cand.key || line_key == cand.id_key) {
-        return Some(MatchScore {
-            tier: 0,
-            distance: 0,
-            cand_len,
-        });
+    if !short_single_word_split {
+        if line_key == cand.key || line_key == cand.id_key {
+            return Some(MatchScore {
+                tier: 0,
+                distance: 0,
+                cand_len,
+            });
+        }
+        if cand.allow_leading_il1
+            && (matches_leading_il1_lookalike(line_key, &cand.key)
+                || matches_leading_il1_lookalike(line_key, &cand.id_key))
+        {
+            return Some(MatchScore {
+                tier: 0,
+                distance: 1,
+                cand_len,
+            });
+        }
     }
 
     // Tier 1: Contiguous word-window exact match (handles extra UI prefixes/suffixes on same line
@@ -4155,6 +4183,16 @@ fn score_line_against_candidate(
                 return Some(MatchScore {
                     tier: 1,
                     distance: 0,
+                    cand_len,
+                });
+            }
+            if cand.allow_leading_il1
+                && (matches_leading_il1_lookalike(&joined, &cand.key)
+                    || matches_leading_il1_lookalike(&joined, &cand.id_key))
+            {
+                return Some(MatchScore {
+                    tier: 1,
+                    distance: 1,
                     cand_len,
                 });
             }
@@ -4436,9 +4474,19 @@ fn extract_level_from_line(line: &str) -> Option<u8> {
     None
 }
 
+fn has_valid_rank_slash_denominator(after_slash: &str) -> bool {
+    let trimmed = after_slash.trim_start();
+    let digits: String = trimmed.chars().take_while(char::is_ascii_digit).collect();
+    digits.len() == 1 && matches!(digits.as_bytes()[0], b'1'..=b'5')
+}
+
 /// Extracts a Weapon Syntonization Rank (`1..=5`) from a single OCR line.
-/// Supports `Syntonize Rank 1`, `Syntonisation 4`, `Rank. 5`, `Rank 3`, `Rang 2`, and standalone `R1`..`R5`.
-fn extract_weapon_rank_from_line(line: &str) -> Option<u8> {
+/// Supports `Syntonize Rank 1`, `Syntonisation 4`, `Rank. 5`, `Rank 3/5`, `Rank 3/4`, `Rang 2`,
+/// and (when `allow_standalone_r == true`, i.e., short weapon header lines) standalone `R1`..`R5`.
+fn extract_weapon_rank_from_line_with_shorthand(
+    line: &str,
+    allow_standalone_r: bool,
+) -> Option<u8> {
     let trimmed = line.trim();
     if trimmed.is_empty() {
         return None;
@@ -4465,27 +4513,66 @@ fn extract_weapon_rank_from_line(line: &str) -> Option<u8> {
                 "rang",
             ],
         ) {
-            let cleaned = after.trim_start_matches(['.', ':', '#', ' ']);
+            let cleaned = after.trim_start_matches(['.', ':', '#', '-', ' ']);
+            // Never extract the denominator from a missing-numerator fraction like `"Rank /5"`.
+            if cleaned.starts_with('/') {
+                continue;
+            }
             if let Some((rank, tail)) = parse_leading_u8(cleaned) {
-                let tail_ok = tail.is_empty() || !tail.as_bytes()[0].is_ascii_alphabetic();
-                if tail_ok && (1..=5).contains(&rank) {
-                    return Some(rank);
+                if (1..=5).contains(&rank) {
+                    let tail_trimmed = tail.trim_start();
+                    if let Some(after_slash) = tail_trimmed.strip_prefix('/') {
+                        if has_valid_rank_slash_denominator(after_slash) {
+                            return Some(rank);
+                        }
+                    } else if tail.is_empty()
+                        || (!tail.as_bytes()[0].is_ascii_alphabetic()
+                            && !matches!(tail.as_bytes()[0], b'%' | b'.'))
+                    {
+                        return Some(rank);
+                    }
                 }
             }
         }
     }
 
-    // Standalone word-bounded `R1`..`R5` (e.g. `R1`, `(R5)`, `Lv.90 R2`).
-    for token in trimmed.split(|ch: char| !ch.is_ascii_alphanumeric()) {
-        if token.len() == 2 {
-            let bytes = token.as_bytes();
-            if matches!(bytes[0], b'R' | b'r') && (b'1'..=b'5').contains(&bytes[1]) {
-                return Some(bytes[1] - b'0');
+    if !allow_standalone_r {
+        return None;
+    }
+
+    // Standalone word-bounded `R1`..`R5` (e.g. `R1`, `(R5)`, `Lv.90 R2`, `R3/5`) strictly on
+    // weapon header lines.
+    let bytes = trimmed.as_bytes();
+    for (i, &b) in bytes.iter().enumerate() {
+        if !matches!(b, b'R' | b'r') {
+            continue;
+        }
+        let left_ok = i == 0 || !bytes[i - 1].is_ascii_alphanumeric();
+        if !left_ok {
+            continue;
+        }
+        let Some(&digit) = bytes.get(i + 1) else {
+            continue;
+        };
+        if !(b'1'..=b'5').contains(&digit) {
+            continue;
+        }
+        let next = bytes.get(i + 2).copied();
+        if next == Some(b'/') {
+            if has_valid_rank_slash_denominator(&trimmed[i + 3..]) {
+                return Some(digit - b'0');
             }
+        } else if next.is_none_or(|c| !c.is_ascii_alphanumeric() && c != b'%' && c != b'.') {
+            return Some(digit - b'0');
         }
     }
 
     None
+}
+
+/// Extracts a Weapon Syntonization Rank (`1..=5`) from a single line or short JSON string field.
+fn extract_weapon_rank_from_line(line: &str) -> Option<u8> {
+    extract_weapon_rank_from_line_with_shorthand(line, true)
 }
 
 /// Extracts a Resonance Chain / Sequence node (`0..=6`) from a single OCR line.
@@ -4684,17 +4771,168 @@ fn match_rover_by_overview_element_header<'a>(
         .map(|res| (res.id.as_str(), res.name.as_str(), line_idx))
 }
 
+fn is_overview_element_or_title_only_line(line: &str) -> bool {
+    let key = normalize_stat_key(line);
+    matches!(
+        key.as_str(),
+        "" | "havoc"
+            | "destruction"
+            | "spectro"
+            | "aero"
+            | "glacio"
+            | "fusion"
+            | "electro"
+            | "overview"
+            | "apercu"
+    )
+}
+
+fn overview_upper_header_lines<'a, 'b>(lines: &'b [&'a str]) -> &'b [&'a str] {
+    let first_level_idx = lines
+        .iter()
+        .position(|line| extract_level_from_line(line).is_some());
+    let limit = first_level_idx
+        .map_or(6, |idx| idx.clamp(3, 6))
+        .min(lines.len());
+    &lines[..limit]
+}
+
+fn header_matches_rover_nickname(lines: &[&str], nickname: &str) -> bool {
+    let nick_trimmed = nickname.trim();
+    if nick_trimmed.is_empty() {
+        return false;
+    }
+    let nick_lower = nick_trimmed.to_lowercase();
+    let nick_key = normalize_stat_key(nick_trimmed);
+    let nick_len = nick_key.chars().count().max(nick_lower.chars().count());
+    let max_dist = if nick_len <= 3 { 1 } else { 2 };
+
+    for &line in overview_upper_header_lines(lines) {
+        if is_overview_element_or_title_only_line(line)
+            || classify_overview_stat_label(line).is_some()
+        {
+            continue;
+        }
+        let cleaned = strip_bullet_prefix(line)
+            .trim_matches(|c: char| !c.is_alphanumeric() && c != '_')
+            .trim();
+        if cleaned.is_empty() {
+            continue;
+        }
+
+        let cleaned_lower = cleaned.to_lowercase();
+        if cleaned_lower == nick_lower
+            || (cleaned_lower
+                .chars()
+                .count()
+                .abs_diff(nick_lower.chars().count())
+                <= max_dist
+                && levenshtein_distance(&cleaned_lower, &nick_lower) <= max_dist)
+        {
+            return true;
+        }
+
+        if !nick_key.is_empty() {
+            let line_key = normalize_stat_key(cleaned);
+            if line_key == nick_key
+                || (nick_key.len() >= 5 && line_key.contains(&nick_key))
+                || (line_key.len().abs_diff(nick_key.len()) <= max_dist
+                    && levenshtein_distance(&line_key, &nick_key) <= max_dist)
+            {
+                return true;
+            }
+
+            let words = tokenize_roster_words(cleaned);
+            for w in &words {
+                if matches!(
+                    w.as_str(),
+                    "havoc"
+                        | "destruction"
+                        | "spectro"
+                        | "aero"
+                        | "glacio"
+                        | "fusion"
+                        | "electro"
+                        | "overview"
+                        | "apercu"
+                ) || is_roster_fuzzy_stopword(w)
+                {
+                    continue;
+                }
+                if w == &nick_key
+                    || (w.len().abs_diff(nick_key.len()) <= max_dist
+                        && levenshtein_distance(w, &nick_key) <= max_dist)
+                {
+                    return true;
+                }
+            }
+        }
+    }
+
+    false
+}
+
+/// Conservative custom-player-handle heuristic used ONLY when `rover_nickname` is unset (`None`).
+///
+/// Rejects short/medium single-word character names (e.g. `"Aalto"`, `"Lumi"`, `"Youhu"`,
+/// `"Buling"`, `"Lucilla"`, `"Rebecca"`, `"UnknownHero"`) so unrecognized or future Resonators
+/// are NEVER hijacked as Rover, while still recognizing unmistakable custom player handles
+/// containing digits/underscores or long `>= 12`-char handles like `"CrazzyBuilds"`.
+fn header_looks_like_custom_player_handle(lines: &[&str]) -> bool {
+    for &line in overview_upper_header_lines(lines) {
+        if is_non_resonator_roster_line(line)
+            || is_overview_element_or_title_only_line(line)
+            || classify_overview_stat_label(line).is_some()
+            || extract_level_from_line(line).is_some()
+        {
+            continue;
+        }
+        let cleaned = strip_bullet_prefix(line)
+            .trim_matches(|c: char| !c.is_alphanumeric() && c != '_')
+            .trim();
+        if cleaned.is_empty() {
+            continue;
+        }
+
+        let alpha_count = cleaned.chars().filter(char::is_ascii_alphabetic).count();
+        if alpha_count < 3 {
+            continue;
+        }
+        let has_handle_marker = cleaned.chars().any(|c| c.is_ascii_digit() || c == '_');
+        let alnum_len = cleaned.chars().filter(char::is_ascii_alphanumeric).count();
+        if has_handle_marker || alnum_len >= 12 {
+            return true;
+        }
+    }
+
+    false
+}
+
 /// Parses OCR text captured from a Wuthering Waves Character Menu (Overview or Weapon tab)
 /// or Backpack → Weapons detail panel against the loaded [`StaticDataset`].
 ///
-/// Uses exact, word-boundary substring, and tight Levenshtein fuzzy matching (`<= 1` for `< 8`
-/// chars, `<= 2` for `>= 8` chars) to identify Resonators and Weapons while preventing false
-/// collisions on generic HUD labels.
-///
-/// Returns [`DataError::Validation`] if `raw_text` is empty or whitespace-only.
+/// Delegates to [`parse_roster_screen_ocr_with_rover_nickname`] with `rover_nickname = None`.
 pub fn parse_roster_screen_ocr(
     raw_text: &str,
     dataset: &StaticDataset,
+) -> Result<ScannedRosterItem, DataError> {
+    parse_roster_screen_ocr_with_rover_nickname(raw_text, dataset, None)
+}
+
+/// Parses OCR text captured from a Wuthering Waves Character Menu (Overview or Weapon tab)
+/// or Backpack → Weapons detail panel against the loaded [`StaticDataset`], optionally using a
+/// user-configured `rover_nickname` to recognize Rover on Overview screens without hijacking
+/// unknown Resonators.
+///
+/// Uses exact, leading `I`/`l`/`1` lookalike, word-boundary substring, and tight Levenshtein
+/// fuzzy matching (`<= 1` for `< 8` chars, `<= 2` for `>= 8` chars) to identify Resonators and
+/// Weapons while preventing false collisions on generic HUD labels.
+///
+/// Returns [`DataError::Validation`] if `raw_text` is empty or whitespace-only.
+pub fn parse_roster_screen_ocr_with_rover_nickname(
+    raw_text: &str,
+    dataset: &StaticDataset,
+    rover_nickname: Option<&str>,
 ) -> Result<ScannedRosterItem, DataError> {
     if raw_text.trim().is_empty() {
         return Err(DataError::Validation(
@@ -4720,7 +4958,8 @@ pub fn parse_roster_screen_ocr(
     let mut best_resonator: Option<(String, String, MatchScore, usize)> = None;
     let mut best_weapon: Option<(String, String, MatchScore, usize)> = None;
     let mut detected_levels: Vec<(usize, u8)> = Vec::new();
-    let mut weapon_rank: Option<u8> = None;
+    let mut explicit_weapon_rank: Option<u8> = None;
+    let mut header_shorthand_rank: Option<u8> = None;
     let mut sequence: Option<u8> = None;
 
     for (line_idx, line) in lines.iter().enumerate() {
@@ -4782,9 +5021,14 @@ pub fn parse_roster_screen_ocr(
             detected_levels.push((line_idx, lvl));
         }
 
-        if weapon_rank.is_none() {
-            if let Some(rank) = extract_weapon_rank_from_line(line) {
-                weapon_rank = Some(rank);
+        if explicit_weapon_rank.is_none() {
+            if let Some(rank) = extract_weapon_rank_from_line_with_shorthand(line, false) {
+                explicit_weapon_rank = Some(rank);
+            }
+        }
+        if header_shorthand_rank.is_none() && line_idx < 8 && line.len() <= 45 {
+            if let Some(rank) = extract_weapon_rank_from_line_with_shorthand(line, true) {
+                header_shorthand_rank = Some(rank);
             }
         }
 
@@ -4794,6 +5038,8 @@ pub fn parse_roster_screen_ocr(
             }
         }
     }
+
+    let weapon_rank = explicit_weapon_rank.or(header_shorthand_rank);
 
     // Fallback for bare "Rover" with element context elsewhere in the screen text.
     if best_resonator.is_none() && !is_echo_panel {
@@ -4828,9 +5074,22 @@ pub fn parse_roster_screen_ocr(
     };
 
     // Fallback for Rover Overview screens where the player's custom nickname (e.g. "CrazzyBuilds")
-    // replaces "Rover": requires an Overview screen (`Lv.` + >= 3 overview stats, no weapon/Echo
-    // markers, and no other Resonator matched) plus an unambiguous Rover element header.
-    if best_resonator.is_none()
+    // replaces "Rover":
+    // - When `rover_nickname` is configured (`Some(non_empty)`), requires an upper Overview header
+    //   line to fuzzy-match that nickname (case-insensitive / Levenshtein <= 2).
+    // - When `rover_nickname` is `None`, requires the top name line to look like a custom player
+    //   handle (digits/underscores or >= 12 chars) so short/unknown Resonator names are NEVER
+    //   hijacked as Rover.
+    let normalized_rover_nick = rover_nickname
+        .map(str::trim)
+        .filter(|nick| !nick.is_empty());
+    let rover_header_matches = match normalized_rover_nick {
+        Some(nick) => header_matches_rover_nickname(&lines, nick),
+        None => header_looks_like_custom_player_handle(&lines),
+    };
+
+    if rover_header_matches
+        && best_resonator.is_none()
         && best_weapon.is_none()
         && !is_echo_panel
         && !has_weapon_screen_marker(&lines, weapon_rank)
@@ -8210,5 +8469,99 @@ Increases Havoc DMG by 12%.
         let weapon_havoc =
             parse_roster_screen_ocr(weapon_havoc_ocr, &dataset).expect("parse weapon havoc");
         assert_eq!(weapon_havoc.resonator_id, None);
+    }
+
+    #[test]
+    fn lot31b_il1_iuno_matching_rover_nickname_guard_and_weapon_rank_hardening() {
+        let dataset = real_v1_dataset();
+
+        // 1. Leading I/l/1 OCR lookalike normalization: "luno" and "1uno" match "iuno" (Iuno).
+        let luno = parse_roster_screen_ocr(
+            "Aero\nluno\nLv. 90/90\nHP 16500\nATK 2100\nDEF 1100\nCrit. Rate 70.0%",
+            &dataset,
+        )
+        .expect("parse luno");
+        assert_eq!(luno.resonator_id.as_deref(), Some("iuno"));
+        assert_eq!(luno.resonator_name.as_deref(), Some("Iuno"));
+
+        let one_uno = parse_roster_screen_ocr("1uno\nLv. 80/80", &dataset).expect("parse 1uno");
+        assert_eq!(one_uno.resonator_id.as_deref(), Some("iuno"));
+
+        // 2. Unknown Resonator names on Aero/Havoc/Spectro Overview screens are NEVER hijacked as Rover!
+        for unknown_name in [
+            "UnknownHero",
+            "Zephyr",
+            "Kaelen",
+            "Vespera",
+            "Lyra",
+            "Orion",
+        ] {
+            let ocr = format!(
+                "{unknown_name}\nAero\nLv. 90/90\nHP 16500\nATK 2100\nDEF 1100\nCrit. Rate 70.0%"
+            );
+            let parsed_no_nick =
+                parse_roster_screen_ocr(&ocr, &dataset).expect("parse unknown without nick");
+            assert_eq!(
+                parsed_no_nick.resonator_id, None,
+                "{unknown_name} must NOT be hijacked as rover_aero when rover_nickname is None"
+            );
+            let parsed_with_nick =
+                parse_roster_screen_ocr_with_rover_nickname(&ocr, &dataset, Some("CrazzyBuilds"))
+                    .expect("parse unknown with mismatched nick");
+            assert_eq!(
+                parsed_with_nick.resonator_id, None,
+                "{unknown_name} must NOT match Rover when rover_nickname is CrazzyBuilds"
+            );
+        }
+
+        // 3. Configured rover_nickname matches exact & fuzzy (Levenshtein <= 2), even for short names.
+        let short_rover_ocr =
+            "Aero\nNatha\nLv. 90/90\nHP 16500\nATK 2100\nDEF 1100\nCrit. Rate 70.0%";
+        let without_nick = parse_roster_screen_ocr(short_rover_ocr, &dataset).expect("no nick");
+        assert_eq!(without_nick.resonator_id, None);
+        let with_nick =
+            parse_roster_screen_ocr_with_rover_nickname(short_rover_ocr, &dataset, Some("Nathan"))
+                .expect("fuzzy nick");
+        assert_eq!(with_nick.resonator_id.as_deref(), Some("rover_aero"));
+
+        // 4. "CrazzyBuilds\nHavoc\nLv.90..." still resolves to rover_havoc (both None and Some).
+        let crazzy_ocr =
+            "CrazzyBuilds\nHavoc\nLv. 90/90\nHP 18123\nATK 2063\nDEF 1409\nCrit. Rate 43.2%";
+        let crazzy_default = parse_roster_screen_ocr(crazzy_ocr, &dataset).expect("crazzy none");
+        assert_eq!(crazzy_default.resonator_id.as_deref(), Some("rover_havoc"));
+        let crazzy_explicit =
+            parse_roster_screen_ocr_with_rover_nickname(crazzy_ocr, &dataset, Some("CrazzyBuilds"))
+                .expect("crazzy explicit");
+        assert_eq!(crazzy_explicit.resonator_id.as_deref(), Some("rover_havoc"));
+
+        // 5. Hardened weapon rank extraction: "Rank 3/5" & "Rank 3/4" -> numerator 3,
+        //    bare "Rank /5" -> None, and standalone R1..R5 ignored in long passive prose / after line 8.
+        let rank_frac_5 = parse_roster_screen_ocr("Ages of Harvest\nLv. 90/90\nRank 3/5", &dataset)
+            .expect("parse Rank 3/5");
+        assert_eq!(rank_frac_5.weapon_rank, Some(3));
+
+        let rank_frac_4 =
+            parse_roster_screen_ocr("Ages of Harvest\nLv. 90/90\nSyntonize Rank 3/4", &dataset)
+                .expect("parse Rank 3/4");
+        assert_eq!(rank_frac_4.weapon_rank, Some(3));
+
+        let rank_missing_num =
+            parse_roster_screen_ocr("Ages of Harvest\nLv. 90/90\nRank /5", &dataset)
+                .expect("parse Rank /5");
+        assert_eq!(rank_missing_num.weapon_rank, None);
+
+        let prose_r5 = parse_roster_screen_ocr(
+            "Lethean Elegy\nLv. 90/90\nATK 587\nCrit. Rate 24.3%\nUpon casting Resonance Liberation, triggers R5 resonance waves across the arena.",
+            &dataset,
+        )
+        .expect("parse passive prose with R5");
+        assert_eq!(prose_r5.weapon_rank, None);
+
+        let late_line_r4 = parse_roster_screen_ocr(
+            "Lethean Elegy\nLine2\nLine3\nLine4\nLine5\nLine6\nLine7\nLine8\nR4",
+            &dataset,
+        )
+        .expect("parse late line R4");
+        assert_eq!(late_line_r4.weapon_rank, None);
     }
 }

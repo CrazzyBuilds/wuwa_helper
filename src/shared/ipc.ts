@@ -1315,6 +1315,7 @@ export interface CaptureSettings {
   hud_profile: HudProfileId;
   hotkeys: HotkeyConfig;
   roi_overrides?: RoiOverrides;
+  rover_nickname?: string | null;
 }
 
 export interface ForteScreenDetection {

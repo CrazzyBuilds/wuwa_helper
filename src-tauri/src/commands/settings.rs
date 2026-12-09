@@ -525,11 +525,29 @@ fn validate_and_normalize_capture_settings(
         )?,
     };
 
+    let rover_nickname = match settings.rover_nickname {
+        Some(raw) => {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                None
+            } else if trimmed.chars().count() > 48 {
+                return Err(IpcError::new(
+                    "INVALID_INPUT",
+                    "rover_nickname must be at most 48 characters",
+                ));
+            } else {
+                Some(trimmed.to_string())
+            }
+        }
+        None => None,
+    };
+
     Ok(CaptureSettings {
         capture_target,
         hud_profile,
         hotkeys,
         roi_overrides,
+        rover_nickname,
     })
 }
 

@@ -684,4 +684,105 @@ describe("AccountTeamRecommenderSection", () => {
       ]);
     });
   });
+
+  it("shows incomplete-build amber callout on high potential upside (>= 50%) and switches sortBy to potential_dps in 1 click", async () => {
+    const user = userEvent.setup();
+    const highUpsideTeam: RecommendedTeamSummary = {
+      ...TEAM_JINHSI,
+      current_dps: 32_000,
+      potential_dps: 72_000,
+      potential_upside_pct: 125.0,
+    };
+    const mockRecommend = vi
+      .fn<(request: AccountTeamRecommendationRequest) => Promise<AccountTeamRecommendations>>()
+      .mockImplementation(async (req) => ({
+        ...SAMPLE_RECOMMENDATIONS,
+        sort_by: req.sort_by ?? "current_dps",
+        best_team: highUpsideTeam,
+        top_teams: [highUpsideTeam],
+        warnings: [],
+      }));
+
+    render(
+      <AccountTeamRecommenderSection
+        catalog={SAMPLE_CATALOG}
+        builds={SAMPLE_BUILDS}
+        onRecommendAccountTeams={mockRecommend}
+      />,
+    );
+
+    const bestCard = await screen.findByTestId("recommender-best-team");
+    const callout = within(bestCard).getByTestId("best-team-incomplete-build-callout");
+    expect(callout).toHaveTextContent("+125.0%");
+    expect(callout).toHaveTextContent(/Forte Lv\.1/);
+
+    const switchBtn = within(callout).getByTestId("switch-to-potential-dps-btn");
+    expect(switchBtn).toHaveTextContent("Basculer sur DPS Potentiel");
+
+    await user.click(switchBtn);
+
+    await waitFor(() => {
+      expect(mockRecommend).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          sort_by: "potential_dps",
+        }),
+      );
+    });
+    expect(screen.getByTestId("recommender-sort-potential")).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    expect(within(bestCard).getByTestId("potential-dps-active-pill")).toHaveTextContent(
+      "DPS Potentiel actif ✓",
+    );
+  });
+
+  it("shows incomplete-build amber callout when warnings mention Forte Lv.1 even if upside is below 50%", async () => {
+    const user = userEvent.setup();
+    const mockRecommend = vi
+      .fn<(request: AccountTeamRecommendationRequest) => Promise<AccountTeamRecommendations>>()
+      .mockImplementation(async (req) => ({
+        ...SAMPLE_RECOMMENDATIONS,
+        sort_by: req.sort_by ?? "current_dps",
+        best_team: { ...TEAM_JINHSI, potential_upside_pct: 28.4 },
+        warnings: [
+          "2 résonateur(s) ont des aptitudes Forte Lv.1 — le DPS Actuel sous-estime votre équipe.",
+        ],
+      }));
+
+    render(
+      <AccountTeamRecommenderSection
+        catalog={SAMPLE_CATALOG}
+        builds={SAMPLE_BUILDS}
+        onRecommendAccountTeams={mockRecommend}
+      />,
+    );
+
+    const callout = await screen.findByTestId("best-team-incomplete-build-callout");
+    expect(callout).toHaveTextContent("+28.4%");
+
+    await user.click(within(callout).getByTestId("switch-to-potential-dps-btn"));
+    await waitFor(() => {
+      expect(mockRecommend).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          sort_by: "potential_dps",
+        }),
+      );
+    });
+  });
+
+  it("hides incomplete-build amber callout when upside < 50% and warnings have no Forte/incomplete-build alert", async () => {
+    const mockRecommend = vi.fn().mockResolvedValue(SAMPLE_RECOMMENDATIONS);
+
+    render(
+      <AccountTeamRecommenderSection
+        catalog={SAMPLE_CATALOG}
+        builds={SAMPLE_BUILDS}
+        onRecommendAccountTeams={mockRecommend}
+      />,
+    );
+
+    await screen.findByTestId("recommender-best-team");
+    expect(screen.queryByTestId("best-team-incomplete-build-callout")).not.toBeInTheDocument();
+  });
 });

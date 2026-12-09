@@ -11,8 +11,8 @@ use tauri::{AppHandle, Emitter, Manager, State};
 use wuwa_capture::platform::{default_frame_source_for_target, default_ocr_engine};
 use wuwa_capture::ports::{CaptureError, Frame, FrameSource, OcrEngine};
 use wuwa_capture::roi::{
-    classify_backpack_sonata_icon, compose_temporal_min_frame, crop_roi_rgba,
-    detect_forte_bonus_nodes, detect_frame_change, detect_resonance_chain_sequence,
+    classify_backpack_sonata_icon, compose_temporal_min_frame, compute_right_sidebar_fingerprint,
+    crop_roi_rgba, detect_forte_bonus_nodes, detect_frame_change, detect_resonance_chain_sequence,
     echo_backpack_title_roi, preprocess_dark_panel_for_ocr, HudCalibrationProfile, NormalizedRect,
 };
 use wuwa_data::import::{
@@ -28,7 +28,7 @@ use wuwa_domain::model::Element;
 
 use super::roster::{
     build_roster_scan_toast, build_weapon_scan_result_from_roster_build, build_weapon_scan_toast,
-    merge_scanned_roster_into_build_with_mask, persist_roster_weapon_as_owned,
+    merge_scanned_roster_into_build_with_sidebar, persist_roster_weapon_as_owned,
     scan_frame_for_roster_with_mask, scan_frame_for_weapon_with_dedup, RosterScanResult,
     WeaponScanResult, SCANNER_ROSTER_DETECTED_EVENT, SCANNER_WEAPON_DETECTED_EVENT,
 };
@@ -514,6 +514,103 @@ fn is_complete_high_confidence_echo_card(
         && card.warnings.is_empty()
 }
 
+/// Fast-path commit check for passive Watch & Scan Echoes: commits immediately without a second
+/// consensus cycle whenever 5 valid substats + known species + known Sonata are present (even if
+/// an earlier OCR pass recorded a warning that was subsequently recovered by dual-pass merging or
+/// Sonata icon classification).
+fn is_watch_scan_fast_commit_ready(
+    card: &ParsedDiscordCard,
+    dataset: Option<&StaticDataset>,
+) -> bool {
+    let Some(first) = card.echoes.first() else {
+        return false;
+    };
+    first.substats.len() == 5
+        && is_known_echo_species(&first.name, dataset)
+        && is_known_sonata_set(&first.sonata_set, dataset)
+        && first.substats.iter().all(is_valid_substat_value)
+}
+
+/// Merges two dual-pass [`ParsedDiscordCard`] readings (e.g., preprocessed vs. raw RGBA, or
+/// temporal-minimum composite vs. latest frame): keeps the higher-scoring card as primary and,
+/// when both parsed the same single Echo, merges non-conflicting valid substats (up to 5 unique
+/// `SubstatKind`s) plus any missing species/Sonata/owner fields from the secondary pass.
+fn merge_dual_pass_echo_cards(
+    c1: ParsedDiscordCard,
+    c2: ParsedDiscordCard,
+    dataset: Option<&StaticDataset>,
+) -> ParsedDiscordCard {
+    let (mut winner, donor) =
+        if score_parsed_echo_card(&c1, dataset) >= score_parsed_echo_card(&c2, dataset) {
+            (c1, c2)
+        } else {
+            (c2, c1)
+        };
+
+    if winner.echoes.len() != 1 || donor.echoes.len() != 1 {
+        return winner;
+    }
+
+    let w_echo = &mut winner.echoes[0];
+    let d_echo = &donor.echoes[0];
+
+    let same_cost = w_echo.cost == d_echo.cost;
+    let same_main_stat = w_echo.main_stat_kind == d_echo.main_stat_kind;
+    let w_known = is_known_echo_species(&w_echo.name, dataset);
+    let d_known = is_known_echo_species(&d_echo.name, dataset);
+    let species_compatible = !w_known
+        || !d_known
+        || normalize_species_key(&w_echo.name) == normalize_species_key(&d_echo.name);
+
+    if !same_cost || !same_main_stat || !species_compatible {
+        return winner;
+    }
+
+    if !w_known && d_known {
+        w_echo.name = d_echo.name.clone();
+    }
+    if !is_known_sonata_set(&w_echo.sonata_set, dataset)
+        && is_known_sonata_set(&d_echo.sonata_set, dataset)
+    {
+        w_echo.sonata_set = d_echo.sonata_set.clone();
+    }
+    if w_echo.locked_by_resonator.is_none() && d_echo.locked_by_resonator.is_some() {
+        w_echo.locked_by_resonator = d_echo.locked_by_resonator.clone();
+    }
+
+    // Replace any out-of-bounds substat value in winner with a valid value of the same kind from donor.
+    for existing in &mut w_echo.substats {
+        if !is_valid_substat_value(existing) {
+            if let Some(better) = d_echo
+                .substats
+                .iter()
+                .find(|s| s.kind == existing.kind && is_valid_substat_value(s))
+            {
+                *existing = *better;
+            }
+        }
+    }
+
+    // Merge non-conflicting valid substats from donor up to 5 unique SubstatKinds.
+    for candidate in &d_echo.substats {
+        if w_echo.substats.len() >= 5 {
+            break;
+        }
+        if !is_valid_substat_value(candidate) {
+            continue;
+        }
+        if !w_echo
+            .substats
+            .iter()
+            .any(|existing| existing.kind == candidate.kind)
+        {
+            w_echo.substats.push(*candidate);
+        }
+    }
+
+    winner
+}
+
 /// Runs dual-pass Echo panel OCR using a precomputed dark-on-white preprocessed [`Frame`]
 /// (Pass 1: preprocessed panel; Pass 2: raw RGBA crop unless Pass 1 already parsed a known
 /// species, known Sonata set, and 5 valid substats with zero warnings) and returns the
@@ -557,13 +654,7 @@ fn scan_echo_panel_dual_pass_with_preprocessed(
     };
 
     match (pass1_parsed, pass2_parsed) {
-        (Some(Ok(c1)), Some(Ok(c2))) => {
-            if score_parsed_echo_card(&c1, dataset) >= score_parsed_echo_card(&c2, dataset) {
-                Ok(c1)
-            } else {
-                Ok(c2)
-            }
-        }
+        (Some(Ok(c1)), Some(Ok(c2))) => Ok(merge_dual_pass_echo_cards(c1, c2, dataset)),
         (Some(Ok(c1)), _) => Ok(c1),
         (_, Some(Ok(c2))) => Ok(c2),
         (Some(Err(parse_err)), _) => Err(IpcError::from(parse_err)),
@@ -920,13 +1011,7 @@ fn scan_echo_panel_from_frames(
 
     match (temporal_result, latest_result) {
         (Ok(card_min), Ok(card_latest)) => {
-            if score_parsed_echo_card(&card_min, dataset)
-                >= score_parsed_echo_card(&card_latest, dataset)
-            {
-                Ok(card_min)
-            } else {
-                Ok(card_latest)
-            }
+            Ok(merge_dual_pass_echo_cards(card_min, card_latest, dataset))
         }
         (Ok(card_min), Err(_)) => Ok(card_min),
         (Err(_), Ok(card_latest)) => Ok(card_latest),
@@ -1301,16 +1386,31 @@ pub fn smart_scan_burst_with_sources(
         return Ok(SmartScanOutcome::NothingDetected { toast });
     }
 
+    let rover_nickname = state
+        .load_capture_settings()
+        .ok()
+        .and_then(|s| s.rover_nickname);
+    let sidebar_fp = compute_right_sidebar_fingerprint(latest_frame);
+
     // Fast (<1ms) sidebar CV detectors run BEFORE blind Echo/Roster OCR so Forte and Resonance
     // Chain screens can never be hijacked by overlapping background text.
     if detect_resonance_chain_sequence(latest_frame).is_some()
         || detect_forte_bonus_nodes(latest_frame).is_some()
     {
-        if let Ok((scanned, forte_mask)) =
-            scan_frame_for_roster_with_mask(latest_frame, profile, ocr, state.dataset())
-        {
-            let saved_build =
-                merge_scanned_roster_into_build_with_mask(state, &scanned, None, forte_mask)?;
+        if let Ok((mut scanned, forte_mask)) = scan_frame_for_roster_with_mask(
+            latest_frame,
+            profile,
+            ocr,
+            state.dataset(),
+            rover_nickname.as_deref(),
+        ) {
+            let (saved_build, _) = merge_scanned_roster_into_build_with_sidebar(
+                state,
+                &mut scanned,
+                None,
+                forte_mask,
+                sidebar_fp,
+            )?;
             let updated = saved_build.is_some();
             let result = RosterScanResult {
                 scanned,
@@ -1355,21 +1455,33 @@ pub fn smart_scan_burst_with_sources(
     }
 
     // Step 2: Fall back to Resonator Overview / Weapon / Resonance Chain S0–S6 on the latest frame.
-    if let Ok((scanned, forte_mask)) =
-        scan_frame_for_roster_with_mask(latest_frame, profile, ocr, state.dataset())
-    {
+    if let Ok((mut scanned, forte_mask)) = scan_frame_for_roster_with_mask(
+        latest_frame,
+        profile,
+        ocr,
+        state.dataset(),
+        rover_nickname.as_deref(),
+    ) {
         if scanned.resonator_id.is_some()
             || scanned.weapon_id.is_some()
             || scanned.sequence.is_some()
             || scanned.forte_levels.is_some()
             || scanned.forte_bonus_nodes_unlocked.is_some()
         {
-            let saved_build =
-                merge_scanned_roster_into_build_with_mask(state, &scanned, None, forte_mask)?;
+            let (saved_build, invalidated_by_switch) =
+                merge_scanned_roster_into_build_with_sidebar(
+                    state,
+                    &mut scanned,
+                    None,
+                    forte_mask,
+                    sidebar_fp,
+                )?;
 
             // Always save/dedup detected weapons into `owned_weapons`, even when `saved_build` is
-            // `None` (e.g. an unequipped weapon in Backpack → Weapons or Weapon tab before Overview).
-            if saved_build.is_none() && scanned.weapon_id.is_some() {
+            // `None` (e.g. an unequipped weapon in Backpack → Weapons or Weapon tab before Overview),
+            // EXCEPT when a character switch was just detected on a non-Overview tab (emit the
+            // switch warning toast instead).
+            if !invalidated_by_switch && saved_build.is_none() && scanned.weapon_id.is_some() {
                 if let Some((weapon_result, is_duplicate)) =
                     persist_roster_weapon_as_owned(state, &scanned)?
                 {
@@ -1622,7 +1734,7 @@ pub fn start_watch_and_scan_echoes(
                                         parsed.echoes[0].quantity
                                     );
                                     let is_complete_known =
-                                        is_complete_high_confidence_echo_card(&parsed, dataset_opt);
+                                        is_watch_scan_fast_commit_ready(&parsed, dataset_opt);
 
                                     // Require 2 coherent readings (or 1 complete valid 5-substat
                                     // known-species/known-sonata reading) before auto-persisting.

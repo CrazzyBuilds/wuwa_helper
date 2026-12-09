@@ -3142,4 +3142,124 @@ describe("TeamsRosterPage", () => {
       ]);
     });
   });
+
+  it("loads and saves rover_nickname via onUpdateCaptureSettings and displays 'Arme non scannée' when weapon_id is null", async () => {
+    const user = userEvent.setup();
+    let storedBuilds: SavedResonatorBuild[] = [
+      {
+        id: "build-phrolova",
+        resonator_id: "phrolova",
+        level: 90,
+        sequence_node: 0,
+        weapon_id: null,
+        weapon_rank: 1,
+        updated_at: "2026-12-09T19:00:00Z",
+      },
+    ];
+
+    const mockListBuilds = vi
+      .fn<() => Promise<SavedResonatorBuild[]>>()
+      .mockImplementation(async () => [...storedBuilds]);
+    const mockUpsertBuild = vi
+      .fn<(build: SavedResonatorBuild) => Promise<void>>()
+      .mockImplementation(async (build) => {
+        storedBuilds = [...storedBuilds.filter((item) => item.id !== build.id), build];
+      });
+    const mockGetCaptureSettings = vi.fn().mockResolvedValue({
+      capture_target: "auto",
+      hud_profile: "16:9",
+      hotkeys: {
+        toggle_run: "F7",
+        toggle_overlay: "F8",
+        toggle_overlay_lock: "F9",
+        scan_echo: "F10",
+      },
+      roi_overrides: {
+        stage_timer: null,
+        echo_details_panel: null,
+        resonator_panel: null,
+      },
+      rover_nickname: "OldRover",
+    });
+    const mockUpdateCaptureSettings = vi.fn().mockImplementation(async (settings) => settings);
+
+    render(
+      <TeamsRosterPage
+        catalog={SAMPLE_CATALOG}
+        echoes={SAMPLE_ECHOES}
+        onListResonatorBuilds={mockListBuilds}
+        onUpsertResonatorBuild={mockUpsertBuild}
+        onListTeams={vi.fn().mockResolvedValue([])}
+        onGetCaptureSettings={mockGetCaptureSettings}
+        onUpdateCaptureSettings={mockUpdateCaptureSettings}
+      />,
+    );
+
+    // 1. Saved build with weapon_id: null renders muted "Arme non scannée" badge
+    const buildCard = await screen.findByTestId("build-card-phrolova");
+    expect(within(buildCard).getByTestId("build-weapon-unscanned-phrolova")).toHaveTextContent(
+      "Arme non scannée",
+    );
+
+    // 2. Editing that build keeps the manual weapon selector on "" ("Aucune / Non scannée")
+    await user.click(within(buildCard).getByRole("button", { name: "Modifier" }));
+    const weaponSelect = screen.getByLabelText("Arme") as HTMLSelectElement;
+    expect(weaponSelect.value).toBe("");
+    expect(weaponSelect.options[0]?.textContent).toBe("Aucune / Non scannée");
+
+    // Picking a weapon and then switching back to "Aucune / Non scannée" persists weapon_id: null cleanly
+    await user.selectOptions(weaponSelect, "lethean_elegy");
+    expect(weaponSelect.value).toBe("lethean_elegy");
+    await user.selectOptions(weaponSelect, "");
+    expect(weaponSelect.value).toBe("");
+
+    await user.click(screen.getByRole("button", { name: "Enregistrer le build" }));
+    await waitFor(() => {
+      expect(mockUpsertBuild).toHaveBeenCalledWith(
+        expect.objectContaining({
+          resonator_id: "phrolova",
+          weapon_id: null,
+        }),
+      );
+    });
+
+    // 3. Rover nickname input hydrates from CaptureSettings, displays helper hint, and saves trimmed value & null
+    const nicknameInput = screen.getByLabelText("Pseudo Rover en jeu (optionnel)");
+    await waitFor(() => {
+      expect(nicknameInput).toHaveValue("OldRover");
+    });
+    expect(screen.getByTestId("roster-rover-nickname-hint")).toHaveTextContent(
+      /Rover \(Havoc\/Spectro\/Aero\/Electro\)/,
+    );
+    expect(screen.getByTestId("roster-rover-nickname-hint")).toHaveTextContent(
+      /passez 1s sur Aperçu \(Overview\)/,
+    );
+
+    await user.clear(nicknameInput);
+    await user.type(nicknameInput, "  CrazzyBuilds  ");
+    await user.click(screen.getByTestId("roster-rover-nickname-save-btn"));
+
+    await waitFor(() => {
+      expect(mockUpdateCaptureSettings).toHaveBeenCalledWith(
+        expect.objectContaining({
+          rover_nickname: "CrazzyBuilds",
+        }),
+      );
+    });
+    expect(await screen.findByTestId("roster-rover-nickname-status")).toHaveTextContent(
+      "Pseudo Rover enregistré : « CrazzyBuilds ».",
+    );
+
+    // Clearing nickname sends rover_nickname: null
+    await user.clear(nicknameInput);
+    await user.click(screen.getByTestId("roster-rover-nickname-save-btn"));
+
+    await waitFor(() => {
+      expect(mockUpdateCaptureSettings).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          rover_nickname: null,
+        }),
+      );
+    });
+  });
 });

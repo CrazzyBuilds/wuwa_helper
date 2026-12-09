@@ -7,6 +7,7 @@
 //!   `XInputGetState` (gamepad) (zero global hooks, zero `XInputSetState`, zero `SendInput`,
 //!   zero memory reads).
 
+use std::cell::RefCell;
 use std::marker::PhantomData;
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
@@ -459,12 +460,38 @@ impl Drop for ComGuard {
 
 /// Native Windows 10/11 OCR engine powered by `Windows.Media.Ocr.OcrEngine`.
 ///
-/// Intentionally stores no live WinRT COM interface across calls/threads: each recognition call
-/// creates and drops its WinRT objects strictly inside an active [`ComGuard`] scope backed by the
-/// process-wide MTA (`CoIncrementMTAUsage`), preventing cross-thread or post-`CoUninitialize`
-/// `STATUS_ACCESS_VIOLATION` faults.
+/// Stores no cross-thread COM interface on the struct itself: each worker thread lazily caches
+/// its own thread-local [`WinRtOcrEngine`] inside an active [`ComGuard`] scope backed by the
+/// process-wide MTA (`CoIncrementMTAUsage`), avoiding repeated WinRT engine activation overhead
+/// on every crop while preventing cross-thread or post-`CoUninitialize` faults.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct WindowsOcrEngine;
+
+thread_local! {
+    static CACHED_WINRT_OCR_ENGINE: RefCell<Option<WinRtOcrEngine>> = const { RefCell::new(None) };
+}
+
+fn get_or_create_thread_ocr_engine() -> Result<WinRtOcrEngine, CaptureError> {
+    CACHED_WINRT_OCR_ENGINE.with(|cell| {
+        let mut slot = cell.borrow_mut();
+        if let Some(ref engine) = *slot {
+            return Ok(engine.clone());
+        }
+        let created = WinRtOcrEngine::TryCreateFromUserProfileLanguages().map_err(|err| {
+            CaptureError::Unavailable(format!(
+                "Windows.Media.Ocr unavailable (ensure a Windows OCR language pack is installed): {err}"
+            ))
+        })?;
+        *slot = Some(created.clone());
+        Ok(created)
+    })
+}
+
+fn invalidate_thread_ocr_engine() {
+    CACHED_WINRT_OCR_ENGINE.with(|cell| {
+        let _ = cell.borrow_mut().take();
+    });
+}
 
 impl WindowsOcrEngine {
     /// Verifies that the WinRT OCR engine can be initialized with the user's profile languages.
@@ -472,12 +499,7 @@ impl WindowsOcrEngine {
         let _com = ComGuard::init_mta().map_err(|err| {
             CaptureError::Unavailable(format!("COM MTA initialization failed: {err}"))
         })?;
-        let probe = WinRtOcrEngine::TryCreateFromUserProfileLanguages().map_err(|err| {
-            CaptureError::Unavailable(format!(
-                "Windows.Media.Ocr unavailable (ensure a Windows OCR language pack is installed): {err}"
-            ))
-        })?;
-        drop(probe);
+        let _probe = get_or_create_thread_ocr_engine()?;
         Ok(Self)
     }
 }
@@ -492,11 +514,7 @@ impl OcrEngine for WindowsOcrEngine {
 }
 
 fn read_text_with_active_com(frame: &Frame) -> Result<String, CaptureError> {
-    let engine = WinRtOcrEngine::TryCreateFromUserProfileLanguages().map_err(|err| {
-        CaptureError::Unavailable(format!(
-            "Windows.Media.Ocr unavailable (ensure a Windows OCR language pack is installed): {err}"
-        ))
-    })?;
+    let engine = get_or_create_thread_ocr_engine()?;
 
     let max_dim = WinRtOcrEngine::MaxImageDimension().ok();
     if let Some(limit) = max_dim {
@@ -572,9 +590,11 @@ fn read_text_with_active_com(frame: &Frame) -> Result<String, CaptureError> {
     })?;
 
     let operation = engine.RecognizeAsync(&bitmap).map_err(|err| {
+        invalidate_thread_ocr_engine();
         CaptureError::OcrFailed(format!("OcrEngine::RecognizeAsync failed: {err}"))
     })?;
     let result = operation.join().map_err(|err| {
+        invalidate_thread_ocr_engine();
         CaptureError::OcrFailed(format!("OCR recognition operation failed: {err}"))
     })?;
 

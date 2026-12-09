@@ -26,6 +26,7 @@ use crate::theorycraft::{
     simulate_canonical_team, ArchetypeTag, CanonicalRotationProfile, CanonicalTeamMemberInput,
     CanonicalTeamSimulationInput, RotationStyle, StatConversionRule,
 };
+use crate::toa::canonical_vigor_identity;
 
 /// Floating-point tolerance for score and ER comparisons.
 const EPSILON: f64 = 1e-9;
@@ -328,6 +329,8 @@ struct IndexedEcho<'a> {
 struct PreparedResonator<'a> {
     entry: &'a AccountResonatorEntry,
     id_lower: String,
+    /// Compact dense slot index (`0..distinct_identities`) shared by all variants of the same physical entity (e.g., all `rover_*`).
+    identity_slot: usize,
     primary_sonata_key: Option<String>,
     secondary_sonata_key: Option<String>,
     is_pure_support: bool,
@@ -343,11 +346,11 @@ struct ScreenedCandidate {
     covers_pinned_count: usize,
 }
 
-/// Evaluated candidate team retaining its member indices and bitmask for fast disjoint solving.
+/// Evaluated candidate team retaining its member indices and canonical identity bitmask for fast disjoint solving.
 #[derive(Debug, Clone)]
 struct EvaluatedCandidate {
     indices: Vec<usize>,
-    mask: u64,
+    mask: u128,
     pinned_covered: usize,
     summary: RecommendedTeamSummary,
 }
@@ -454,11 +457,21 @@ pub fn solve_account_teams(
         ));
     }
 
-    // Prepare Resonators with solo scores and normalized metadata.
+    // Prepare Resonators with solo scores, canonical Rover vigor identity, and dense identity slot.
+    let mut identity_slot_by_key: HashMap<String, usize> = HashMap::new();
     let prepared: Vec<PreparedResonator<'_>> = eligible_entries
         .iter()
-        .map(|&entry| prepare_resonator(entry, constraints.sort_by))
+        .map(|&entry| {
+            let id_lower = entry.resonator_lvl90.id.trim().to_ascii_lowercase();
+            let vigor_identity = canonical_vigor_identity(&id_lower);
+            let next_slot = identity_slot_by_key.len();
+            let identity_slot = *identity_slot_by_key
+                .entry(vigor_identity)
+                .or_insert(next_slot);
+            prepare_resonator(entry, constraints.sort_by, identity_slot)
+        })
         .collect();
+    let distinct_identity_count = identity_slot_by_key.len();
 
     // Resolve pinned Resonators.
     let owned_id_set: HashSet<String> = unique_resonators
@@ -492,9 +505,31 @@ pub fn solve_account_teams(
     }
     let pinned_set: HashSet<usize> = pinned_indices.iter().copied().collect();
 
-    // Edge case: fewer than 3 eligible Resonators (1 or 2) -> gracefully form a reduced team.
-    if prepared.len() < 3 {
-        let member_indices: Vec<usize> = (0..prepared.len()).collect();
+    // Edge case: fewer than 3 distinct canonical identities (e.g., 1-2 Resonators or multiple Rover forms only)
+    // -> gracefully form a reduced team with at most one variant per canonical identity.
+    if distinct_identity_count < 3 {
+        let mut best_by_identity: HashMap<usize, usize> = HashMap::new();
+        for (idx, prep) in prepared.iter().enumerate() {
+            best_by_identity
+                .entry(prep.identity_slot)
+                .and_modify(|cur| {
+                    let cand_pinned = pinned_set.contains(&idx);
+                    let cur_pinned = pinned_set.contains(cur);
+                    let replace = (cand_pinned && !cur_pinned)
+                        || (cand_pinned == cur_pinned
+                            && (prep.solo_score > prepared[*cur].solo_score + EPSILON
+                                || ((prep.solo_score - prepared[*cur].solo_score).abs()
+                                    <= EPSILON
+                                    && prep.id_lower < prepared[*cur].id_lower)));
+                    if replace {
+                        *cur = idx;
+                    }
+                })
+                .or_insert(idx);
+        }
+        let mut member_indices: Vec<usize> = best_by_identity.into_values().collect();
+        member_indices.sort_unstable();
+
         let summary = evaluate_candidate_team(
             &prepared,
             &member_indices,
@@ -506,8 +541,9 @@ pub fn solve_account_teams(
         )?;
         warnings.push(format!(
             "Moins de 3 résonateurs disponibles : équipe réduite générée ({} membre(s)).",
-            prepared.len()
+            member_indices.len()
         ));
+        maybe_append_underbuilt_best_team_warning(&prepared, Some(&summary), &mut warnings);
 
         let disjoint_teams = if max_disjoint_req == Some(0) {
             Vec::new()
@@ -574,7 +610,7 @@ pub fn solve_account_teams(
             None,
             None,
         )?;
-        let mask = indices_to_mask(&cand.indices);
+        let mask = indices_to_identity_mask(&prepared, &cand.indices);
         evaluated.push(EvaluatedCandidate {
             indices: cand.indices.clone(),
             mask,
@@ -601,7 +637,7 @@ pub fn solve_account_teams(
         .filter(|cand| cand.pinned_covered >= required_pin_count_for_top)
         .collect();
     if top_candidates.is_empty() && !pinned_indices.is_empty() {
-        // Fallback if required_elements + pinned could not be satisfied simultaneously.
+        // Fallback if required_elements + pinned (or multiple pinned Rover variants) cannot be satisfied simultaneously.
         warnings.push(
             "Impossible de réunir tous les résonateurs épinglés dans une même équipe avec les filtres actifs ; affichage des meilleures alternatives.".to_string(),
         );
@@ -614,9 +650,10 @@ pub fn solve_account_teams(
         .map(|cand| cand.summary.clone())
         .collect();
     let best_team = top_teams.first().cloned();
+    maybe_append_underbuilt_best_team_warning(&prepared, best_team.as_ref(), &mut warnings);
 
-    // Stage 3: Disjoint Multi-Team Solver.
-    let max_possible_teams = (prepared.len() / 3).min(8);
+    // Stage 3: Disjoint Multi-Team Solver (all Rover variants share one canonical disjoint slot).
+    let max_possible_teams = (distinct_identity_count / 3).min(8);
     let target_k = match max_disjoint_req {
         Some(k) => k.min(max_possible_teams),
         None => max_possible_teams,
@@ -730,14 +767,38 @@ fn compare_evaluated_desc(
         .then_with(|| a.summary.team_key.cmp(&b.summary.team_key))
 }
 
-fn indices_to_mask(indices: &[usize]) -> u64 {
-    let mut mask = 0_u64;
+fn indices_to_identity_mask(prepared: &[PreparedResonator<'_>], indices: &[usize]) -> u128 {
+    let mut mask = 0_u128;
     for &idx in indices {
-        if idx < 64 {
-            mask |= 1_u64 << idx;
+        let slot = prepared[idx].identity_slot;
+        if slot < 128 {
+            mask |= 1_u128 << slot;
         }
     }
     mask
+}
+
+fn maybe_append_underbuilt_best_team_warning(
+    prepared: &[PreparedResonator<'_>],
+    best_team: Option<&RecommendedTeamSummary>,
+    warnings: &mut Vec<String>,
+) {
+    let Some(team) = best_team else {
+        return;
+    };
+    let has_underbuilt_member = team.members.iter().any(|member| {
+        let incomplete_echoes = member.assigned_echo_ids.len() < 4;
+        let forte_all_lv1 = prepared
+            .iter()
+            .find(|p| p.id_lower == member.resonator_id.trim().to_ascii_lowercase())
+            .is_some_and(|p| p.entry.forte_levels == [1, 1, 1, 1, 1]);
+        incomplete_echoes || forte_all_lv1
+    });
+    if has_underbuilt_member {
+        warnings.push(
+            "Certains persos de votre meilleure équipe sont encore à Forte Lv.1 ou avec des Échos incomplets : le DPS Actuel est donc très sous-estimé par rapport au DPS Potentiel.".to_string(),
+        );
+    }
 }
 
 /// Normalizes a Sonata set name or ID into canonical snake_case (matching `stats.rs`).
@@ -801,6 +862,7 @@ fn index_echo(echo: &Echo) -> IndexedEcho<'_> {
 fn prepare_resonator<'a>(
     entry: &'a AccountResonatorEntry,
     sort_by: AccountTeamSortMetric,
+    identity_slot: usize,
 ) -> PreparedResonator<'a> {
     let profile = &entry.profile;
     let is_main = profile.has_tag(ArchetypeTag::MainDps);
@@ -842,6 +904,7 @@ fn prepare_resonator<'a>(
     PreparedResonator {
         entry,
         id_lower: entry.resonator_lvl90.id.trim().to_ascii_lowercase(),
+        identity_slot,
         primary_sonata_key: entry
             .recommended_sonata_id
             .as_deref()
@@ -1056,7 +1119,15 @@ fn screen_candidate_trios(
 
     for i in 0..n {
         for j in (i + 1)..n {
+            if prepared[i].identity_slot == prepared[j].identity_slot {
+                continue;
+            }
             for k in (j + 1)..n {
+                if prepared[i].identity_slot == prepared[k].identity_slot
+                    || prepared[j].identity_slot == prepared[k].identity_slot
+                {
+                    continue;
+                }
                 if !required_elements.is_empty() {
                     let has_req = required_elements
                         .contains(&prepared[i].entry.resonator_lvl90.element)
@@ -1115,7 +1186,12 @@ fn screen_candidate_trios(
 
     // 1. Pinned-satisfying trios first (guarantees pinned queries always get evaluated).
     if !pinned_set.is_empty() {
-        let desired_pin_count = pinned_set.len().min(3);
+        let distinct_pinned_identities: usize = pinned_set
+            .iter()
+            .map(|&idx| prepared[idx].identity_slot)
+            .collect::<HashSet<_>>()
+            .len();
+        let desired_pin_count = distinct_pinned_identities.min(3);
         let mut added_pinned = 0usize;
         for cand in &all_trios {
             if cand.covers_pinned_count >= desired_pin_count {
@@ -1149,12 +1225,16 @@ fn screen_candidate_trios(
     // 3. Disjoint layer peeling: iteratively peel best disjoint layers so Team 2/3/4... have
     //    rich non-overlapping candidates even when 1-2 supports dominate the global top 50.
     let max_layers = (n / 3).min(8);
-    let mut peeled_used: HashSet<usize> = HashSet::new();
+    let mut peeled_used_identities: HashSet<usize> = HashSet::new();
     for _ in 0..max_layers {
         let mut layer_added = 0usize;
         let mut first_layer_trio: Option<[usize; 3]> = None;
         for cand in &all_trios {
-            if cand.indices.iter().any(|idx| peeled_used.contains(idx)) {
+            if cand
+                .indices
+                .iter()
+                .any(|&idx| peeled_used_identities.contains(&prepared[idx].identity_slot))
+            {
                 continue;
             }
             if first_layer_trio.is_none() {
@@ -1167,7 +1247,7 @@ fn screen_candidate_trios(
             }
         }
         if let Some(trio) = first_layer_trio {
-            peeled_used.extend(trio);
+            peeled_used_identities.extend(trio.into_iter().map(|idx| prepared[idx].identity_slot));
         } else {
             break;
         }
@@ -2498,7 +2578,7 @@ fn solve_disjoint_toa_swap(
     #[allow(clippy::too_many_arguments)]
     fn dfs(
         start: usize,
-        used_mask: u64,
+        used_mask: u128,
         pinned_covered: usize,
         sum_score: f64,
         min_score: f64,
@@ -2640,7 +2720,7 @@ fn solve_disjoint_strict_no_share(
     #[derive(Clone)]
     struct StrictBeamState {
         teams: Vec<RecommendedTeamSummary>,
-        used_mask: u64,
+        used_mask: u128,
         used_owned_weapons: HashSet<String>,
         used_echoes: HashSet<String>,
         pinned_covered: usize,
@@ -2708,7 +2788,7 @@ fn solve_disjoint_strict_no_share(
 
         for state in &beam {
             // Find top disjoint candidate trios from our evaluated pool.
-            let mut disjoint_trios: Vec<(Vec<usize>, u64, usize)> = evaluated
+            let mut disjoint_trios: Vec<(Vec<usize>, u128, usize)> = evaluated
                 .iter()
                 .filter(|cand| (cand.mask & state.used_mask) == 0)
                 .map(|cand| (cand.indices.clone(), cand.mask, cand.pinned_covered))
@@ -2716,8 +2796,8 @@ fn solve_disjoint_strict_no_share(
 
             // Prioritize trios that cover uncovered pinned Resonators, then preserve score order.
             if !pinned_set.is_empty() {
-                let mut pinned_first: Vec<(Vec<usize>, u64, usize)> = Vec::new();
-                let mut rest: Vec<(Vec<usize>, u64, usize)> = Vec::new();
+                let mut pinned_first: Vec<(Vec<usize>, u128, usize)> = Vec::new();
+                let mut rest: Vec<(Vec<usize>, u128, usize)> = Vec::new();
                 for item in disjoint_trios {
                     if item.2 > 0 {
                         pinned_first.push(item);
@@ -2845,20 +2925,31 @@ fn find_fallback_disjoint_trios(
     pair_scores: &[Vec<f64>],
     required_elements: &HashSet<Element>,
     pinned_set: &HashSet<usize>,
-    used_mask: u64,
+    used_mask: u128,
     rotation_style: RotationStyle,
-) -> Vec<(Vec<usize>, u64, usize)> {
+) -> Vec<(Vec<usize>, u128, usize)> {
     let rem: Vec<usize> = (0..prepared.len())
-        .filter(|&i| i >= 64 || (used_mask & (1_u64 << i)) == 0)
+        .filter(|&i| {
+            let slot = prepared[i].identity_slot;
+            slot >= 128 || (used_mask & (1_u128 << slot)) == 0
+        })
         .collect();
     if rem.len() < 3 {
         return Vec::new();
     }
-    let mut scored: Vec<(f64, Vec<usize>, u64, usize)> = Vec::new();
+    let mut scored: Vec<(f64, Vec<usize>, u128, usize)> = Vec::new();
     for a in 0..rem.len() {
         for b in (a + 1)..rem.len() {
-            for c in (b + 1)..rem.len() {
-                let (i, j, k) = (rem[a], rem[b], rem[c]);
+            let (i, j) = (rem[a], rem[b]);
+            if prepared[i].identity_slot == prepared[j].identity_slot {
+                continue;
+            }
+            for &k in &rem[(b + 1)..] {
+                if prepared[i].identity_slot == prepared[k].identity_slot
+                    || prepared[j].identity_slot == prepared[k].identity_slot
+                {
+                    continue;
+                }
                 if !required_elements.is_empty() {
                     let has_req = required_elements
                         .contains(&prepared[i].entry.resonator_lvl90.element)
@@ -2873,7 +2964,7 @@ fn find_fallback_disjoint_trios(
                     + usize::from(pinned_set.contains(&k));
                 let s = score_trio_heuristic(prepared, pair_scores, i, j, k, rotation_style);
                 let indices = vec![i, j, k];
-                let mask = indices_to_mask(&indices);
+                let mask = indices_to_identity_mask(prepared, &indices);
                 scored.push((s, indices, mask, pinned_cov));
             }
         }
@@ -4249,5 +4340,370 @@ mod tests {
             }
         }
         assert_eq!(seen.len(), 24);
+    }
+
+    #[test]
+    fn rover_variants_are_mutually_exclusive_inside_teams_and_across_disjoint_teams() {
+        // 4 Rover elemental variants + 5 non-Rover Resonators = 6 distinct physical entities -> max 2 disjoint teams,
+        // and at most ONE Rover variant may appear across ALL disjoint teams combined (never two Rovers in one team).
+        let resonators = vec![
+            make_resonator(
+                "rover_havoc",
+                "Rover (Havoc)",
+                Element::Havoc,
+                "Main DPS",
+                "Sword",
+                "sun_sinking_eclipse",
+                90,
+                10,
+                vec![ArchetypeTag::MainDps],
+                DamageKind::Basic,
+                42.0,
+                10.5,
+                9.8,
+                1.0,
+                false,
+                TargetedOutroRule::default(),
+            ),
+            make_resonator(
+                "rover_spectro",
+                "Rover (Spectro)",
+                Element::Spectro,
+                "Sub-DPS",
+                "Sword",
+                "eternal_radiance",
+                90,
+                10,
+                vec![ArchetypeTag::SubDps, ArchetypeTag::SpectroFrazzleApplier],
+                DamageKind::Skill,
+                22.0,
+                6.0,
+                5.5,
+                1.0,
+                false,
+                TargetedOutroRule {
+                    is_teamwide: false,
+                    target_element: Some(Element::Spectro),
+                    element_amp: 0.20,
+                    ..TargetedOutroRule::default()
+                },
+            ),
+            make_resonator(
+                "rover_aero",
+                "Rover (Aero)",
+                Element::Aero,
+                "Support",
+                "Sword",
+                "gusts_of_welkin",
+                90,
+                10,
+                vec![ArchetypeTag::Support, ArchetypeTag::Healer],
+                DamageKind::Skill,
+                14.0,
+                5.5,
+                5.0,
+                1.0,
+                false,
+                TargetedOutroRule {
+                    is_teamwide: true,
+                    all_dmg_amp: 0.15,
+                    ..TargetedOutroRule::default()
+                },
+            ),
+            make_resonator(
+                "rover_electro",
+                "Rover (Electro)",
+                Element::Electro,
+                "Sub-DPS",
+                "Sword",
+                "void_thunder",
+                90,
+                10,
+                vec![ArchetypeTag::SubDps, ArchetypeTag::ElectroFlareApplier],
+                DamageKind::Skill,
+                24.0,
+                6.0,
+                5.2,
+                1.0,
+                false,
+                TargetedOutroRule {
+                    is_teamwide: false,
+                    target_element: Some(Element::Electro),
+                    element_amp: 0.20,
+                    ..TargetedOutroRule::default()
+                },
+            ),
+            make_resonator(
+                "camellya",
+                "Camellya",
+                Element::Havoc,
+                "Main DPS",
+                "Sword",
+                "sun_sinking_eclipse",
+                90,
+                10,
+                vec![ArchetypeTag::MainDps],
+                DamageKind::Basic,
+                40.0,
+                11.0,
+                10.5,
+                1.0,
+                false,
+                TargetedOutroRule::default(),
+            ),
+            make_resonator(
+                "sanhua",
+                "Sanhua",
+                Element::Glacio,
+                "Sub-DPS",
+                "Sword",
+                "moonlit_clouds",
+                90,
+                10,
+                vec![ArchetypeTag::SubDps],
+                DamageKind::Skill,
+                11.0,
+                4.2,
+                3.8,
+                1.0,
+                false,
+                TargetedOutroRule {
+                    is_teamwide: false,
+                    target_damage_kind: Some(DamageKind::Basic),
+                    damage_kind_amp: 0.38,
+                    ..TargetedOutroRule::default()
+                },
+            ),
+            make_resonator(
+                "verina",
+                "Verina",
+                Element::Spectro,
+                "Support",
+                "Rectifier",
+                "rejuvenating_glow",
+                90,
+                10,
+                vec![ArchetypeTag::Support, ArchetypeTag::Healer],
+                DamageKind::Coordinated,
+                4.0,
+                4.2,
+                4.0,
+                1.0,
+                false,
+                TargetedOutroRule {
+                    is_teamwide: true,
+                    all_dmg_amp: 0.15,
+                    ..TargetedOutroRule::default()
+                },
+            ),
+            make_resonator(
+                "shorekeeper",
+                "Shorekeeper",
+                Element::Spectro,
+                "Support",
+                "Rectifier",
+                "rejuvenating_glow",
+                90,
+                10,
+                vec![ArchetypeTag::Support, ArchetypeTag::Healer],
+                DamageKind::Intro,
+                4.0,
+                5.0,
+                5.0,
+                1.0,
+                false,
+                TargetedOutroRule {
+                    is_teamwide: true,
+                    all_dmg_amp: 0.15,
+                    extra_buffs: ActiveBuffs {
+                        crit_rate: 0.125,
+                        crit_dmg: 0.25,
+                        ..ActiveBuffs::default()
+                    },
+                    ..TargetedOutroRule::default()
+                },
+            ),
+            make_resonator(
+                "mortefi",
+                "Mortefi",
+                Element::Fusion,
+                "Sub-DPS",
+                "Pistols",
+                "moonlit_clouds",
+                90,
+                10,
+                vec![ArchetypeTag::SubDps, ArchetypeTag::CoordinatedAttacker],
+                DamageKind::Coordinated,
+                12.0,
+                5.0,
+                4.8,
+                1.0,
+                false,
+                TargetedOutroRule {
+                    is_teamwide: false,
+                    target_damage_kind: Some(DamageKind::Heavy),
+                    damage_kind_amp: 0.38,
+                    ..TargetedOutroRule::default()
+                },
+            ),
+        ];
+
+        for policy in [
+            GearSharingPolicy::ToaSwapBetweenTeams,
+            GearSharingPolicy::StrictNoShare,
+        ] {
+            let res = solve_account_teams(&AccountSolverInput {
+                resonators: resonators.clone(),
+                owned_weapons: Vec::new(),
+                reported_owned_weapon_count: None,
+                echoes: Vec::new(),
+                constraints: AccountTeamSolverConstraints {
+                    gear_sharing_policy: policy,
+                    top_n: 20,
+                    max_disjoint_teams: Some(3),
+                    ..AccountTeamSolverConstraints::default()
+                },
+                initial_warnings: Vec::new(),
+            })
+            .expect("rover mutual exclusion solve");
+
+            // 6 distinct physical entities -> at most 2 disjoint 3-member teams!
+            assert_eq!(
+                res.disjoint_teams.len(),
+                2,
+                "policy {policy:?}: 4 Rover variants + 5 others = 6 entities -> max 2 disjoint teams"
+            );
+
+            // Never two Rover variants in the same candidate team.
+            for team in res.top_teams.iter().chain(res.disjoint_teams.iter()) {
+                let rover_count = team
+                    .members
+                    .iter()
+                    .filter(|m| canonical_vigor_identity(&m.resonator_id) == "rover")
+                    .count();
+                assert!(
+                    rover_count <= 1,
+                    "policy {policy:?}: team '{}' contains {rover_count} Rover variants",
+                    team.team_key
+                );
+            }
+
+            // Never two Rover variants across distinct disjoint teams.
+            let total_disjoint_rovers: usize = res
+                .disjoint_teams
+                .iter()
+                .flat_map(|t| t.members.iter())
+                .filter(|m| canonical_vigor_identity(&m.resonator_id) == "rover")
+                .count();
+            assert!(
+                total_disjoint_rovers <= 1,
+                "policy {policy:?}: disjoint_teams used {total_disjoint_rovers} Rover variants across teams"
+            );
+        }
+
+        // Reduced roster with only [rover_havoc, rover_aero, verina] -> 2 distinct identities, never pairs both Rovers.
+        let reduced = solve_account_teams(&AccountSolverInput {
+            resonators: vec![
+                resonators[0].clone(),
+                resonators[2].clone(),
+                resonators[6].clone(),
+            ],
+            owned_weapons: Vec::new(),
+            reported_owned_weapon_count: None,
+            echoes: Vec::new(),
+            constraints: AccountTeamSolverConstraints::default(),
+            initial_warnings: Vec::new(),
+        })
+        .expect("reduced rover roster");
+        let reduced_best = reduced.best_team.expect("reduced team");
+        assert_eq!(reduced_best.members.len(), 2);
+        assert_eq!(
+            reduced_best
+                .members
+                .iter()
+                .filter(|m| canonical_vigor_identity(&m.resonator_id) == "rover")
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn emits_underbuilt_warning_when_best_team_has_forte_lv1_or_incomplete_echoes() {
+        let expected_warning = "Certains persos de votre meilleure équipe sont encore à Forte Lv.1 ou avec des Échos incomplets : le DPS Actuel est donc très sous-estimé par rapport au DPS Potentiel.";
+
+        // Case 1: Forte Lv.10 + full 5 Echoes per member -> warning MUST NOT appear.
+        let built_roster = vec![
+            build_nine_resonator_roster()[0].clone(),
+            build_nine_resonator_roster()[1].clone(),
+            build_nine_resonator_roster()[2].clone(),
+        ];
+        let mut full_echoes = Vec::new();
+        full_echoes.extend(make_echo_set(
+            "jinhsi_set",
+            "Celestial Light",
+            Element::Spectro,
+            0.08,
+            0.16,
+        ));
+        full_echoes.extend(make_echo_set(
+            "zhezhi_set",
+            "Empyrean Anthem",
+            Element::Glacio,
+            0.08,
+            0.16,
+        ));
+        full_echoes.extend(make_echo_set(
+            "sk_set",
+            "Rejuvenating Glow",
+            Element::Spectro,
+            0.07,
+            0.14,
+        ));
+
+        let built_res = solve_account_teams(&AccountSolverInput {
+            resonators: built_roster.clone(),
+            owned_weapons: Vec::new(),
+            reported_owned_weapon_count: None,
+            echoes: full_echoes.clone(),
+            constraints: AccountTeamSolverConstraints::default(),
+            initial_warnings: Vec::new(),
+        })
+        .expect("fully built solve");
+        assert!(
+            !built_res.warnings.iter().any(|w| w == expected_warning),
+            "fully built team should not trigger underbuilt warning"
+        );
+
+        // Case 2: One member at Forte [1,1,1,1,1] (even with full Echoes) -> warning MUST appear.
+        let mut forte_lv1_roster = built_roster.clone();
+        forte_lv1_roster[0].forte_levels = [1, 1, 1, 1, 1];
+        let forte_res = solve_account_teams(&AccountSolverInput {
+            resonators: forte_lv1_roster,
+            owned_weapons: Vec::new(),
+            reported_owned_weapon_count: None,
+            echoes: full_echoes,
+            constraints: AccountTeamSolverConstraints::default(),
+            initial_warnings: Vec::new(),
+        })
+        .expect("forte lv1 solve");
+        assert!(
+            forte_res.warnings.iter().any(|w| w == expected_warning),
+            "Forte Lv.1 member in best_team should trigger underbuilt warning"
+        );
+
+        // Case 3: Forte Lv.10 but < 4 Echoes -> warning MUST appear.
+        let sparse_res = solve_account_teams(&AccountSolverInput {
+            resonators: built_roster,
+            owned_weapons: Vec::new(),
+            reported_owned_weapon_count: None,
+            echoes: Vec::new(),
+            constraints: AccountTeamSolverConstraints::default(),
+            initial_warnings: Vec::new(),
+        })
+        .expect("sparse echoes solve");
+        assert!(
+            sparse_res.warnings.iter().any(|w| w == expected_warning),
+            "incomplete Echoes (< 4) in best_team should trigger underbuilt warning"
+        );
     }
 }

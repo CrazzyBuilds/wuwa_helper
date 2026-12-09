@@ -1,6 +1,6 @@
 //! Golden Theorycraft Calibration Test Suite against the real `data/v1` dataset.
 //!
-//! Validates that all 45 Resonators simulate cleanly, meta S0R1 teams land in realistic
+//! Validates that all 60 Resonators simulate cleanly, meta S0R1 teams land in realistic
 //! Prydwen/Maygi community DPS brackets against a Lv.100 10% RES target, team synergy
 //! rankings obey real Wuthering Waves kit rules, `Quickswap` improves true quickswap
 //! compositions, and character/weapon/Forte/ER progressions are strictly monotonic.
@@ -49,6 +49,14 @@ fn canonical_weapon_id(res: &ResonatorDefinition) -> &'static str {
         "baizhi" => "variation",
         "mornye" => "starfield_calibrator",
         "suisui" => "firstlights_herald",
+        "qiuyuan" => "emerald_sentence",
+        "buling" => "variation",
+        "youhu" => "marcato",
+        "lucilla" => "rime_draped_sprouts",
+        "sigrika" => "pulsation_bracer",
+        "hiyuki" | "jingran" | "suoming" | "qingxiao" | "rover_electro" => "emerald_of_genesis",
+        "hsin" | "denia" => "stringmaster",
+        "rebecca" | "lucy" => "phasic_homogenizer",
         _ => match res.weapon_type.unwrap_or(WeaponType::Sword) {
             WeaponType::Broadblade => "lustrous_razor",
             WeaponType::Sword => "emerald_of_genesis",
@@ -64,7 +72,9 @@ fn main_slot_echo_name(res: &ResonatorDefinition) -> &'static str {
     match res.id.as_str() {
         "jinhsi" => "Jue",
         "camellya" => "Nightmare: Crownless",
-        "shorekeeper" | "verina" | "baizhi" => "Fallacy of No Return",
+        "shorekeeper" | "verina" | "baizhi" | "buling" | "youhu" | "suisui" => {
+            "Fallacy of No Return"
+        }
         "carlotta" => "Sentry Construct",
         "changli" | "encore" => "Nightmare: Inferno Rider",
         "jiyan" => "Nightmare: Feilian Beringal",
@@ -369,10 +379,15 @@ fn simulate_team(
 }
 
 #[test]
-fn all_45_resonators_simulate_cleanly_with_finite_positive_dps() {
+fn all_60_resonators_simulate_cleanly_with_finite_positive_dps() {
     let dataset = load_real_dataset();
-    assert_eq!(dataset.resonators.len(), 45);
-    assert_eq!(dataset.rotation_profiles().len(), 45);
+    assert_eq!(dataset.resonators.len(), 60);
+    assert_eq!(dataset.rotation_profiles().len(), 60);
+    assert!(
+        dataset.weapons.len() >= 95,
+        "expected >= 95 weapons after WuWa 3.8 expansion, got {}",
+        dataset.weapons.len()
+    );
 
     for res in &dataset.resonators {
         let solo = simulate_team(&dataset, &[&res.id], RotationStyle::Standard);
@@ -480,6 +495,34 @@ fn golden_s0r1_meta_teams_land_in_realistic_dps_brackets() {
             RotationStyle::Quickswap,
             48_000.0,
             80_000.0,
+        ),
+        (
+            "Sigrika + Qiuyuan + Shorekeeper",
+            &["sigrika", "qiuyuan", "shorekeeper"],
+            RotationStyle::Standard,
+            48_000.0,
+            82_000.0,
+        ),
+        (
+            "Hsin + Suoming + Shorekeeper",
+            &["hsin", "suoming", "shorekeeper"],
+            RotationStyle::Standard,
+            48_000.0,
+            82_000.0,
+        ),
+        (
+            "Jingran + Denia + Shorekeeper",
+            &["jingran", "denia", "shorekeeper"],
+            RotationStyle::Standard,
+            48_000.0,
+            82_000.0,
+        ),
+        (
+            "Hiyuki + Lucilla + Suisui",
+            &["hiyuki", "lucilla", "suisui"],
+            RotationStyle::Standard,
+            48_000.0,
+            82_000.0,
         ),
     ];
 
@@ -620,10 +663,27 @@ fn golden_synergy_ordering_invariants_hold() {
         .iter()
         .any(|s| s.contains("Aero Erosion")));
 
-    // 6. Phrolova + Cantarella + SK beats mismatched Phrolova + Mortefi + Baizhi
-    let phro_bis = simulate_team(
+    // 6. Phrolova partner hierarchy:
+    //    Phrolova + Cantarella + SK > Phrolova + Qiuyuan + SK > Phrolova + Danjin + SK
+    //    Phrolova + Cantarella + SK > Phrolova + Roccia  + SK > Phrolova + Danjin + SK
+    let phro_cantarella = simulate_team(
         &dataset,
         &["phrolova", "cantarella", "shorekeeper"],
+        RotationStyle::Standard,
+    );
+    let phro_qiuyuan = simulate_team(
+        &dataset,
+        &["phrolova", "qiuyuan", "shorekeeper"],
+        RotationStyle::Standard,
+    );
+    let phro_roccia = simulate_team(
+        &dataset,
+        &["phrolova", "roccia", "shorekeeper"],
+        RotationStyle::Standard,
+    );
+    let phro_danjin = simulate_team(
+        &dataset,
+        &["phrolova", "danjin", "shorekeeper"],
         RotationStyle::Standard,
     );
     let phro_miss = simulate_team(
@@ -631,14 +691,82 @@ fn golden_synergy_ordering_invariants_hold() {
         &["phrolova", "mortefi", "baizhi"],
         RotationStyle::Standard,
     );
+    println!(
+        "Phrolova hierarchy: Cantarella={:.0}, Qiuyuan={:.0}, Roccia={:.0}, Danjin={:.0}, Mismatched={:.0}",
+        phro_cantarella.team_dps,
+        phro_qiuyuan.team_dps,
+        phro_roccia.team_dps,
+        phro_danjin.team_dps,
+        phro_miss.team_dps,
+    );
     assert!(
-        phro_bis.team_dps > phro_miss.team_dps * 1.20,
+        phro_cantarella.team_dps > phro_qiuyuan.team_dps,
+        "Phrolova+Cantarella+SK ({:.0}) must beat Phrolova+Qiuyuan+SK ({:.0})",
+        phro_cantarella.team_dps,
+        phro_qiuyuan.team_dps
+    );
+    assert!(
+        phro_cantarella.team_dps > phro_roccia.team_dps,
+        "Phrolova+Cantarella+SK ({:.0}) must beat Phrolova+Roccia+SK ({:.0})",
+        phro_cantarella.team_dps,
+        phro_roccia.team_dps
+    );
+    assert!(
+        phro_qiuyuan.team_dps > phro_danjin.team_dps,
+        "Phrolova+Qiuyuan+SK ({:.0}) must beat Phrolova+Danjin+SK ({:.0})",
+        phro_qiuyuan.team_dps,
+        phro_danjin.team_dps
+    );
+    assert!(
+        phro_roccia.team_dps > phro_danjin.team_dps,
+        "Phrolova+Roccia+SK ({:.0}) must beat Phrolova+Danjin+SK ({:.0})",
+        phro_roccia.team_dps,
+        phro_danjin.team_dps
+    );
+    assert!(
+        phro_cantarella.team_dps > phro_miss.team_dps * 1.20,
         "Phrolova+Cantarella+SK ({:.0}) must beat Phrolova+Mortefi+Baizhi ({:.0})",
-        phro_bis.team_dps,
+        phro_cantarella.team_dps,
         phro_miss.team_dps
     );
 
-    // 7. Permutation invariance: shuffling member order gives identical team DPS
+    // 7. Sigrika + Qiuyuan + SK > Sigrika + Sanhua + SK (Echo Skill Amp + Crit DMG synergy)
+    let sigrika_qiuyuan = simulate_team(
+        &dataset,
+        &["sigrika", "qiuyuan", "shorekeeper"],
+        RotationStyle::Standard,
+    );
+    let sigrika_sanhua = simulate_team(
+        &dataset,
+        &["sigrika", "sanhua", "shorekeeper"],
+        RotationStyle::Standard,
+    );
+    assert!(
+        sigrika_qiuyuan.team_dps > sigrika_sanhua.team_dps * 1.15,
+        "Sigrika+Qiuyuan+SK ({:.0}) must clearly beat Sigrika+Sanhua+SK ({:.0})",
+        sigrika_qiuyuan.team_dps,
+        sigrika_sanhua.team_dps
+    );
+
+    // 8. Hsin + Suoming + SK > Hsin + Sanhua + SK (Electro + Coordinated Amp synergy)
+    let hsin_suoming = simulate_team(
+        &dataset,
+        &["hsin", "suoming", "shorekeeper"],
+        RotationStyle::Standard,
+    );
+    let hsin_sanhua = simulate_team(
+        &dataset,
+        &["hsin", "sanhua", "shorekeeper"],
+        RotationStyle::Standard,
+    );
+    assert!(
+        hsin_suoming.team_dps > hsin_sanhua.team_dps * 1.10,
+        "Hsin+Suoming+SK ({:.0}) must beat Hsin+Sanhua+SK ({:.0})",
+        hsin_suoming.team_dps,
+        hsin_sanhua.team_dps
+    );
+
+    // 9. Permutation invariance: shuffling member order gives identical team DPS
     let perm_a = simulate_team(
         &dataset,
         &["jinhsi", "zhezhi", "shorekeeper"],

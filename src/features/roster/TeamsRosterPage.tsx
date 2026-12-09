@@ -669,6 +669,8 @@ export function TeamsRosterPage({
 
   // Track whether user manually changed team slots so hydration doesn't clobber edits
   const userTouchedSlotsRef = useRef(false);
+  // Track whether buildWeaponId has already been hydrated once so selecting "" ("Aucune / Non scannée") is preserved
+  const hasHydratedInitialWeaponRef = useRef(Boolean(buildWeaponId));
 
   const resonatorById = useMemo(
     () => new Map(resonators.map((res) => [res.id, res])),
@@ -1010,11 +1012,15 @@ export function TeamsRosterPage({
     if (compatibleBuildWeapons.length === 0) {
       return;
     }
-    if (!buildWeaponId) {
-      setBuildWeaponId(compatibleBuildWeapons[0].id);
+    if (!hasHydratedInitialWeaponRef.current) {
+      hasHydratedInitialWeaponRef.current = true;
+      if (!buildWeaponId) {
+        setBuildWeaponId(compatibleBuildWeapons[0].id);
+      }
       return;
     }
     if (
+      buildWeaponId &&
       selectedBuildResonator?.weapon_type &&
       !compatibleBuildWeapons.some((weapon) => weapon.id === buildWeaponId)
     ) {
@@ -1128,6 +1134,7 @@ export function TeamsRosterPage({
   };
 
   const handleEditBuild = (build: SavedResonatorBuild) => {
+    hasHydratedInitialWeaponRef.current = true;
     setBuildResonatorId(build.resonator_id);
     setBuildLevel(String(build.level));
     setBuildSequence(build.sequence_node);
@@ -1824,13 +1831,22 @@ export function TeamsRosterPage({
                       <div className="roster-card-meta">
                         <div>
                           <span className="kv-label">Arme</span>
-                          <strong>
-                            {weaponDef
-                              ? `${weaponDef.name} · Lv.${build.weapon_level ?? 90} R${build.weapon_rank}`
-                              : build.weapon_id
-                                ? `${build.weapon_id} · Lv.${build.weapon_level ?? 90} R${build.weapon_rank}`
-                                : "Aucune arme"}
-                          </strong>
+                          {weaponDef ? (
+                            <strong>
+                              {`${weaponDef.name} · Lv.${build.weapon_level ?? 90} R${build.weapon_rank}`}
+                            </strong>
+                          ) : build.weapon_id ? (
+                            <strong>
+                              {`${build.weapon_id} · Lv.${build.weapon_level ?? 90} R${build.weapon_rank}`}
+                            </strong>
+                          ) : (
+                            <span
+                              className="badge-unscanned-weapon"
+                              data-testid={`build-weapon-unscanned-${build.resonator_id}`}
+                            >
+                              Arme non scannée
+                            </span>
+                          )}
                         </div>
                         <div>
                           <span className="kv-label">Échos verrouillés</span>
@@ -1960,9 +1976,12 @@ export function TeamsRosterPage({
                       <select
                         id="build-weapon"
                         value={buildWeaponId}
-                        onChange={(e) => setBuildWeaponId(e.target.value)}
+                        onChange={(e) => {
+                          hasHydratedInitialWeaponRef.current = true;
+                          setBuildWeaponId(e.target.value);
+                        }}
                       >
-                        <option value="">Aucune arme assignée</option>
+                        <option value="">Aucune / Non scannée</option>
                         {compatibleBuildWeapons.map((weapon) => (
                           <option key={weapon.id} value={weapon.id}>
                             {weapon.name} ({weapon.weapon_type})

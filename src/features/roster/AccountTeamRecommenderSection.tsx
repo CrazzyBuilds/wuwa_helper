@@ -65,6 +65,20 @@ function formatUpsideBadge(upsidePct: number): string {
   return `${rounded >= 0 ? "+" : ""}${rounded.toFixed(1)}% marge`;
 }
 
+function isIncompleteBuildWarning(warning: string): boolean {
+  const lower = warning.toLowerCase();
+  return (
+    lower.includes("forte") ||
+    lower.includes("incomplet") ||
+    lower.includes("incomplete") ||
+    lower.includes("lv.1") ||
+    lower.includes("lv 1") ||
+    lower.includes("niv.1") ||
+    lower.includes("niv. 1") ||
+    lower.includes("non scann")
+  );
+}
+
 interface MemberAssignmentRowProps {
   member: RecommendedMemberAssignment;
   compact?: boolean;
@@ -305,6 +319,11 @@ export function AccountTeamRecommenderSection({
 
   const activeAdvancedFilterCount =
     requiredElements.length + excludedElements.length + (enemyResistance !== 0.1 ? 1 : 0);
+
+  const hasIncompleteBuildBanner =
+    Boolean(recommendations?.best_team) &&
+    ((recommendations?.best_team?.potential_upside_pct ?? 0) >= 50 ||
+      (recommendations?.warnings.some(isIncompleteBuildWarning) ?? false));
 
   return (
     <div className="page-stack" data-testid="account-team-recommender-section">
@@ -665,6 +684,40 @@ export function AccountTeamRecommenderSection({
               </div>
             )}
           </div>
+
+          {hasIncompleteBuildBanner && (
+            <div
+              className="recommender-incomplete-callout"
+              role="note"
+              data-testid="best-team-incomplete-build-callout"
+            >
+              <div className="recommender-incomplete-callout-text">
+                <strong>
+                  ⚠ Écart élevé entre DPS Actuel et DPS Potentiel (+
+                  {recommendations.best_team.potential_upside_pct.toFixed(1)}%)
+                </strong>
+                <span>
+                  Le DPS Actuel reflète vos builds en l'état (aptitudes Forte Lv.1 non scannées,
+                  niveaux ou Échos incomplets). Comparez le potentiel réel de vos équipes en triant
+                  par DPS Potentiel (Lv.90 / Forte 10).
+                </span>
+              </div>
+              {sortBy !== "potential_dps" ? (
+                <button
+                  type="button"
+                  className="btn btn-sm recommender-incomplete-cta"
+                  data-testid="switch-to-potential-dps-btn"
+                  onClick={() => setSortBy("potential_dps")}
+                >
+                  Basculer sur DPS Potentiel
+                </button>
+              ) : (
+                <span className="badge-zero-touch" data-testid="potential-dps-active-pill">
+                  DPS Potentiel actif ✓
+                </span>
+              )}
+            </div>
+          )}
 
           {recommendations.best_team.synergy_reasons.length > 0 && (
             <div className="badge-row field-spaced" data-testid="best-team-synergies">
