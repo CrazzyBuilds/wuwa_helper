@@ -1,6 +1,8 @@
 import { Suspense, lazy, useEffect, useState } from "react";
 import type { NotifyToastFn } from "../../shared/DashboardToastStack";
 import type {
+  AccountRoadmapReport,
+  AccountRoadmapRequest,
   CompareWeaponsRequest,
   DamageResult,
   DirectHitInput,
@@ -13,12 +15,14 @@ import type {
   RefarmSlotEstimate,
   RotationSummary,
   SavedResonatorBuild,
+  SavedTeam,
   StaticCatalogResponse,
   TeamRotationInput,
   WaveplatePriorityReport,
   WaveplatePriorityRequest,
   WeaponComparisonResult,
 } from "../../shared/ipc";
+import { AccountRoadmapSection } from "./AccountRoadmapSection";
 import { EchoOptimizerPage } from "./EchoOptimizerPage";
 import { WaveplatePlannerSection } from "./WaveplatePlannerSection";
 
@@ -34,17 +38,19 @@ const DamagePreview = lazy(() =>
   })),
 );
 
-export type OptimizerSubTabId = "echoes" | "comparator" | "calculator" | "waveplates";
+export type OptimizerSubTabId = "echoes" | "comparator" | "calculator" | "waveplates" | "roadmap";
 
 export interface OptimizerHubPageProps {
   catalog?: StaticCatalogResponse | null;
   savedBuilds?: SavedResonatorBuild[];
+  savedTeams?: SavedTeam[];
   echoes?: Echo[];
   initialSubTab?: OptimizerSubTabId;
   requestedSubTab?: OptimizerSubTabId;
   requestedSubTabKey?: number;
   onListEchoes?: () => Promise<Echo[]>;
   onListResonatorBuilds?: () => Promise<SavedResonatorBuild[]>;
+  onListTeams?: () => Promise<SavedTeam[]>;
   onOptimizeEchoLoadout?: (request: OptimizeEchoesRequest) => Promise<OptimizeEchoesResponse>;
   onOptimizeEchoesDps?: (request: DpsOptimizeEchoesRequest) => Promise<DpsOptimizeEchoesResult>;
   onEstimateRefarmGains?: (request: EstimateRefarmRequest) => Promise<RefarmSlotEstimate[]>;
@@ -55,6 +61,7 @@ export interface OptimizerHubPageProps {
   onEvaluateWaveplatePriority?: (
     request: WaveplatePriorityRequest,
   ) => Promise<WaveplatePriorityReport>;
+  onGenerateAccountRoadmap?: (request: AccountRoadmapRequest) => Promise<AccountRoadmapReport>;
   onEchoesChanged?: (echoes: Echo[]) => void;
   onNotify?: NotifyToastFn;
 }
@@ -62,12 +69,14 @@ export interface OptimizerHubPageProps {
 export function OptimizerHubPage({
   catalog = null,
   savedBuilds,
+  savedTeams,
   echoes,
   initialSubTab = "echoes",
   requestedSubTab,
   requestedSubTabKey = 0,
   onListEchoes,
   onListResonatorBuilds,
+  onListTeams,
   onOptimizeEchoLoadout,
   onOptimizeEchoesDps,
   onEstimateRefarmGains,
@@ -76,6 +85,7 @@ export function OptimizerHubPage({
   onEvaluateTeamRotation,
   onComputeDirectDamage,
   onEvaluateWaveplatePriority,
+  onGenerateAccountRoadmap,
   onEchoesChanged,
   onNotify,
 }: OptimizerHubPageProps) {
@@ -147,6 +157,19 @@ export function OptimizerHubPage({
           onClick={() => setActiveSubTab("waveplates")}
         >
           <span>Priorité Waveplates</span>
+        </button>
+
+        <button
+          id="optimizer-subtab-roadmap"
+          type="button"
+          role="tab"
+          aria-selected={activeSubTab === "roadmap"}
+          aria-controls="optimizer-subpanel-roadmap"
+          className={`subtab-button ${activeSubTab === "roadmap" ? "subtab-button--active" : ""}`}
+          data-testid="optimizer-subtab-roadmap"
+          onClick={() => setActiveSubTab("roadmap")}
+        >
+          <span>Roadmap Compte</span>
         </button>
       </div>
 
@@ -221,6 +244,24 @@ export function OptimizerHubPage({
             onListResonatorBuilds={onListResonatorBuilds}
             onListEchoes={onListEchoes}
             onEvaluateWaveplatePriority={onEvaluateWaveplatePriority}
+          />
+        </div>
+      )}
+
+      {activeSubTab === "roadmap" && (
+        <div
+          id="optimizer-subpanel-roadmap"
+          role="tabpanel"
+          aria-labelledby="optimizer-subtab-roadmap"
+          className="page-stack"
+        >
+          <AccountRoadmapSection
+            catalog={catalog}
+            savedBuilds={savedBuilds}
+            savedTeams={savedTeams}
+            onListResonatorBuilds={onListResonatorBuilds}
+            onListTeams={onListTeams}
+            onGenerateAccountRoadmap={onGenerateAccountRoadmap}
           />
         </div>
       )}

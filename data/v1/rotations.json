@@ -1,0 +1,2578 @@
+[
+  {
+    "resonator_id": "jinhsi",
+    "archetype_tags": [
+      "main_dps"
+    ],
+    "base_field_time_secs": 12.5,
+    "quickswap_field_time_secs": 11.5,
+    "quickswap_mv_multiplier": 1.0,
+    "er_requirement_base_pct": 120.0,
+    "self_passives": {
+      "elemental_dmg_bonus": 0.2
+    },
+    "stat_conversions": [],
+    "outro_rule": {
+      "is_teamwide": false,
+      "target_element": null,
+      "element_amp": 0.0,
+      "target_damage_kind": null,
+      "damage_kind_amp": 0.0,
+      "all_dmg_amp": 0.0
+    },
+    "negative_status": null,
+    "actions": [
+      {
+        "label": "Illuminous Epiphany (Primary Forte Nuke)",
+        "damage_kind": "Skill",
+        "forte_tree": 2,
+        "scaling_stat": "Atk",
+        "mv_lvl10": 3.4809,
+        "hits": 1,
+        "self_buffs": {
+          "skill_dmg_bonus": 0.2
+        },
+        "scales_with_coordinated_stacks": true,
+        "coordinated_stack_mv_bonus": 0.4454
+      },
+      {
+        "label": "Illuminous Epiphany (Secondary Cycle)",
+        "damage_kind": "Skill",
+        "forte_tree": 2,
+        "scaling_stat": "Atk",
+        "mv_lvl10": 3.4809,
+        "hits": 1,
+        "scales_with_coordinated_stacks": true,
+        "coordinated_stack_mv_bonus": 0.2227
+      },
+      {
+        "label": "Purge of Light (Liberation)",
+        "damage_kind": "Liberation",
+        "forte_tree": 3,
+        "scaling_stat": "Atk",
+        "mv_lvl10": 13.1164,
+        "hits": 2
+      },
+      {
+        "label": "Incarnation Basic & Overflowing Radiance",
+        "damage_kind": "Skill",
+        "forte_tree": 1,
+        "scaling_stat": "Atk",
+        "mv_lvl10": 34.7415,
+        "hits": 10
+      },
+      {
+        "label": "Intro: Loong's Halo & Echo Jué",
+        "damage_kind": "Intro",
+        "forte_tree": 4,
+        "scaling_stat": "Atk",
+        "mv_lvl10": 5.472,
+        "hits": 3
+      },
+      {
+        "label": "Jué Coordinated Echo Cast",
+        "damage_kind": "Echo",
+        "forte_tree": null,
+        "scaling_stat": "Atk",
+        "mv_lvl10": 6.612,
+        "hits": 4
+      }
+    ]
+  },
+  {
+    "resonator_id": "camellya",
+    "archetype_tags": [
+      "main_dps"
+    ],
+    "base_field_time_secs": 14.0,
+    "quickswap_field_time_secs": 13.6,
+    "quickswap_mv_multiplier": 1.0,
+    "er_requirement_base_pct": 120.0,
+    "self_passives": {
+      "basic_dmg_bonus": 0.25,
+      "elemental_dmg_bonus": 0.15
+    },
+    "stat_conversions": [],
+    "outro_rule": {
+      "is_teamwide": false,
+      "target_element": null,
+      "element_amp": 0.0,
+      "target_damage_kind": null,
+      "damage_kind_amp": 0.0,
+      "all_dmg_amp": 0.0
+    },
+    "negative_status": null,
+    "actions": [
+      {
+        "label": "Ephemeral (Enhanced Forte Burst)",
+        "damage_kind": "Basic",
+        "forte_tree": 2,
+        "scaling_stat": "Atk",
+        "mv_lvl10": 14.85,
+        "hits": 3,
+        "self_buffs": {
+          "basic_dmg_bonus": 0.5
+        }
+      },
+      {
+        "label": "Sweet Dream / Blazing Waltz Spin Combos",
+        "damage_kind": "Basic",
+        "forte_tree": 0,
+        "scaling_stat": "Atk",
+        "mv_lvl10": 52.2,
+        "hits": 24
+      },
+      {
+        "label": "Fervor Efflorescent (Liberation)",
+        "damage_kind": "Liberation",
+        "forte_tree": 3,
+        "scaling_stat": "Atk",
+        "mv_lvl10": 10.8253,
+        "hits": 2
+      },
+      {
+        "label": "Crimson Blossom Skill & Intro",
+        "damage_kind": "Skill",
+        "forte_tree": 1,
+        "scaling_stat": "Atk",
+        "mv_lvl10": 8.82,
+        "hits": 4
+      },
+      {
+        "label": "Nightmare: Crownless Echo",
+        "damage_kind": "Echo",
+        "forte_tree": null,
+        "scaling_stat": "Atk",
+        "mv_lvl10": 4.14,
+        "hits": 3
+      }
+    ]
+  },
+  {
+    "resonator_id": "shorekeeper",
+    "archetype_tags": [
+      "support",
+      "healer"
+    ],
+    "base_field_time_secs": 5.5,
+    "quickswap_field_time_secs": 5.0,
+    "quickswap_mv_multiplier": 1.0,
+    "er_requirement_base_pct": 250.0,
+    "self_passives": {
+      "energy_regen": 0.1
+    },
+    "stat_conversions": [
+      {
+        "kind": "er_to_team_crit",
+        "min_er": 0.0,
+        "max_er": 2.5,
+        "max_crit_rate": 0.125,
+        "max_crit_dmg": 0.25
+      }
+    ],
+    "outro_rule": {
+      "is_teamwide": true,
+      "target_element": null,
+      "element_amp": 0.0,
+      "target_damage_kind": null,
+      "damage_kind_amp": 0.0,
+      "all_dmg_amp": 0.15
+    },
+    "negative_status": null,
+    "actions": [
+      {
+        "label": "Discernment (Enhanced Intro, Guaranteed Crit)",
+        "damage_kind": "Intro",
+        "forte_tree": 4,
+        "scaling_stat": "Hp",
+        "mv_lvl10": 0.9,
+        "hits": 3,
+        "self_buffs": {
+          "crit_rate": 1.0
+        }
+      },
+      {
+        "label": "Chaos Theory & Illation Filler",
+        "damage_kind": "Basic",
+        "forte_tree": 0,
+        "scaling_stat": "Atk",
+        "mv_lvl10": 4.5,
+        "hits": 4
+      },
+      {
+        "label": "Fallacy of No Return Echo",
+        "damage_kind": "Echo",
+        "forte_tree": null,
+        "scaling_stat": "Hp",
+        "mv_lvl10": 0.35,
+        "hits": 2
+      }
+    ]
+  },
+  {
+    "resonator_id": "sanhua",
+    "archetype_tags": [
+      "sub_dps",
+      "quickswap_friendly"
+    ],
+    "base_field_time_secs": 4.2,
+    "quickswap_field_time_secs": 3.6,
+    "quickswap_mv_multiplier": 1.02,
+    "er_requirement_base_pct": 130.0,
+    "self_passives": {
+      "atk_pct": 0.15
+    },
+    "stat_conversions": [],
+    "outro_rule": {
+      "is_teamwide": false,
+      "target_element": null,
+      "element_amp": 0.0,
+      "target_damage_kind": "Basic",
+      "damage_kind_amp": 0.38,
+      "all_dmg_amp": 0.0
+    },
+    "negative_status": null,
+    "actions": [
+      {
+        "label": "Glacial Gaze (Liberation)",
+        "damage_kind": "Liberation",
+        "forte_tree": 3,
+        "scaling_stat": "Atk",
+        "mv_lvl10": 8.0273,
+        "hits": 1
+      },
+      {
+        "label": "Eternal Frost (Skill)",
+        "damage_kind": "Skill",
+        "forte_tree": 1,
+        "scaling_stat": "Atk",
+        "mv_lvl10": 3.6004,
+        "hits": 1
+      },
+      {
+        "label": "Detonate & Ice Burst Shatters",
+        "damage_kind": "Heavy",
+        "forte_tree": 2,
+        "scaling_stat": "Atk",
+        "mv_lvl10": 9.5,
+        "hits": 4
+      },
+      {
+        "label": "Intro & Heron Echo",
+        "damage_kind": "Intro",
+        "forte_tree": 4,
+        "scaling_stat": "Atk",
+        "mv_lvl10": 3.4,
+        "hits": 2
+      }
+    ]
+  },
+  {
+    "resonator_id": "carlotta",
+    "archetype_tags": [
+      "main_dps",
+      "quickswap_friendly"
+    ],
+    "base_field_time_secs": 12.0,
+    "quickswap_field_time_secs": 10.2,
+    "quickswap_mv_multiplier": 1.05,
+    "er_requirement_base_pct": 120.0,
+    "self_passives": {
+      "skill_dmg_bonus": 0.2,
+      "crit_dmg": 0.12
+    },
+    "stat_conversions": [],
+    "outro_rule": {
+      "is_teamwide": false,
+      "target_element": null,
+      "element_amp": 0.0,
+      "target_damage_kind": null,
+      "damage_kind_amp": 0.0,
+      "all_dmg_amp": 0.0
+    },
+    "negative_status": null,
+    "actions": [
+      {
+        "label": "Era of New Wave & 4x Death Knell Shots",
+        "damage_kind": "Skill",
+        "forte_tree": 3,
+        "scaling_stat": "Atk",
+        "mv_lvl10": 24.225,
+        "hits": 5,
+        "self_buffs": {
+          "skill_dmg_bonus": 0.2
+        }
+      },
+      {
+        "label": "Fatal Finale (Liberation Finisher)",
+        "damage_kind": "Skill",
+        "forte_tree": 3,
+        "scaling_stat": "Atk",
+        "mv_lvl10": 12.325,
+        "hits": 1,
+        "self_buffs": {
+          "skill_dmg_bonus": 0.25
+        }
+      },
+      {
+        "label": "Imminent Oblivion (Forte Heavy)",
+        "damage_kind": "Skill",
+        "forte_tree": 2,
+        "scaling_stat": "Atk",
+        "mv_lvl10": 10.88,
+        "hits": 3
+      },
+      {
+        "label": "Art of Violence Skills & Twilight Combos",
+        "damage_kind": "Skill",
+        "forte_tree": 1,
+        "scaling_stat": "Atk",
+        "mv_lvl10": 16.575,
+        "hits": 8
+      },
+      {
+        "label": "Intro & Sentry Construct Echo",
+        "damage_kind": "Echo",
+        "forte_tree": null,
+        "scaling_stat": "Atk",
+        "mv_lvl10": 4.42,
+        "hits": 2
+      }
+    ]
+  },
+  {
+    "resonator_id": "changli",
+    "archetype_tags": [
+      "sub_dps",
+      "quickswap_friendly"
+    ],
+    "base_field_time_secs": 9.0,
+    "quickswap_field_time_secs": 7.0,
+    "quickswap_mv_multiplier": 1.08,
+    "er_requirement_base_pct": 125.0,
+    "self_passives": {
+      "elemental_dmg_bonus": 0.2,
+      "def_ignore": 0.15
+    },
+    "stat_conversions": [],
+    "outro_rule": {
+      "is_teamwide": false,
+      "target_element": "Fusion",
+      "element_amp": 0.2,
+      "target_damage_kind": "Liberation",
+      "damage_kind_amp": 0.25,
+      "all_dmg_amp": 0.0
+    },
+    "negative_status": null,
+    "actions": [
+      {
+        "label": "Radiance of Fealty (Liberation)",
+        "damage_kind": "Liberation",
+        "forte_tree": 3,
+        "scaling_stat": "Atk",
+        "mv_lvl10": 10.6709,
+        "hits": 1,
+        "self_buffs": {
+          "atk_pct": 0.25
+        }
+      },
+      {
+        "label": "2x Flaming Sacrifice (Forte Heavy)",
+        "damage_kind": "Skill",
+        "forte_tree": 2,
+        "scaling_stat": "Atk",
+        "mv_lvl10": 13.904,
+        "hits": 4
+      },
+      {
+        "label": "Tripartite Flames & True Sight Conquests",
+        "damage_kind": "Skill",
+        "forte_tree": 1,
+        "scaling_stat": "Atk",
+        "mv_lvl10": 19.8,
+        "hits": 8
+      },
+      {
+        "label": "Intro & Inferno Rider Echo",
+        "damage_kind": "Echo",
+        "forte_tree": null,
+        "scaling_stat": "Atk",
+        "mv_lvl10": 4.224,
+        "hits": 2
+      }
+    ]
+  },
+  {
+    "resonator_id": "jiyan",
+    "archetype_tags": [
+      "main_dps"
+    ],
+    "base_field_time_secs": 14.0,
+    "quickswap_field_time_secs": 13.5,
+    "quickswap_mv_multiplier": 1.0,
+    "er_requirement_base_pct": 130.0,
+    "self_passives": {
+      "atk_pct": 0.1,
+      "crit_dmg": 0.12
+    },
+    "stat_conversions": [],
+    "outro_rule": {
+      "is_teamwide": false,
+      "target_element": null,
+      "element_amp": 0.0,
+      "target_damage_kind": null,
+      "damage_kind_amp": 0.0,
+      "all_dmg_amp": 0.0
+    },
+    "negative_status": null,
+    "actions": [
+      {
+        "label": "Qingloong Mode Lance Heavy Chains",
+        "damage_kind": "Heavy",
+        "forte_tree": 3,
+        "scaling_stat": "Atk",
+        "mv_lvl10": 64.0,
+        "hits": 24
+      },
+      {
+        "label": "Windqueller Skills (2x)",
+        "damage_kind": "Skill",
+        "forte_tree": 1,
+        "scaling_stat": "Atk",
+        "mv_lvl10": 11.2,
+        "hits": 4
+      },
+      {
+        "label": "Intro: Tactical Strike & Feilian Echo",
+        "damage_kind": "Intro",
+        "forte_tree": 4,
+        "scaling_stat": "Atk",
+        "mv_lvl10": 6.5,
+        "hits": 3
+      }
+    ]
+  },
+  {
+    "resonator_id": "xiangli_yao",
+    "archetype_tags": [
+      "main_dps",
+      "quickswap_friendly"
+    ],
+    "base_field_time_secs": 12.0,
+    "quickswap_field_time_secs": 10.0,
+    "quickswap_mv_multiplier": 1.05,
+    "er_requirement_base_pct": 125.0,
+    "self_passives": {
+      "elemental_dmg_bonus": 0.2
+    },
+    "stat_conversions": [],
+    "outro_rule": {
+      "is_teamwide": false,
+      "target_element": null,
+      "element_amp": 0.0,
+      "target_damage_kind": null,
+      "damage_kind_amp": 0.0,
+      "all_dmg_amp": 0.0
+    },
+    "negative_status": null,
+    "actions": [
+      {
+        "label": "Cogitation Model (Liberation Burst)",
+        "damage_kind": "Liberation",
+        "forte_tree": 3,
+        "scaling_stat": "Atk",
+        "mv_lvl10": 13.1976,
+        "hits": 1
+      },
+      {
+        "label": "3x Law of Reigns (Enhanced Forte Skill)",
+        "damage_kind": "Liberation",
+        "forte_tree": 2,
+        "scaling_stat": "Atk",
+        "mv_lvl10": 31.05,
+        "hits": 9
+      },
+      {
+        "label": "HyperCube Basics & Decipher Skills",
+        "damage_kind": "Liberation",
+        "forte_tree": 0,
+        "scaling_stat": "Atk",
+        "mv_lvl10": 21.6,
+        "hits": 12
+      },
+      {
+        "label": "Intro & Thundering Mephis Echo",
+        "damage_kind": "Echo",
+        "forte_tree": null,
+        "scaling_stat": "Atk",
+        "mv_lvl10": 4.68,
+        "hits": 3
+      }
+    ]
+  },
+  {
+    "resonator_id": "yinlin",
+    "archetype_tags": [
+      "sub_dps",
+      "coordinated_attacker",
+      "quickswap_friendly"
+    ],
+    "base_field_time_secs": 6.5,
+    "quickswap_field_time_secs": 5.2,
+    "quickswap_mv_multiplier": 1.03,
+    "er_requirement_base_pct": 130.0,
+    "self_passives": {
+      "crit_rate": 0.15,
+      "atk_pct": 0.1
+    },
+    "stat_conversions": [],
+    "outro_rule": {
+      "is_teamwide": false,
+      "target_element": "Electro",
+      "element_amp": 0.2,
+      "target_damage_kind": "Liberation",
+      "damage_kind_amp": 0.25,
+      "all_dmg_amp": 0.0
+    },
+    "negative_status": null,
+    "actions": [
+      {
+        "label": "Thundering Wrath (Liberation)",
+        "damage_kind": "Liberation",
+        "forte_tree": 3,
+        "scaling_stat": "Atk",
+        "mv_lvl10": 11.425,
+        "hits": 4
+      },
+      {
+        "label": "Judgment Strike (Off-field Coordinated Procs)",
+        "damage_kind": "Coordinated",
+        "forte_tree": 2,
+        "scaling_stat": "Atk",
+        "mv_lvl10": 14.2,
+        "hits": 16
+      },
+      {
+        "label": "Chameleon Cipher & Magnetic Roar Skills",
+        "damage_kind": "Skill",
+        "forte_tree": 1,
+        "scaling_stat": "Atk",
+        "mv_lvl10": 10.5,
+        "hits": 5
+      },
+      {
+        "label": "Intro & Tempest Mephis Echo",
+        "damage_kind": "Intro",
+        "forte_tree": 4,
+        "scaling_stat": "Atk",
+        "mv_lvl10": 3.5,
+        "hits": 2
+      }
+    ]
+  },
+  {
+    "resonator_id": "zhezhi",
+    "archetype_tags": [
+      "sub_dps",
+      "coordinated_attacker",
+      "battery"
+    ],
+    "base_field_time_secs": 6.0,
+    "quickswap_field_time_secs": 5.4,
+    "quickswap_mv_multiplier": 1.0,
+    "er_requirement_base_pct": 130.0,
+    "self_passives": {
+      "atk_pct": 0.18
+    },
+    "stat_conversions": [],
+    "outro_rule": {
+      "is_teamwide": false,
+      "target_element": "Glacio",
+      "element_amp": 0.2,
+      "target_damage_kind": "Skill",
+      "damage_kind_amp": 0.25,
+      "all_dmg_amp": 0.0
+    },
+    "negative_status": null,
+    "actions": [
+      {
+        "label": "Inklit Spirit (21x Off-field Coordinated Hits)",
+        "damage_kind": "Coordinated",
+        "forte_tree": 3,
+        "scaling_stat": "Atk",
+        "mv_lvl10": 14.8,
+        "hits": 21
+      },
+      {
+        "label": "3x Stroke of Genius (Enhanced Basic)",
+        "damage_kind": "Basic",
+        "forte_tree": 2,
+        "scaling_stat": "Atk",
+        "mv_lvl10": 14.3,
+        "hits": 6
+      },
+      {
+        "label": "Manifestation Skill & Intro",
+        "damage_kind": "Skill",
+        "forte_tree": 1,
+        "scaling_stat": "Atk",
+        "mv_lvl10": 6.8,
+        "hits": 3
+      }
+    ]
+  },
+  {
+    "resonator_id": "verina",
+    "archetype_tags": [
+      "support",
+      "healer",
+      "coordinated_attacker"
+    ],
+    "base_field_time_secs": 4.2,
+    "quickswap_field_time_secs": 3.8,
+    "quickswap_mv_multiplier": 1.0,
+    "er_requirement_base_pct": 200.0,
+    "self_passives": {},
+    "stat_conversions": [],
+    "outro_rule": {
+      "is_teamwide": true,
+      "target_element": null,
+      "element_amp": 0.0,
+      "target_damage_kind": null,
+      "damage_kind_amp": 0.0,
+      "all_dmg_amp": 0.15,
+      "extra_buffs": {
+        "atk_pct": 0.2
+      }
+    },
+    "negative_status": null,
+    "actions": [
+      {
+        "label": "Arbor Flourish & Coordinated Starflower Blooms",
+        "damage_kind": "Coordinated",
+        "forte_tree": 3,
+        "scaling_stat": "Atk",
+        "mv_lvl10": 6.2,
+        "hits": 8
+      },
+      {
+        "label": "Botany Experiment & Mid-Air Attacks",
+        "damage_kind": "Basic",
+        "forte_tree": 0,
+        "scaling_stat": "Atk",
+        "mv_lvl10": 4.8,
+        "hits": 4
+      }
+    ]
+  },
+  {
+    "resonator_id": "mortefi",
+    "archetype_tags": [
+      "sub_dps",
+      "coordinated_attacker"
+    ],
+    "base_field_time_secs": 5.0,
+    "quickswap_field_time_secs": 4.6,
+    "quickswap_mv_multiplier": 1.0,
+    "er_requirement_base_pct": 140.0,
+    "self_passives": {
+      "atk_pct": 0.15
+    },
+    "stat_conversions": [],
+    "outro_rule": {
+      "is_teamwide": false,
+      "target_element": null,
+      "element_amp": 0.0,
+      "target_damage_kind": "Heavy",
+      "damage_kind_amp": 0.38,
+      "all_dmg_amp": 0.0
+    },
+    "negative_status": null,
+    "actions": [
+      {
+        "label": "Marcato Coordinated Barrage (Off-field)",
+        "damage_kind": "Coordinated",
+        "forte_tree": 3,
+        "scaling_stat": "Atk",
+        "mv_lvl10": 15.8,
+        "hits": 24
+      },
+      {
+        "label": "Violent Finale (Liberation)",
+        "damage_kind": "Liberation",
+        "forte_tree": 3,
+        "scaling_stat": "Atk",
+        "mv_lvl10": 6.362,
+        "hits": 1
+      },
+      {
+        "label": "Fury Fugue Forte & Passionate Variation Skill",
+        "damage_kind": "Skill",
+        "forte_tree": 2,
+        "scaling_stat": "Atk",
+        "mv_lvl10": 7.8,
+        "hits": 3
+      }
+    ]
+  },
+  {
+    "resonator_id": "phoebe",
+    "archetype_tags": [
+      "sub_dps",
+      "spectro_frazzle_applier",
+      "spectro_frazzle_detonator"
+    ],
+    "base_field_time_secs": 7.0,
+    "quickswap_field_time_secs": 6.4,
+    "quickswap_mv_multiplier": 1.0,
+    "er_requirement_base_pct": 120.0,
+    "self_passives": {
+      "elemental_dmg_bonus": 0.12
+    },
+    "stat_conversions": [],
+    "outro_rule": {
+      "is_teamwide": false,
+      "target_element": "Spectro",
+      "element_amp": 0.0,
+      "target_damage_kind": null,
+      "damage_kind_amp": 0.0,
+      "all_dmg_amp": 0.0,
+      "extra_buffs": {
+        "res_shred": 0.1
+      }
+    },
+    "negative_status": {
+      "status": "SpectroFrazzle",
+      "applied_stacks": 10,
+      "detonation_procs": 4,
+      "detonation_amp_bonus": 1.0
+    },
+    "actions": [
+      {
+        "label": "Dawn of Enlightenment (Liberation)",
+        "damage_kind": "Liberation",
+        "forte_tree": 3,
+        "scaling_stat": "Atk",
+        "mv_lvl10": 10.684,
+        "hits": 1
+      },
+      {
+        "label": "Absolution / Confession Heavy Starflashes",
+        "damage_kind": "Heavy",
+        "forte_tree": 2,
+        "scaling_stat": "Atk",
+        "mv_lvl10": 21.5,
+        "hits": 6
+      },
+      {
+        "label": "To Where Light Shines Skill & Basics",
+        "damage_kind": "Skill",
+        "forte_tree": 1,
+        "scaling_stat": "Atk",
+        "mv_lvl10": 10.2,
+        "hits": 5
+      }
+    ]
+  },
+  {
+    "resonator_id": "encore",
+    "archetype_tags": [
+      "main_dps",
+      "quickswap_friendly"
+    ],
+    "base_field_time_secs": 12.5,
+    "quickswap_field_time_secs": 10.6,
+    "quickswap_mv_multiplier": 1.05,
+    "er_requirement_base_pct": 125.0,
+    "self_passives": {
+      "elemental_dmg_bonus": 0.2
+    },
+    "stat_conversions": [],
+    "outro_rule": {
+      "is_teamwide": false,
+      "target_element": null,
+      "element_amp": 0.0,
+      "target_damage_kind": null,
+      "damage_kind_amp": 0.0,
+      "all_dmg_amp": 0.0
+    },
+    "negative_status": null,
+    "actions": [
+      {
+        "label": "Cosmos Frolicking Basic Chains (Liberation)",
+        "damage_kind": "Basic",
+        "forte_tree": 3,
+        "scaling_stat": "Atk",
+        "mv_lvl10": 48.0,
+        "hits": 18
+      },
+      {
+        "label": "Cosmos Rampage & Flaming Woolies Skills",
+        "damage_kind": "Skill",
+        "forte_tree": 1,
+        "scaling_stat": "Atk",
+        "mv_lvl10": 14.2,
+        "hits": 6
+      },
+      {
+        "label": "Cloudy Frenzy (Forte Heavy)",
+        "damage_kind": "Heavy",
+        "forte_tree": 2,
+        "scaling_stat": "Atk",
+        "mv_lvl10": 9.6,
+        "hits": 2
+      },
+      {
+        "label": "Intro & Inferno Rider Echo",
+        "damage_kind": "Echo",
+        "forte_tree": null,
+        "scaling_stat": "Atk",
+        "mv_lvl10": 4.8,
+        "hits": 2
+      }
+    ]
+  },
+  {
+    "resonator_id": "phrolova",
+    "archetype_tags": [
+      "main_dps",
+      "echo_skill_dps"
+    ],
+    "base_field_time_secs": 11.5,
+    "quickswap_field_time_secs": 10.8,
+    "quickswap_mv_multiplier": 1.0,
+    "er_requirement_base_pct": 100.0,
+    "self_passives": {
+      "crit_dmg": 0.24,
+      "echo_dmg_bonus": 0.2
+    },
+    "stat_conversions": [],
+    "outro_rule": {
+      "is_teamwide": false,
+      "target_element": "Havoc",
+      "element_amp": 0.2,
+      "target_damage_kind": "Heavy",
+      "damage_kind_amp": 0.25,
+      "all_dmg_amp": 0.0
+    },
+    "negative_status": null,
+    "actions": [
+      {
+        "label": "Hecate Curtain Call & Enhanced Echo Attacks",
+        "damage_kind": "Echo",
+        "forte_tree": 3,
+        "scaling_stat": "Atk",
+        "mv_lvl10": 29.64,
+        "hits": 10,
+        "self_buffs": {
+          "echo_dmg_bonus": 0.2
+        }
+      },
+      {
+        "label": "Movement of Fate & Composing Skills",
+        "damage_kind": "Skill",
+        "forte_tree": 1,
+        "scaling_stat": "Atk",
+        "mv_lvl10": 20.67,
+        "hits": 8
+      },
+      {
+        "label": "Scarlet Coda (Forte Heavy)",
+        "damage_kind": "Skill",
+        "forte_tree": 2,
+        "scaling_stat": "Atk",
+        "mv_lvl10": 11.076,
+        "hits": 3
+      },
+      {
+        "label": "Waltz of Forsaken Depths (Liberation)",
+        "damage_kind": "Echo",
+        "forte_tree": 3,
+        "scaling_stat": "Atk",
+        "mv_lvl10": 9.984,
+        "hits": 2
+      },
+      {
+        "label": "Nightmare: Hecate Echo",
+        "damage_kind": "Echo",
+        "forte_tree": null,
+        "scaling_stat": "Atk",
+        "mv_lvl10": 4.056,
+        "hits": 2
+      }
+    ]
+  },
+  {
+    "resonator_id": "rover_havoc",
+    "archetype_tags": [
+      "main_dps",
+      "quickswap_friendly"
+    ],
+    "base_field_time_secs": 11.5,
+    "quickswap_field_time_secs": 9.5,
+    "quickswap_mv_multiplier": 1.03,
+    "er_requirement_base_pct": 120.0,
+    "self_passives": {
+      "elemental_dmg_bonus": 0.2
+    },
+    "stat_conversions": [],
+    "outro_rule": {
+      "is_teamwide": false,
+      "target_element": null,
+      "element_amp": 0.0,
+      "target_damage_kind": null,
+      "damage_kind_amp": 0.0,
+      "all_dmg_amp": 0.0
+    },
+    "negative_status": null,
+    "actions": [
+      {
+        "label": "Deadening Abyss (Liberation)",
+        "damage_kind": "Liberation",
+        "forte_tree": 3,
+        "scaling_stat": "Atk",
+        "mv_lvl10": 15.221,
+        "hits": 1
+      },
+      {
+        "label": "Dark Surge Basic & Devastation Heavy Combos",
+        "damage_kind": "Basic",
+        "forte_tree": 2,
+        "scaling_stat": "Atk",
+        "mv_lvl10": 42.5,
+        "hits": 16
+      },
+      {
+        "label": "Lifetaker Enhanced Skills",
+        "damage_kind": "Skill",
+        "forte_tree": 1,
+        "scaling_stat": "Atk",
+        "mv_lvl10": 14.5,
+        "hits": 4
+      },
+      {
+        "label": "Dreamless Echo Burst",
+        "damage_kind": "Echo",
+        "forte_tree": null,
+        "scaling_stat": "Atk",
+        "mv_lvl10": 6.2,
+        "hits": 3
+      }
+    ]
+  },
+  {
+    "resonator_id": "rover_spectro",
+    "archetype_tags": [
+      "sub_dps",
+      "spectro_frazzle_applier",
+      "quickswap_friendly"
+    ],
+    "base_field_time_secs": 6.5,
+    "quickswap_field_time_secs": 5.5,
+    "quickswap_mv_multiplier": 1.02,
+    "er_requirement_base_pct": 130.0,
+    "self_passives": {
+      "atk_pct": 0.15
+    },
+    "stat_conversions": [],
+    "outro_rule": {
+      "is_teamwide": false,
+      "target_element": "Spectro",
+      "element_amp": 0.0,
+      "target_damage_kind": null,
+      "damage_kind_amp": 0.0,
+      "all_dmg_amp": 0.0,
+      "extra_buffs": {
+        "res_shred": 0.1
+      }
+    },
+    "negative_status": {
+      "status": "SpectroFrazzle",
+      "applied_stacks": 6,
+      "detonation_procs": 3,
+      "detonation_amp_bonus": 0.0
+    },
+    "actions": [
+      {
+        "label": "Echoing Orchestra (Liberation)",
+        "damage_kind": "Liberation",
+        "forte_tree": 3,
+        "scaling_stat": "Atk",
+        "mv_lvl10": 9.452,
+        "hits": 2
+      },
+      {
+        "label": "Resonating Whirl Enhanced Skills",
+        "damage_kind": "Skill",
+        "forte_tree": 2,
+        "scaling_stat": "Atk",
+        "mv_lvl10": 14.8,
+        "hits": 5
+      },
+      {
+        "label": "Resonating Slanted Blade & Basics",
+        "damage_kind": "Basic",
+        "forte_tree": 0,
+        "scaling_stat": "Atk",
+        "mv_lvl10": 10.5,
+        "hits": 6
+      }
+    ]
+  },
+  {
+    "resonator_id": "brant",
+    "archetype_tags": [
+      "sub_dps",
+      "healer",
+      "quickswap_friendly"
+    ],
+    "base_field_time_secs": 8.0,
+    "quickswap_field_time_secs": 6.2,
+    "quickswap_mv_multiplier": 1.05,
+    "er_requirement_base_pct": 250.0,
+    "self_passives": {
+      "elemental_dmg_bonus": 0.15
+    },
+    "stat_conversions": [
+      {
+        "kind": "er_to_self_flat_atk",
+        "min_er": 1.5,
+        "max_er": 2.8,
+        "atk_per_pct_er": 16.0,
+        "cap_flat_atk": 2080.0
+      }
+    ],
+    "outro_rule": {
+      "is_teamwide": false,
+      "target_element": "Fusion",
+      "element_amp": 0.2,
+      "target_damage_kind": "Skill",
+      "damage_kind_amp": 0.25,
+      "all_dmg_amp": 0.0
+    },
+    "negative_status": null,
+    "actions": [
+      {
+        "label": "Returned from Ashes (Forte Anchor Nuke)",
+        "damage_kind": "Basic",
+        "forte_tree": 2,
+        "scaling_stat": "Atk",
+        "mv_lvl10": 16.5,
+        "hits": 2
+      },
+      {
+        "label": "Rhapsodic Riff Mid-Air Basic Combos",
+        "damage_kind": "Basic",
+        "forte_tree": 0,
+        "scaling_stat": "Atk",
+        "mv_lvl10": 21.0,
+        "hits": 12
+      },
+      {
+        "label": "To the Horizon (Liberation)",
+        "damage_kind": "Liberation",
+        "forte_tree": 3,
+        "scaling_stat": "Atk",
+        "mv_lvl10": 8.415,
+        "hits": 2
+      },
+      {
+        "label": "Anchorage Skill & Dragon of Dirge Echo",
+        "damage_kind": "Skill",
+        "forte_tree": 1,
+        "scaling_stat": "Atk",
+        "mv_lvl10": 6.2,
+        "hits": 3
+      }
+    ]
+  },
+  {
+    "resonator_id": "cantarella",
+    "archetype_tags": [
+      "sub_dps",
+      "healer",
+      "coordinated_attacker",
+      "echo_skill_dps"
+    ],
+    "base_field_time_secs": 6.8,
+    "quickswap_field_time_secs": 6.0,
+    "quickswap_mv_multiplier": 1.0,
+    "er_requirement_base_pct": 130.0,
+    "self_passives": {
+      "elemental_dmg_bonus": 0.12
+    },
+    "stat_conversions": [],
+    "outro_rule": {
+      "is_teamwide": false,
+      "target_element": "Havoc",
+      "element_amp": 0.2,
+      "target_damage_kind": "Skill",
+      "damage_kind_amp": 0.25,
+      "all_dmg_amp": 0.0
+    },
+    "negative_status": null,
+    "actions": [
+      {
+        "label": "Perception Drain (Forte Echo/Basic Burst)",
+        "damage_kind": "Basic",
+        "forte_tree": 2,
+        "scaling_stat": "Atk",
+        "mv_lvl10": 15.5,
+        "hits": 3
+      },
+      {
+        "label": "Beneath the Sea (Liberation & Off-field Jellyfish)",
+        "damage_kind": "Coordinated",
+        "forte_tree": 3,
+        "scaling_stat": "Atk",
+        "mv_lvl10": 13.8,
+        "hits": 12
+      },
+      {
+        "label": "Phantom Sting Basic & Graceful Step Skills",
+        "damage_kind": "Basic",
+        "forte_tree": 0,
+        "scaling_stat": "Atk",
+        "mv_lvl10": 12.4,
+        "hits": 8
+      },
+      {
+        "label": "Lorelei Echo Cast",
+        "damage_kind": "Echo",
+        "forte_tree": null,
+        "scaling_stat": "Atk",
+        "mv_lvl10": 4.6,
+        "hits": 2
+      }
+    ]
+  },
+  {
+    "resonator_id": "roccia",
+    "archetype_tags": [
+      "sub_dps",
+      "echo_skill_dps"
+    ],
+    "base_field_time_secs": 6.0,
+    "quickswap_field_time_secs": 5.5,
+    "quickswap_mv_multiplier": 1.0,
+    "er_requirement_base_pct": 125.0,
+    "self_passives": {
+      "heavy_dmg_bonus": 0.15
+    },
+    "stat_conversions": [],
+    "outro_rule": {
+      "is_teamwide": false,
+      "target_element": "Havoc",
+      "element_amp": 0.2,
+      "target_damage_kind": "Basic",
+      "damage_kind_amp": 0.25,
+      "all_dmg_amp": 0.0,
+      "extra_buffs": {
+        "flat_atk": 200.0
+      }
+    },
+    "negative_status": null,
+    "actions": [
+      {
+        "label": "3x Real Fantasy Plunge (Forte Heavy)",
+        "damage_kind": "Heavy",
+        "forte_tree": 2,
+        "scaling_stat": "Atk",
+        "mv_lvl10": 18.5,
+        "hits": 6
+      },
+      {
+        "label": "Commedia Improvviso (Liberation)",
+        "damage_kind": "Heavy",
+        "forte_tree": 3,
+        "scaling_stat": "Atk",
+        "mv_lvl10": 9.6,
+        "hits": 2
+      },
+      {
+        "label": "Acrobatic Trick Skill & Intro",
+        "damage_kind": "Skill",
+        "forte_tree": 1,
+        "scaling_stat": "Atk",
+        "mv_lvl10": 6.2,
+        "hits": 3
+      }
+    ]
+  },
+  {
+    "resonator_id": "zani",
+    "archetype_tags": [
+      "main_dps",
+      "spectro_frazzle_detonator"
+    ],
+    "base_field_time_secs": 12.5,
+    "quickswap_field_time_secs": 12.0,
+    "quickswap_mv_multiplier": 1.0,
+    "er_requirement_base_pct": 120.0,
+    "self_passives": {
+      "heavy_dmg_bonus": 0.2,
+      "elemental_dmg_bonus": 0.12
+    },
+    "stat_conversions": [],
+    "outro_rule": {
+      "is_teamwide": false,
+      "target_element": null,
+      "element_amp": 0.0,
+      "target_damage_kind": null,
+      "damage_kind_amp": 0.0,
+      "all_dmg_amp": 0.0
+    },
+    "negative_status": {
+      "status": "SpectroFrazzle",
+      "applied_stacks": 2,
+      "detonation_procs": 4,
+      "detonation_amp_bonus": 0.2
+    },
+    "actions": [
+      {
+        "label": "Heavy Slash: Nightfall Combos (Inferno Blaze)",
+        "damage_kind": "Heavy",
+        "forte_tree": 2,
+        "scaling_stat": "Atk",
+        "mv_lvl10": 33.88,
+        "hits": 12,
+        "self_buffs": {
+          "heavy_dmg_bonus": 0.25
+        }
+      },
+      {
+        "label": "Inferno Mode Finisher (Liberation)",
+        "damage_kind": "Liberation",
+        "forte_tree": 3,
+        "scaling_stat": "Atk",
+        "mv_lvl10": 11.165,
+        "hits": 2
+      },
+      {
+        "label": "Rekindle Opener & Targeted Action Skills",
+        "damage_kind": "Heavy",
+        "forte_tree": 1,
+        "scaling_stat": "Atk",
+        "mv_lvl10": 12.166,
+        "hits": 5
+      },
+      {
+        "label": "Intro & Capitaneus Echo",
+        "damage_kind": "Echo",
+        "forte_tree": null,
+        "scaling_stat": "Atk",
+        "mv_lvl10": 3.696,
+        "hits": 2
+      }
+    ]
+  },
+  {
+    "resonator_id": "ciaccona",
+    "archetype_tags": [
+      "sub_dps",
+      "aero_erosion_applier"
+    ],
+    "base_field_time_secs": 6.5,
+    "quickswap_field_time_secs": 5.8,
+    "quickswap_mv_multiplier": 1.0,
+    "er_requirement_base_pct": 130.0,
+    "self_passives": {
+      "elemental_dmg_bonus": 0.15
+    },
+    "stat_conversions": [],
+    "outro_rule": {
+      "is_teamwide": true,
+      "target_element": "Aero",
+      "element_amp": 0.0,
+      "target_damage_kind": null,
+      "damage_kind_amp": 0.0,
+      "all_dmg_amp": 0.0,
+      "extra_buffs": {
+        "elemental_dmg_bonus": 0.24
+      }
+    },
+    "negative_status": {
+      "status": "AeroErosion",
+      "applied_stacks": 4,
+      "detonation_procs": 5,
+      "detonation_amp_bonus": 1.0
+    },
+    "actions": [
+      {
+        "label": "Singer's Triple Cadenza & Solo Concert Ticks",
+        "damage_kind": "Liberation",
+        "forte_tree": 3,
+        "scaling_stat": "Atk",
+        "mv_lvl10": 19.5,
+        "hits": 14
+      },
+      {
+        "label": "Quadruple Downbeat Forte Heavy",
+        "damage_kind": "Heavy",
+        "forte_tree": 2,
+        "scaling_stat": "Atk",
+        "mv_lvl10": 8.4,
+        "hits": 3
+      },
+      {
+        "label": "Harmonic Allegro Skill & Intro",
+        "damage_kind": "Skill",
+        "forte_tree": 1,
+        "scaling_stat": "Atk",
+        "mv_lvl10": 6.2,
+        "hits": 3
+      }
+    ]
+  },
+  {
+    "resonator_id": "cartethyia",
+    "archetype_tags": [
+      "main_dps",
+      "aero_erosion_applier",
+      "aero_erosion_detonator"
+    ],
+    "base_field_time_secs": 12.5,
+    "quickswap_field_time_secs": 12.0,
+    "quickswap_mv_multiplier": 1.0,
+    "er_requirement_base_pct": 120.0,
+    "self_passives": {
+      "elemental_dmg_bonus": 0.2,
+      "basic_dmg_bonus": 0.15
+    },
+    "stat_conversions": [],
+    "outro_rule": {
+      "is_teamwide": false,
+      "target_element": null,
+      "element_amp": 0.0,
+      "target_damage_kind": null,
+      "damage_kind_amp": 0.0,
+      "all_dmg_amp": 0.0
+    },
+    "negative_status": {
+      "status": "AeroErosion",
+      "applied_stacks": 3,
+      "detonation_procs": 4,
+      "detonation_amp_bonus": 0.2
+    },
+    "actions": [
+      {
+        "label": "Blade of Howling Squall (Fleurdelys Liberation)",
+        "damage_kind": "Liberation",
+        "forte_tree": 3,
+        "scaling_stat": "Hp",
+        "mv_lvl10": 1.488,
+        "hits": 3,
+        "self_buffs": {
+          "elemental_dmg_bonus": 0.25
+        }
+      },
+      {
+        "label": "Fleurdelys Sword Basic Chains",
+        "damage_kind": "Basic",
+        "forte_tree": 0,
+        "scaling_stat": "Hp",
+        "mv_lvl10": 2.064,
+        "hits": 16
+      },
+      {
+        "label": "Sword to Answer Waves (Forte)",
+        "damage_kind": "Basic",
+        "forte_tree": 2,
+        "scaling_stat": "Hp",
+        "mv_lvl10": 1.056,
+        "hits": 4
+      },
+      {
+        "label": "May Tempest Break the Tides (Skill) & Intro",
+        "damage_kind": "Skill",
+        "forte_tree": 1,
+        "scaling_stat": "Hp",
+        "mv_lvl10": 0.6912,
+        "hits": 4
+      },
+      {
+        "label": "Reminiscence: Fleurdelys Echo",
+        "damage_kind": "Echo",
+        "forte_tree": null,
+        "scaling_stat": "Hp",
+        "mv_lvl10": 0.2688,
+        "hits": 2
+      }
+    ]
+  },
+  {
+    "resonator_id": "calcharo",
+    "archetype_tags": [
+      "main_dps",
+      "quickswap_friendly"
+    ],
+    "base_field_time_secs": 12.5,
+    "quickswap_field_time_secs": 10.5,
+    "quickswap_mv_multiplier": 1.07,
+    "er_requirement_base_pct": 125.0,
+    "self_passives": {
+      "liberation_dmg_bonus": 0.15
+    },
+    "stat_conversions": [],
+    "outro_rule": {
+      "is_teamwide": false,
+      "target_element": null,
+      "element_amp": 0.0,
+      "target_damage_kind": null,
+      "damage_kind_amp": 0.0,
+      "all_dmg_amp": 0.0
+    },
+    "negative_status": null,
+    "actions": [
+      {
+        "label": "3x Death Messenger (Liberation Forte Heavy)",
+        "damage_kind": "Liberation",
+        "forte_tree": 2,
+        "scaling_stat": "Atk",
+        "mv_lvl10": 34.5,
+        "hits": 9
+      },
+      {
+        "label": "Phantom Etching & Hounds Roar Combos",
+        "damage_kind": "Liberation",
+        "forte_tree": 3,
+        "scaling_stat": "Atk",
+        "mv_lvl10": 21.5,
+        "hits": 10
+      },
+      {
+        "label": "Extermination Order Skills & Mercy Heavy",
+        "damage_kind": "Skill",
+        "forte_tree": 1,
+        "scaling_stat": "Atk",
+        "mv_lvl10": 13.8,
+        "hits": 6
+      }
+    ]
+  },
+  {
+    "resonator_id": "lupa",
+    "archetype_tags": [
+      "sub_dps",
+      "quickswap_friendly"
+    ],
+    "base_field_time_secs": 7.0,
+    "quickswap_field_time_secs": 5.5,
+    "quickswap_mv_multiplier": 1.05,
+    "er_requirement_base_pct": 130.0,
+    "self_passives": {
+      "elemental_dmg_bonus": 0.15,
+      "liberation_dmg_bonus": 0.15
+    },
+    "stat_conversions": [],
+    "outro_rule": {
+      "is_teamwide": false,
+      "target_element": "Fusion",
+      "element_amp": 0.2,
+      "target_damage_kind": "Basic",
+      "damage_kind_amp": 0.25,
+      "all_dmg_amp": 0.0,
+      "extra_buffs": {
+        "atk_pct": 0.12
+      }
+    },
+    "negative_status": null,
+    "actions": [
+      {
+        "label": "Dance with the Wolf (Liberation)",
+        "damage_kind": "Liberation",
+        "forte_tree": 3,
+        "scaling_stat": "Atk",
+        "mv_lvl10": 14.5,
+        "hits": 3
+      },
+      {
+        "label": "Wolf Fang Forte & Pack Hunt Heavy",
+        "damage_kind": "Liberation",
+        "forte_tree": 2,
+        "scaling_stat": "Atk",
+        "mv_lvl10": 15.2,
+        "hits": 5
+      },
+      {
+        "label": "Foxhunt Skill & Lioness Echo",
+        "damage_kind": "Skill",
+        "forte_tree": 1,
+        "scaling_stat": "Atk",
+        "mv_lvl10": 8.8,
+        "hits": 4
+      }
+    ]
+  },
+  {
+    "resonator_id": "augusta",
+    "archetype_tags": [
+      "main_dps"
+    ],
+    "base_field_time_secs": 12.5,
+    "quickswap_field_time_secs": 11.8,
+    "quickswap_mv_multiplier": 1.0,
+    "er_requirement_base_pct": 120.0,
+    "self_passives": {
+      "heavy_dmg_bonus": 0.2,
+      "crit_dmg": 0.16
+    },
+    "stat_conversions": [],
+    "outro_rule": {
+      "is_teamwide": false,
+      "target_element": null,
+      "element_amp": 0.0,
+      "target_damage_kind": null,
+      "damage_kind_amp": 0.0,
+      "all_dmg_amp": 0.0
+    },
+    "negative_status": null,
+    "actions": [
+      {
+        "label": "Oath of the Sun (Liberation Burst)",
+        "damage_kind": "Liberation",
+        "forte_tree": 3,
+        "scaling_stat": "Atk",
+        "mv_lvl10": 15.725,
+        "hits": 2
+      },
+      {
+        "label": "Radiant Cleave Heavy Combos",
+        "damage_kind": "Heavy",
+        "forte_tree": 0,
+        "scaling_stat": "Atk",
+        "mv_lvl10": 35.7,
+        "hits": 14
+      },
+      {
+        "label": "Sovereign Verdict (Forte Heavy)",
+        "damage_kind": "Heavy",
+        "forte_tree": 2,
+        "scaling_stat": "Atk",
+        "mv_lvl10": 18.275,
+        "hits": 4
+      },
+      {
+        "label": "Solar Bastion Skill & False Sovereign Echo",
+        "damage_kind": "Skill",
+        "forte_tree": 1,
+        "scaling_stat": "Atk",
+        "mv_lvl10": 8.925,
+        "hits": 4
+      }
+    ]
+  },
+  {
+    "resonator_id": "iuno",
+    "archetype_tags": [
+      "sub_dps",
+      "healer"
+    ],
+    "base_field_time_secs": 6.8,
+    "quickswap_field_time_secs": 6.2,
+    "quickswap_mv_multiplier": 1.0,
+    "er_requirement_base_pct": 135.0,
+    "self_passives": {
+      "liberation_dmg_bonus": 0.15
+    },
+    "stat_conversions": [],
+    "outro_rule": {
+      "is_teamwide": false,
+      "target_element": null,
+      "element_amp": 0.0,
+      "target_damage_kind": "Heavy",
+      "damage_kind_amp": 0.25,
+      "all_dmg_amp": 0.15
+    },
+    "negative_status": null,
+    "actions": [
+      {
+        "label": "Lunar Domain (Liberation)",
+        "damage_kind": "Liberation",
+        "forte_tree": 3,
+        "scaling_stat": "Atk",
+        "mv_lvl10": 15.2,
+        "hits": 3
+      },
+      {
+        "label": "Silver Aegis Forte & Moonlight Arc Heavy",
+        "damage_kind": "Liberation",
+        "forte_tree": 2,
+        "scaling_stat": "Atk",
+        "mv_lvl10": 14.5,
+        "hits": 5
+      },
+      {
+        "label": "Crescent Tide Skill & Lady of the Sea Echo",
+        "damage_kind": "Skill",
+        "forte_tree": 1,
+        "scaling_stat": "Atk",
+        "mv_lvl10": 7.8,
+        "hits": 3
+      }
+    ]
+  },
+  {
+    "resonator_id": "galbrena",
+    "archetype_tags": [
+      "main_dps",
+      "echo_skill_dps"
+    ],
+    "base_field_time_secs": 12.0,
+    "quickswap_field_time_secs": 11.2,
+    "quickswap_mv_multiplier": 1.02,
+    "er_requirement_base_pct": 115.0,
+    "self_passives": {
+      "heavy_dmg_bonus": 0.18,
+      "echo_dmg_bonus": 0.2
+    },
+    "stat_conversions": [],
+    "outro_rule": {
+      "is_teamwide": false,
+      "target_element": null,
+      "element_amp": 0.0,
+      "target_damage_kind": null,
+      "damage_kind_amp": 0.0,
+      "all_dmg_amp": 0.0
+    },
+    "negative_status": null,
+    "actions": [
+      {
+        "label": "Cinder Barrage Heavy Combos",
+        "damage_kind": "Heavy",
+        "forte_tree": 0,
+        "scaling_stat": "Atk",
+        "mv_lvl10": 32.725,
+        "hits": 14
+      },
+      {
+        "label": "Hellfire Echo (Forte Echo Skill)",
+        "damage_kind": "Echo",
+        "forte_tree": 2,
+        "scaling_stat": "Atk",
+        "mv_lvl10": 22.1,
+        "hits": 6
+      },
+      {
+        "label": "Ashen Requiem (Liberation)",
+        "damage_kind": "Liberation",
+        "forte_tree": 3,
+        "scaling_stat": "Atk",
+        "mv_lvl10": 14.025,
+        "hits": 2
+      },
+      {
+        "label": "Scorch Trigger Skill & Corrosaurus Echo",
+        "damage_kind": "Echo",
+        "forte_tree": null,
+        "scaling_stat": "Atk",
+        "mv_lvl10": 8.33,
+        "hits": 4
+      }
+    ]
+  },
+  {
+    "resonator_id": "qiuyuan",
+    "archetype_tags": [
+      "sub_dps",
+      "echo_skill_dps",
+      "quickswap_friendly"
+    ],
+    "base_field_time_secs": 6.5,
+    "quickswap_field_time_secs": 5.5,
+    "quickswap_mv_multiplier": 1.03,
+    "er_requirement_base_pct": 130.0,
+    "self_passives": {
+      "heavy_dmg_bonus": 0.15
+    },
+    "stat_conversions": [],
+    "outro_rule": {
+      "is_teamwide": true,
+      "target_element": null,
+      "element_amp": 0.0,
+      "target_damage_kind": "Echo",
+      "damage_kind_amp": 0.2,
+      "all_dmg_amp": 0.0,
+      "extra_buffs": {
+        "crit_dmg": 0.25,
+        "skill_amp": 0.2
+      }
+    },
+    "negative_status": null,
+    "actions": [
+      {
+        "label": "Tranquil Tempest (Liberation)",
+        "damage_kind": "Liberation",
+        "forte_tree": 3,
+        "scaling_stat": "Atk",
+        "mv_lvl10": 12.5,
+        "hits": 2
+      },
+      {
+        "label": "Bamboo Gale Heavy & Jade Echo Forte",
+        "damage_kind": "Heavy",
+        "forte_tree": 2,
+        "scaling_stat": "Atk",
+        "mv_lvl10": 16.8,
+        "hits": 6
+      },
+      {
+        "label": "Mist Blade Skill & Fenrico Echo",
+        "damage_kind": "Skill",
+        "forte_tree": 1,
+        "scaling_stat": "Atk",
+        "mv_lvl10": 7.2,
+        "hits": 3
+      }
+    ]
+  },
+  {
+    "resonator_id": "chisa",
+    "archetype_tags": [
+      "sub_dps",
+      "havoc_bane_applier"
+    ],
+    "base_field_time_secs": 6.8,
+    "quickswap_field_time_secs": 6.0,
+    "quickswap_mv_multiplier": 1.02,
+    "er_requirement_base_pct": 130.0,
+    "self_passives": {
+      "liberation_dmg_bonus": 0.15
+    },
+    "stat_conversions": [],
+    "outro_rule": {
+      "is_teamwide": false,
+      "target_element": "Havoc",
+      "element_amp": 0.2,
+      "target_damage_kind": null,
+      "damage_kind_amp": 0.0,
+      "all_dmg_amp": 0.0,
+      "extra_buffs": {
+        "def_ignore": 0.12
+      }
+    },
+    "negative_status": {
+      "status": "HavocBane",
+      "applied_stacks": 6,
+      "detonation_procs": 2,
+      "detonation_amp_bonus": 0.35
+    },
+    "actions": [
+      {
+        "label": "Severed Thread (Liberation)",
+        "damage_kind": "Liberation",
+        "forte_tree": 3,
+        "scaling_stat": "Atk",
+        "mv_lvl10": 14.8,
+        "hits": 2
+      },
+      {
+        "label": "Havoc Bane Forte & Twilight Slash",
+        "damage_kind": "Liberation",
+        "forte_tree": 2,
+        "scaling_stat": "Atk",
+        "mv_lvl10": 14.2,
+        "hits": 5
+      },
+      {
+        "label": "Crimson Shears Skill & Intro",
+        "damage_kind": "Skill",
+        "forte_tree": 1,
+        "scaling_stat": "Atk",
+        "mv_lvl10": 7.4,
+        "hits": 3
+      }
+    ]
+  },
+  {
+    "resonator_id": "rover_aero",
+    "archetype_tags": [
+      "support",
+      "healer",
+      "aero_erosion_applier"
+    ],
+    "base_field_time_secs": 5.5,
+    "quickswap_field_time_secs": 5.0,
+    "quickswap_mv_multiplier": 1.0,
+    "er_requirement_base_pct": 150.0,
+    "self_passives": {
+      "elemental_dmg_bonus": 0.1
+    },
+    "stat_conversions": [],
+    "outro_rule": {
+      "is_teamwide": true,
+      "target_element": "Aero",
+      "element_amp": 0.0,
+      "target_damage_kind": null,
+      "damage_kind_amp": 0.0,
+      "all_dmg_amp": 0.0,
+      "extra_buffs": {
+        "elemental_dmg_bonus": 0.15
+      }
+    },
+    "negative_status": {
+      "status": "AeroErosion",
+      "applied_stacks": 2,
+      "detonation_procs": 2,
+      "detonation_amp_bonus": 0.25
+    },
+    "actions": [
+      {
+        "label": "Omega Storm (Liberation)",
+        "damage_kind": "Liberation",
+        "forte_tree": 3,
+        "scaling_stat": "Atk",
+        "mv_lvl10": 10.5,
+        "hits": 2
+      },
+      {
+        "label": "Unbound Flow Forte & Awakening Gale Skill",
+        "damage_kind": "Skill",
+        "forte_tree": 2,
+        "scaling_stat": "Atk",
+        "mv_lvl10": 12.2,
+        "hits": 6
+      },
+      {
+        "label": "Windbound Slash Basics",
+        "damage_kind": "Basic",
+        "forte_tree": 0,
+        "scaling_stat": "Atk",
+        "mv_lvl10": 5.4,
+        "hits": 4
+      }
+    ]
+  },
+  {
+    "resonator_id": "mornye",
+    "archetype_tags": [
+      "support",
+      "healer"
+    ],
+    "base_field_time_secs": 5.8,
+    "quickswap_field_time_secs": 5.2,
+    "quickswap_mv_multiplier": 1.0,
+    "er_requirement_base_pct": 240.0,
+    "self_passives": {
+      "def_pct": 0.15
+    },
+    "stat_conversions": [
+      {
+        "kind": "def_to_team_crit_dmg",
+        "min_def": 1400.0,
+        "max_def": 3400.0,
+        "max_crit_dmg": 0.25
+      }
+    ],
+    "outro_rule": {
+      "is_teamwide": true,
+      "target_element": null,
+      "element_amp": 0.0,
+      "target_damage_kind": null,
+      "damage_kind_amp": 0.0,
+      "all_dmg_amp": 0.15
+    },
+    "negative_status": null,
+    "actions": [
+      {
+        "label": "Starfield Sanctuary (Liberation)",
+        "damage_kind": "Liberation",
+        "forte_tree": 3,
+        "scaling_stat": "Def",
+        "mv_lvl10": 10.2,
+        "hits": 2
+      },
+      {
+        "label": "Celestial Chorus Forte & Astral Calibration Skill",
+        "damage_kind": "Skill",
+        "forte_tree": 2,
+        "scaling_stat": "Def",
+        "mv_lvl10": 8.5,
+        "hits": 4
+      }
+    ]
+  },
+  {
+    "resonator_id": "lynae",
+    "archetype_tags": [
+      "sub_dps",
+      "quickswap_friendly"
+    ],
+    "base_field_time_secs": 6.5,
+    "quickswap_field_time_secs": 5.4,
+    "quickswap_mv_multiplier": 1.04,
+    "er_requirement_base_pct": 135.0,
+    "self_passives": {
+      "basic_dmg_bonus": 0.15
+    },
+    "stat_conversions": [],
+    "outro_rule": {
+      "is_teamwide": true,
+      "target_element": null,
+      "element_amp": 0.0,
+      "target_damage_kind": null,
+      "damage_kind_amp": 0.0,
+      "all_dmg_amp": 0.0,
+      "extra_buffs": {
+        "elemental_dmg_bonus": 0.24,
+        "atk_pct": 0.15
+      }
+    },
+    "negative_status": null,
+    "actions": [
+      {
+        "label": "Prism Overdrive (Liberation)",
+        "damage_kind": "Liberation",
+        "forte_tree": 3,
+        "scaling_stat": "Atk",
+        "mv_lvl10": 12.8,
+        "hits": 2
+      },
+      {
+        "label": "Tune Break Forte & Chromatic Burst Basics",
+        "damage_kind": "Basic",
+        "forte_tree": 2,
+        "scaling_stat": "Atk",
+        "mv_lvl10": 16.5,
+        "hits": 8
+      },
+      {
+        "label": "Neon Refraction Skill & Intro",
+        "damage_kind": "Skill",
+        "forte_tree": 1,
+        "scaling_stat": "Atk",
+        "mv_lvl10": 6.8,
+        "hits": 3
+      }
+    ]
+  },
+  {
+    "resonator_id": "aemeath",
+    "archetype_tags": [
+      "main_dps",
+      "fusion_burst_applier"
+    ],
+    "base_field_time_secs": 12.0,
+    "quickswap_field_time_secs": 11.2,
+    "quickswap_mv_multiplier": 1.02,
+    "er_requirement_base_pct": 125.0,
+    "self_passives": {
+      "liberation_dmg_bonus": 0.22,
+      "elemental_dmg_bonus": 0.12
+    },
+    "stat_conversions": [],
+    "outro_rule": {
+      "is_teamwide": false,
+      "target_element": null,
+      "element_amp": 0.0,
+      "target_damage_kind": null,
+      "damage_kind_amp": 0.0,
+      "all_dmg_amp": 0.0
+    },
+    "negative_status": {
+      "status": "FusionBurst",
+      "applied_stacks": 8,
+      "detonation_procs": 3,
+      "detonation_amp_bonus": 0.3
+    },
+    "actions": [
+      {
+        "label": "Polestar Nova (Liberation Burst)",
+        "damage_kind": "Liberation",
+        "forte_tree": 3,
+        "scaling_stat": "Atk",
+        "mv_lvl10": 22.79,
+        "hits": 3
+      },
+      {
+        "label": "Radiant Flare Forte Combos",
+        "damage_kind": "Liberation",
+        "forte_tree": 2,
+        "scaling_stat": "Atk",
+        "mv_lvl10": 24.08,
+        "hits": 8
+      },
+      {
+        "label": "Solar Arc Basics & Ignition Cascade Skills",
+        "damage_kind": "Basic",
+        "forte_tree": 0,
+        "scaling_stat": "Atk",
+        "mv_lvl10": 21.93,
+        "hits": 12
+      },
+      {
+        "label": "Lioness of Glory Echo",
+        "damage_kind": "Echo",
+        "forte_tree": null,
+        "scaling_stat": "Atk",
+        "mv_lvl10": 4.3,
+        "hits": 2
+      }
+    ]
+  },
+  {
+    "resonator_id": "luuk_herssen",
+    "archetype_tags": [
+      "main_dps"
+    ],
+    "base_field_time_secs": 12.5,
+    "quickswap_field_time_secs": 11.8,
+    "quickswap_mv_multiplier": 1.0,
+    "er_requirement_base_pct": 120.0,
+    "self_passives": {
+      "basic_dmg_bonus": 0.24,
+      "crit_dmg": 0.12
+    },
+    "stat_conversions": [],
+    "outro_rule": {
+      "is_teamwide": false,
+      "target_element": null,
+      "element_amp": 0.0,
+      "target_damage_kind": null,
+      "damage_kind_amp": 0.0,
+      "all_dmg_amp": 0.0
+    },
+    "negative_status": null,
+    "actions": [
+      {
+        "label": "Daybreak Flurry Basic Chains",
+        "damage_kind": "Basic",
+        "forte_tree": 0,
+        "scaling_stat": "Atk",
+        "mv_lvl10": 39.56,
+        "hits": 18
+      },
+      {
+        "label": "Revelation Strike (Forte Basic)",
+        "damage_kind": "Basic",
+        "forte_tree": 2,
+        "scaling_stat": "Atk",
+        "mv_lvl10": 19.35,
+        "hits": 5
+      },
+      {
+        "label": "Gilded Oath (Liberation)",
+        "damage_kind": "Liberation",
+        "forte_tree": 3,
+        "scaling_stat": "Atk",
+        "mv_lvl10": 13.588,
+        "hits": 2
+      },
+      {
+        "label": "Solar Knuckle Skill & Intro",
+        "damage_kind": "Skill",
+        "forte_tree": 1,
+        "scaling_stat": "Atk",
+        "mv_lvl10": 7.568,
+        "hits": 4
+      }
+    ]
+  },
+  {
+    "resonator_id": "danjin",
+    "archetype_tags": [
+      "sub_dps",
+      "quickswap_friendly"
+    ],
+    "base_field_time_secs": 8.0,
+    "quickswap_field_time_secs": 6.2,
+    "quickswap_mv_multiplier": 1.04,
+    "er_requirement_base_pct": 115.0,
+    "self_passives": {
+      "elemental_dmg_bonus": 0.2,
+      "heavy_dmg_bonus": 0.2
+    },
+    "stat_conversions": [],
+    "outro_rule": {
+      "is_teamwide": false,
+      "target_element": "Havoc",
+      "element_amp": 0.23,
+      "target_damage_kind": null,
+      "damage_kind_amp": 0.0,
+      "all_dmg_amp": 0.0
+    },
+    "negative_status": null,
+    "actions": [
+      {
+        "label": "Chaoscleave & Scatterbloom (Forte Heavy)",
+        "damage_kind": "Heavy",
+        "forte_tree": 2,
+        "scaling_stat": "Atk",
+        "mv_lvl10": 21.5,
+        "hits": 5
+      },
+      {
+        "label": "Crimson Bloom (Liberation)",
+        "damage_kind": "Liberation",
+        "forte_tree": 3,
+        "scaling_stat": "Atk",
+        "mv_lvl10": 10.5,
+        "hits": 2
+      },
+      {
+        "label": "Crimson Fragment Skill & Basics",
+        "damage_kind": "Skill",
+        "forte_tree": 1,
+        "scaling_stat": "Atk",
+        "mv_lvl10": 16.5,
+        "hits": 10
+      }
+    ]
+  },
+  {
+    "resonator_id": "baizhi",
+    "archetype_tags": [
+      "support",
+      "healer",
+      "coordinated_attacker"
+    ],
+    "base_field_time_secs": 5.5,
+    "quickswap_field_time_secs": 5.2,
+    "quickswap_mv_multiplier": 1.0,
+    "er_requirement_base_pct": 210.0,
+    "self_passives": {},
+    "stat_conversions": [],
+    "outro_rule": {
+      "is_teamwide": true,
+      "target_element": null,
+      "element_amp": 0.0,
+      "target_damage_kind": null,
+      "damage_kind_amp": 0.0,
+      "all_dmg_amp": 0.15,
+      "extra_buffs": {
+        "atk_pct": 0.15
+      }
+    },
+    "negative_status": null,
+    "actions": [
+      {
+        "label": "Momentary Union & Remnant Coordinated Ticks",
+        "damage_kind": "Coordinated",
+        "forte_tree": 3,
+        "scaling_stat": "Hp",
+        "mv_lvl10": 0.35,
+        "hits": 6
+      },
+      {
+        "label": "Emergency Plan Skill & You'tan Basics",
+        "damage_kind": "Skill",
+        "forte_tree": 1,
+        "scaling_stat": "Hp",
+        "mv_lvl10": 0.22,
+        "hits": 4
+      }
+    ]
+  },
+  {
+    "resonator_id": "jianxin",
+    "archetype_tags": [
+      "sub_dps",
+      "support",
+      "healer"
+    ],
+    "base_field_time_secs": 7.5,
+    "quickswap_field_time_secs": 6.8,
+    "quickswap_mv_multiplier": 1.0,
+    "er_requirement_base_pct": 145.0,
+    "self_passives": {
+      "liberation_dmg_bonus": 0.2
+    },
+    "stat_conversions": [],
+    "outro_rule": {
+      "is_teamwide": false,
+      "target_element": null,
+      "element_amp": 0.0,
+      "target_damage_kind": "Liberation",
+      "damage_kind_amp": 0.38,
+      "all_dmg_amp": 0.0
+    },
+    "negative_status": null,
+    "actions": [
+      {
+        "label": "Purification Force Field (Liberation)",
+        "damage_kind": "Liberation",
+        "forte_tree": 3,
+        "scaling_stat": "Atk",
+        "mv_lvl10": 10.5,
+        "hits": 5
+      },
+      {
+        "label": "Primordial Chi Spiral (Forte Heavy)",
+        "damage_kind": "Heavy",
+        "forte_tree": 2,
+        "scaling_stat": "Atk",
+        "mv_lvl10": 13.8,
+        "hits": 6
+      },
+      {
+        "label": "Calming Air Skill & Intro",
+        "damage_kind": "Skill",
+        "forte_tree": 1,
+        "scaling_stat": "Atk",
+        "mv_lvl10": 6.5,
+        "hits": 3
+      }
+    ]
+  },
+  {
+    "resonator_id": "yangyang",
+    "archetype_tags": [
+      "sub_dps",
+      "battery",
+      "quickswap_friendly"
+    ],
+    "base_field_time_secs": 5.5,
+    "quickswap_field_time_secs": 4.5,
+    "quickswap_mv_multiplier": 1.02,
+    "er_requirement_base_pct": 140.0,
+    "self_passives": {
+      "elemental_dmg_bonus": 0.08
+    },
+    "stat_conversions": [],
+    "outro_rule": {
+      "is_teamwide": false,
+      "target_element": null,
+      "element_amp": 0.0,
+      "target_damage_kind": null,
+      "damage_kind_amp": 0.0,
+      "all_dmg_amp": 0.0,
+      "extra_buffs": {
+        "energy_regen": 0.2
+      }
+    },
+    "negative_status": null,
+    "actions": [
+      {
+        "label": "Wind Spirals (Liberation)",
+        "damage_kind": "Liberation",
+        "forte_tree": 3,
+        "scaling_stat": "Atk",
+        "mv_lvl10": 9.8,
+        "hits": 4
+      },
+      {
+        "label": "Stormy Strike Forte & Feather Release",
+        "damage_kind": "Heavy",
+        "forte_tree": 2,
+        "scaling_stat": "Atk",
+        "mv_lvl10": 11.2,
+        "hits": 5
+      },
+      {
+        "label": "Zephyr Domain Skill & Intro",
+        "damage_kind": "Skill",
+        "forte_tree": 1,
+        "scaling_stat": "Atk",
+        "mv_lvl10": 6.4,
+        "hits": 3
+      }
+    ]
+  },
+  {
+    "resonator_id": "chixia",
+    "archetype_tags": [
+      "main_dps",
+      "quickswap_friendly"
+    ],
+    "base_field_time_secs": 11.5,
+    "quickswap_field_time_secs": 9.8,
+    "quickswap_mv_multiplier": 1.03,
+    "er_requirement_base_pct": 125.0,
+    "self_passives": {
+      "atk_pct": 0.15,
+      "skill_dmg_bonus": 0.2
+    },
+    "stat_conversions": [],
+    "outro_rule": {
+      "is_teamwide": false,
+      "target_element": null,
+      "element_amp": 0.0,
+      "target_damage_kind": null,
+      "damage_kind_amp": 0.0,
+      "all_dmg_amp": 0.0
+    },
+    "negative_status": null,
+    "actions": [
+      {
+        "label": "Blazing Flames (Liberation)",
+        "damage_kind": "Liberation",
+        "forte_tree": 3,
+        "scaling_stat": "Atk",
+        "mv_lvl10": 14.5,
+        "hits": 2
+      },
+      {
+        "label": "Daka Daka & Boom Boom Forte Barrage",
+        "damage_kind": "Skill",
+        "forte_tree": 2,
+        "scaling_stat": "Atk",
+        "mv_lvl10": 38.5,
+        "hits": 20
+      },
+      {
+        "label": "Whizzing Fight Spirit Skill & Basics",
+        "damage_kind": "Skill",
+        "forte_tree": 1,
+        "scaling_stat": "Atk",
+        "mv_lvl10": 14.2,
+        "hits": 8
+      }
+    ]
+  },
+  {
+    "resonator_id": "taoqi",
+    "archetype_tags": [
+      "support"
+    ],
+    "base_field_time_secs": 6.5,
+    "quickswap_field_time_secs": 6.0,
+    "quickswap_mv_multiplier": 1.0,
+    "er_requirement_base_pct": 160.0,
+    "self_passives": {
+      "def_pct": 0.15
+    },
+    "stat_conversions": [],
+    "outro_rule": {
+      "is_teamwide": false,
+      "target_element": null,
+      "element_amp": 0.0,
+      "target_damage_kind": "Skill",
+      "damage_kind_amp": 0.38,
+      "all_dmg_amp": 0.0
+    },
+    "negative_status": null,
+    "actions": [
+      {
+        "label": "Unmovable (Liberation)",
+        "damage_kind": "Liberation",
+        "forte_tree": 3,
+        "scaling_stat": "Def",
+        "mv_lvl10": 8.5,
+        "hits": 1
+      },
+      {
+        "label": "Timed Counters & Rocksteady Shield Forte",
+        "damage_kind": "Basic",
+        "forte_tree": 2,
+        "scaling_stat": "Def",
+        "mv_lvl10": 10.5,
+        "hits": 4
+      },
+      {
+        "label": "Fortified Defense Skill",
+        "damage_kind": "Skill",
+        "forte_tree": 1,
+        "scaling_stat": "Def",
+        "mv_lvl10": 4.8,
+        "hits": 2
+      }
+    ]
+  },
+  {
+    "resonator_id": "yuanwu",
+    "archetype_tags": [
+      "sub_dps",
+      "coordinated_attacker"
+    ],
+    "base_field_time_secs": 3.2,
+    "quickswap_field_time_secs": 2.8,
+    "quickswap_mv_multiplier": 1.0,
+    "er_requirement_base_pct": 130.0,
+    "self_passives": {
+      "def_pct": 0.1
+    },
+    "stat_conversions": [],
+    "outro_rule": {
+      "is_teamwide": false,
+      "target_element": null,
+      "element_amp": 0.0,
+      "target_damage_kind": null,
+      "damage_kind_amp": 0.0,
+      "all_dmg_amp": 0.0
+    },
+    "negative_status": null,
+    "actions": [
+      {
+        "label": "Thunder Wedge Coordinated Ticks",
+        "damage_kind": "Coordinated",
+        "forte_tree": 1,
+        "scaling_stat": "Def",
+        "mv_lvl10": 11.5,
+        "hits": 14
+      },
+      {
+        "label": "Blazing Might Liberation & Rumbling Spark",
+        "damage_kind": "Liberation",
+        "forte_tree": 3,
+        "scaling_stat": "Def",
+        "mv_lvl10": 8.2,
+        "hits": 3
+      }
+    ]
+  },
+  {
+    "resonator_id": "lingyang",
+    "archetype_tags": [
+      "main_dps"
+    ],
+    "base_field_time_secs": 12.5,
+    "quickswap_field_time_secs": 12.0,
+    "quickswap_mv_multiplier": 1.0,
+    "er_requirement_base_pct": 125.0,
+    "self_passives": {
+      "elemental_dmg_bonus": 0.25
+    },
+    "stat_conversions": [],
+    "outro_rule": {
+      "is_teamwide": false,
+      "target_element": null,
+      "element_amp": 0.0,
+      "target_damage_kind": null,
+      "damage_kind_amp": 0.0,
+      "all_dmg_amp": 0.0
+    },
+    "negative_status": null,
+    "actions": [
+      {
+        "label": "Striding Lion Aerial Basic & Skill Chains",
+        "damage_kind": "Basic",
+        "forte_tree": 2,
+        "scaling_stat": "Atk",
+        "mv_lvl10": 48.0,
+        "hits": 18
+      },
+      {
+        "label": "Strive: Lion's Vow (Liberation)",
+        "damage_kind": "Liberation",
+        "forte_tree": 3,
+        "scaling_stat": "Atk",
+        "mv_lvl10": 12.5,
+        "hits": 2
+      },
+      {
+        "label": "Ancient Arts Skills & Intro",
+        "damage_kind": "Skill",
+        "forte_tree": 1,
+        "scaling_stat": "Atk",
+        "mv_lvl10": 12.2,
+        "hits": 5
+      }
+    ]
+  },
+  {
+    "resonator_id": "suisui",
+    "archetype_tags": [
+      "support",
+      "healer",
+      "glacio_chafe_applier"
+    ],
+    "base_field_time_secs": 5.2,
+    "quickswap_field_time_secs": 4.8,
+    "quickswap_mv_multiplier": 1.0,
+    "er_requirement_base_pct": 220.0,
+    "self_passives": {
+      "hp_pct": 0.12
+    },
+    "stat_conversions": [],
+    "outro_rule": {
+      "is_teamwide": true,
+      "target_element": null,
+      "element_amp": 0.0,
+      "target_damage_kind": null,
+      "damage_kind_amp": 0.0,
+      "all_dmg_amp": 0.15,
+      "extra_buffs": {
+        "atk_pct": 0.18
+      }
+    },
+    "negative_status": {
+      "status": "GlacioChafe",
+      "applied_stacks": 6,
+      "detonation_procs": 3,
+      "detonation_amp_bonus": 0.25
+    },
+    "actions": [
+      {
+        "label": "Winter Hymn (Liberation)",
+        "damage_kind": "Liberation",
+        "forte_tree": 3,
+        "scaling_stat": "Hp",
+        "mv_lvl10": 0.45,
+        "hits": 2
+      },
+      {
+        "label": "Glacial Chafe Forte & Frost Chime Skill",
+        "damage_kind": "Skill",
+        "forte_tree": 2,
+        "scaling_stat": "Hp",
+        "mv_lvl10": 0.36,
+        "hits": 4
+      }
+    ]
+  },
+  {
+    "resonator_id": "yangyang_xuanling",
+    "archetype_tags": [
+      "main_dps",
+      "havoc_bane_applier",
+      "quickswap_friendly"
+    ],
+    "base_field_time_secs": 12.0,
+    "quickswap_field_time_secs": 9.8,
+    "quickswap_mv_multiplier": 1.04,
+    "er_requirement_base_pct": 120.0,
+    "self_passives": {
+      "heavy_dmg_bonus": 0.2,
+      "elemental_dmg_bonus": 0.15
+    },
+    "stat_conversions": [],
+    "outro_rule": {
+      "is_teamwide": false,
+      "target_element": null,
+      "element_amp": 0.0,
+      "target_damage_kind": null,
+      "damage_kind_amp": 0.0,
+      "all_dmg_amp": 0.0
+    },
+    "negative_status": {
+      "status": "HavocBane",
+      "applied_stacks": 6,
+      "detonation_procs": 2,
+      "detonation_amp_bonus": 0.25
+    },
+    "actions": [
+      {
+        "label": "Eclipse Zephyr (Liberation)",
+        "damage_kind": "Liberation",
+        "forte_tree": 3,
+        "scaling_stat": "Atk",
+        "mv_lvl10": 16.77,
+        "hits": 2
+      },
+      {
+        "label": "Xuanling Tempest Heavy Chains",
+        "damage_kind": "Heavy",
+        "forte_tree": 0,
+        "scaling_stat": "Atk",
+        "mv_lvl10": 32.68,
+        "hits": 14
+      },
+      {
+        "label": "Havoc Bane Forte Slash",
+        "damage_kind": "Heavy",
+        "forte_tree": 2,
+        "scaling_stat": "Atk",
+        "mv_lvl10": 16.77,
+        "hits": 4
+      },
+      {
+        "label": "Umbral Feather Skill & Intro",
+        "damage_kind": "Skill",
+        "forte_tree": 1,
+        "scaling_stat": "Atk",
+        "mv_lvl10": 8.428,
+        "hits": 4
+      }
+    ]
+  }
+]

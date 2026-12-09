@@ -967,6 +967,9 @@ export function App({
               onEquipTeamEchoLoadouts={onEquipTeamEchoLoadouts}
               onImportToaCycleJson={handleImportToaCycleJson}
               onResetToaCycle={handleResetToaCycle}
+              onExportFullProfileJson={onExportFullProfileJson}
+              onImportFullProfileJson={onImportFullProfileJson}
+              onProfileRestored={handleProfileRestored}
               onEchoesChanged={setSharedEchoes}
               onBuildsChanged={handleBuildsChanged}
               onSendTeamToTelemetry={handleSendTeamToTelemetry}
@@ -982,6 +985,7 @@ export function App({
               initialSubTab={optimizerInitialSubTab}
               onListEchoes={onListEchoes}
               onListResonatorBuilds={onListResonatorBuilds}
+              onListTeams={onListTeams}
               onOptimizeEchoLoadout={onOptimizeEchoLoadout}
               onOptimizeEchoesDps={onOptimizeEchoesDps}
               onEstimateRefarmGains={onEstimateRefarmGains}

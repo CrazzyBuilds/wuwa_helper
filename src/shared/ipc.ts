@@ -706,11 +706,234 @@ export interface ImportEchoesSummary {
   skipped: ImportItemIssue[];
 }
 
+export interface OwnedWeapon {
+  id: string;
+  weapon_id: string;
+  level: number;
+  rank: number;
+  equipped_by_resonator: string | null;
+  locked: boolean;
+  updated_at: string;
+}
+
+export type ResourceInventoryMode = "quick" | "detailed";
+
+export interface AccountResources {
+  mode: ResourceInventoryMode;
+  shell_credits: number;
+  resonator_exp: number;
+  weapon_exp: number;
+  echo_exp: number;
+  premium_tuners: number;
+  crystal_solvents: number;
+  generic_forgery_gold: number;
+  generic_weekly_boss_mats: number;
+  forgery_gold_by_weapon_type: Record<string, number>;
+  weekly_boss_mats_by_key: Record<string, number>;
+  overworld_boss_mats_by_key: Record<string, number>;
+  ascension_flowers_by_key: Record<string, number>;
+  updated_at: string;
+}
+
+export interface WeaponScanResult {
+  weapon_id: string | null;
+  weapon_name: string | null;
+  level: number | null;
+  rank: number | null;
+  equipped_by_resonator: string | null;
+  saved_weapon: OwnedWeapon | null;
+  raw_ocr_text: string;
+  warnings: string[];
+}
+
+export type RotationStyle = "standard" | "quickswap";
+export type GearSharingPolicy = "toa_swap_between_teams" | "strict_no_share";
+export type AccountTeamSortMetric = "current_dps" | "potential_dps";
+
+export interface AccountTeamRecommendationRequest {
+  rotation_style?: RotationStyle;
+  gear_sharing_policy?: GearSharingPolicy;
+  sort_by?: AccountTeamSortMetric;
+  top_n?: number;
+  max_disjoint_teams?: number | null;
+  enemy_level?: number;
+  enemy_resistance?: number;
+  required_elements?: Element[];
+  excluded_elements?: Element[];
+  pinned_resonator_ids?: string[];
+}
+
+export interface RecommendedMemberAssignment {
+  resonator_id: string;
+  resonator_name: string;
+  element: Element;
+  role: string;
+  level: number;
+  sequence_node: number;
+  assigned_owned_weapon_id: string | null;
+  assigned_weapon_id: string;
+  assigned_weapon_name: string;
+  assigned_weapon_level: number;
+  assigned_weapon_rank: number;
+  assigned_echo_ids: string[];
+  assigned_sonata_summary: string;
+  current_dps: number;
+  current_dps_share_pct: number;
+  potential_dps: number;
+  effective_er_pct: number;
+  required_er_pct: number;
+  er_deficit_pct: number;
+}
+
+export interface RecommendedTeamSummary {
+  team_key: string;
+  suggested_name: string;
+  members: RecommendedMemberAssignment[];
+  rotation_style: RotationStyle;
+  effective_quickswap_active: boolean;
+  rotation_secs: number;
+  current_dps: number;
+  potential_dps: number;
+  potential_upside_pct: number;
+  negative_status_damage: number;
+  synergy_reasons: string[];
+  er_warnings: string[];
+  elements: Element[];
+}
+
+export interface AccountTeamRecommendations {
+  rotation_style: RotationStyle;
+  gear_sharing_policy: GearSharingPolicy;
+  sort_by: AccountTeamSortMetric;
+  owned_resonator_count: number;
+  owned_weapon_count: number;
+  owned_echo_count: number;
+  evaluated_candidates: number;
+  best_team: RecommendedTeamSummary | null;
+  top_teams: RecommendedTeamSummary[];
+  disjoint_teams: RecommendedTeamSummary[];
+  disjoint_total_current_dps: number;
+  disjoint_total_potential_dps: number;
+  unused_owned_resonator_ids: string[];
+  warnings: string[];
+}
+
+export type AccountRoadmapMode = "focus_team" | "toa_multi_team" | "global_account";
+export type EchoStoppingProfile = "resource_saver" | "balanced" | "min_max";
+export type RoadmapActionKind =
+  | "weapon_level"
+  | "forte_skill"
+  | "forte_bonus_nodes"
+  | "resonator_level"
+  | "echo_tune_stock"
+  | "echo_refarm";
+export type EchoSlotVerdict = "sufficient_stop" | "tune_owned_stock" | "refarm_priority";
+
+export interface AccountRoadmapRequest {
+  mode?: AccountRoadmapMode;
+  focus_member_ids?: string[];
+  rotation_style?: RotationStyle;
+  gear_sharing_policy?: GearSharingPolicy;
+  stopping_profile?: EchoStoppingProfile;
+  target_team_count?: number | null;
+  target_clear_dps?: number;
+  safety_margin_pct?: number;
+  enemy_level?: number;
+  enemy_resistance?: number;
+}
+
+export interface RoadmapMaterialRequirement {
+  shell_credits: number;
+  resonator_exp: number;
+  weapon_exp: number;
+  echo_exp: number;
+  premium_tuners: number;
+  forgery_gold: number;
+  forgery_weapon_type: string | null;
+  weekly_boss_mats: number;
+  tacet_field_runs: number;
+}
+
+export interface RoadmapActionItem {
+  rank: number;
+  team_key: string;
+  team_name: string;
+  resonator_id: string;
+  resonator_name: string;
+  kind: RoadmapActionKind;
+  title: string;
+  detail: string;
+  current_state: string;
+  target_state: string;
+  team_dps_gain: number;
+  team_dps_gain_pct: number;
+  gross_waveplates: number;
+  net_waveplates: number;
+  roi_pct_per_100_wp: number;
+  materials_missing: RoadmapMaterialRequirement;
+  estimated_days: number;
+}
+
+export interface EchoSlotDiagnostic {
+  team_key: string;
+  team_name: string;
+  resonator_id: string;
+  resonator_name: string;
+  role: string;
+  slot_index: number;
+  echo_id: string | null;
+  echo_name: string;
+  cost: number;
+  sonata_set: string;
+  roll_value_pct: number;
+  verdict: EchoSlotVerdict;
+  reason: string;
+  marginal_team_dps_gain_pct_per_1000_wp: number;
+  matching_plus0_stock_count: number;
+  stock_upgrade_probability_pct: number | null;
+}
+
+export interface RoadmapTeamReadiness {
+  team_key: string;
+  team_name: string;
+  member_ids: string[];
+  current_dps: number;
+  potential_dps: number;
+  target_ready_dps: number;
+  readiness_pct: number;
+  is_ready: boolean;
+  sufficient_echo_slots: number;
+  total_echo_slots: number;
+  recommended_next_focus: string;
+}
+
+export interface AccountRoadmapReport {
+  mode: AccountRoadmapMode;
+  rotation_style: RotationStyle;
+  gear_sharing_policy: GearSharingPolicy;
+  stopping_profile: EchoStoppingProfile;
+  stopping_threshold_pct_per_1000_wp: number;
+  resource_inventory_mode: ResourceInventoryMode;
+  target_ready_dps: number;
+  teams: RoadmapTeamReadiness[];
+  actions: RoadmapActionItem[];
+  echo_diagnostics: EchoSlotDiagnostic[];
+  stopped_echo_count: number;
+  tune_stock_echo_count: number;
+  refarm_echo_count: number;
+  total_gross_waveplates: number;
+  total_net_waveplates: number;
+  total_estimated_days: number;
+  shopping_list: RoadmapMaterialRequirement;
+  warnings: string[];
+}
+
 export interface FullProfileImportSummary {
   imported_echoes: number;
   imported_builds: number;
   imported_teams: number;
   imported_stage_buffs?: number;
+  owned_weapons_imported?: number;
   settings_restored: boolean;
   warnings: string[];
 }
@@ -1498,6 +1721,61 @@ export function upsertResonatorBuild(
 
 export function deleteResonatorBuild(id: string, invoker?: CommandInvoker): Promise<boolean> {
   return invokeCommand<boolean>("delete_resonator_build", { id }, invoker);
+}
+
+export function listOwnedWeapons(invoker?: CommandInvoker): Promise<OwnedWeapon[]> {
+  return invokeCommand<OwnedWeapon[]>("list_owned_weapons", undefined, invoker);
+}
+
+export function upsertOwnedWeapon(
+  weapon: OwnedWeapon,
+  invoker?: CommandInvoker,
+): Promise<OwnedWeapon> {
+  return invokeCommand<OwnedWeapon>("upsert_owned_weapon", { weapon }, invoker);
+}
+
+export function deleteOwnedWeapon(id: string, invoker?: CommandInvoker): Promise<boolean> {
+  return invokeCommand<boolean>("delete_owned_weapon", { id }, invoker);
+}
+
+export function syncOwnedWeaponsFromBuilds(invoker?: CommandInvoker): Promise<OwnedWeapon[]> {
+  return invokeCommand<OwnedWeapon[]>("sync_owned_weapons_from_builds", undefined, invoker);
+}
+
+export function scanScreenWeaponOnce(
+  saveToInventory?: boolean,
+  invoker?: CommandInvoker,
+): Promise<WeaponScanResult> {
+  return invokeCommand<WeaponScanResult>(
+    "scan_screen_weapon_once",
+    { save_to_inventory: saveToInventory ?? false },
+    invoker,
+  );
+}
+
+export function getAccountResources(invoker?: CommandInvoker): Promise<AccountResources> {
+  return invokeCommand<AccountResources>("get_account_resources", undefined, invoker);
+}
+
+export function saveAccountResources(
+  resources: AccountResources,
+  invoker?: CommandInvoker,
+): Promise<AccountResources> {
+  return invokeCommand<AccountResources>("save_account_resources", { resources }, invoker);
+}
+
+export function recommendAccountTeams(
+  request: AccountTeamRecommendationRequest,
+  invoker?: CommandInvoker,
+): Promise<AccountTeamRecommendations> {
+  return invokeCommand<AccountTeamRecommendations>("recommend_account_teams", { request }, invoker);
+}
+
+export function generateAccountRoadmap(
+  request: AccountRoadmapRequest,
+  invoker?: CommandInvoker,
+): Promise<AccountRoadmapReport> {
+  return invokeCommand<AccountRoadmapReport>("generate_account_roadmap", { request }, invoker);
 }
 
 export function listTeams(invoker?: CommandInvoker): Promise<SavedTeam[]> {

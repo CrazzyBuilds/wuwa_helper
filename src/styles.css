@@ -6260,3 +6260,812 @@ textarea:focus-visible,
   align-items: center;
   gap: 8px;
 }
+
+/* Lot A2 — Account Inventory (Owned Weapons & Account Resources) */
+.account-summary-strip {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 10px;
+}
+
+.account-summary-metric {
+  padding: 10px 14px;
+  border-radius: 10px;
+  background: var(--bg-input);
+  border: 1px solid var(--border-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-variant-numeric: tabular-nums;
+}
+
+.account-summary-metric strong {
+  font-size: 1.1rem;
+  color: var(--text-primary);
+}
+
+.account-scan-result {
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: rgba(14, 20, 32, 0.85);
+  border: 1px solid var(--info-border);
+}
+
+.account-weapon-form {
+  padding: 14px;
+  border-radius: 10px;
+  background: rgba(11, 17, 30, 0.72);
+  border: 1px solid var(--border-subtle);
+}
+
+.account-weapon-filters,
+.account-mode-toggle {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  border: none;
+  margin: 0;
+  padding: 0;
+}
+
+.account-resources-grid,
+.account-forgery-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  gap: 12px;
+}
+
+.account-resource-card {
+  padding: 12px;
+  border-radius: 10px;
+  background: var(--bg-input);
+  border: 1px solid var(--border-subtle);
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.account-resource-quick-btns {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.account-detailed-block {
+  padding-top: 14px;
+  border-top: 1px solid var(--border-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.account-custom-materials-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+  gap: 12px;
+}
+
+.account-material-group {
+  padding: 12px;
+  border-radius: 10px;
+  background: rgba(11, 17, 30, 0.72);
+  border: 1px solid var(--border-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.account-material-group-title {
+  margin: 0;
+  font-size: 0.88rem;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.account-material-add-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 8px;
+}
+
+.account-material-key-field {
+  flex: 1 1 140px;
+}
+
+.account-material-qty-field {
+  width: 78px;
+}
+
+.account-material-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.account-material-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: var(--bg-input);
+  border: 1px solid var(--border-subtle);
+}
+
+.account-material-row-key {
+  font-size: 0.82rem;
+  color: var(--text-primary);
+  word-break: break-word;
+}
+
+.account-material-row-controls {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.account-material-inline-input {
+  width: 72px;
+  padding: 4px 6px;
+  border-radius: 6px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-card);
+  color: var(--text-primary);
+  font-size: 0.82rem;
+}
+
+/* Lot C2 — Account Team Recommender & Disjoint Multi-Team Solver */
+.recommender-controls-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  gap: 12px;
+  margin-top: 12px;
+  padding: 14px;
+  border-radius: 10px;
+  background: rgba(11, 17, 30, 0.72);
+  border: 1px solid var(--border-subtle);
+}
+
+.recommender-control-group {
+  border: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.recommender-toggle-row,
+.recommender-element-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.recommender-select-field {
+  margin: 0;
+}
+
+.recommender-advanced-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.recommender-filter-row {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 12px;
+  align-items: start;
+}
+
+.recommender-filter-block {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.recommender-res-field {
+  margin: 0;
+}
+
+.recommender-filter-actions {
+  display: flex;
+  justify-content: flex-end;
+}
+
+.recommender-counters-bar {
+  margin-top: 12px;
+  padding: 8px 12px;
+  border-radius: 8px;
+  background: var(--bg-input);
+  border: 1px solid var(--border-subtle);
+  font-size: 0.84rem;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.recommender-warnings-box {
+  margin-top: 10px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--warn-bg);
+  border: 1px solid var(--warn-border);
+  color: var(--warn-text);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 0.83rem;
+}
+
+.recommender-best-card {
+  border-color: rgba(56, 189, 248, 0.5);
+  background: linear-gradient(155deg, rgba(18, 28, 46, 0.96) 0%, rgba(14, 20, 34, 0.96) 100%);
+}
+
+.recommender-best-title {
+  margin: 8px 0 0;
+  font-size: 1.15rem;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+.recommender-dps-strip {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+  gap: 10px;
+  margin-top: 12px;
+}
+
+.recommender-dps-box {
+  padding: 10px 14px;
+  border-radius: 10px;
+  background: var(--bg-input);
+  border: 1px solid var(--border-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-variant-numeric: tabular-nums;
+}
+
+.recommender-dps-box strong {
+  font-size: 1.08rem;
+  color: var(--text-primary);
+}
+
+.recommender-dps-value-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.recommender-synergy-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 9px;
+  border-radius: 999px;
+  font-size: 0.74rem;
+  font-weight: 600;
+  background: rgba(56, 189, 248, 0.14);
+  border: 1px solid rgba(56, 189, 248, 0.38);
+  color: #7dd3fc;
+}
+
+.recommender-er-warnings {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.recommender-er-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 0.72rem;
+  font-variant-numeric: tabular-nums;
+  background: rgba(16, 185, 129, 0.14);
+  border: 1px solid rgba(52, 211, 153, 0.35);
+  color: #6ee7b7;
+}
+
+.recommender-er-pill--warn {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 0.73rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  background: var(--warn-bg);
+  border: 1px solid var(--warn-border);
+  color: var(--warn-text);
+}
+
+.recommender-members-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  gap: 10px;
+}
+
+.recommender-members-grid--compact {
+  margin-top: 10px;
+}
+
+.recommender-member-item {
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: rgba(11, 17, 30, 0.78);
+  border: 1px solid var(--border-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.recommender-member-item--compact {
+  padding: 8px 10px;
+}
+
+.recommender-member-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.recommender-member-identity {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.recommender-member-name {
+  font-size: 0.92rem;
+  color: var(--text-primary);
+}
+
+.recommender-member-share {
+  font-size: 0.8rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color: var(--accent);
+  white-space: nowrap;
+}
+
+.recommender-member-gear {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 0.8rem;
+  color: var(--text-secondary);
+}
+
+.recommender-gear-line {
+  line-height: 1.35;
+}
+
+.recommender-member-footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 0.76rem;
+  font-variant-numeric: tabular-nums;
+  padding-top: 4px;
+  border-top: 1px solid rgba(36, 48, 71, 0.65);
+}
+
+.recommender-top-list {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin-top: 12px;
+}
+
+.recommender-team-card {
+  padding: 14px;
+  border-radius: 10px;
+  background: var(--bg-input);
+  border: 1px solid var(--border-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.recommender-team-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.recommender-team-title-group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.recommender-team-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+.recommender-rank-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 0.74rem;
+  font-weight: 800;
+  background: rgba(56, 189, 248, 0.18);
+  border: 1px solid rgba(56, 189, 248, 0.45);
+  color: #7dd3fc;
+}
+
+.recommender-inline-dps {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.85rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.recommender-upside-inline {
+  color: #6ee7b7;
+  font-size: 0.8rem;
+}
+
+.recommender-disjoint-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+  gap: 12px;
+}
+
+.recommender-disjoint-members {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.recommender-unused-box {
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: rgba(11, 17, 30, 0.72);
+  border: 1px solid var(--border-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.recommender-unused-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 12px;
+  font-size: 0.85rem;
+}
+
+/* Lot D2 — Multi-Mode Account Roadmap & Echo Stopping Criteria */
+.roadmap-control-wide {
+  grid-column: 1 / -1;
+}
+
+.roadmap-teams-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(290px, 1fr));
+  gap: 12px;
+  margin-top: 12px;
+}
+
+.roadmap-team-card {
+  padding: 14px;
+  border-radius: 10px;
+  background: var(--bg-input);
+  border: 1px solid var(--border-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.roadmap-team-card--ready {
+  border-color: rgba(52, 211, 153, 0.45);
+}
+
+.roadmap-team-card--building {
+  border-color: rgba(251, 191, 36, 0.35);
+}
+
+.roadmap-team-card-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.roadmap-status-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 9px;
+  border-radius: 999px;
+  font-size: 0.72rem;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.roadmap-status-badge--ready {
+  background: rgba(16, 185, 129, 0.16);
+  border: 1px solid rgba(52, 211, 153, 0.5);
+  color: #6ee7b7;
+}
+
+.roadmap-status-badge--building {
+  background: var(--warn-bg);
+  border: 1px solid var(--warn-border);
+  color: var(--warn-text);
+}
+
+.roadmap-progress-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 0.82rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.roadmap-progress-pct {
+  color: var(--text-primary);
+}
+
+.roadmap-progress-track {
+  width: 100%;
+  height: 8px;
+  border-radius: 999px;
+  background: rgba(11, 17, 30, 0.9);
+  border: 1px solid var(--border-subtle);
+  overflow: hidden;
+}
+
+.roadmap-progress-fill {
+  height: 100%;
+  border-radius: 999px;
+  transition: width 220ms ease;
+}
+
+.roadmap-progress-fill--ready {
+  background: linear-gradient(90deg, #10b981, #34d399);
+}
+
+.roadmap-progress-fill--building {
+  background: linear-gradient(90deg, #f59e0b, #fbbf24);
+}
+
+.roadmap-team-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.roadmap-team-focus {
+  margin: 0;
+  padding: 7px 10px;
+  border-radius: 8px;
+  background: rgba(11, 17, 30, 0.72);
+  border: 1px solid rgba(36, 48, 71, 0.75);
+  font-size: 0.8rem;
+  color: var(--text-secondary);
+}
+
+.roadmap-shopping-panel {
+  margin-top: 12px;
+  padding: 14px;
+  border-radius: 10px;
+  background: rgba(11, 17, 30, 0.76);
+  border: 1px solid var(--border-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.roadmap-shopping-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+}
+
+.roadmap-shopping-header .subsection-title {
+  margin: 0;
+}
+
+.roadmap-shopping-totals {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.roadmap-gross-inline {
+  font-size: 0.76rem;
+  color: var(--text-muted);
+  font-weight: 500;
+}
+
+.roadmap-materials-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(145px, 1fr));
+  gap: 8px;
+}
+
+.roadmap-material-box {
+  padding: 8px 11px;
+  border-radius: 8px;
+  background: var(--bg-input);
+  border: 1px solid var(--border-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-variant-numeric: tabular-nums;
+}
+
+.roadmap-material-box strong {
+  font-size: 0.96rem;
+  color: var(--text-primary);
+}
+
+.roadmap-kind-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 0.72rem;
+  font-weight: 700;
+  white-space: nowrap;
+  border: 1px solid transparent;
+}
+
+.roadmap-kind-badge--weapon {
+  background: rgba(56, 189, 248, 0.16);
+  border-color: rgba(56, 189, 248, 0.45);
+  color: #7dd3fc;
+}
+
+.roadmap-kind-badge--forte {
+  background: rgba(168, 85, 247, 0.16);
+  border-color: rgba(192, 132, 252, 0.45);
+  color: #d8b4fe;
+}
+
+.roadmap-kind-badge--nodes {
+  background: rgba(16, 185, 129, 0.16);
+  border-color: rgba(52, 211, 153, 0.45);
+  color: #6ee7b7;
+}
+
+.roadmap-kind-badge--level {
+  background: rgba(148, 163, 184, 0.16);
+  border-color: rgba(148, 163, 184, 0.4);
+  color: var(--text-primary);
+}
+
+.roadmap-kind-badge--tune {
+  background: rgba(6, 182, 212, 0.16);
+  border-color: rgba(34, 211, 238, 0.45);
+  color: #67e8f9;
+}
+
+.roadmap-kind-badge--refarm {
+  background: var(--warn-bg);
+  border-color: var(--warn-border);
+  color: var(--warn-text);
+}
+
+.roadmap-action-materials {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.roadmap-material-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 0.72rem;
+  font-variant-numeric: tabular-nums;
+  background: rgba(11, 17, 30, 0.85);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-secondary);
+}
+
+.roadmap-verdict-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  border: none;
+  margin: 10px 0 0;
+  padding: 0;
+}
+
+.roadmap-diag-owner,
+.roadmap-diag-echo {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.roadmap-diag-sub {
+  margin-top: 2px;
+  font-size: 0.75rem;
+}
+
+.roadmap-num-cell {
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.roadmap-stock-cell {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+}
+
+.roadmap-verdict-cell {
+  min-width: 240px;
+}
+
+.roadmap-verdict-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 9px;
+  border-radius: 999px;
+  font-size: 0.73rem;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.roadmap-verdict-badge--stop {
+  background: rgba(16, 185, 129, 0.16);
+  border: 1px solid rgba(52, 211, 153, 0.5);
+  color: #6ee7b7;
+}
+
+.roadmap-verdict-badge--tune {
+  background: rgba(56, 189, 248, 0.16);
+  border: 1px solid rgba(56, 189, 248, 0.45);
+  color: #7dd3fc;
+}
+
+.roadmap-verdict-badge--refarm {
+  background: var(--warn-bg);
+  border: 1px solid var(--warn-border);
+  color: var(--warn-text);
+}
+
+.roadmap-diag-reason {
+  margin: 4px 0 0;
+  font-size: 0.77rem;
+  color: var(--text-muted);
+  line-height: 1.35;
+}

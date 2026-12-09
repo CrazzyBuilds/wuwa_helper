@@ -2,6 +2,8 @@ import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import type {
+  AccountTeamRecommendationRequest,
+  AccountTeamRecommendations,
   Echo,
   OptimizeTeamEchoesRequest,
   RotationSummary,
@@ -2713,5 +2715,261 @@ describe("TeamsRosterPage", () => {
     expect(within(refreshedManager).getByTestId("toa-cycle-active-badge")).toHaveTextContent(
       "Cycle intégré · 2 étages",
     );
+  });
+
+  it("opens the Armes & Ressources sub-tab and wires owned weapons & account resources callbacks", async () => {
+    const user = userEvent.setup();
+    const mockListOwnedWeapons = vi.fn().mockResolvedValue([
+      {
+        id: "ow-1",
+        weapon_id: "lethean_elegy",
+        level: 90,
+        rank: 1,
+        equipped_by_resonator: "phrolova",
+        locked: false,
+        updated_at: "2026-12-09T12:00:00Z",
+      },
+    ]);
+    const mockGetAccountResources = vi.fn().mockResolvedValue({
+      mode: "quick" as const,
+      shell_credits: 500_000,
+      resonator_exp: 50,
+      weapon_exp: 20,
+      echo_exp: 100,
+      premium_tuners: 400,
+      crystal_solvents: 5,
+      generic_forgery_gold: 12,
+      generic_weekly_boss_mats: 4,
+      forgery_gold_by_weapon_type: {},
+      weekly_boss_mats_by_key: {},
+      overworld_boss_mats_by_key: {},
+      ascension_flowers_by_key: {},
+      updated_at: "2026-12-09T12:00:00Z",
+    });
+
+    render(
+      <TeamsRosterPage
+        catalog={SAMPLE_CATALOG}
+        echoes={SAMPLE_ECHOES}
+        onListResonatorBuilds={vi.fn().mockResolvedValue([])}
+        onListTeams={vi.fn().mockResolvedValue([])}
+        onListOwnedWeapons={mockListOwnedWeapons}
+        onGetAccountResources={mockGetAccountResources}
+      />,
+    );
+
+    // Default sub-tab remains "roster"
+    expect(screen.getByTestId("roster-subtab-roster")).toHaveAttribute("aria-selected", "true");
+
+    // Switch to Armes & Ressources sub-tab
+    const accountTab = screen.getByTestId("roster-subtab-account");
+    expect(accountTab).toHaveTextContent("Armes & Ressources");
+    await user.click(accountTab);
+
+    expect(accountTab).toHaveAttribute("aria-selected", "true");
+    expect(await screen.findByTestId("account-inventory-section")).toBeInTheDocument();
+    expect(await screen.findByTestId("owned-weapon-card-ow-1")).toHaveTextContent("Lethean Elegy");
+    expect(screen.getByTestId("account-summary-echoes")).toHaveTextContent(
+      String(SAMPLE_ECHOES.length),
+    );
+    expect(screen.getByLabelText("Shell Credits")).toHaveValue(500_000);
+  });
+
+  it("opens the Recommandations Teams sub-tab, runs account recommendations, and saves a recommended team with toast", async () => {
+    const user = userEvent.setup();
+    let storedTeams: SavedTeam[] = [];
+
+    const initialBuilds: SavedResonatorBuild[] = [
+      {
+        id: "build-phrolova",
+        resonator_id: "phrolova",
+        level: 90,
+        sequence_node: 0,
+        weapon_id: "lethean_elegy",
+        weapon_rank: 1,
+        updated_at: "2026-12-09T12:00:00Z",
+      },
+      {
+        id: "build-cantarella",
+        resonator_id: "cantarella",
+        level: 90,
+        sequence_node: 0,
+        weapon_id: "stellar_symphony",
+        weapon_rank: 1,
+        updated_at: "2026-12-09T12:00:00Z",
+      },
+      {
+        id: "build-shorekeeper",
+        resonator_id: "shorekeeper",
+        level: 90,
+        sequence_node: 0,
+        weapon_id: "stellar_symphony",
+        weapon_rank: 1,
+        updated_at: "2026-12-09T12:00:00Z",
+      },
+    ];
+
+    const sampleRecommendations: AccountTeamRecommendations = {
+      rotation_style: "standard",
+      gear_sharing_policy: "toa_swap_between_teams",
+      sort_by: "current_dps",
+      owned_resonator_count: 3,
+      owned_weapon_count: 3,
+      owned_echo_count: 3,
+      evaluated_candidates: 1,
+      best_team: {
+        team_key: "phrolova|cantarella|shorekeeper",
+        suggested_name: "Phrolova Havoc Core",
+        members: [
+          {
+            resonator_id: "phrolova",
+            resonator_name: "Phrolova",
+            element: "Havoc",
+            role: "Main DPS",
+            level: 90,
+            sequence_node: 0,
+            assigned_owned_weapon_id: "ow-1",
+            assigned_weapon_id: "lethean_elegy",
+            assigned_weapon_name: "Lethean Elegy",
+            assigned_weapon_level: 90,
+            assigned_weapon_rank: 1,
+            assigned_echo_ids: ["echo-phro-1", "echo-phro-2"],
+            assigned_sonata_summary: "Midnight Veil (2pc)",
+            current_dps: 45_000,
+            current_dps_share_pct: 72.0,
+            potential_dps: 50_000,
+            effective_er_pct: 120,
+            required_er_pct: 120,
+            er_deficit_pct: 0,
+          },
+          {
+            resonator_id: "cantarella",
+            resonator_name: "Cantarella",
+            element: "Havoc",
+            role: "Sub-DPS",
+            level: 90,
+            sequence_node: 0,
+            assigned_owned_weapon_id: "ow-2",
+            assigned_weapon_id: "stellar_symphony",
+            assigned_weapon_name: "Stellar Symphony",
+            assigned_weapon_level: 90,
+            assigned_weapon_rank: 1,
+            assigned_echo_ids: [],
+            assigned_sonata_summary: "Aucun set complet",
+            current_dps: 14_000,
+            current_dps_share_pct: 22.4,
+            potential_dps: 16_000,
+            effective_er_pct: 135,
+            required_er_pct: 130,
+            er_deficit_pct: 0,
+          },
+          {
+            resonator_id: "shorekeeper",
+            resonator_name: "Shorekeeper",
+            element: "Spectro",
+            role: "Support",
+            level: 90,
+            sequence_node: 0,
+            assigned_owned_weapon_id: "ow-3",
+            assigned_weapon_id: "stellar_symphony",
+            assigned_weapon_name: "Stellar Symphony",
+            assigned_weapon_level: 90,
+            assigned_weapon_rank: 1,
+            assigned_echo_ids: ["echo-sk-1"],
+            assigned_sonata_summary: "Rejuvenating Glow (2pc)",
+            current_dps: 3_500,
+            current_dps_share_pct: 5.6,
+            potential_dps: 4_000,
+            effective_er_pct: 250,
+            required_er_pct: 250,
+            er_deficit_pct: 0,
+          },
+        ],
+        rotation_style: "standard",
+        effective_quickswap_active: false,
+        rotation_secs: 24.5,
+        current_dps: 62_500,
+        potential_dps: 70_000,
+        potential_upside_pct: 12.0,
+        negative_status_damage: 0,
+        synergy_reasons: ["Cantarella Outro +20% Havoc / +25% Skill Amp"],
+        er_warnings: [],
+        elements: ["Havoc", "Spectro"],
+      },
+      top_teams: [],
+      disjoint_teams: [],
+      disjoint_total_current_dps: 62_500,
+      disjoint_total_potential_dps: 70_000,
+      unused_owned_resonator_ids: [],
+      warnings: [],
+    };
+
+    const mockListTeams = vi
+      .fn<() => Promise<SavedTeam[]>>()
+      .mockImplementation(async () => [...storedTeams]);
+    const mockUpsertTeam = vi
+      .fn<(team: SavedTeam) => Promise<void>>()
+      .mockImplementation(async (team) => {
+        storedTeams = [...storedTeams.filter((t) => t.id !== team.id), team];
+      });
+    const mockRecommend = vi
+      .fn<(request: AccountTeamRecommendationRequest) => Promise<AccountTeamRecommendations>>()
+      .mockResolvedValue(sampleRecommendations);
+    const mockNotify = vi.fn();
+
+    render(
+      <TeamsRosterPage
+        catalog={SAMPLE_CATALOG}
+        echoes={SAMPLE_ECHOES}
+        onListResonatorBuilds={vi.fn().mockResolvedValue(initialBuilds)}
+        onListTeams={mockListTeams}
+        onUpsertTeam={mockUpsertTeam}
+        onRecommendAccountTeams={mockRecommend}
+        onNotify={mockNotify}
+      />,
+    );
+
+    // Default sub-tab remains "roster"
+    expect(screen.getByTestId("roster-subtab-roster")).toHaveAttribute("aria-selected", "true");
+
+    // Wait for builds to hydrate so auto-run triggers on tab switch
+    await screen.findByTestId("build-card-phrolova");
+
+    const recommenderTab = screen.getByTestId("roster-subtab-recommender");
+    expect(recommenderTab).toHaveTextContent("Recommandations Teams");
+    await user.click(recommenderTab);
+
+    expect(recommenderTab).toHaveAttribute("aria-selected", "true");
+    expect(await screen.findByTestId("account-team-recommender-section")).toBeInTheDocument();
+
+    await waitFor(() => {
+      expect(mockRecommend).toHaveBeenCalledTimes(1);
+    });
+
+    const saveBtn = await screen.findByTestId("save-best-team-btn");
+    await user.click(saveBtn);
+
+    await waitFor(() => {
+      expect(mockUpsertTeam).toHaveBeenCalledWith(
+        expect.objectContaining({
+          id: "team-phrolova-havoc-core",
+          name: "Phrolova Havoc Core",
+          member_ids: ["phrolova", "cantarella", "shorekeeper"],
+          target_rotation_secs: 24.5,
+        }),
+      );
+    });
+
+    expect(mockNotify).toHaveBeenCalledWith(
+      expect.objectContaining({
+        tone: "success",
+        title: "Équipe recommandée sauvegardée",
+      }),
+    );
+
+    // Saved team count in subtab updates after refreshTeams()
+    await waitFor(() => {
+      expect(screen.getByTestId("roster-subtab-teams")).toHaveTextContent("(1)");
+    });
   });
 });

@@ -7006,3 +7006,965 @@ fn evaluate_team_rotation_request_forwards_negative_status_procs_and_havoc_bane_
     assert!(boosted.step_breakdown[0].average_damage > baseline.step_breakdown[0].average_damage);
     assert!(boosted.team_dps > baseline.team_dps + boosted.negative_status_dps);
 }
+
+#[test]
+fn owned_weapons_ipc_crud_validation_and_sync_from_builds() {
+    use wuwa_data::storage::OwnedWeapon;
+
+    let state = test_state();
+    assert!(list_owned_weapons_impl(&state)
+        .expect("initial list")
+        .is_empty());
+
+    // Valid weapon upsert with blank ID and mixed-case weapon_id / resonator_id.
+    let saved = upsert_owned_weapon_impl(
+        &state,
+        OwnedWeapon {
+            id: String::new(),
+            weapon_id: "  Ages_Of_Harvest ".to_string(),
+            level: 90,
+            rank: 1,
+            equipped_by_resonator: Some(" Jinhsi ".to_string()),
+            locked: true,
+            updated_at: String::new(),
+        },
+    )
+    .expect("upsert valid owned weapon");
+    assert!(saved.id.starts_with("wpn_"));
+    assert_eq!(saved.weapon_id, "ages_of_harvest");
+    assert_eq!(saved.equipped_by_resonator.as_deref(), Some("jinhsi"));
+    assert!(saved.locked);
+    assert!(saved.updated_at.ends_with('Z'));
+
+    // Reject unknown weapon_id not in static catalog.
+    let err = upsert_owned_weapon_impl(
+        &state,
+        OwnedWeapon {
+            id: String::new(),
+            weapon_id: "nonexistent_weapon_xyz".to_string(),
+            level: 90,
+            rank: 1,
+            equipped_by_resonator: None,
+            locked: false,
+            updated_at: String::new(),
+        },
+    )
+    .expect_err("unknown weapon_id must fail");
+    assert_eq!(err.code, "NOT_FOUND");
+
+    // Reject out-of-range level and rank.
+    let bad_level = upsert_owned_weapon_impl(
+        &state,
+        OwnedWeapon {
+            id: String::new(),
+            weapon_id: "ages_of_harvest".to_string(),
+            level: 95,
+            rank: 1,
+            equipped_by_resonator: None,
+            locked: false,
+            updated_at: String::new(),
+        },
+    )
+    .expect_err("level > 90 must fail");
+    assert_eq!(bad_level.code, "DATA_VALIDATION");
+
+    let bad_rank = upsert_owned_weapon_impl(
+        &state,
+        OwnedWeapon {
+            id: String::new(),
+            weapon_id: "ages_of_harvest".to_string(),
+            level: 90,
+            rank: 6,
+            equipped_by_resonator: None,
+            locked: false,
+            updated_at: String::new(),
+        },
+    )
+    .expect_err("rank > 5 must fail");
+    assert_eq!(bad_rank.code, "DATA_VALIDATION");
+
+    // Sync from resonator builds updates Jinhsi's weapon rank/level and adds Shorekeeper's Variation.
+    upsert_resonator_build_impl(
+        &state,
+        &SavedResonatorBuild {
+            id: "build-jinhsi".to_string(),
+            resonator_id: "jinhsi".to_string(),
+            level: 90,
+            sequence_node: 0,
+            weapon_id: Some("ages_of_harvest".to_string()),
+            weapon_level: 80,
+            weapon_rank: 2,
+            forte_levels: [6, 10, 10, 10, 6],
+            forte_bonus_nodes_unlocked: 10,
+            updated_at: String::new(),
+        },
+    )
+    .expect("seed jinhsi build");
+    upsert_resonator_build_impl(
+        &state,
+        &SavedResonatorBuild {
+            id: "build-shorekeeper".to_string(),
+            resonator_id: "shorekeeper".to_string(),
+            level: 90,
+            sequence_node: 0,
+            weapon_id: Some("variation".to_string()),
+            weapon_level: 90,
+            weapon_rank: 5,
+            forte_levels: [1, 8, 8, 10, 8],
+            forte_bonus_nodes_unlocked: 8,
+            updated_at: String::new(),
+        },
+    )
+    .expect("seed shorekeeper build");
+
+    let synced = sync_owned_weapons_from_builds_impl(&state).expect("sync owned weapons");
+    assert_eq!(synced.len(), 2);
+    let jinhsi_wpn = synced
+        .iter()
+        .find(|w| w.id == saved.id)
+        .expect("existing jinhsi weapon preserved");
+    assert_eq!(jinhsi_wpn.level, 80);
+    assert_eq!(jinhsi_wpn.rank, 2);
+    assert!(jinhsi_wpn.locked);
+    assert!(synced.iter().any(|w| {
+        w.weapon_id == "variation"
+            && w.level == 90
+            && w.rank == 5
+            && w.equipped_by_resonator.as_deref() == Some("shorekeeper")
+    }));
+
+    assert!(delete_owned_weapon_impl(&state, &saved.id).expect("delete owned weapon"));
+    assert!(!delete_owned_weapon_impl(&state, &saved.id).expect("delete missing"));
+    assert_eq!(list_owned_weapons_impl(&state).expect("remaining").len(), 1);
+}
+
+#[test]
+fn scan_weapon_from_ocr_text_and_sources_handle_save_dedup_and_multiple_copies() {
+    use wuwa_capture::replay::MemoryFrameSource;
+
+    let state = test_state();
+
+    // 1. Dry run (save_to_inventory = false) parses cleanly without persisting.
+    let dry = scan_weapon_from_ocr_text_impl(
+        &state,
+        "Lethean Elegy\nRectifier\nLv.90/90\nSyntonization Rank 1\nEquipped: Phrolova",
+        false,
+    )
+    .expect("dry weapon scan");
+    assert_eq!(dry.weapon_id.as_deref(), Some("lethean_elegy"));
+    assert_eq!(dry.weapon_name.as_deref(), Some("Lethean Elegy"));
+    assert_eq!(dry.level, Some(90));
+    assert_eq!(dry.rank, Some(1));
+    assert_eq!(dry.equipped_by_resonator.as_deref(), Some("phrolova"));
+    assert_eq!(dry.saved_weapon, None);
+    assert!(list_owned_weapons_impl(&state).expect("empty").is_empty());
+
+    // 2. Save enabled inserts Lethean Elegy equipped by Phrolova.
+    let saved1 = scan_weapon_from_ocr_text_impl(
+        &state,
+        "Lethean Elegy\nLv.80 / 90\nSyntonization Rank 1\nEquipped by Phrolova",
+        true,
+    )
+    .expect("save weapon scan 1");
+    let first_id = saved1
+        .saved_weapon
+        .as_ref()
+        .expect("saved weapon 1")
+        .id
+        .clone();
+    assert_eq!(list_owned_weapons_impl(&state).expect("count 1").len(), 1);
+
+    // 3. Re-scanning same weapon equipped by Phrolova at Lv.90 R2 deduplicates and updates in place.
+    let saved2 = scan_weapon_from_ocr_text_impl(
+        &state,
+        "Lethean Elegy\nLv.90/90\nRank 2\nEquipped: Phrolova",
+        true,
+    )
+    .expect("save weapon scan 2");
+    let updated = saved2.saved_weapon.expect("saved weapon 2");
+    assert_eq!(updated.id, first_id);
+    assert_eq!(updated.level, 90);
+    assert_eq!(updated.rank, 2);
+    assert_eq!(list_owned_weapons_impl(&state).expect("still 1").len(), 1);
+
+    // 4. Two unequipped Variation copies at different levels stay distinct, while rescanning the
+    //    exact same unequipped copy deduplicates.
+    let var_a = scan_weapon_from_ocr_text_impl(&state, "Variation\nLv.90/90\nR5", true)
+        .expect("variation copy A");
+    let var_a_id = var_a.saved_weapon.expect("var A").id;
+    let var_a_rescan = scan_weapon_from_ocr_text_impl(&state, "Variation\nLv.90/90\nRank 5", true)
+        .expect("variation copy A rescan");
+    assert_eq!(var_a_rescan.saved_weapon.expect("var A rescan").id, var_a_id);
+
+    let var_b = scan_weapon_from_ocr_text_impl(&state, "Variation\nLv.1/20\nR1", true)
+        .expect("variation copy B");
+    assert_ne!(var_b.saved_weapon.expect("var B").id, var_a_id);
+    assert_eq!(list_owned_weapons_impl(&state).expect("3 total").len(), 3);
+
+    // 5. Passive frame source + StubOcrEngine wrapper works end-to-end.
+    let profile = HudCalibrationProfile::default_16_9();
+    let frame = SyntheticHudBuilder::new(1280, 720, profile.clone())
+        .build()
+        .expect("synthetic frame");
+    let mut source = MemoryFrameSource::new(vec![frame]);
+    let ocr = StubOcrEngine::fixed("Ages of Harvest\nLv.90/90\nSyntonization Rank 1\nEquipped: Jinhsi");
+    let from_frame = scan_screen_weapon_with_sources(&state, &mut source, &ocr, &profile, true)
+        .expect("scan from frame");
+    assert_eq!(from_frame.weapon_id.as_deref(), Some("ages_of_harvest"));
+    assert_eq!(
+        from_frame.equipped_by_resonator.as_deref(),
+        Some("jinhsi")
+    );
+    assert!(from_frame.saved_weapon.is_some());
+    assert_eq!(list_owned_weapons_impl(&state).expect("4 total").len(), 4);
+}
+
+#[test]
+fn account_resources_ipc_and_full_profile_backup_roundtrip_and_legacy_compat() {
+    use std::collections::BTreeMap;
+    use wuwa_data::storage::{AccountResources, OwnedWeapon, ResourceInventoryMode};
+
+    let source = test_state();
+
+    // Default resources in empty DB.
+    let default_res = get_account_resources_impl(&source).expect("default resources");
+    assert_eq!(default_res, AccountResources::default());
+
+    let weapon = upsert_owned_weapon_impl(
+        &source,
+        OwnedWeapon {
+            id: "wpn-backup-1".to_string(),
+            weapon_id: "emerald_of_genesis".to_string(),
+            level: 90,
+            rank: 1,
+            equipped_by_resonator: Some("sanhua".to_string()),
+            locked: true,
+            updated_at: "2026-12-09T15:00:00Z".to_string(),
+        },
+    )
+    .expect("seed owned weapon");
+
+    let saved_resources = save_account_resources_impl(
+        &source,
+        AccountResources {
+            mode: ResourceInventoryMode::Detailed,
+            shell_credits: 2_350_000,
+            resonator_exp: 95,
+            weapon_exp: 44,
+            echo_exp: 180,
+            premium_tuners: 1_240,
+            crystal_solvents: 12,
+            generic_forgery_gold: 8,
+            generic_weekly_boss_mats: 5,
+            forgery_gold_by_weapon_type: BTreeMap::from([("Sword".to_string(), 19)]),
+            weekly_boss_mats_by_key: BTreeMap::from([("unending_destruction".to_string(), 7)]),
+            overworld_boss_mats_by_key: BTreeMap::from([("elegy_tacet_core".to_string(), 24)]),
+            ascension_flowers_by_key: BTreeMap::from([("wintry_bell".to_string(), 45)]),
+            updated_at: "2026-12-09T15:05:00Z".to_string(),
+        },
+    )
+    .expect("seed account resources");
+
+    // Export & import into fresh DB.
+    let exported = export_full_profile_json_impl(&source).expect("export full profile");
+    let dest = test_state();
+    let summary = import_full_profile_json_impl(&dest, &exported).expect("import full profile");
+    assert_eq!(summary.owned_weapons_imported, 1);
+    assert_eq!(
+        list_owned_weapons_impl(&dest).expect("restored weapons"),
+        vec![weapon.clone()]
+    );
+    assert_eq!(
+        get_account_resources_impl(&dest).expect("restored resources"),
+        saved_resources
+    );
+
+    // Legacy backup omitting `owned_weapons` and `account_resources` imports cleanly and preserves existing data.
+    let mut legacy_val: serde_json::Value =
+        serde_json::from_str(&exported).expect("parse exported json");
+    if let Some(obj) = legacy_val.as_object_mut() {
+        obj.remove("owned_weapons");
+        obj.remove("account_resources");
+    }
+    let legacy_json = serde_json::to_string(&legacy_val).expect("serialize legacy");
+    let legacy_summary =
+        import_full_profile_json_impl(&dest, &legacy_json).expect("import legacy profile");
+    assert_eq!(legacy_summary.owned_weapons_imported, 0);
+    assert_eq!(
+        list_owned_weapons_impl(&dest).expect("existing weapon preserved"),
+        vec![weapon]
+    );
+    assert_eq!(
+        get_account_resources_impl(&dest).expect("existing resources preserved"),
+        saved_resources
+    );
+
+    // Invalid owned weapon in backup is rejected upfront before mutating an empty DB.
+    let clean = test_state();
+    let mut invalid_val: serde_json::Value =
+        serde_json::from_str(&exported).expect("parse exported");
+    invalid_val["owned_weapons"][0]["rank"] = serde_json::json!(9);
+    let invalid_json = serde_json::to_string(&invalid_val).expect("serialize invalid");
+    let err = import_full_profile_json_impl(&clean, &invalid_json)
+        .expect_err("invalid owned weapon rank must fail");
+    assert_eq!(err.code, "DATA_VALIDATION");
+    assert!(list_owned_weapons_impl(&clean)
+        .expect("clean db untouched")
+        .is_empty());
+}
+
+#[test]
+fn recommend_account_teams_ipc_deserializes_defaults_handles_empty_and_synthesizes_weapons() {
+    use wuwa_domain::account_solver::{AccountTeamSortMetric, GearSharingPolicy};
+    use wuwa_domain::theorycraft::RotationStyle;
+
+    // 1. All fields on AccountTeamRecommendationRequest are optional via #[serde(default)].
+    let default_req: AccountTeamRecommendationRequest =
+        serde_json::from_str("{}").expect("empty JSON object must deserialize with defaults");
+    assert_eq!(default_req.rotation_style, RotationStyle::Standard);
+    assert_eq!(
+        default_req.gear_sharing_policy,
+        GearSharingPolicy::ToaSwapBetweenTeams
+    );
+    assert_eq!(default_req.sort_by, AccountTeamSortMetric::CurrentDps);
+    assert_eq!(default_req.top_n, 5);
+    assert_eq!(default_req.max_disjoint_teams, None);
+    assert_eq!(default_req.enemy_level, 100);
+    assert!((default_req.enemy_resistance - 0.10).abs() < 1e-9);
+
+    let state = test_state();
+
+    // 2. Invalid enemy_level fails cleanly.
+    let bad_req = AccountTeamRecommendationRequest {
+        enemy_level: 0,
+        ..AccountTeamRecommendationRequest::default()
+    };
+    let err = recommend_account_teams_impl(&state, bad_req).expect_err("enemy_level=0 must fail");
+    assert_eq!(err.code, "INVALID_LEVEL");
+
+    // 3. Empty account returns graceful empty result with French warning.
+    let empty_res = recommend_account_teams_impl(&state, default_req.clone())
+        .expect("empty account should return gracefully");
+    assert_eq!(empty_res.owned_resonator_count, 0);
+    assert!(empty_res.best_team.is_none());
+    assert!(empty_res.top_teams.is_empty());
+    assert!(empty_res.disjoint_teams.is_empty());
+    assert!(!empty_res.warnings.is_empty());
+
+    // 4. Saved builds with equipped weapons but empty `owned_weapons` synthesizes virtual weapons
+    //    and adds the required French warning.
+    for (res_id, wpn_id) in [
+        ("jinhsi", "ages_of_harvest"),
+        ("zhezhi", "rime_draped_sprouts"),
+        ("shorekeeper", "stellar_symphony"),
+    ] {
+        upsert_resonator_build_impl(
+            &state,
+            &SavedResonatorBuild {
+                id: format!("build_{res_id}"),
+                resonator_id: res_id.to_string(),
+                level: 90,
+                sequence_node: 0,
+                weapon_id: Some(wpn_id.to_string()),
+                weapon_level: 90,
+                weapon_rank: 1,
+                forte_levels: [10; 5],
+                forte_bonus_nodes_unlocked: 10,
+                updated_at: String::new(),
+            },
+        )
+        .expect("seed resonator build");
+    }
+
+    let synth_res = recommend_account_teams_impl(&state, default_req)
+        .expect("synthesized weapon recommendation should succeed");
+    assert_eq!(synth_res.owned_resonator_count, 3);
+    assert_eq!(synth_res.owned_weapon_count, 0);
+    assert!(
+        synth_res.warnings.iter().any(|w| {
+            w.contains("Inventaire d'armes vide : armes déduites depuis vos builds persos.")
+        }),
+        "expected French synthesized-weapons warning, got {:?}",
+        synth_res.warnings
+    );
+
+    let best = synth_res.best_team.expect("should form 3-member team");
+    assert_eq!(best.team_key, "jinhsi+shorekeeper+zhezhi");
+    assert_eq!(best.members.len(), 3);
+    assert!(best.current_dps > 5_000.0);
+    assert!(best.potential_dps > best.current_dps * 2.0);
+    assert!(best
+        .members
+        .iter()
+        .any(|m| m.resonator_id == "jinhsi" && m.assigned_weapon_id == "ages_of_harvest"));
+}
+
+#[test]
+fn recommend_account_teams_ipc_end_to_end_toa_swap_strict_no_share_and_potential_dps() {
+    use wuwa_data::storage::OwnedWeapon;
+    use wuwa_domain::account_solver::{AccountTeamSortMetric, GearSharingPolicy};
+    use wuwa_domain::theorycraft::RotationStyle;
+
+    let state = test_state();
+
+    // Seed 6 meta resonators (2 full synergistic teams) + 1 under-leveled Lv.40 Camellya variant?
+    // Even better: seed 6 Lv.90 resonators (Jinhsi, Zhezhi, Shorekeeper, Carlotta, Sanhua, Verina)
+    // plus an under-leveled Lv.40 Phrolova + Cantarella so PotentialDps shines!
+    let builds = [
+        ("jinhsi", 90, [10; 5], 10, "ages_of_harvest"),
+        ("zhezhi", 90, [10; 5], 10, "rime_draped_sprouts"),
+        ("shorekeeper", 90, [10; 5], 10, "stellar_symphony"),
+        ("camellya", 90, [10; 5], 10, "red_spring"),
+        ("sanhua", 90, [10; 5], 10, "emerald_of_genesis"),
+        ("verina", 90, [10; 5], 10, "variation"),
+    ];
+    for (res_id, level, fortes, nodes, wpn_id) in builds {
+        upsert_resonator_build_impl(
+            &state,
+            &SavedResonatorBuild {
+                id: format!("b_{res_id}"),
+                resonator_id: res_id.to_string(),
+                level,
+                sequence_node: 0,
+                weapon_id: Some(wpn_id.to_string()),
+                weapon_level: 90,
+                weapon_rank: 1,
+                forte_levels: fortes,
+                forte_bonus_nodes_unlocked: nodes,
+                updated_at: String::new(),
+            },
+        )
+        .expect("seed build");
+    }
+
+    // Seed real owned weapons in SQLite.
+    let owned_weapons = [
+        ("ow_1", "ages_of_harvest", 90, 1, Some("jinhsi")),
+        ("ow_2", "rime_draped_sprouts", 90, 1, Some("zhezhi")),
+        ("ow_3", "stellar_symphony", 90, 1, Some("shorekeeper")),
+        ("ow_4", "red_spring", 90, 1, Some("camellya")),
+        ("ow_5", "emerald_of_genesis", 90, 1, Some("sanhua")),
+        ("ow_6", "variation", 90, 3, Some("verina")),
+    ];
+    for (id, wpn_id, level, rank, owner) in owned_weapons {
+        upsert_owned_weapon_impl(
+            &state,
+            OwnedWeapon {
+                id: id.to_string(),
+                weapon_id: wpn_id.to_string(),
+                level,
+                rank,
+                equipped_by_resonator: owner.map(str::to_string),
+                locked: true,
+                updated_at: String::new(),
+            },
+        )
+        .expect("seed owned weapon");
+    }
+
+    // Seed Echo sets in SQLite (Celestial Light, Sun-sinking Eclipse, Rejuvenating Glow, Moonlit Clouds).
+    let sets = [
+        ("cl", "Celestial Light", Element::Spectro),
+        ("sse", "Sun-sinking Eclipse", Element::Havoc),
+        ("rg", "Rejuvenating Glow", Element::Spectro),
+        ("mc", "Moonlit Clouds", Element::Glacio),
+    ];
+    for (prefix, sonata, el) in sets {
+        let pieces = [
+            (
+                format!("{prefix}_c4"),
+                format!("{prefix}_Boss"),
+                EchoCost::Cost4,
+                MainStatKind::CritRate,
+                0.22,
+            ),
+            (
+                format!("{prefix}_c3a"),
+                format!("{prefix}_EliteA"),
+                EchoCost::Cost3,
+                MainStatKind::ElementalDmg(el),
+                0.30,
+            ),
+            (
+                format!("{prefix}_c3b"),
+                format!("{prefix}_EliteB"),
+                EchoCost::Cost3,
+                MainStatKind::ElementalDmg(el),
+                0.30,
+            ),
+            (
+                format!("{prefix}_c1a"),
+                format!("{prefix}_CommonA"),
+                EchoCost::Cost1,
+                MainStatKind::AtkPct,
+                0.18,
+            ),
+            (
+                format!("{prefix}_c1b"),
+                format!("{prefix}_CommonB"),
+                EchoCost::Cost1,
+                MainStatKind::AtkPct,
+                0.18,
+            ),
+        ];
+        for (id, name, cost, main_kind, main_val) in pieces {
+            upsert_echo_impl(
+                &state,
+                &Echo {
+                    id,
+                    name,
+                    cost,
+                    sonata_set: sonata.to_string(),
+                    main_stat_kind: main_kind,
+                    main_stat_value: main_val,
+                    substats: vec![
+                        SubstatRoll {
+                            kind: SubstatKind::CritRate,
+                            value: 0.087,
+                        },
+                        SubstatRoll {
+                            kind: SubstatKind::CritDmg,
+                            value: 0.174,
+                        },
+                        SubstatRoll {
+                            kind: SubstatKind::EnergyRegen,
+                            value: 0.108,
+                        },
+                    ],
+                    locked_by_resonator: None,
+                    quantity: 1,
+                },
+            )
+            .expect("seed echo");
+        }
+    }
+
+    // 1. ToaSwapBetweenTeams: 2 disjoint teams, 0 unused resonators, high real DPS, JSON round-trip.
+    let toa_res = recommend_account_teams_impl(
+        &state,
+        AccountTeamRecommendationRequest {
+            rotation_style: RotationStyle::Standard,
+            gear_sharing_policy: GearSharingPolicy::ToaSwapBetweenTeams,
+            sort_by: AccountTeamSortMetric::CurrentDps,
+            top_n: 5,
+            max_disjoint_teams: None,
+            ..AccountTeamRecommendationRequest::default()
+        },
+    )
+    .expect("ToA swap recommendation");
+
+    assert_eq!(toa_res.owned_resonator_count, 6);
+    assert_eq!(toa_res.owned_weapon_count, 6);
+    assert_eq!(toa_res.owned_echo_count, 20);
+    assert_eq!(toa_res.disjoint_teams.len(), 2);
+    assert!(toa_res.unused_owned_resonator_ids.is_empty());
+    assert!(toa_res.disjoint_total_current_dps > 80_000.0);
+    assert!(toa_res.disjoint_total_potential_dps >= toa_res.disjoint_total_current_dps);
+
+    // Verify JSON serialization matches the exact snake_case enum contract expected by Lot C2.
+    let serialized = serde_json::to_value(&toa_res).expect("serialize recommendations");
+    assert_eq!(serialized["rotation_style"], "standard");
+    assert_eq!(serialized["gear_sharing_policy"], "toa_swap_between_teams");
+    assert_eq!(serialized["sort_by"], "current_dps");
+
+    // 2. StrictNoShare: zero shared resonators, owned weapon IDs, OR echo IDs across disjoint teams.
+    let strict_res = recommend_account_teams_impl(
+        &state,
+        AccountTeamRecommendationRequest {
+            rotation_style: RotationStyle::Standard,
+            gear_sharing_policy: GearSharingPolicy::StrictNoShare,
+            sort_by: AccountTeamSortMetric::CurrentDps,
+            top_n: 5,
+            max_disjoint_teams: Some(2),
+            ..AccountTeamRecommendationRequest::default()
+        },
+    )
+    .expect("StrictNoShare recommendation");
+
+    assert_eq!(strict_res.disjoint_teams.len(), 2);
+    let mut seen_res = HashSet::new();
+    let mut seen_weapons = HashSet::new();
+    let mut seen_echoes = HashSet::new();
+    for team in &strict_res.disjoint_teams {
+        for member in &team.members {
+            assert!(seen_res.insert(member.resonator_id.clone()));
+            if let Some(ref oid) = member.assigned_owned_weapon_id {
+                assert!(
+                    seen_weapons.insert(oid.clone()),
+                    "StrictNoShare must not reuse owned weapon '{oid}'"
+                );
+            }
+            for eid in &member.assigned_echo_ids {
+                assert!(
+                    seen_echoes.insert(eid.clone()),
+                    "StrictNoShare must not reuse echo '{eid}'"
+                );
+            }
+        }
+    }
+    assert_eq!(seen_res.len(), 6);
+    assert_eq!(seen_weapons.len(), 6);
+}
+
+#[test]
+fn generate_account_roadmap_ipc_defaults_validation_and_end_to_end_modes() {
+    use std::collections::BTreeMap;
+    use wuwa_data::storage::{AccountResources, OwnedWeapon, ResourceInventoryMode};
+    use wuwa_domain::account_roadmap::{
+        AccountRoadmapMode, EchoSlotVerdict, EchoStoppingProfile, RoadmapActionKind,
+    };
+    use wuwa_domain::account_solver::GearSharingPolicy;
+    use wuwa_domain::theorycraft::RotationStyle;
+
+    // 1. All fields on AccountRoadmapRequest are optional via #[serde(default)].
+    let default_req: AccountRoadmapRequest =
+        serde_json::from_str("{}").expect("empty JSON object must deserialize with defaults");
+    assert_eq!(default_req.mode, AccountRoadmapMode::ToaMultiTeam);
+    assert!(default_req.focus_member_ids.is_empty());
+    assert_eq!(default_req.rotation_style, RotationStyle::Standard);
+    assert_eq!(
+        default_req.gear_sharing_policy,
+        GearSharingPolicy::ToaSwapBetweenTeams
+    );
+    assert_eq!(default_req.stopping_profile, EchoStoppingProfile::Balanced);
+    assert_eq!(default_req.target_team_count, None);
+    assert!((default_req.target_clear_dps - 38_000.0).abs() < 1e-9);
+    assert!((default_req.safety_margin_pct - 15.0).abs() < 1e-9);
+    assert_eq!(default_req.enemy_level, 100);
+    assert!((default_req.enemy_resistance - 0.10).abs() < 1e-9);
+
+    let state = test_state();
+
+    // 2. Validation checks.
+    let bad_dps = generate_account_roadmap_impl(
+        &state,
+        AccountRoadmapRequest {
+            target_clear_dps: 0.0,
+            ..AccountRoadmapRequest::default()
+        },
+    )
+    .expect_err("target_clear_dps = 0 must fail");
+    assert_eq!(bad_dps.code, "INVALID_INPUT");
+
+    let bad_enemy = generate_account_roadmap_impl(
+        &state,
+        AccountRoadmapRequest {
+            enemy_level: 0,
+            ..AccountRoadmapRequest::default()
+        },
+    )
+    .expect_err("enemy_level = 0 must fail");
+    assert_eq!(bad_enemy.code, "INVALID_LEVEL");
+
+    // 3. Empty account returns graceful report with French warning.
+    let empty_report =
+        generate_account_roadmap_impl(&state, default_req).expect("empty account roadmap");
+    assert!(empty_report.teams.is_empty());
+    assert!(empty_report.actions.is_empty());
+    assert!(empty_report.echo_diagnostics.is_empty());
+    assert_eq!(empty_report.resource_inventory_mode, "quick");
+    assert!((empty_report.target_ready_dps - 43_700.0).abs() < 1e-6);
+    assert!(!empty_report.warnings.is_empty());
+
+    // 4. Seed 6 resonators (2 disjoint teams: built Jinhsi team + under-built Camellya team).
+    let builds = [
+        ("jinhsi", 90, [10; 5], 10, "ages_of_harvest", 90),
+        ("zhezhi", 90, [10; 5], 10, "rime_draped_sprouts", 90),
+        ("shorekeeper", 90, [10; 5], 10, "stellar_symphony", 90),
+        ("camellya", 75, [7, 7, 7, 7, 6], 6, "red_spring", 75),
+        ("sanhua", 80, [7, 7, 7, 7, 6], 6, "emerald_of_genesis", 80),
+        ("verina", 80, [6, 6, 6, 6, 6], 6, "variation", 80),
+    ];
+    for (res_id, level, fortes, nodes, wpn_id, wpn_lv) in builds {
+        upsert_resonator_build_impl(
+            &state,
+            &SavedResonatorBuild {
+                id: format!("rm_b_{res_id}"),
+                resonator_id: res_id.to_string(),
+                level,
+                sequence_node: 0,
+                weapon_id: Some(wpn_id.to_string()),
+                weapon_level: wpn_lv,
+                weapon_rank: 1,
+                forte_levels: fortes,
+                forte_bonus_nodes_unlocked: nodes,
+                updated_at: String::new(),
+            },
+        )
+        .expect("seed resonator build");
+    }
+
+    let owned_weapons = [
+        ("rm_w1", "ages_of_harvest", 90, 1, Some("jinhsi")),
+        ("rm_w2", "rime_draped_sprouts", 90, 1, Some("zhezhi")),
+        ("rm_w3", "stellar_symphony", 90, 1, Some("shorekeeper")),
+        ("rm_w4", "red_spring", 75, 1, Some("camellya")),
+        ("rm_w5", "emerald_of_genesis", 80, 1, Some("sanhua")),
+        ("rm_w6", "variation", 80, 3, Some("verina")),
+    ];
+    for (id, wpn_id, level, rank, owner) in owned_weapons {
+        upsert_owned_weapon_impl(
+            &state,
+            OwnedWeapon {
+                id: id.to_string(),
+                weapon_id: wpn_id.to_string(),
+                level,
+                rank,
+                equipped_by_resonator: owner.map(str::to_string),
+                locked: true,
+                updated_at: String::new(),
+            },
+        )
+        .expect("seed owned weapon");
+    }
+
+    // Seed strong Echoes for Jinhsi + Shorekeeper, weak Echoes for Camellya + a `+0` Havoc stack!
+    let strong_subs = vec![
+        SubstatRoll {
+            kind: SubstatKind::CritRate,
+            value: 0.099,
+        },
+        SubstatRoll {
+            kind: SubstatKind::CritDmg,
+            value: 0.198,
+        },
+        SubstatRoll {
+            kind: SubstatKind::AtkPct,
+            value: 0.109,
+        },
+        SubstatRoll {
+            kind: SubstatKind::SkillDmgPct,
+            value: 0.109,
+        },
+        SubstatRoll {
+            kind: SubstatKind::EnergyRegen,
+            value: 0.108,
+        },
+    ];
+    let weak_subs = vec![
+        SubstatRoll {
+            kind: SubstatKind::FlatHp,
+            value: 360.0,
+        },
+        SubstatRoll {
+            kind: SubstatKind::FlatDef,
+            value: 40.0,
+        },
+    ];
+
+    for (prefix, sonata, el, owner, subs) in [
+        (
+            "rm_cl",
+            "Celestial Light",
+            Element::Spectro,
+            Some("jinhsi"),
+            &strong_subs,
+        ),
+        (
+            "rm_mc",
+            "Moonlit Clouds",
+            Element::Glacio,
+            Some("zhezhi"),
+            &strong_subs,
+        ),
+        (
+            "rm_rg",
+            "Rejuvenating Glow",
+            Element::Spectro,
+            Some("shorekeeper"),
+            &strong_subs,
+        ),
+        (
+            "rm_sse",
+            "Sun-sinking Eclipse",
+            Element::Havoc,
+            Some("camellya"),
+            &weak_subs,
+        ),
+    ] {
+        let pieces = [
+            (
+                format!("{prefix}_c4"),
+                format!("{prefix}_Boss"),
+                EchoCost::Cost4,
+                MainStatKind::CritDmg,
+                0.44,
+            ),
+            (
+                format!("{prefix}_c3a"),
+                format!("{prefix}_EliteA"),
+                EchoCost::Cost3,
+                MainStatKind::ElementalDmg(el),
+                0.30,
+            ),
+            (
+                format!("{prefix}_c3b"),
+                format!("{prefix}_EliteB"),
+                EchoCost::Cost3,
+                MainStatKind::ElementalDmg(el),
+                0.30,
+            ),
+            (
+                format!("{prefix}_c1a"),
+                format!("{prefix}_CommonA"),
+                EchoCost::Cost1,
+                MainStatKind::AtkPct,
+                0.18,
+            ),
+            (
+                format!("{prefix}_c1b"),
+                format!("{prefix}_CommonB"),
+                EchoCost::Cost1,
+                MainStatKind::AtkPct,
+                0.18,
+            ),
+        ];
+        for (id, name, cost, main_kind, main_val) in pieces {
+            upsert_echo_impl(
+                &state,
+                &Echo {
+                    id,
+                    name,
+                    cost,
+                    sonata_set: sonata.to_string(),
+                    main_stat_kind: main_kind,
+                    main_stat_value: main_val,
+                    substats: subs.clone(),
+                    locked_by_resonator: owner.map(str::to_string),
+                    quantity: 1,
+                },
+            )
+            .expect("seed echo");
+        }
+    }
+
+    // Add a stack of 6x `+0` Havoc Cost-3 Echoes in inventory for Camellya!
+    upsert_echo_impl(
+        &state,
+        &Echo {
+            id: "rm_stock_havoc_c3".to_string(),
+            name: "Havoc Dreadmane".to_string(),
+            cost: EchoCost::Cost3,
+            sonata_set: "Sun-sinking Eclipse".to_string(),
+            main_stat_kind: MainStatKind::ElementalDmg(Element::Havoc),
+            main_stat_value: 0.060,
+            substats: vec![],
+            locked_by_resonator: None,
+            quantity: 6,
+        },
+    )
+    .expect("seed +0 stock echo");
+
+    // 5. Baseline with empty stock (ToaMultiTeam).
+    let baseline = generate_account_roadmap_impl(
+        &state,
+        AccountRoadmapRequest {
+            mode: AccountRoadmapMode::ToaMultiTeam,
+            gear_sharing_policy: GearSharingPolicy::StrictNoShare,
+            stopping_profile: EchoStoppingProfile::Balanced,
+            target_team_count: Some(2),
+            target_clear_dps: 32_000.0,
+            safety_margin_pct: 15.0,
+            ..AccountRoadmapRequest::default()
+        },
+    )
+    .expect("baseline ToA roadmap");
+
+    assert_eq!(baseline.teams.len(), 2);
+    assert_eq!(baseline.echo_diagnostics.len(), 30);
+    assert_eq!(
+        baseline.stopped_echo_count + baseline.tune_stock_echo_count + baseline.refarm_echo_count,
+        baseline.echo_diagnostics.len()
+    );
+    assert!(baseline.stopped_echo_count >= 10);
+    assert!(baseline.tune_stock_echo_count >= 2);
+    assert!(!baseline.actions.is_empty());
+    assert!(baseline
+        .actions
+        .iter()
+        .any(|a| a.kind == RoadmapActionKind::WeaponLevel));
+    assert!(baseline
+        .actions
+        .iter()
+        .any(|a| a.kind == RoadmapActionKind::EchoTuneStock));
+    assert!(baseline
+        .echo_diagnostics
+        .iter()
+        .any(|d| d.verdict == EchoSlotVerdict::TuneOwnedStock
+            && d.matching_plus0_stock_count == 6));
+
+    // Verify exact snake_case JSON wire contract expected by Lot D2 frontend.
+    let serialized = serde_json::to_value(&baseline).expect("serialize roadmap");
+    assert_eq!(serialized["mode"], "toa_multi_team");
+    assert_eq!(serialized["rotation_style"], "standard");
+    assert_eq!(serialized["gear_sharing_policy"], "strict_no_share");
+    assert_eq!(serialized["stopping_profile"], "balanced");
+    assert_eq!(serialized["resource_inventory_mode"], "quick");
+
+    // 6. Save Detailed resources in SQLite and verify net Waveplates & missing Forgery drop!
+    save_account_resources_impl(
+        &state,
+        AccountResources {
+            mode: ResourceInventoryMode::Detailed,
+            shell_credits: 1_500_000,
+            resonator_exp: 60,
+            weapon_exp: 40,
+            echo_exp: 120,
+            premium_tuners: 400,
+            crystal_solvents: 5,
+            generic_forgery_gold: 6,
+            generic_weekly_boss_mats: 6,
+            forgery_gold_by_weapon_type: BTreeMap::from([("Sword".to_string(), 25)]),
+            weekly_boss_mats_by_key: BTreeMap::new(),
+            overworld_boss_mats_by_key: BTreeMap::new(),
+            ascension_flowers_by_key: BTreeMap::new(),
+            updated_at: String::new(),
+        },
+    )
+    .expect("save detailed resources");
+
+    let with_stock = generate_account_roadmap_impl(
+        &state,
+        AccountRoadmapRequest {
+            mode: AccountRoadmapMode::ToaMultiTeam,
+            gear_sharing_policy: GearSharingPolicy::StrictNoShare,
+            stopping_profile: EchoStoppingProfile::Balanced,
+            target_team_count: Some(2),
+            target_clear_dps: 32_000.0,
+            safety_margin_pct: 15.0,
+            ..AccountRoadmapRequest::default()
+        },
+    )
+    .expect("roadmap with detailed stock");
+
+    assert_eq!(with_stock.resource_inventory_mode, "detailed");
+    assert!(with_stock.total_net_waveplates < baseline.total_net_waveplates);
+    assert!(with_stock.shopping_list.forgery_gold < baseline.shopping_list.forgery_gold);
+    assert!(with_stock
+        .warnings
+        .iter()
+        .any(|w| w.contains("Solvant(s) de cristal")));
+
+    // 7. FocusTeam mode targets only the explicitly requested team.
+    let focused = generate_account_roadmap_impl(
+        &state,
+        AccountRoadmapRequest {
+            mode: AccountRoadmapMode::FocusTeam,
+            focus_member_ids: vec![
+                "camellya".to_string(),
+                "sanhua".to_string(),
+                "verina".to_string(),
+            ],
+            ..AccountRoadmapRequest::default()
+        },
+    )
+    .expect("focus team roadmap");
+
+    assert_eq!(focused.mode, AccountRoadmapMode::FocusTeam);
+    assert_eq!(focused.teams.len(), 1);
+    assert_eq!(focused.teams[0].team_key, "camellya+sanhua+verina");
+    assert!(focused
+        .actions
+        .iter()
+        .all(|a| a.team_key == "camellya+sanhua+verina"));
+}

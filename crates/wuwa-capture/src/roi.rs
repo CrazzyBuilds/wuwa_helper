@@ -4049,6 +4049,599 @@ pub fn extract_telemetry_sample(
     extract_telemetry_sample_with_debug(frame, profile, ocr).0
 }
 
+// ============================================================================
+// 0-Touch Passive Weapon Bag Card OCR Parser
+// ============================================================================
+
+/// Structured weapon details parsed from OCR text of the in-game Backpack → Weapons detail panel.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ParsedWeaponBagCard {
+    /// Matched canonical weapon display name from `known_weapon_names`, if detected.
+    pub weapon_name: Option<String>,
+    /// Extracted weapon level (`1..=90`), if detected.
+    pub level: Option<u8>,
+    /// Extracted weapon Syntonization rank (`1..=5`), if detected.
+    pub rank: Option<u8>,
+    /// Matched canonical Resonator display name currently equipping this weapon, if detected.
+    pub equipped_by_resonator: Option<String>,
+    /// Non-fatal parsing warnings.
+    pub warnings: Vec<String>,
+}
+
+fn fold_latin_char(ch: char) -> char {
+    match ch {
+        'à' | 'á' | 'â' | 'ã' | 'ä' | 'å' | 'À' | 'Á' | 'Â' | 'Ã' | 'Ä' | 'Å' => 'a',
+        'ç' | 'Ç' => 'c',
+        'è' | 'é' | 'ê' | 'ë' | 'È' | 'É' | 'Ê' | 'Ë' => 'e',
+        'ì' | 'í' | 'î' | 'ï' | 'Ì' | 'Í' | 'Î' | 'Ï' => 'i',
+        'ñ' | 'Ñ' => 'n',
+        'ò' | 'ó' | 'ô' | 'õ' | 'ö' | 'Ò' | 'Ó' | 'Ô' | 'Õ' | 'Ö' => 'o',
+        'ù' | 'ú' | 'û' | 'ü' | 'Ù' | 'Ú' | 'Û' | 'Ü' => 'u',
+        'ý' | 'ÿ' | 'Ý' => 'y',
+        other => other.to_ascii_lowercase(),
+    }
+}
+
+fn normalize_alnum_spaces(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut prev_space = true;
+    for ch in input.chars() {
+        let folded = fold_latin_char(ch);
+        if folded.is_ascii_alphanumeric() {
+            out.push(folded);
+            prev_space = false;
+        } else if !prev_space {
+            out.push(' ');
+            prev_space = true;
+        }
+    }
+    while out.ends_with(' ') {
+        out.pop();
+    }
+    out
+}
+
+fn normalize_compact(input: &str) -> String {
+    input
+        .chars()
+        .map(fold_latin_char)
+        .filter(char::is_ascii_alphanumeric)
+        .collect()
+}
+
+fn normalize_ocr_lookalikes(compact: &str) -> String {
+    compact
+        .chars()
+        .map(|ch| match ch {
+            '0' => 'o',
+            '1' | 'i' => 'l',
+            '5' => 's',
+            other => other,
+        })
+        .collect()
+}
+
+fn levenshtein_distance(a: &str, b: &str) -> usize {
+    if a == b {
+        return 0;
+    }
+    let a_bytes = a.as_bytes();
+    let b_bytes = b.as_bytes();
+    if a_bytes.is_empty() {
+        return b_bytes.len();
+    }
+    if b_bytes.is_empty() {
+        return a_bytes.len();
+    }
+
+    let mut prev: Vec<usize> = (0..=b_bytes.len()).collect();
+    let mut curr = vec![0usize; b_bytes.len() + 1];
+
+    for (i, &ca) in a_bytes.iter().enumerate() {
+        curr[0] = i + 1;
+        for (j, &cb) in b_bytes.iter().enumerate() {
+            let cost = usize::from(ca != cb);
+            curr[j + 1] = (prev[j + 1] + 1).min(curr[j] + 1).min(prev[j] + cost);
+        }
+        std::mem::swap(&mut prev, &mut curr);
+    }
+
+    prev[b_bytes.len()]
+}
+
+fn contains_word_bounded(haystack: &str, needle: &str) -> bool {
+    if needle.is_empty() || haystack.len() < needle.len() {
+        return false;
+    }
+    let bytes = haystack.as_bytes();
+    let mut start = 0usize;
+    while let Some(rel) = haystack[start..].find(needle) {
+        let idx = start + rel;
+        let end = idx + needle.len();
+        let left_ok = idx == 0 || bytes[idx - 1] == b' ';
+        let right_ok = end == bytes.len() || bytes[end] == b' ';
+        if left_ok && right_ok {
+            return true;
+        }
+        start = idx + 1;
+    }
+    false
+}
+
+fn fuzzy_match_known_name(candidates: &[String], known_names: &[&str]) -> Option<String> {
+    let entries: Vec<(&str, String, String, String, usize)> = known_names
+        .iter()
+        .copied()
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .map(|name| {
+            let spaced = normalize_alnum_spaces(name);
+            let compact = normalize_compact(name);
+            let lookalike = normalize_ocr_lookalikes(&compact);
+            let word_count = spaced.split_whitespace().count().max(1);
+            (name, spaced, compact, lookalike, word_count)
+        })
+        .filter(|(_, _, compact, _, _)| !compact.is_empty())
+        .collect();
+
+    if entries.is_empty() || candidates.is_empty() {
+        return None;
+    }
+
+    // Tier 1: Exact normalized full-candidate match (prefer longest canonical name, earliest line).
+    let mut exact_best: Option<(usize, usize, &str)> = None;
+    for (line_idx, cand) in candidates.iter().enumerate() {
+        let cand_compact = normalize_compact(cand);
+        if cand_compact.is_empty() {
+            continue;
+        }
+        for &(name, _, ref compact, _, _) in &entries {
+            if cand_compact == *compact {
+                let better = match exact_best {
+                    None => true,
+                    Some((best_len, best_line, _)) => {
+                        compact.len() > best_len
+                            || (compact.len() == best_len && line_idx < best_line)
+                    }
+                };
+                if better {
+                    exact_best = Some((compact.len(), line_idx, name));
+                }
+            }
+        }
+    }
+    if let Some((_, _, name)) = exact_best {
+        return Some(name.to_string());
+    }
+
+    // Tier 2: Exact word-bounded substring match inside a candidate line.
+    let mut substr_best: Option<(usize, usize, &str)> = None;
+    for (line_idx, cand) in candidates.iter().enumerate() {
+        let cand_spaced = normalize_alnum_spaces(cand);
+        if cand_spaced.is_empty() {
+            continue;
+        }
+        for &(name, ref spaced, _, _, _) in &entries {
+            if spaced.len() >= 4 && contains_word_bounded(&cand_spaced, spaced) {
+                let better = match substr_best {
+                    None => true,
+                    Some((best_len, best_line, _)) => {
+                        spaced.len() > best_len
+                            || (spaced.len() == best_len && line_idx < best_line)
+                    }
+                };
+                if better {
+                    substr_best = Some((spaced.len(), line_idx, name));
+                }
+            }
+        }
+    }
+    if let Some((_, _, name)) = substr_best {
+        return Some(name.to_string());
+    }
+
+    // Tier 3: Fuzzy Levenshtein match over full candidates and matching-length word windows.
+    let mut fuzzy_best: Option<(f64, usize, usize, &str)> = None;
+    for (line_idx, cand) in candidates.iter().enumerate() {
+        if cand.len() > 72 {
+            continue;
+        }
+        let cand_spaced = normalize_alnum_spaces(cand);
+        if cand_spaced.is_empty() {
+            continue;
+        }
+        let words: Vec<&str> = cand_spaced.split_whitespace().collect();
+
+        for &(name, _, ref compact, ref lookalike, word_count) in &entries {
+            let mut slices_to_score: Vec<String> = Vec::new();
+            let full_compact = normalize_compact(&cand_spaced);
+            if !full_compact.is_empty() {
+                slices_to_score.push(full_compact);
+            }
+            if words.len() > word_count {
+                for window in words.windows(word_count) {
+                    let joined = window.concat();
+                    if !joined.is_empty() {
+                        slices_to_score.push(joined);
+                    }
+                }
+            }
+
+            for slice in &slices_to_score {
+                let max_len = slice.len().max(compact.len());
+                if max_len == 0 {
+                    continue;
+                }
+                let raw_dist = levenshtein_distance(slice, compact);
+                let lookalike_dist =
+                    levenshtein_distance(&normalize_ocr_lookalikes(slice), lookalike);
+                let dist = raw_dist.min(lookalike_dist);
+
+                let passes = if max_len <= 6 {
+                    dist <= 1
+                } else {
+                    let sim = 1.0 - (dist as f64 / max_len as f64);
+                    dist <= 4 && sim >= 0.78
+                };
+                if !passes {
+                    continue;
+                }
+
+                // Slightly prefer exact character match over lookalike-only match.
+                let base_sim = 1.0 - (dist as f64 / max_len as f64);
+                let sim = if raw_dist == dist {
+                    base_sim
+                } else {
+                    base_sim - 0.005
+                };
+                let better = match fuzzy_best {
+                    None => true,
+                    Some((best_sim, best_len, best_line, _)) => {
+                        sim > best_sim + 1e-9
+                            || ((sim - best_sim).abs() <= 1e-9
+                                && (compact.len() > best_len
+                                    || (compact.len() == best_len && line_idx < best_line)))
+                    }
+                };
+                if better {
+                    fuzzy_best = Some((sim, compact.len(), line_idx, name));
+                }
+            }
+        }
+    }
+
+    fuzzy_best.map(|(_, _, _, name)| name.to_string())
+}
+
+fn is_valid_weapon_level_cap(cap: u16) -> bool {
+    matches!(cap, 20 | 40 | 50 | 60 | 70 | 80 | 90)
+}
+
+fn parse_leading_u16(s: &str) -> Option<(u16, &str)> {
+    let trimmed = s.trim_start();
+    let digit_end = trimmed
+        .find(|c: char| !c.is_ascii_digit())
+        .unwrap_or(trimmed.len());
+    if digit_end == 0 {
+        return None;
+    }
+    let val = trimmed[..digit_end].parse::<u16>().ok()?;
+    Some((val, &trimmed[digit_end..]))
+}
+
+fn parse_weapon_level_from_line(line: &str) -> Option<u8> {
+    let lower: String = line.chars().map(fold_latin_char).collect();
+    let bytes = lower.as_bytes();
+
+    // 1. Explicit level prefixes: "lv", "iv", "1v", "|v", "niv", "level", "niveau".
+    let prefixes: &[&str] = &["niveau", "level", "niv", "lv", "iv", "1v", "|v"];
+    for &prefix in prefixes {
+        let mut search_from = 0usize;
+        while let Some(rel) = lower[search_from..].find(prefix) {
+            let idx = search_from + rel;
+            let left_ok = idx == 0 || !bytes[idx - 1].is_ascii_alphabetic();
+            let after_idx = idx + prefix.len();
+            if left_ok && after_idx < lower.len() {
+                let rest = lower[after_idx..]
+                    .trim_start_matches(|c: char| c == '.' || c == ':' || c.is_whitespace());
+                if let Some((lvl, after_lvl)) = parse_leading_u16(rest) {
+                    let after_trimmed = after_lvl.trim_start();
+                    if let Some(after_slash) = after_trimmed.strip_prefix('/') {
+                        if let Some((cap, _)) = parse_leading_u16(after_slash) {
+                            if (1..=90).contains(&lvl)
+                                && lvl <= cap
+                                && (20..=90).contains(&cap)
+                            {
+                                return u8::try_from(lvl).ok();
+                            }
+                        }
+                    } else if !after_trimmed.starts_with('%') && (1..=90).contains(&lvl) {
+                        return u8::try_from(lvl).ok();
+                    }
+                }
+            }
+            search_from = idx + 1;
+        }
+    }
+
+    // 2. Prefix-less fallback: "80/90" or "80 / 90" where cap is a valid weapon ascension cap.
+    for (slash_idx, _) in lower.match_indices('/') {
+        let left = lower[..slash_idx].trim_end();
+        let right = lower[slash_idx + 1..].trim_start();
+        let left_digit_start = left
+            .rfind(|c: char| !c.is_ascii_digit())
+            .map_or(0, |pos| pos + 1);
+        let left_num_str = &left[left_digit_start..];
+        if left_num_str.is_empty() || left_num_str.len() > 2 {
+            continue;
+        }
+        let Ok(lvl) = left_num_str.parse::<u16>() else {
+            continue;
+        };
+        if let Some((cap, after_cap)) = parse_leading_u16(right) {
+            if !after_cap.trim_start().starts_with('%')
+                && (1..=90).contains(&lvl)
+                && lvl <= cap
+                && is_valid_weapon_level_cap(cap)
+            {
+                return u8::try_from(lvl).ok();
+            }
+        }
+    }
+
+    None
+}
+
+fn parse_rank_digit_token(s: &str) -> Option<u8> {
+    let trimmed = s.trim_start_matches(|c: char| {
+        c == ':' || c == '.' || c == '-' || c == '#' || c.is_whitespace()
+    });
+    let mut chars = trimmed.chars();
+    let first = chars.next()?;
+    let next = chars.next();
+    let boundary_after = next.is_none_or(|c| !c.is_ascii_alphanumeric() && c != '%');
+    if !boundary_after {
+        return None;
+    }
+    match first {
+        '1'..='5' => Some((first as u8) - b'0'),
+        'i' | 'l' | '|' => Some(1),
+        _ => None,
+    }
+}
+
+fn parse_weapon_rank_from_line(line: &str) -> Option<u8> {
+    let lower: String = line.chars().map(fold_latin_char).collect();
+    let bytes = lower.as_bytes();
+
+    // 1. "Syntonization Rank X" / "Rang de syntonisation X" / "Rank X" / "Rang X".
+    for keyword in ["syntonization", "syntonisation", "rank", "rang"] {
+        let mut search_from = 0usize;
+        while let Some(rel) = lower[search_from..].find(keyword) {
+            let idx = search_from + rel;
+            let left_ok = idx == 0 || !bytes[idx - 1].is_ascii_alphabetic();
+            let after_idx = idx + keyword.len();
+            let right_ok =
+                after_idx == lower.len() || !bytes[after_idx].is_ascii_alphabetic();
+            if left_ok && right_ok {
+                let mut rest = lower[after_idx..].trim_start();
+                for sub in ["rank", "rang", "de syntonisation", "lv", "level"] {
+                    if let Some(stripped) = rest.strip_prefix(sub) {
+                        if stripped
+                            .chars()
+                            .next()
+                            .is_none_or(|c| !c.is_ascii_alphabetic())
+                        {
+                            rest = stripped.trim_start();
+                        }
+                    }
+                }
+                if let Some(rank) = parse_rank_digit_token(rest) {
+                    return Some(rank);
+                }
+            }
+            search_from = idx + 1;
+        }
+    }
+
+    // 2. Token-bounded shorthand "R1".."R5" or "R 1".."R 5".
+    for (idx, _) in lower.match_indices('r') {
+        let left_ok = idx == 0 || !bytes[idx - 1].is_ascii_alphanumeric();
+        if !left_ok {
+            continue;
+        }
+        let after = &lower[idx + 1..];
+        let trimmed_after = if let Some(stripped) = after.strip_prefix(' ') {
+            stripped
+        } else {
+            after
+        };
+        let mut chars = trimmed_after.chars();
+        if let Some(digit) = chars.next() {
+            if ('1'..='5').contains(&digit) {
+                let next = chars.next();
+                if next.is_none_or(|c| !c.is_ascii_alphanumeric() && c != '%' && c != '.') {
+                    return Some((digit as u8) - b'0');
+                }
+            }
+        }
+    }
+
+    None
+}
+
+fn parse_weapon_equipped_resonator(
+    lines: &[&str],
+    known_resonator_names: &[&str],
+) -> Option<String> {
+    if known_resonator_names.is_empty() {
+        return None;
+    }
+
+    for (idx, &line) in lines.iter().enumerate() {
+        let lower: String = line.chars().map(fold_latin_char).collect();
+        let anchor_end = lower
+            .find("equipped")
+            .map(|pos| pos + "equipped".len())
+            .or_else(|| lower.find("equipe").map(|pos| pos + "equipe".len()));
+
+        let Some(end_idx) = anchor_end else {
+            continue;
+        };
+
+        let mut trailing = lower[end_idx..].trim_start();
+        for prefix in ["by", "par", ":", "-", "·", "."] {
+            loop {
+                let trimmed = trailing.trim_start();
+                if let Some(rest) = trimmed.strip_prefix(prefix) {
+                    let is_word = prefix.chars().all(|c| c.is_ascii_alphabetic());
+                    if !is_word
+                        || rest
+                            .chars()
+                            .next()
+                            .is_none_or(|c| !c.is_ascii_alphanumeric())
+                    {
+                        trailing = rest.trim_start();
+                        continue;
+                    }
+                }
+                break;
+            }
+        }
+
+        let mut candidates: Vec<String> = Vec::new();
+        if !trailing.is_empty() {
+            candidates.push(trailing.to_string());
+        } else if let Some(&next_line) = lines.get(idx + 1) {
+            let next_trimmed = next_line.trim();
+            if !next_trimmed.is_empty() {
+                candidates.push(next_trimmed.to_string());
+            }
+        }
+
+        if let Some(matched) = fuzzy_match_known_name(&candidates, known_resonator_names) {
+            return Some(matched);
+        }
+    }
+
+    None
+}
+
+fn is_weapon_metadata_or_stat_line(line: &str) -> bool {
+    let norm = normalize_alnum_spaces(line);
+    if norm.is_empty() {
+        return true;
+    }
+    matches!(
+        norm.as_str(),
+        "broadblade" | "sword" | "pistols" | "gauntlets" | "rectifier"
+    ) || norm.starts_with("equipped")
+        || norm.starts_with("equipe")
+        || norm.starts_with("syntonization")
+        || norm.starts_with("syntonisation")
+        || norm.starts_with("rank ")
+        || norm.starts_with("rang ")
+        || norm.starts_with("atk ")
+        || norm.starts_with("crit ")
+        || norm.starts_with("energy regen")
+        || norm.starts_with("hp ")
+        || norm.starts_with("def ")
+}
+
+fn strip_inline_level_or_rank(line: &str) -> String {
+    let lower: String = line.chars().map(fold_latin_char).collect();
+    let mut cut = lower.len();
+    for marker in [
+        " lv.",
+        " lv ",
+        " niv.",
+        " niv ",
+        " rank ",
+        " rang ",
+        " syntonization",
+    ] {
+        if let Some(pos) = lower.find(marker) {
+            cut = cut.min(pos);
+        }
+    }
+    lower[..cut].trim().to_string()
+}
+
+/// Parses OCR text extracted from the in-game Backpack → Weapons detail panel into a
+/// [`ParsedWeaponBagCard`], matching the weapon title against `known_weapon_names` and any
+/// `"Equipped: <Resonator>"` / `"Equipped by <Resonator>"` line against `known_resonator_names`.
+#[must_use]
+pub fn parse_weapon_bag_ocr_text(
+    raw_ocr_text: &str,
+    known_weapon_names: &[&str],
+    known_resonator_names: &[&str],
+) -> ParsedWeaponBagCard {
+    let lines: Vec<&str> = raw_ocr_text
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect();
+
+    let mut warnings = Vec::new();
+    if lines.is_empty() {
+        warnings.push("Weapon OCR text was empty".to_string());
+        return ParsedWeaponBagCard {
+            weapon_name: None,
+            level: None,
+            rank: None,
+            equipped_by_resonator: None,
+            warnings,
+        };
+    }
+
+    let level = lines.iter().find_map(|line| parse_weapon_level_from_line(line));
+    let rank = lines.iter().find_map(|line| parse_weapon_rank_from_line(line));
+    let equipped_by_resonator = parse_weapon_equipped_resonator(&lines, known_resonator_names);
+
+    let mut weapon_candidates: Vec<String> = Vec::new();
+    let mut title_lines: Vec<String> = Vec::new();
+    for &line in &lines {
+        if is_weapon_metadata_or_stat_line(line) {
+            continue;
+        }
+        let cleaned = strip_inline_level_or_rank(line);
+        if !cleaned.is_empty() {
+            weapon_candidates.push(cleaned.clone());
+            title_lines.push(cleaned);
+        }
+        if line != title_lines.last().map(String::as_str).unwrap_or("") {
+            weapon_candidates.push(line.to_string());
+        }
+    }
+    // Also test consecutive 2-line joins for wrapped weapon titles (e.g., "Emerald of\nGenesis").
+    for pair in title_lines.windows(2) {
+        if pair[0].len() <= 32 && pair[1].len() <= 32 {
+            weapon_candidates.push(format!("{} {}", pair[0], pair[1]));
+        }
+    }
+
+    let weapon_name = fuzzy_match_known_name(&weapon_candidates, known_weapon_names);
+
+    if weapon_name.is_none() {
+        warnings.push("Could not match any known weapon name from OCR text".to_string());
+    } else {
+        if level.is_none() {
+            warnings.push("Weapon level not detected in OCR text".to_string());
+        }
+        if rank.is_none() {
+            warnings.push("Weapon Syntonization rank not detected in OCR text".to_string());
+        }
+    }
+
+    ParsedWeaponBagCard {
+        weapon_name,
+        level,
+        rank,
+        equipped_by_resonator,
+        warnings,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -6579,5 +7172,84 @@ mod tests {
             classify_backpack_sonata_icon(&blue_frame, &["molten_rift", "sierra_gale"]),
             None
         );
+    }
+
+    #[test]
+    fn parse_weapon_bag_ocr_text_extracts_clean_and_noisy_weapon_cards() {
+        let weapons = &[
+            "Ages of Harvest",
+            "Lethean Elegy",
+            "Emerald of Genesis",
+            "Stringmaster",
+            "Variation",
+            "Blazing Brilliance",
+            "Defier's Thorn",
+        ];
+        let resonators = &[
+            "Jinhsi",
+            "Phrolova",
+            "Shorekeeper",
+            "Rover (Havoc)",
+            "Changli",
+        ];
+
+        // 1. Clean English Backpack card with Syntonization Rank + Equipped: Phrolova.
+        let clean = parse_weapon_bag_ocr_text(
+            "Lethean Elegy\nRectifier\nLv.90/90\nSyntonization Rank 1\nATK 587\nCrit. Rate 24.3%\nEquipped: Phrolova",
+            weapons,
+            resonators,
+        );
+        assert_eq!(clean.weapon_name.as_deref(), Some("Lethean Elegy"));
+        assert_eq!(clean.level, Some(90));
+        assert_eq!(clean.rank, Some(1));
+        assert_eq!(clean.equipped_by_resonator.as_deref(), Some("Phrolova"));
+        assert!(clean.warnings.is_empty());
+
+        // 2. Spaced level, Rank 5, and "Equipped by Shorekeeper".
+        let spaced = parse_weapon_bag_ocr_text(
+            "Variation\nLv 80 / 90\nRank 5\nEnergy Regen 51.8%\nEquipped by Shorekeeper",
+            weapons,
+            resonators,
+        );
+        assert_eq!(spaced.weapon_name.as_deref(), Some("Variation"));
+        assert_eq!(spaced.level, Some(80));
+        assert_eq!(spaced.rank, Some(5));
+        assert_eq!(
+            spaced.equipped_by_resonator.as_deref(),
+            Some("Shorekeeper")
+        );
+        assert!(spaced.warnings.is_empty());
+
+        // 3. Noisy OCR: lookalike letters in weapon name, "Iv.70/80", shorthand "R3", wrapped title, French equipped line.
+        let noisy = parse_weapon_bag_ocr_text(
+            "Ages of Harve5t\nIv.70/80\nR3\nÉquipé par Jinhsi",
+            weapons,
+            resonators,
+        );
+        assert_eq!(noisy.weapon_name.as_deref(), Some("Ages of Harvest"));
+        assert_eq!(noisy.level, Some(70));
+        assert_eq!(noisy.rank, Some(3));
+        assert_eq!(noisy.equipped_by_resonator.as_deref(), Some("Jinhsi"));
+        assert!(noisy.warnings.is_empty());
+
+        // 4. Wrapped two-line weapon title, apostrophe stripped, unequipped, no false R match on "Rectifier" / "CR".
+        let wrapped = parse_weapon_bag_ocr_text(
+            "Emerald of\nGenesis\nSword\nLv. 60/60\nSyntonization Rank l\nCrit. Rate 24.3%",
+            weapons,
+            resonators,
+        );
+        assert_eq!(wrapped.weapon_name.as_deref(), Some("Emerald of Genesis"));
+        assert_eq!(wrapped.level, Some(60));
+        assert_eq!(wrapped.rank, Some(1));
+        assert_eq!(wrapped.equipped_by_resonator, None);
+        assert!(wrapped.warnings.is_empty());
+
+        // 5. Empty OCR produces clear warning and all-None fields.
+        let empty = parse_weapon_bag_ocr_text("   \n  ", weapons, resonators);
+        assert_eq!(empty.weapon_name, None);
+        assert_eq!(empty.level, None);
+        assert_eq!(empty.rank, None);
+        assert_eq!(empty.equipped_by_resonator, None);
+        assert!(!empty.warnings.is_empty());
     }
 }

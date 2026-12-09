@@ -1,0 +1,440 @@
+import { render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { describe, expect, it, vi } from "vitest";
+import type {
+  AccountResources,
+  OwnedWeapon,
+  StaticCatalogResponse,
+  WeaponScanResult,
+} from "../../shared/ipc";
+import { AccountInventorySection } from "./AccountInventorySection";
+
+const SAMPLE_CATALOG: StaticCatalogResponse = {
+  schema_version: "v1",
+  sonata_sets: [],
+  resonators: [
+    {
+      id: "phrolova",
+      name: "Phrolova",
+      element: "Havoc",
+      rarity: 5,
+      weapon_type: "Rectifier",
+      base_stats_lvl90: {
+        id: "phrolova",
+        name: "Phrolova",
+        element: "Havoc",
+        level: 90,
+        base_atk: 438,
+        base_hp: 10500,
+        base_def: 1180,
+        base_crit_rate: 0.05,
+        base_crit_dmg: 1.5,
+        base_energy_regen: 1.0,
+      },
+      skill_multipliers: {},
+    },
+    {
+      id: "jinhsi",
+      name: "Jinhsi",
+      element: "Spectro",
+      rarity: 5,
+      weapon_type: "Broadblade",
+      base_stats_lvl90: {
+        id: "jinhsi",
+        name: "Jinhsi",
+        element: "Spectro",
+        level: 90,
+        base_atk: 412.5,
+        base_hp: 10825,
+        base_def: 1258,
+        base_crit_rate: 0.05,
+        base_crit_dmg: 1.5,
+        base_energy_regen: 1.0,
+      },
+      skill_multipliers: {},
+    },
+    {
+      id: "camellya",
+      name: "Camellya",
+      element: "Havoc",
+      rarity: 5,
+      weapon_type: "Sword",
+      base_stats_lvl90: {
+        id: "camellya",
+        name: "Camellya",
+        element: "Havoc",
+        level: 90,
+        base_atk: 450,
+        base_hp: 10325,
+        base_def: 1161,
+        base_crit_rate: 0.05,
+        base_crit_dmg: 1.5,
+        base_energy_regen: 1.0,
+      },
+      skill_multipliers: {},
+    },
+  ],
+  weapons: [
+    {
+      id: "lethean_elegy",
+      name: "Lethean Elegy",
+      weapon_type: "Rectifier",
+      rarity: 5,
+      ranks: [],
+    },
+    {
+      id: "ages_of_harvest",
+      name: "Ages of Harvest",
+      weapon_type: "Broadblade",
+      rarity: 5,
+      ranks: [],
+    },
+    {
+      id: "emerald_of_genesis",
+      name: "Emerald of Genesis",
+      weapon_type: "Sword",
+      rarity: 5,
+      ranks: [],
+    },
+  ],
+  toa_floors: [],
+};
+
+const EMPTY_RESOURCES: AccountResources = {
+  mode: "quick",
+  shell_credits: 0,
+  resonator_exp: 0,
+  weapon_exp: 0,
+  echo_exp: 0,
+  premium_tuners: 0,
+  crystal_solvents: 0,
+  generic_forgery_gold: 0,
+  generic_weekly_boss_mats: 0,
+  forgery_gold_by_weapon_type: {},
+  weekly_boss_mats_by_key: {},
+  overworld_boss_mats_by_key: {},
+  ascension_flowers_by_key: {},
+  updated_at: "",
+};
+
+describe("AccountInventorySection", () => {
+  it("renders account completeness counters accurately", async () => {
+    const initialWeapons: OwnedWeapon[] = [
+      {
+        id: "ow-1",
+        weapon_id: "lethean_elegy",
+        level: 90,
+        rank: 1,
+        equipped_by_resonator: "phrolova",
+        locked: false,
+        updated_at: "2026-12-09T10:00:00Z",
+      },
+      {
+        id: "ow-2",
+        weapon_id: "ages_of_harvest",
+        level: 80,
+        rank: 2,
+        equipped_by_resonator: "jinhsi",
+        locked: false,
+        updated_at: "2026-12-09T10:00:00Z",
+      },
+    ];
+
+    render(
+      <AccountInventorySection
+        catalog={SAMPLE_CATALOG}
+        echoCount={42}
+        resonatorBuildCount={7}
+        onListOwnedWeapons={vi.fn().mockResolvedValue(initialWeapons)}
+        onGetAccountResources={vi.fn().mockResolvedValue({ ...EMPTY_RESOURCES, mode: "detailed" })}
+      />,
+    );
+
+    expect(screen.getByTestId("account-summary-echoes")).toHaveTextContent("42");
+    expect(screen.getByTestId("account-summary-resonators")).toHaveTextContent("7");
+    await waitFor(() => {
+      expect(screen.getByTestId("account-summary-weapons")).toHaveTextContent("2");
+      expect(screen.getByTestId("account-summary-resource-mode")).toHaveTextContent("Détaillé");
+    });
+  });
+
+  it("supports adding, editing, filtering by weapon class, and deleting owned weapons manually", async () => {
+    const user = userEvent.setup();
+    let store: OwnedWeapon[] = [
+      {
+        id: "ow-existing",
+        weapon_id: "ages_of_harvest",
+        level: 80,
+        rank: 1,
+        equipped_by_resonator: "jinhsi",
+        locked: false,
+        updated_at: "2026-12-09T10:00:00Z",
+      },
+    ];
+
+    const mockList = vi.fn(async () => [...store]);
+    const mockUpsert = vi.fn(async (weapon: OwnedWeapon) => {
+      store = [...store.filter((w) => w.id !== weapon.id), weapon];
+      return weapon;
+    });
+    const mockDelete = vi.fn(async (id: string) => {
+      store = store.filter((w) => w.id !== id);
+      return true;
+    });
+
+    render(
+      <AccountInventorySection
+        catalog={SAMPLE_CATALOG}
+        echoCount={10}
+        resonatorBuildCount={2}
+        onListOwnedWeapons={mockList}
+        onUpsertOwnedWeapon={mockUpsert}
+        onDeleteOwnedWeapon={mockDelete}
+        onGetAccountResources={vi.fn().mockResolvedValue(EMPTY_RESOURCES)}
+      />,
+    );
+
+    await screen.findByTestId("owned-weapon-card-ow-existing");
+
+    // Add a Rectifier weapon manually
+    await user.selectOptions(screen.getByLabelText("Arme"), "lethean_elegy");
+    const levelInput = screen.getByLabelText("Niveau arme (1–90)");
+    await user.clear(levelInput);
+    await user.type(levelInput, "90");
+    await user.selectOptions(screen.getByLabelText("Rang (R1–R5)"), "3");
+    await user.selectOptions(screen.getByLabelText("Porteur (optionnel)"), "phrolova");
+
+    await user.click(screen.getByRole("button", { name: "Enregistrer l'arme" }));
+
+    await waitFor(() => {
+      expect(mockUpsert).toHaveBeenCalledWith(
+        expect.objectContaining({
+          weapon_id: "lethean_elegy",
+          level: 90,
+          rank: 3,
+          equipped_by_resonator: "phrolova",
+        }),
+      );
+    });
+
+    expect(screen.getByTestId("account-summary-weapons")).toHaveTextContent("2");
+
+    // Filter by weapon class: Broadblade -> shows only Ages of Harvest
+    const filters = screen.getByTestId("weapon-class-filters");
+    await user.click(within(filters).getByRole("button", { name: /Broadblade/ }));
+    expect(screen.getByTestId("owned-weapon-card-ow-existing")).toBeInTheDocument();
+    expect(screen.queryByText("Lethean Elegy", { selector: "h3" })).not.toBeInTheDocument();
+
+    // Filter by Rectifier -> shows only Lethean Elegy
+    await user.click(within(filters).getByRole("button", { name: /Rectifier/ }));
+    expect(screen.queryByTestId("owned-weapon-card-ow-existing")).not.toBeInTheDocument();
+    expect(screen.getByText("Lethean Elegy", { selector: "h3" })).toBeInTheDocument();
+
+    // Back to Toutes
+    await user.click(within(filters).getByRole("button", { name: /Toutes/ }));
+
+    // Edit existing weapon
+    const existingCard = screen.getByTestId("owned-weapon-card-ow-existing");
+    await user.click(within(existingCard).getByRole("button", { name: "Modifier" }));
+    expect(screen.getByTestId("weapon-edit-mode-banner")).toBeInTheDocument();
+
+    const editLevelInput = screen.getByLabelText("Niveau arme (1–90)");
+    await user.clear(editLevelInput);
+    await user.type(editLevelInput, "90");
+    await user.selectOptions(screen.getByLabelText("Rang (R1–R5)"), "2");
+    await user.click(screen.getByRole("button", { name: "Mettre à jour l'arme" }));
+
+    await waitFor(() => {
+      expect(mockUpsert).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          id: "ow-existing",
+          weapon_id: "ages_of_harvest",
+          level: 90,
+          rank: 2,
+        }),
+      );
+    });
+    expect(screen.getByTestId("owned-weapon-card-ow-existing")).toHaveTextContent("Lv.90");
+    expect(screen.getByTestId("owned-weapon-card-ow-existing")).toHaveTextContent("R2");
+
+    // Delete existing weapon
+    await user.click(
+      within(screen.getByTestId("owned-weapon-card-ow-existing")).getByRole("button", {
+        name: "Supprimer Ages of Harvest",
+      }),
+    );
+
+    await waitFor(() => {
+      expect(mockDelete).toHaveBeenCalledWith("ow-existing");
+    });
+    expect(screen.queryByTestId("owned-weapon-card-ow-existing")).not.toBeInTheDocument();
+    expect(screen.getByTestId("account-summary-weapons")).toHaveTextContent("1");
+  });
+
+  it("triggers syncOwnedWeaponsFromBuilds and scanScreenWeaponOnce(true) and displays scan warnings", async () => {
+    const user = userEvent.setup();
+    let store: OwnedWeapon[] = [];
+
+    const mockList = vi.fn(async () => [...store]);
+    const mockSync = vi.fn(async () => {
+      store = [
+        {
+          id: "ow-sync-1",
+          weapon_id: "lethean_elegy",
+          level: 90,
+          rank: 1,
+          equipped_by_resonator: "phrolova",
+          locked: false,
+          updated_at: "2026-12-09T11:00:00Z",
+        },
+      ];
+      return [...store];
+    });
+    const scanResult: WeaponScanResult = {
+      weapon_id: "emerald_of_genesis",
+      weapon_name: "Emerald of Genesis",
+      level: 80,
+      rank: 2,
+      equipped_by_resonator: "camellya",
+      saved_weapon: {
+        id: "ow-scan-1",
+        weapon_id: "emerald_of_genesis",
+        level: 80,
+        rank: 2,
+        equipped_by_resonator: "camellya",
+        locked: false,
+        updated_at: "2026-12-09T11:05:00Z",
+      },
+      raw_ocr_text: "Emerald of Genesis Lv.80/90 Rank 2 Equipped: Camellya",
+      warnings: ["Rang confirmé via heuristique OCR"],
+    };
+    const mockScan = vi.fn(async (saveToInventory?: boolean) => {
+      if (saveToInventory && scanResult.saved_weapon) {
+        store = [...store, scanResult.saved_weapon];
+      }
+      return scanResult;
+    });
+
+    render(
+      <AccountInventorySection
+        catalog={SAMPLE_CATALOG}
+        echoCount={5}
+        resonatorBuildCount={1}
+        onListOwnedWeapons={mockList}
+        onSyncOwnedWeaponsFromBuilds={mockSync}
+        onScanScreenWeaponOnce={mockScan}
+        onGetAccountResources={vi.fn().mockResolvedValue(EMPTY_RESOURCES)}
+      />,
+    );
+
+    // Sync from builds
+    await user.click(screen.getByRole("button", { name: "Importer depuis mes builds persos" }));
+    await waitFor(() => {
+      expect(mockSync).toHaveBeenCalledTimes(1);
+    });
+    expect(await screen.findByTestId("owned-weapon-card-ow-sync-1")).toHaveTextContent(
+      "Lethean Elegy",
+    );
+
+    // Scan weapon on screen
+    await user.click(screen.getByRole("button", { name: "Scanner arme à l'écran" }));
+    await waitFor(() => {
+      expect(mockScan).toHaveBeenCalledWith(true);
+    });
+
+    const scanBanner = await screen.findByTestId("weapon-scan-result");
+    expect(scanBanner).toHaveTextContent("Emerald of Genesis");
+    expect(scanBanner).toHaveTextContent("Lv.80");
+    expect(scanBanner).toHaveTextContent("R2");
+    expect(screen.getByTestId("weapon-scan-warnings")).toHaveTextContent(
+      "Rang confirmé via heuristique OCR",
+    );
+    expect(await screen.findByTestId("owned-weapon-card-ow-scan-1")).toHaveTextContent(
+      "Emerald of Genesis",
+    );
+  });
+
+  it("switches between Mode Rapide and Mode Détaillé without losing entered values and saves AccountResources", async () => {
+    const user = userEvent.setup();
+    const mockSaveResources = vi.fn(async (resources: AccountResources) => resources);
+    const mockNotify = vi.fn();
+
+    render(
+      <AccountInventorySection
+        catalog={SAMPLE_CATALOG}
+        echoCount={12}
+        resonatorBuildCount={3}
+        onListOwnedWeapons={vi.fn().mockResolvedValue([])}
+        onGetAccountResources={vi.fn().mockResolvedValue(EMPTY_RESOURCES)}
+        onSaveAccountResources={mockSaveResources}
+        onNotify={mockNotify}
+      />,
+    );
+
+    // Quick mode default: increment Shell Credits +100k and Premium Tuners +100
+    await user.click(screen.getByRole("button", { name: "Shell Credits +100k" }));
+    await user.click(screen.getByRole("button", { name: "Premium Tuners +100" }));
+    await user.click(screen.getByRole("button", { name: "Crystal Solvents +10" }));
+
+    expect(screen.getByLabelText("Shell Credits")).toHaveValue(100_000);
+    expect(screen.getByLabelText("Premium Tuners")).toHaveValue(100);
+    expect(screen.getByLabelText("Crystal Solvents")).toHaveValue(10);
+    expect(screen.queryByTestId("detailed-resources-panel")).not.toBeInTheDocument();
+
+    // Switch to Mode Détaillé -> quick values preserved
+    await user.click(screen.getByRole("button", { name: "Mode Détaillé" }));
+    expect(screen.getByTestId("detailed-resources-panel")).toBeInTheDocument();
+    expect(screen.getByLabelText("Shell Credits")).toHaveValue(100_000);
+    expect(screen.getByLabelText("Premium Tuners")).toHaveValue(100);
+
+    // Edit Forgery Rectifier and add custom Weekly Boss mat
+    await user.click(screen.getByRole("button", { name: "Forgery Rectifier +10" }));
+    expect(screen.getByLabelText("Forgery Rectifier")).toHaveValue(10);
+
+    const weeklyGroup = screen.getByTestId("material-group-weekly-boss");
+    await user.type(within(weeklyGroup).getByLabelText("Nom / clé"), "Dreamless Feather");
+    const qtyInput = within(weeklyGroup).getByLabelText("Qté");
+    await user.clear(qtyInput);
+    await user.type(qtyInput, "6");
+    await user.click(
+      within(weeklyGroup).getByRole("button", { name: "Ajouter Matériaux Boss Hebdo" }),
+    );
+
+    expect(screen.getByTestId("material-row-weekly-boss-Dreamless Feather")).toBeInTheDocument();
+
+    // Switch back to Mode Rapide and then back to Mode Détaillé -> zero data loss
+    await user.click(screen.getByRole("button", { name: "Mode Rapide" }));
+    expect(screen.queryByTestId("detailed-resources-panel")).not.toBeInTheDocument();
+    expect(screen.getByLabelText("Shell Credits")).toHaveValue(100_000);
+
+    await user.click(screen.getByRole("button", { name: "Mode Détaillé" }));
+    expect(screen.getByLabelText("Forgery Rectifier")).toHaveValue(10);
+    expect(screen.getByTestId("material-row-weekly-boss-Dreamless Feather")).toBeInTheDocument();
+
+    // Save stock
+    await user.click(screen.getByRole("button", { name: "Enregistrer le stock" }));
+
+    await waitFor(() => {
+      expect(mockSaveResources).toHaveBeenCalledWith(
+        expect.objectContaining({
+          mode: "detailed",
+          shell_credits: 100_000,
+          premium_tuners: 100,
+          crystal_solvents: 10,
+          forgery_gold_by_weapon_type: expect.objectContaining({ Rectifier: 10 }),
+          weekly_boss_mats_by_key: { "Dreamless Feather": 6 },
+        }),
+      );
+    });
+
+    expect(screen.getByTestId("account-resources-status")).toHaveTextContent(
+      "Stock de ressources enregistré (Mode Détaillé).",
+    );
+    expect(mockNotify).toHaveBeenCalledWith(
+      expect.objectContaining({
+        tone: "success",
+        title: "Stock de ressources enregistré",
+      }),
+    );
+  });
+});

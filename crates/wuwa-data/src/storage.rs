@@ -1,7 +1,9 @@
 //! Local SQLite persistence repository with embedded versioned migrations.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use rusqlite::{params, Connection, Transaction, TransactionBehavior};
 use serde::{Deserialize, Serialize};
@@ -36,6 +38,10 @@ const MIGRATIONS: &[Migration] = &[
         version: 5,
         sql: include_str!("../migrations/0005_echo_quantity.sql"),
     },
+    Migration {
+        version: 6,
+        sql: include_str!("../migrations/0006_account_inventory.sql"),
+    },
 ];
 
 const ECHO_MAIN_STAT_PATH: &str = "<sqlite:echoes.main_stat_kind_json>";
@@ -43,6 +49,9 @@ const ECHO_SUBSTATS_PATH: &str = "<sqlite:echoes.substats_json>";
 const FORTE_LEVELS_PATH: &str = "<sqlite:resonator_builds.forte_levels_json>";
 const TEAM_MEMBERS_PATH: &str = "<sqlite:teams.member_ids_json>";
 const COMBAT_EVENTS_PATH: &str = "<sqlite:combat_runs.events_json>";
+const ACCOUNT_RESOURCES_PATH: &str = "<sqlite:account_resources.payload_json>";
+
+static OWNED_WEAPON_ID_COUNTER: AtomicU64 = AtomicU64::new(1);
 const UPSERT_ECHO_SQL: &str = "INSERT INTO echoes (
                 id, name, cost, sonata_set, main_stat_kind_json,
                 main_stat_value, substats_json, locked_by_resonator, quantity, updated_at
@@ -140,6 +149,104 @@ pub struct CombatRunRecord {
     pub note: Option<String>,
     /// ISO-8601 UTC timestamp when the run was recorded (if empty on insert, filled by SQLite UTC clock).
     pub created_at: String,
+}
+
+/// Owned Weapon instance persisted in SQLite (`owned_weapons`).
+///
+/// Multiple copies of the same static `weapon_id` (e.g., two copies of *Variation*) are
+/// distinguished by their unique `id`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OwnedWeapon {
+    /// Unique owned weapon instance identifier (auto-generated as `wpn_<ms>_<seq>` if empty on upsert).
+    #[serde(default)]
+    pub id: String,
+    /// Canonical static weapon identifier referencing `data/v1/weapons.json` (trimmed lowercase).
+    pub weapon_id: String,
+    /// Weapon level (`1..=90`).
+    pub level: u8,
+    /// Weapon Syntonization rank (`1..=5`).
+    pub rank: u8,
+    /// Optional Resonator ID currently equipping this weapon (trimmed lowercase when `Some`).
+    #[serde(default)]
+    pub equipped_by_resonator: Option<String>,
+    /// Whether this weapon is locked in-game.
+    #[serde(default)]
+    pub locked: bool,
+    /// ISO-8601 UTC timestamp of the last update (filled by SQLite UTC clock if empty).
+    #[serde(default)]
+    pub updated_at: String,
+}
+
+/// Granularity mode for the persisted account progression resource inventory.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ResourceInventoryMode {
+    /// Lightweight summary mode using generic Forgery gold boxes and generic weekly boss materials.
+    #[default]
+    Quick,
+    /// Detailed per-material mode tracking Forgery by weapon class, weekly/overworld boss drops, and flowers.
+    Detailed,
+}
+
+impl ResourceInventoryMode {
+    /// Returns the canonical SQLite/JSON snake_case label (`"quick"` or `"detailed"`).
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Quick => "quick",
+            Self::Detailed => "detailed",
+        }
+    }
+
+    fn from_db_str(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "detailed" => Self::Detailed,
+            _ => Self::Quick,
+        }
+    }
+}
+
+/// Persisted account-wide progression resource stock (`account_resources` singleton table).
+///
+/// Switching `mode` between [`ResourceInventoryMode::Quick`] and [`ResourceInventoryMode::Detailed`]
+/// preserves all fields from both modes without data loss.
+///
+/// EXP fields are expressed in standard gold/premium item equivalents for fast manual entry:
+/// - `resonator_exp`: count of Premium Resonance Potions (20,000 Resonator EXP each)
+/// - `weapon_exp`: count of Premium Energy Cores (20,000 Weapon EXP each)
+/// - `echo_exp`: count of Premium Sealed Tubes (5,000 Echo EXP each)
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AccountResources {
+    /// Active inventory granularity mode (`"quick"` by default).
+    pub mode: ResourceInventoryMode,
+    /// Available Shell Credits.
+    pub shell_credits: u64,
+    /// Resonator EXP stock counted in Premium Resonance Potion equivalents (20,000 EXP each).
+    pub resonator_exp: u64,
+    /// Weapon EXP stock counted in Premium Energy Core equivalents (20,000 EXP each).
+    pub weapon_exp: u64,
+    /// Echo EXP stock counted in Premium Sealed Tube equivalents (5,000 EXP each).
+    pub echo_exp: u64,
+    /// Available Premium Tuners.
+    pub premium_tuners: u64,
+    /// Available Crystal Solvents (60 Waveplates each).
+    pub crystal_solvents: u32,
+    /// Generic gold-tier Forgery supply boxes / equivalents (Quick mode).
+    pub generic_forgery_gold: u32,
+    /// Generic weekly boss challenge materials (Quick mode).
+    pub generic_weekly_boss_mats: u32,
+    /// Gold-tier Forgery material equivalents keyed by weapon class
+    /// (`"Broadblade"`, `"Sword"`, `"Pistols"`, `"Gauntlets"`, `"Rectifier"`).
+    pub forgery_gold_by_weapon_type: BTreeMap<String, u32>,
+    /// Weekly boss challenge materials keyed by canonical material identifier.
+    pub weekly_boss_mats_by_key: BTreeMap<String, u32>,
+    /// Overworld boss ascension materials keyed by canonical material identifier.
+    pub overworld_boss_mats_by_key: BTreeMap<String, u32>,
+    /// Regional ascension flowers / specialties keyed by canonical material identifier.
+    pub ascension_flowers_by_key: BTreeMap<String, u32>,
+    /// ISO-8601 UTC timestamp of the last save (filled by SQLite UTC clock if empty).
+    pub updated_at: String,
 }
 
 /// Local SQLite repository for Resonator builds, Echo inventory, team presets, and combat runs.
@@ -882,6 +989,256 @@ impl SqliteRepository {
             .execute("DELETE FROM app_settings WHERE key = ?1", [key])?;
         Ok(affected > 0)
     }
+
+    /// Lists all owned weapons ordered deterministically by `weapon_id ASC, level DESC, rank DESC, id ASC`.
+    pub fn list_owned_weapons(&self) -> Result<Vec<OwnedWeapon>, DataError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, weapon_id, level, rank, equipped_by_resonator, locked, updated_at
+             FROM owned_weapons
+             ORDER BY weapon_id ASC, level DESC, rank DESC, id ASC",
+        )?;
+        let raw_rows = stmt.query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, i64>(2)?,
+                row.get::<_, i64>(3)?,
+                row.get::<_, Option<String>>(4)?,
+                row.get::<_, i64>(5)?,
+                row.get::<_, String>(6)?,
+            ))
+        })?;
+
+        let mut weapons = Vec::new();
+        for raw_row in raw_rows {
+            let (id, weapon_id, level_raw, rank_raw, equipped_by_resonator, locked_raw, updated_at) =
+                raw_row?;
+            weapons.push(OwnedWeapon {
+                id,
+                weapon_id,
+                level: i64_to_u8("owned_weapons.level", level_raw)?,
+                rank: i64_to_u8("owned_weapons.rank", rank_raw)?,
+                equipped_by_resonator,
+                locked: locked_raw != 0,
+                updated_at,
+            });
+        }
+        Ok(weapons)
+    }
+
+    /// Validates, normalizes, and inserts or updates an [`OwnedWeapon`] in SQLite.
+    ///
+    /// If `weapon.id` is empty/whitespace, a unique `wpn_<unix_ms>_<seq>` ID is auto-generated.
+    /// `weapon_id` and `equipped_by_resonator` (when non-empty) are normalized to trimmed lowercase.
+    /// Returns the persisted [`OwnedWeapon`] including the resolved `id` and `updated_at`.
+    pub fn upsert_owned_weapon(&self, weapon: &OwnedWeapon) -> Result<OwnedWeapon, DataError> {
+        validate_owned_weapon(weapon)?;
+        let normalized = normalize_owned_weapon(weapon);
+
+        self.conn.execute(
+            "INSERT INTO owned_weapons (
+                id, weapon_id, level, rank, equipped_by_resonator, locked, updated_at
+            ) VALUES (
+                ?1, ?2, ?3, ?4, ?5, ?6,
+                COALESCE(NULLIF(?7, ''), strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+            )
+            ON CONFLICT(id) DO UPDATE SET
+                weapon_id = excluded.weapon_id,
+                level = excluded.level,
+                rank = excluded.rank,
+                equipped_by_resonator = excluded.equipped_by_resonator,
+                locked = excluded.locked,
+                updated_at = excluded.updated_at",
+            params![
+                normalized.id,
+                normalized.weapon_id,
+                i64::from(normalized.level),
+                i64::from(normalized.rank),
+                normalized.equipped_by_resonator,
+                i64::from(u8::from(normalized.locked)),
+                normalized.updated_at,
+            ],
+        )?;
+
+        self.get_owned_weapon(&normalized.id)?
+            .ok_or_else(|| DataError::NotFound {
+                entity: "owned_weapon",
+                id: normalized.id,
+            })
+    }
+
+    /// Fetches a single [`OwnedWeapon`] by ID, returning `Ok(None)` if not found.
+    pub fn get_owned_weapon(&self, id: &str) -> Result<Option<OwnedWeapon>, DataError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, weapon_id, level, rank, equipped_by_resonator, locked, updated_at
+             FROM owned_weapons
+             WHERE id = ?1",
+        )?;
+        let mut rows = stmt.query([id])?;
+        if let Some(row) = rows.next()? {
+            let level_raw: i64 = row.get(2)?;
+            let rank_raw: i64 = row.get(3)?;
+            let locked_raw: i64 = row.get(5)?;
+            Ok(Some(OwnedWeapon {
+                id: row.get(0)?,
+                weapon_id: row.get(1)?,
+                level: i64_to_u8("owned_weapons.level", level_raw)?,
+                rank: i64_to_u8("owned_weapons.rank", rank_raw)?,
+                equipped_by_resonator: row.get(4)?,
+                locked: locked_raw != 0,
+                updated_at: row.get(6)?,
+            }))
+        } else {
+            Ok(None)
+        }
+    }
+
+    /// Deletes an owned weapon by ID. Returns `true` if a row was deleted, `false` otherwise.
+    pub fn delete_owned_weapon(&self, id: &str) -> Result<bool, DataError> {
+        let affected = self
+            .conn
+            .execute("DELETE FROM owned_weapons WHERE id = ?1", [id])?;
+        Ok(affected > 0)
+    }
+
+    /// Synchronizes `owned_weapons` from saved `resonator_builds` inside one SQLite transaction.
+    ///
+    /// For every [`SavedResonatorBuild`] with `Some(weapon_id)`:
+    /// - If an `owned_weapons` row is already equipped by that resonator with that `weapon_id`,
+    ///   updates its `level` and `rank` if they differ.
+    /// - Otherwise inserts a new `owned_weapons` row with that build's `weapon_level`,
+    ///   `weapon_rank`, and `equipped_by_resonator = Some(resonator_id)`.
+    ///
+    /// Never deletes existing owned weapons. Returns the full updated [`Self::list_owned_weapons`].
+    pub fn sync_owned_weapons_from_builds(&mut self) -> Result<Vec<OwnedWeapon>, DataError> {
+        let builds = self.list_resonator_builds()?;
+        let tx = self.conn.transaction()?;
+
+        for build in &builds {
+            let Some(ref raw_weapon_id) = build.weapon_id else {
+                continue;
+            };
+            let weapon_id = raw_weapon_id.trim().to_ascii_lowercase();
+            let resonator_id = build.resonator_id.trim().to_ascii_lowercase();
+            if weapon_id.is_empty() || resonator_id.is_empty() {
+                continue;
+            }
+            let target_level = build.weapon_level.clamp(1, 90);
+            let target_rank = build.weapon_rank.clamp(1, 5);
+
+            let existing: Option<(String, i64, i64)> = {
+                let mut stmt = tx.prepare(
+                    "SELECT id, level, rank
+                     FROM owned_weapons
+                     WHERE lower(equipped_by_resonator) = ?1 AND lower(weapon_id) = ?2
+                     ORDER BY id ASC
+                     LIMIT 1",
+                )?;
+                let mut rows = stmt.query(params![resonator_id, weapon_id])?;
+                if let Some(row) = rows.next()? {
+                    Some((row.get(0)?, row.get(1)?, row.get(2)?))
+                } else {
+                    None
+                }
+            };
+
+            if let Some((existing_id, existing_level, existing_rank)) = existing {
+                if existing_level != i64::from(target_level)
+                    || existing_rank != i64::from(target_rank)
+                {
+                    tx.execute(
+                        "UPDATE owned_weapons
+                         SET level = ?1,
+                             rank = ?2,
+                             updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+                         WHERE id = ?3",
+                        params![
+                            i64::from(target_level),
+                            i64::from(target_rank),
+                            existing_id
+                        ],
+                    )?;
+                }
+            } else {
+                let new_id = generate_owned_weapon_id();
+                tx.execute(
+                    "INSERT INTO owned_weapons (
+                        id, weapon_id, level, rank, equipped_by_resonator, locked, updated_at
+                    ) VALUES (
+                        ?1, ?2, ?3, ?4, ?5, 0, strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+                    )",
+                    params![
+                        new_id,
+                        weapon_id,
+                        i64::from(target_level),
+                        i64::from(target_rank),
+                        resonator_id,
+                    ],
+                )?;
+            }
+        }
+
+        tx.commit()?;
+        self.list_owned_weapons()
+    }
+
+    /// Reads the singleton [`AccountResources`] row, returning [`AccountResources::default()`] when empty.
+    pub fn get_account_resources(&self) -> Result<AccountResources, DataError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT mode, payload_json, updated_at
+             FROM account_resources
+             WHERE singleton_id = 1",
+        )?;
+        let mut rows = stmt.query([])?;
+        let Some(row) = rows.next()? else {
+            return Ok(AccountResources::default());
+        };
+
+        let mode_raw: String = row.get(0)?;
+        let payload_json: String = row.get(1)?;
+        let updated_at: String = row.get(2)?;
+
+        let mut resources: AccountResources =
+            serde_json::from_str(&payload_json).map_err(|source| DataError::Json {
+                path: PathBuf::from(ACCOUNT_RESOURCES_PATH),
+                source,
+            })?;
+        resources.mode = ResourceInventoryMode::from_db_str(&mode_raw);
+        resources.updated_at = updated_at;
+        Ok(resources)
+    }
+
+    /// Persists the singleton [`AccountResources`] snapshot in SQLite and returns the saved record.
+    pub fn save_account_resources(
+        &self,
+        resources: &AccountResources,
+    ) -> Result<AccountResources, DataError> {
+        let normalized = normalize_account_resources(resources);
+        let payload_json =
+            serde_json::to_string(&normalized).map_err(|source| DataError::Json {
+                path: PathBuf::from(ACCOUNT_RESOURCES_PATH),
+                source,
+            })?;
+
+        self.conn.execute(
+            "INSERT INTO account_resources (singleton_id, mode, payload_json, updated_at)
+             VALUES (
+                 1, ?1, ?2,
+                 COALESCE(NULLIF(?3, ''), strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+             )
+             ON CONFLICT(singleton_id) DO UPDATE SET
+                 mode = excluded.mode,
+                 payload_json = excluded.payload_json,
+                 updated_at = excluded.updated_at",
+            params![
+                normalized.mode.as_str(),
+                payload_json,
+                normalized.updated_at,
+            ],
+        )?;
+
+        self.get_account_resources()
+    }
 }
 
 type RawCombatRunRow = (
@@ -1231,6 +1588,96 @@ fn validate_combat_run(run: &CombatRunRecord) -> Result<(), DataError> {
     Ok(())
 }
 
+/// Generates a unique `wpn_<unix_ms>_<seq>` identifier for a newly inserted [`OwnedWeapon`].
+#[must_use]
+pub fn generate_owned_weapon_id() -> String {
+    let millis = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0u128, |d| d.as_millis());
+    let seq = OWNED_WEAPON_ID_COUNTER.fetch_add(1, Ordering::Relaxed);
+    format!("wpn_{millis}_{seq}")
+}
+
+/// Validates an [`OwnedWeapon`] before persisting it to SQLite.
+///
+/// Allows an empty `id` (auto-generated on upsert), requires a non-empty `weapon_id`,
+/// `level` in `1..=90`, and `rank` in `1..=5`.
+pub fn validate_owned_weapon(weapon: &OwnedWeapon) -> Result<(), DataError> {
+    validate_non_empty("owned_weapon", "weapon_id", &weapon.weapon_id)?;
+    if !(1..=90).contains(&weapon.level) {
+        return Err(DataError::Validation(format!(
+            "owned_weapon.level must be in 1..=90 (got {})",
+            weapon.level
+        )));
+    }
+    if !(1..=5).contains(&weapon.rank) {
+        return Err(DataError::Validation(format!(
+            "owned_weapon.rank must be in 1..=5 (got {})",
+            weapon.rank
+        )));
+    }
+    Ok(())
+}
+
+/// Normalizes an [`OwnedWeapon`]: generates an `id` when blank, trims and lowercases `weapon_id`
+/// and non-empty `equipped_by_resonator` (converting whitespace-only values to `None`).
+#[must_use]
+pub fn normalize_owned_weapon(weapon: &OwnedWeapon) -> OwnedWeapon {
+    let trimmed_id = weapon.id.trim();
+    let id = if trimmed_id.is_empty() {
+        generate_owned_weapon_id()
+    } else {
+        trimmed_id.to_string()
+    };
+    let weapon_id = weapon.weapon_id.trim().to_ascii_lowercase();
+    let equipped_by_resonator = weapon
+        .equipped_by_resonator
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_ascii_lowercase);
+    OwnedWeapon {
+        id,
+        weapon_id,
+        level: weapon.level,
+        rank: weapon.rank,
+        equipped_by_resonator,
+        locked: weapon.locked,
+        updated_at: weapon.updated_at.trim().to_string(),
+    }
+}
+
+fn clean_resource_map(map: &BTreeMap<String, u32>) -> BTreeMap<String, u32> {
+    let mut out: BTreeMap<String, u32> = BTreeMap::new();
+    for (raw_key, &qty) in map {
+        let key = raw_key.trim();
+        if !key.is_empty() {
+            let entry = out.entry(key.to_string()).or_insert(0);
+            *entry = entry.saturating_add(qty);
+        }
+    }
+    out
+}
+
+fn normalize_account_resources(resources: &AccountResources) -> AccountResources {
+    AccountResources {
+        mode: resources.mode,
+        shell_credits: resources.shell_credits,
+        resonator_exp: resources.resonator_exp,
+        weapon_exp: resources.weapon_exp,
+        echo_exp: resources.echo_exp,
+        premium_tuners: resources.premium_tuners,
+        crystal_solvents: resources.crystal_solvents,
+        generic_forgery_gold: resources.generic_forgery_gold,
+        generic_weekly_boss_mats: resources.generic_weekly_boss_mats,
+        forgery_gold_by_weapon_type: clean_resource_map(&resources.forgery_gold_by_weapon_type),
+        weekly_boss_mats_by_key: clean_resource_map(&resources.weekly_boss_mats_by_key),
+        overworld_boss_mats_by_key: clean_resource_map(&resources.overworld_boss_mats_by_key),
+        ascension_flowers_by_key: clean_resource_map(&resources.ascension_flowers_by_key),
+        updated_at: resources.updated_at.trim().to_string(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::fs;
@@ -1274,19 +1721,19 @@ mod tests {
     #[test]
     fn applies_migrations_idempotently() {
         let mut repo = SqliteRepository::open_in_memory().expect("open in-memory db");
-        assert_eq!(repo.schema_version().expect("schema version"), 5);
+        assert_eq!(repo.schema_version().expect("schema version"), 6);
         assert_eq!(
             repo.applied_migrations().expect("migrations"),
-            vec![1, 2, 3, 4, 5]
+            vec![1, 2, 3, 4, 5, 6]
         );
 
         // Re-running migrations must succeed cleanly without duplicating migration rows.
         repo.apply_migrations()
             .expect("second migration pass must be idempotent");
-        assert_eq!(repo.schema_version().expect("schema version"), 5);
+        assert_eq!(repo.schema_version().expect("schema version"), 6);
         assert_eq!(
             repo.applied_migrations().expect("migrations"),
-            vec![1, 2, 3, 4, 5]
+            vec![1, 2, 3, 4, 5, 6]
         );
 
         // Verify file-backed open + reopen is also idempotent.
@@ -1298,13 +1745,13 @@ mod tests {
         ));
         {
             let file_repo = SqliteRepository::open(&db_path).expect("open file db");
-            assert_eq!(file_repo.schema_version().expect("file schema version"), 5);
+            assert_eq!(file_repo.schema_version().expect("file schema version"), 6);
         }
         {
             let reopened = SqliteRepository::open(&db_path).expect("reopen file db");
             assert_eq!(
                 reopened.applied_migrations().expect("reopened"),
-                vec![1, 2, 3, 4, 5]
+                vec![1, 2, 3, 4, 5, 6]
             );
         }
         let _ = fs::remove_file(&db_path);
@@ -1998,7 +2445,7 @@ mod tests {
     #[test]
     fn weapon_level_migration_roundtrip_validation_and_legacy_json_default() {
         let repo = SqliteRepository::open_in_memory().expect("open in-memory db");
-        assert_eq!(repo.schema_version().expect("schema version"), 5);
+        assert_eq!(repo.schema_version().expect("schema version"), 6);
 
         let mut build = SavedResonatorBuild {
             id: "build-phrolova".to_string(),
@@ -2059,7 +2506,7 @@ mod tests {
     #[test]
     fn forte_skills_migration_roundtrip_and_validation() {
         let repo = SqliteRepository::open_in_memory().expect("open in-memory db");
-        assert_eq!(repo.schema_version().expect("schema version"), 5);
+        assert_eq!(repo.schema_version().expect("schema version"), 6);
 
         let mut build = SavedResonatorBuild {
             id: "build-cantarella".to_string(),
@@ -2190,7 +2637,7 @@ mod tests {
     #[test]
     fn echo_quantity_migration_v5_roundtrips_and_validates() {
         let mut repo = SqliteRepository::open_in_memory().expect("open in-memory db");
-        assert_eq!(repo.schema_version().expect("schema version"), 5);
+        assert_eq!(repo.schema_version().expect("schema version"), 6);
 
         let mut stacked = sample_echo("echo-stack-1");
         stacked.substats.clear();
@@ -2231,5 +2678,258 @@ mod tests {
         assert_eq!(parsed_legacy.quantity, 1);
         repo.upsert_echo(&parsed_legacy)
             .expect("persist legacy deserialized echo");
+    }
+
+    #[test]
+    fn owned_weapons_crud_normalization_auto_id_and_validation() {
+        let repo = SqliteRepository::open_in_memory().expect("open in-memory db");
+        assert!(repo
+            .list_owned_weapons()
+            .expect("empty initial list")
+            .is_empty());
+
+        // Auto-generates ID and UTC timestamp, normalizes weapon_id and equipped_by_resonator.
+        let inserted = repo
+            .upsert_owned_weapon(&OwnedWeapon {
+                id: "   ".to_string(),
+                weapon_id: "  Variation ".to_string(),
+                level: 90,
+                rank: 5,
+                equipped_by_resonator: Some("  Shorekeeper ".to_string()),
+                locked: true,
+                updated_at: String::new(),
+            })
+            .expect("insert owned weapon");
+        assert!(inserted.id.starts_with("wpn_"));
+        assert_eq!(inserted.weapon_id, "variation");
+        assert_eq!(
+            inserted.equipped_by_resonator.as_deref(),
+            Some("shorekeeper")
+        );
+        assert!(inserted.locked);
+        assert!(inserted.updated_at.ends_with('Z'));
+
+        // Supports a second copy of the same weapon_id (e.g. 2x Variation).
+        let second_copy = repo
+            .upsert_owned_weapon(&OwnedWeapon {
+                id: String::new(),
+                weapon_id: "variation".to_string(),
+                level: 70,
+                rank: 2,
+                equipped_by_resonator: Some("   ".to_string()),
+                locked: false,
+                updated_at: "2026-12-09T12:00:00Z".to_string(),
+            })
+            .expect("insert second copy");
+        assert_ne!(inserted.id, second_copy.id);
+        assert_eq!(second_copy.equipped_by_resonator, None);
+        assert_eq!(second_copy.updated_at, "2026-12-09T12:00:00Z");
+
+        // Update existing copy in place.
+        let updated = repo
+            .upsert_owned_weapon(&OwnedWeapon {
+                level: 80,
+                rank: 3,
+                ..second_copy.clone()
+            })
+            .expect("update second copy");
+        assert_eq!(updated.id, second_copy.id);
+        assert_eq!(updated.level, 80);
+        assert_eq!(updated.rank, 3);
+
+        let all = repo.list_owned_weapons().expect("list all");
+        assert_eq!(all.len(), 2);
+        // Deterministic ordering: level DESC for same weapon_id.
+        assert_eq!(all[0].level, 90);
+        assert_eq!(all[1].level, 80);
+
+        assert!(repo
+            .delete_owned_weapon(&inserted.id)
+            .expect("delete existing"));
+        assert!(!repo
+            .delete_owned_weapon(&inserted.id)
+            .expect("delete missing"));
+        assert_eq!(repo.list_owned_weapons().expect("after delete").len(), 1);
+
+        // Validation rejects blank weapon_id, invalid level, and invalid rank.
+        for bad in [
+            OwnedWeapon {
+                id: "bad-1".to_string(),
+                weapon_id: "  ".to_string(),
+                level: 90,
+                rank: 1,
+                equipped_by_resonator: None,
+                locked: false,
+                updated_at: String::new(),
+            },
+            OwnedWeapon {
+                id: "bad-2".to_string(),
+                weapon_id: "variation".to_string(),
+                level: 0,
+                rank: 1,
+                equipped_by_resonator: None,
+                locked: false,
+                updated_at: String::new(),
+            },
+            OwnedWeapon {
+                id: "bad-3".to_string(),
+                weapon_id: "variation".to_string(),
+                level: 91,
+                rank: 1,
+                equipped_by_resonator: None,
+                locked: false,
+                updated_at: String::new(),
+            },
+            OwnedWeapon {
+                id: "bad-4".to_string(),
+                weapon_id: "variation".to_string(),
+                level: 90,
+                rank: 0,
+                equipped_by_resonator: None,
+                locked: false,
+                updated_at: String::new(),
+            },
+            OwnedWeapon {
+                id: "bad-5".to_string(),
+                weapon_id: "variation".to_string(),
+                level: 90,
+                rank: 6,
+                equipped_by_resonator: None,
+                locked: false,
+                updated_at: String::new(),
+            },
+        ] {
+            assert!(matches!(
+                repo.upsert_owned_weapon(&bad),
+                Err(DataError::Validation(_))
+            ));
+        }
+    }
+
+    #[test]
+    fn sync_owned_weapons_from_builds_inserts_updates_and_is_idempotent() {
+        let mut repo = SqliteRepository::open_in_memory().expect("open in-memory db");
+
+        repo.upsert_resonator_build(&SavedResonatorBuild {
+            id: "build-jinhsi".to_string(),
+            resonator_id: "jinhsi".to_string(),
+            level: 90,
+            sequence_node: 0,
+            weapon_id: Some("ages_of_harvest".to_string()),
+            weapon_level: 80,
+            weapon_rank: 1,
+            forte_levels: [6, 10, 10, 10, 6],
+            forte_bonus_nodes_unlocked: 10,
+            updated_at: String::new(),
+        })
+        .expect("seed jinhsi build");
+        repo.upsert_resonator_build(&SavedResonatorBuild {
+            id: "build-sk".to_string(),
+            resonator_id: "shorekeeper".to_string(),
+            level: 90,
+            sequence_node: 0,
+            weapon_id: None,
+            weapon_level: 90,
+            weapon_rank: 0,
+            forte_levels: [1, 8, 8, 10, 8],
+            forte_bonus_nodes_unlocked: 8,
+            updated_at: String::new(),
+        })
+        .expect("seed sk build without weapon");
+
+        // First sync inserts Jinhsi's Ages of Harvest Lv.80 R1.
+        let synced1 = repo.sync_owned_weapons_from_builds().expect("first sync");
+        assert_eq!(synced1.len(), 1);
+        assert_eq!(synced1[0].weapon_id, "ages_of_harvest");
+        assert_eq!(synced1[0].level, 80);
+        assert_eq!(synced1[0].rank, 1);
+        assert_eq!(synced1[0].equipped_by_resonator.as_deref(), Some("jinhsi"));
+        let original_id = synced1[0].id.clone();
+
+        // Second sync is idempotent and preserves ID.
+        let synced2 = repo.sync_owned_weapons_from_builds().expect("second sync");
+        assert_eq!(synced2.len(), 1);
+        assert_eq!(synced2[0].id, original_id);
+
+        // Updating build weapon level/rank updates the existing equipped owned weapon in place.
+        repo.upsert_resonator_build(&SavedResonatorBuild {
+            id: "build-jinhsi".to_string(),
+            resonator_id: "jinhsi".to_string(),
+            level: 90,
+            sequence_node: 0,
+            weapon_id: Some("ages_of_harvest".to_string()),
+            weapon_level: 90,
+            weapon_rank: 2,
+            forte_levels: [6, 10, 10, 10, 6],
+            forte_bonus_nodes_unlocked: 10,
+            updated_at: String::new(),
+        })
+        .expect("update jinhsi build");
+
+        let synced3 = repo.sync_owned_weapons_from_builds().expect("third sync");
+        assert_eq!(synced3.len(), 1);
+        assert_eq!(synced3[0].id, original_id);
+        assert_eq!(synced3[0].level, 90);
+        assert_eq!(synced3[0].rank, 2);
+    }
+
+    #[test]
+    fn account_resources_default_roundtrip_and_mode_switching_preserves_data() {
+        let repo = SqliteRepository::open_in_memory().expect("open in-memory db");
+
+        // Empty table returns AccountResources::default() in Quick mode.
+        let initial = repo
+            .get_account_resources()
+            .expect("get default account resources");
+        assert_eq!(initial, AccountResources::default());
+        assert_eq!(initial.mode, ResourceInventoryMode::Quick);
+
+        let mut detailed = AccountResources {
+            mode: ResourceInventoryMode::Detailed,
+            shell_credits: 4_500_000,
+            resonator_exp: 120,
+            weapon_exp: 85,
+            echo_exp: 240,
+            premium_tuners: 1_850,
+            crystal_solvents: 18,
+            generic_forgery_gold: 14,
+            generic_weekly_boss_mats: 9,
+            forgery_gold_by_weapon_type: BTreeMap::from([
+                ("Broadblade".to_string(), 16),
+                ("Rectifier".to_string(), 22),
+            ]),
+            weekly_boss_mats_by_key: BTreeMap::from([("sentinels_dagger".to_string(), 6)]),
+            overworld_boss_mats_by_key: BTreeMap::from([("roaring_rock_fist".to_string(), 32)]),
+            ascension_flowers_by_key: BTreeMap::from([("loongs_pearl".to_string(), 60)]),
+            updated_at: String::new(),
+        };
+
+        let saved = repo
+            .save_account_resources(&detailed)
+            .expect("save detailed resources");
+        assert_eq!(saved.mode, ResourceInventoryMode::Detailed);
+        assert_eq!(saved.shell_credits, 4_500_000);
+        assert_eq!(saved.forgery_gold_by_weapon_type.get("Rectifier"), Some(&22));
+        assert!(saved.updated_at.ends_with('Z'));
+
+        // Switch back to Quick mode without losing detailed maps.
+        detailed.mode = ResourceInventoryMode::Quick;
+        detailed.updated_at = String::new();
+        let switched = repo
+            .save_account_resources(&detailed)
+            .expect("switch back to quick mode");
+        assert_eq!(switched.mode, ResourceInventoryMode::Quick);
+        assert_eq!(
+            switched.forgery_gold_by_weapon_type.get("Broadblade"),
+            Some(&16)
+        );
+        assert_eq!(
+            switched.weekly_boss_mats_by_key.get("sentinels_dagger"),
+            Some(&6)
+        );
+        assert_eq!(
+            switched.ascension_flowers_by_key.get("loongs_pearl"),
+            Some(&60)
+        );
     }
 }

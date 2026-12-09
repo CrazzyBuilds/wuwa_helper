@@ -10,7 +10,8 @@ use wuwa_capture::platform::{
 };
 use wuwa_capture::roi::NormalizedRect;
 use wuwa_data::storage::{
-    validate_echo, validate_resonator_build, validate_team, SavedResonatorBuild, SavedTeam,
+    validate_echo, validate_owned_weapon, validate_resonator_build, validate_team,
+    AccountResources, OwnedWeapon, SavedResonatorBuild, SavedTeam,
 };
 use wuwa_domain::echo::Echo;
 use wuwa_domain::telemetry::KeyboardLayout;
@@ -69,6 +70,12 @@ pub struct FullProfileBackupV1 {
     /// Persisted Tower of Adversity (ToA) Vigor planner configuration.
     #[serde(default)]
     pub toa_vigor_plan: Option<ToaVigorPlan>,
+    /// All owned weapons in the account inventory.
+    #[serde(default)]
+    pub owned_weapons: Vec<OwnedWeapon>,
+    /// Persisted account progression resources (Quick & Detailed stock).
+    #[serde(default)]
+    pub account_resources: Option<AccountResources>,
 }
 
 /// Summary returned after restoring a [`FullProfileBackupV1`] JSON payload.
@@ -83,6 +90,9 @@ pub struct FullProfileImportSummary {
     /// Number of custom patch stage / WhiWa token buff presets restored.
     #[serde(default)]
     pub imported_stage_buffs: usize,
+    /// Number of owned weapons restored into SQLite.
+    #[serde(default)]
+    pub owned_weapons_imported: usize,
     /// Whether keyboard layout, capture settings, and overlay settings were restored.
     pub settings_restored: bool,
     /// Non-fatal operational warnings encountered after restoring data (e.g., OS hotkey rebind notice).
@@ -661,12 +671,20 @@ pub fn set_keyboard_layout(
 /// Pure implementation for exporting the complete user profile (Echoes, Builds, Teams, and settings)
 /// as pretty-printed `wuwa_helper_profile_v1` JSON.
 pub fn export_full_profile_json_impl(state: &AppState) -> Result<String, IpcError> {
-    let (echoes, resonator_builds, teams) = {
+    let (echoes, resonator_builds, teams, owned_weapons, account_resources) = {
         let repo = state.lock_repo()?;
         let echoes = repo.list_echoes()?;
         let resonator_builds = repo.list_resonator_builds()?;
         let teams = repo.list_teams()?;
-        (echoes, resonator_builds, teams)
+        let owned_weapons = repo.list_owned_weapons()?;
+        let account_resources = repo.get_account_resources()?;
+        (
+            echoes,
+            resonator_builds,
+            teams,
+            owned_weapons,
+            account_resources,
+        )
     };
 
     let keyboard_layout = state.load_keyboard_layout()?;
@@ -685,6 +703,8 @@ pub fn export_full_profile_json_impl(state: &AppState) -> Result<String, IpcErro
         overlay_settings,
         custom_stage_buffs,
         toa_vigor_plan: Some(toa_vigor_plan),
+        owned_weapons,
+        account_resources: Some(account_resources),
     };
 
     serde_json::to_string_pretty(&backup).map_err(|err| {
@@ -734,6 +754,9 @@ fn import_full_profile_json_core(
     for team in &backup.teams {
         validate_team(team)?;
     }
+    for weapon in &backup.owned_weapons {
+        validate_owned_weapon(weapon)?;
+    }
 
     {
         let mut repo = state.lock_repo()?;
@@ -743,6 +766,12 @@ fn import_full_profile_json_core(
         }
         for team in &backup.teams {
             repo.upsert_team(team)?;
+        }
+        for weapon in &backup.owned_weapons {
+            let _ = repo.upsert_owned_weapon(weapon)?;
+        }
+        if let Some(ref resources) = backup.account_resources {
+            let _ = repo.save_account_resources(resources)?;
         }
     }
 
@@ -775,6 +804,7 @@ fn import_full_profile_json_core(
         imported_builds: backup.resonator_builds.len(),
         imported_teams: backup.teams.len(),
         imported_stage_buffs: normalized_stage_buffs.len(),
+        owned_weapons_imported: backup.owned_weapons.len(),
         settings_restored: true,
         warnings: Vec::new(),
     };

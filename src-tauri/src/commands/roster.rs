@@ -12,9 +12,10 @@ use wuwa_capture::platform::{default_frame_source_for_target, default_ocr_engine
 use wuwa_capture::ports::{CaptureError, Frame, FrameSource, OcrEngine};
 use wuwa_capture::roi::{
     crop_roi_rgba, detect_forte_bonus_nodes, detect_frame_change, detect_resonance_chain_sequence,
-    extract_forte_screen_with_ocr, preprocess_dark_panel_for_ocr, HudCalibrationProfile,
-    NormalizedRect,
+    extract_forte_screen_with_ocr, parse_weapon_bag_ocr_text, preprocess_dark_panel_for_ocr,
+    HudCalibrationProfile, NormalizedRect, ParsedWeaponBagCard,
 };
+use wuwa_data::error::DataError;
 use wuwa_data::import::{
     default_weapon_id_for_resonator, import_community_roster_json, parse_roster_screen_ocr,
     resonator_weapon_type_compatible, ImportItemIssue, ScannedRosterItem,
@@ -22,7 +23,10 @@ use wuwa_data::import::{
 use wuwa_data::static_data::{
     ResonatorDefinition, SonataSetDefinition, StaticDataset, ToaFloorDefinition, WeaponDefinition,
 };
-use wuwa_data::storage::{SavedResonatorBuild, SavedTeam};
+use wuwa_data::storage::{
+    normalize_owned_weapon, validate_owned_weapon, AccountResources, OwnedWeapon,
+    SavedResonatorBuild, SavedTeam,
+};
 use wuwa_domain::model::Element;
 use wuwa_domain::toa::{
     evaluate_toa_vigor_plan, ToaFloorAssignment, ToaVigorEvaluation, ToaVigorPlan,
@@ -1616,4 +1620,351 @@ pub fn import_community_roster_json_cmd(
     raw_json: String,
 ) -> Result<ImportCommunityRosterSummary, IpcError> {
     import_community_roster_json_impl(state.inner(), &raw_json)
+}
+
+// ============================================================================
+// Lot A1 — Owned Weapons Inventory, Passive Weapon Bag Scanner & Account Resources
+// ============================================================================
+
+/// Result returned after scanning a Backpack → Weapons detail card via passive OCR.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WeaponScanResult {
+    /// Matched canonical static weapon ID from `weapons.json`, if detected.
+    pub weapon_id: Option<String>,
+    /// Matched canonical weapon display name, if detected.
+    pub weapon_name: Option<String>,
+    /// Extracted weapon level (`1..=90`), if detected.
+    pub level: Option<u8>,
+    /// Extracted weapon Syntonization rank (`1..=5`), if detected.
+    pub rank: Option<u8>,
+    /// Matched canonical Resonator ID currently equipping the weapon, if detected.
+    pub equipped_by_resonator: Option<String>,
+    /// Persisted [`OwnedWeapon`] when `save_to_inventory` was enabled and a weapon was recognized.
+    pub saved_weapon: Option<OwnedWeapon>,
+    /// Raw OCR text captured from the right-side detail panel.
+    pub raw_ocr_text: String,
+    /// Non-fatal parsing or persistence warnings.
+    pub warnings: Vec<String>,
+}
+
+/// Pure implementation listing all owned weapons from SQLite.
+pub fn list_owned_weapons_impl(state: &AppState) -> Result<Vec<OwnedWeapon>, IpcError> {
+    let repo = state.lock_repo()?;
+    repo.list_owned_weapons().map_err(IpcError::from)
+}
+
+/// Tauri command wrapper listing all owned weapons in the account inventory.
+#[tauri::command]
+pub fn list_owned_weapons(state: State<'_, AppState>) -> Result<Vec<OwnedWeapon>, IpcError> {
+    list_owned_weapons_impl(state.inner())
+}
+
+/// Pure implementation validating against static catalog & upserting an [`OwnedWeapon`] in SQLite.
+pub fn upsert_owned_weapon_impl(
+    state: &AppState,
+    weapon: OwnedWeapon,
+) -> Result<OwnedWeapon, IpcError> {
+    validate_owned_weapon(&weapon)?;
+    let normalized = normalize_owned_weapon(&weapon);
+    if state.dataset().weapon(&normalized.weapon_id).is_none() {
+        return Err(IpcError::from(DataError::NotFound {
+            entity: "weapon",
+            id: normalized.weapon_id,
+        }));
+    }
+    let repo = state.lock_repo()?;
+    repo.upsert_owned_weapon(&normalized)
+        .map_err(IpcError::from)
+}
+
+/// Tauri command wrapper validating and inserting/updating an owned weapon.
+#[tauri::command]
+pub fn upsert_owned_weapon(
+    state: State<'_, AppState>,
+    weapon: OwnedWeapon,
+) -> Result<OwnedWeapon, IpcError> {
+    upsert_owned_weapon_impl(state.inner(), weapon)
+}
+
+/// Pure implementation deleting an owned weapon by ID from SQLite.
+pub fn delete_owned_weapon_impl(state: &AppState, id: &str) -> Result<bool, IpcError> {
+    let repo = state.lock_repo()?;
+    repo.delete_owned_weapon(id).map_err(IpcError::from)
+}
+
+/// Tauri command wrapper deleting an owned weapon by ID.
+#[tauri::command]
+pub fn delete_owned_weapon(state: State<'_, AppState>, id: String) -> Result<bool, IpcError> {
+    delete_owned_weapon_impl(state.inner(), &id)
+}
+
+/// Pure implementation synchronizing `owned_weapons` from all saved `resonator_builds`.
+pub fn sync_owned_weapons_from_builds_impl(state: &AppState) -> Result<Vec<OwnedWeapon>, IpcError> {
+    let mut repo = state.lock_repo()?;
+    repo.sync_owned_weapons_from_builds()
+        .map_err(IpcError::from)
+}
+
+/// Tauri command wrapper synchronizing `owned_weapons` from saved Resonator builds.
+#[tauri::command]
+pub fn sync_owned_weapons_from_builds(
+    state: State<'_, AppState>,
+) -> Result<Vec<OwnedWeapon>, IpcError> {
+    sync_owned_weapons_from_builds_impl(state.inner())
+}
+
+fn score_parsed_weapon_card(card: &ParsedWeaponBagCard) -> isize {
+    let mut score: isize = 0;
+    if card.weapon_name.is_some() {
+        score += 100;
+    }
+    if card.level.is_some() {
+        score += 30;
+    }
+    if card.rank.is_some() {
+        score += 25;
+    }
+    if card.equipped_by_resonator.is_some() {
+        score += 20;
+    }
+    let penalty = isize::try_from(card.warnings.len().saturating_mul(2)).unwrap_or(isize::MAX);
+    score.saturating_sub(penalty)
+}
+
+/// Pure testable helper parsing Backpack → Weapons OCR text against the loaded static dataset
+/// and optionally saving/deduplicating the recognized weapon in `owned_weapons`.
+pub fn scan_weapon_from_ocr_text_impl(
+    state: &AppState,
+    raw_ocr_text: &str,
+    save_to_inventory: bool,
+) -> Result<WeaponScanResult, IpcError> {
+    let dataset = state.dataset();
+    let known_weapon_names: Vec<&str> = dataset.weapons.iter().map(|w| w.name.as_str()).collect();
+    let known_resonator_names: Vec<&str> =
+        dataset.resonators.iter().map(|r| r.name.as_str()).collect();
+
+    let parsed = parse_weapon_bag_ocr_text(raw_ocr_text, &known_weapon_names, &known_resonator_names);
+
+    let matched_weapon = parsed.weapon_name.as_deref().and_then(|matched_name| {
+        dataset
+            .weapons
+            .iter()
+            .find(|w| w.name.eq_ignore_ascii_case(matched_name))
+    });
+    let weapon_id = matched_weapon.map(|w| w.id.clone());
+    let weapon_name = matched_weapon
+        .map(|w| w.name.clone())
+        .or(parsed.weapon_name);
+
+    let equipped_by_resonator = parsed
+        .equipped_by_resonator
+        .as_deref()
+        .and_then(|matched_res| {
+            dataset
+                .resonators
+                .iter()
+                .find(|r| r.name.eq_ignore_ascii_case(matched_res))
+                .map(|r| r.id.clone())
+        });
+
+    let mut warnings = parsed.warnings;
+    let mut saved_weapon = None;
+
+    if save_to_inventory {
+        if let Some(ref wid) = weapon_id {
+            let repo = state.lock_repo()?;
+            let existing_weapons = repo.list_owned_weapons()?;
+            let target_level = parsed.level.unwrap_or(1).clamp(1, 90);
+            let target_rank = parsed.rank.unwrap_or(1).clamp(1, 5);
+
+            // Deduplication strategy:
+            // 1. If equipped by a Resonator, match an existing owned weapon with the same
+            //    `(weapon_id, equipped_by_resonator)` and update its level/rank in place.
+            // 2. If unequipped, match an existing unequipped copy with identical
+            //    `(weapon_id, level, rank)` so re-scanning the same card does not duplicate it,
+            //    while distinct copies at different levels/ranks remain separate rows.
+            let matched_existing = if let Some(ref eq_res) = equipped_by_resonator {
+                existing_weapons.iter().find(|item| {
+                    item.weapon_id.eq_ignore_ascii_case(wid)
+                        && item
+                            .equipped_by_resonator
+                            .as_deref()
+                            .is_some_and(|existing_eq| existing_eq.eq_ignore_ascii_case(eq_res))
+                })
+            } else {
+                existing_weapons.iter().find(|item| {
+                    item.weapon_id.eq_ignore_ascii_case(wid)
+                        && item.equipped_by_resonator.is_none()
+                        && item.level == target_level
+                        && item.rank == target_rank
+                })
+            };
+
+            let candidate = match matched_existing {
+                Some(prev) => OwnedWeapon {
+                    id: prev.id.clone(),
+                    weapon_id: wid.clone(),
+                    level: parsed.level.unwrap_or(prev.level).clamp(1, 90),
+                    rank: parsed.rank.unwrap_or(prev.rank).clamp(1, 5),
+                    equipped_by_resonator: equipped_by_resonator.clone(),
+                    locked: prev.locked,
+                    updated_at: String::new(),
+                },
+                None => OwnedWeapon {
+                    id: String::new(),
+                    weapon_id: wid.clone(),
+                    level: target_level,
+                    rank: target_rank,
+                    equipped_by_resonator: equipped_by_resonator.clone(),
+                    locked: false,
+                    updated_at: String::new(),
+                },
+            };
+
+            saved_weapon = Some(repo.upsert_owned_weapon(&candidate)?);
+        } else {
+            warnings.push("Skipped saving because no known weapon was recognized".to_string());
+        }
+    }
+
+    Ok(WeaponScanResult {
+        weapon_id,
+        weapon_name,
+        level: parsed.level,
+        rank: parsed.rank,
+        equipped_by_resonator,
+        saved_weapon,
+        raw_ocr_text: raw_ocr_text.to_string(),
+        warnings,
+    })
+}
+
+/// Pure testable helper capturing one frame, cropping the right-side detail panel ROI
+/// (`profile.echo_details_panel`), running dual-pass OCR (preprocessed dark panel + raw crop),
+/// and delegating to [`scan_weapon_from_ocr_text_impl`].
+pub fn scan_screen_weapon_with_sources(
+    state: &AppState,
+    frame_source: &mut dyn FrameSource,
+    ocr: &dyn OcrEngine,
+    profile: &HudCalibrationProfile,
+    save_to_inventory: bool,
+) -> Result<WeaponScanResult, IpcError> {
+    let frame = frame_source.next_frame()?.ok_or_else(|| {
+        IpcError::from(CaptureError::Unavailable(
+            "no screen frame available from capture source".to_string(),
+        ))
+    })?;
+
+    let (w, h, rgba) = crop_roi_rgba(&frame, profile.echo_details_panel)?;
+    let preprocessed = preprocess_dark_panel_for_ocr(w, h, &rgba, 16, frame.timestamp_ms)?;
+
+    let dataset = state.dataset();
+    let known_weapon_names: Vec<&str> = dataset.weapons.iter().map(|w| w.name.as_str()).collect();
+    let known_resonator_names: Vec<&str> =
+        dataset.resonators.iter().map(|r| r.name.as_str()).collect();
+
+    let pass1_ocr = ocr.read_text(&preprocessed);
+    let pass1_scored = pass1_ocr.as_ref().ok().map(|text| {
+        let parsed = parse_weapon_bag_ocr_text(text, &known_weapon_names, &known_resonator_names);
+        (score_parsed_weapon_card(&parsed), parsed, text.clone())
+    });
+
+    if let Some((_, ref parsed, ref text)) = pass1_scored {
+        if parsed.weapon_name.is_some()
+            && parsed.level.is_some()
+            && parsed.rank.is_some()
+            && parsed.warnings.is_empty()
+        {
+            return scan_weapon_from_ocr_text_impl(state, text, save_to_inventory);
+        }
+    }
+
+    let raw_crop = Frame::try_new(frame.timestamp_ms, w, h, rgba)?;
+    let pass2_ocr = ocr.read_text(&raw_crop);
+    let pass2_scored = pass2_ocr.as_ref().ok().map(|text| {
+        let parsed = parse_weapon_bag_ocr_text(text, &known_weapon_names, &known_resonator_names);
+        (score_parsed_weapon_card(&parsed), text.clone())
+    });
+
+    let best_text = match (pass1_scored, pass2_scored) {
+        (Some((s1, _, t1)), Some((s2, t2))) => {
+            if s1 >= s2 {
+                t1
+            } else {
+                t2
+            }
+        }
+        (Some((_, _, t1)), None) => t1,
+        (None, Some((_, t2))) => t2,
+        (None, None) => match pass1_ocr {
+            Err(err) => return Err(IpcError::from(err)),
+            Ok(_) => match pass2_ocr {
+                Err(err) => return Err(IpcError::from(err)),
+                Ok(_) => String::new(),
+            },
+        },
+    };
+
+    scan_weapon_from_ocr_text_impl(state, &best_text, save_to_inventory)
+}
+
+/// Captures a single screen frame using persisted capture settings and parses the Backpack weapon card.
+pub fn scan_screen_weapon_once_impl(
+    state: &AppState,
+    save_to_inventory: bool,
+) -> Result<WeaponScanResult, IpcError> {
+    let settings = state.load_capture_settings().unwrap_or_default();
+    let mut frame_source = default_frame_source_for_target(Some(settings.capture_target.as_str()))?;
+    let ocr = default_ocr_engine()?;
+    let profile = resolved_hud_profile(&settings);
+    scan_screen_weapon_with_sources(
+        state,
+        frame_source.as_mut(),
+        ocr.as_ref(),
+        &profile,
+        save_to_inventory,
+    )
+}
+
+/// Tauri command wrapper passively capturing and parsing the currently visible Backpack → Weapons
+/// detail panel, optionally saving/deduplicating it in `owned_weapons`.
+#[tauri::command(rename_all = "snake_case")]
+pub fn scan_screen_weapon_once(
+    state: State<'_, AppState>,
+    app: AppHandle,
+    save_to_inventory: Option<bool>,
+) -> Result<WeaponScanResult, IpcError> {
+    let _capture_guard = DashboardCaptureExclusionGuard::acquire(&app, state.inner());
+    scan_screen_weapon_once_impl(state.inner(), save_to_inventory.unwrap_or(false))
+}
+
+/// Pure implementation reading the persisted [`AccountResources`] snapshot from SQLite.
+pub fn get_account_resources_impl(state: &AppState) -> Result<AccountResources, IpcError> {
+    let repo = state.lock_repo()?;
+    repo.get_account_resources().map_err(IpcError::from)
+}
+
+/// Tauri command wrapper returning the persisted account progression resource inventory.
+#[tauri::command]
+pub fn get_account_resources(state: State<'_, AppState>) -> Result<AccountResources, IpcError> {
+    get_account_resources_impl(state.inner())
+}
+
+/// Pure implementation saving the [`AccountResources`] snapshot into SQLite.
+pub fn save_account_resources_impl(
+    state: &AppState,
+    resources: AccountResources,
+) -> Result<AccountResources, IpcError> {
+    let repo = state.lock_repo()?;
+    repo.save_account_resources(&resources)
+        .map_err(IpcError::from)
+}
+
+/// Tauri command wrapper persisting the account progression resource inventory.
+#[tauri::command]
+pub fn save_account_resources(
+    state: State<'_, AppState>,
+    resources: AccountResources,
+) -> Result<AccountResources, IpcError> {
+    save_account_resources_impl(state.inner(), resources)
 }

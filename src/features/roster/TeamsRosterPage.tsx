@@ -2,16 +2,22 @@ import { listen } from "@tauri-apps/api/event";
 import { type FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { NotifyToastFn } from "../../shared/DashboardToastStack";
 import {
+  type AccountResources,
+  type AccountTeamRecommendationRequest,
+  type AccountTeamRecommendations,
   type ActiveBuffs,
   type CaptureSettings,
   type Echo,
   type Element,
   type EnemyProfile,
+  type FullProfileImportSummary,
   type ImportCommunityRosterSummary,
   type IpcError,
   type NegativeStatusKind,
   type NegativeStatusProcSpec,
   type OptimizeTeamEchoesRequest,
+  type OwnedWeapon,
+  type RecommendedTeamSummary,
   type ResonatorDefinition,
   type RosterCaptureDiagnosticsResult,
   type RosterScanResult,
@@ -30,32 +36,43 @@ import {
   type ToaFloorDefinition,
   type ToaVigorPlan,
   type ToaVigorPlanResponse,
+  type WeaponScanResult,
   type WeaponStats,
   deleteCustomStageBuff,
+  deleteOwnedWeapon,
   deleteResonatorBuild,
   deleteTeam,
   equipTeamEchoLoadouts,
   evaluateTeamRotation,
+  exportFullProfileJson,
+  getAccountResources,
   getCaptureSettings,
   getRuntimeStatus,
   getToaVigorPlan,
   importCommunityRosterJson,
+  importFullProfileJson,
   importToaCycleJson,
   isTauriRuntime,
   listCustomStageBuffs,
   listEchoes,
+  listOwnedWeapons,
   listResonatorBuilds,
   listTeams,
   optimizeTeamEchoes,
   parseIpcError,
+  recommendAccountTeams,
   resetToaCycle,
+  saveAccountResources,
   saveToaVigorPlan,
   scanScreenRosterOnce,
+  scanScreenWeaponOnce,
   startWatchAndScanRoster,
   stopWatchAndScanRoster,
+  syncOwnedWeaponsFromBuilds,
   testRosterCaptureDiagnostics,
   updateCaptureSettings,
   upsertCustomStageBuff,
+  upsertOwnedWeapon,
   upsertResonatorBuild,
   upsertTeam,
 } from "../../shared/ipc";
@@ -73,11 +90,13 @@ import {
   getWeaponStatsForRank,
   mergeActiveBuffs,
 } from "../../shared/wuwaHelpers";
+import { AccountInventorySection } from "./AccountInventorySection";
+import { AccountTeamRecommenderSection } from "./AccountTeamRecommenderSection";
 import { RosterScannerSection } from "./RosterScannerSection";
 import { TeamEchoAllocatorSection, renderMemberActivePassives } from "./TeamEchoAllocatorSection";
 import { ToaVigorPlannerSection } from "./ToaVigorPlannerSection";
 
-export type RosterSubTabId = "roster" | "teams" | "toa";
+export type RosterSubTabId = "roster" | "account" | "recommender" | "teams" | "toa";
 
 export interface TeamsRosterPageProps {
   catalog?: StaticCatalogResponse | null;
@@ -112,6 +131,19 @@ export interface TeamsRosterPageProps {
   onImportCommunityRosterJson?: (rawJson: string) => Promise<ImportCommunityRosterSummary>;
   onGetCaptureSettings?: () => Promise<CaptureSettings>;
   onUpdateCaptureSettings?: (settings: CaptureSettings) => Promise<CaptureSettings>;
+  onListOwnedWeapons?: () => Promise<OwnedWeapon[]>;
+  onUpsertOwnedWeapon?: (weapon: OwnedWeapon) => Promise<OwnedWeapon>;
+  onDeleteOwnedWeapon?: (id: string) => Promise<boolean>;
+  onSyncOwnedWeaponsFromBuilds?: () => Promise<OwnedWeapon[]>;
+  onScanScreenWeaponOnce?: (saveToInventory?: boolean) => Promise<WeaponScanResult>;
+  onGetAccountResources?: () => Promise<AccountResources>;
+  onSaveAccountResources?: (resources: AccountResources) => Promise<AccountResources>;
+  onExportFullProfileJson?: () => Promise<string>;
+  onImportFullProfileJson?: (jsonPayload: string) => Promise<FullProfileImportSummary>;
+  onRecommendAccountTeams?: (
+    request: AccountTeamRecommendationRequest,
+  ) => Promise<AccountTeamRecommendations>;
+  onProfileRestored?: () => void;
   onEchoesChanged?: (echoes: Echo[]) => void;
   onBuildsChanged?: (builds: SavedResonatorBuild[]) => void;
   onSendTeamToTelemetry?: (preset: TelemetryTeamPreset) => void;
@@ -484,6 +516,17 @@ export function TeamsRosterPage({
   onImportCommunityRosterJson = importCommunityRosterJson,
   onGetCaptureSettings = getCaptureSettings,
   onUpdateCaptureSettings = updateCaptureSettings,
+  onListOwnedWeapons = listOwnedWeapons,
+  onUpsertOwnedWeapon = upsertOwnedWeapon,
+  onDeleteOwnedWeapon = deleteOwnedWeapon,
+  onSyncOwnedWeaponsFromBuilds = syncOwnedWeaponsFromBuilds,
+  onScanScreenWeaponOnce = scanScreenWeaponOnce,
+  onGetAccountResources = getAccountResources,
+  onSaveAccountResources = saveAccountResources,
+  onExportFullProfileJson = exportFullProfileJson,
+  onImportFullProfileJson = importFullProfileJson,
+  onRecommendAccountTeams = recommendAccountTeams,
+  onProfileRestored,
   onEchoesChanged,
   onBuildsChanged,
   onSendTeamToTelemetry,
@@ -1201,6 +1244,34 @@ export function TeamsRosterPage({
     setTeamStatus(`Équipe « ${team.name} » chargée dans le simulateur.`);
   };
 
+  const handleSaveRecommendedTeam = useCallback(
+    async (recommended: RecommendedTeamSummary) => {
+      const memberIds = recommended.members.map((member) => member.resonator_id);
+      const trimmedName = recommended.suggested_name.trim() || "Équipe recommandée";
+      const teamId = `team-${slugifyTeamName(trimmedName)}`;
+      const rotationSecs = Number.isFinite(recommended.rotation_secs)
+        ? Math.max(1, Number(recommended.rotation_secs.toFixed(1)))
+        : 25;
+
+      const team: SavedTeam = {
+        id: teamId,
+        name: trimmedName,
+        member_ids: memberIds,
+        target_rotation_secs: rotationSecs,
+        updated_at: new Date().toISOString(),
+      };
+
+      await onUpsertTeam(team);
+      await refreshTeams();
+      onNotify?.({
+        tone: "success",
+        title: "Équipe recommandée sauvegardée",
+        detail: `${trimmedName} (${memberIds.length} perso(s) · ${rotationSecs}s)`,
+      });
+    },
+    [onNotify, onUpsertTeam, refreshTeams],
+  );
+
   const handleDeleteTeam = async (team: SavedTeam) => {
     setDeletingTeamId(team.id);
     setTeamError(null);
@@ -1607,6 +1678,32 @@ export function TeamsRosterPage({
           onClick={() => setActiveSubTab("roster")}
         >
           <span>Mes Persos &amp; Scan ({builds.length})</span>
+        </button>
+
+        <button
+          id="roster-subtab-account"
+          type="button"
+          role="tab"
+          aria-selected={activeSubTab === "account"}
+          aria-controls="roster-subpanel-account"
+          className={`subtab-button ${activeSubTab === "account" ? "subtab-button--active" : ""}`}
+          data-testid="roster-subtab-account"
+          onClick={() => setActiveSubTab("account")}
+        >
+          <span>Armes &amp; Ressources</span>
+        </button>
+
+        <button
+          id="roster-subtab-recommender"
+          type="button"
+          role="tab"
+          aria-selected={activeSubTab === "recommender"}
+          aria-controls="roster-subpanel-recommender"
+          className={`subtab-button ${activeSubTab === "recommender" ? "subtab-button--active" : ""}`}
+          data-testid="roster-subtab-recommender"
+          onClick={() => setActiveSubTab("recommender")}
+        >
+          <span>Recommandations Teams</span>
         </button>
 
         <button
@@ -2967,6 +3064,54 @@ export function TeamsRosterPage({
               )}
             </section>
           )}
+        </div>
+      )}
+
+      {activeSubTab === "account" && (
+        <div
+          id="roster-subpanel-account"
+          role="tabpanel"
+          aria-labelledby="roster-subtab-account"
+          className="page-stack"
+        >
+          <AccountInventorySection
+            catalog={catalog}
+            echoCount={loadedEchoes.length}
+            resonatorBuildCount={builds.length}
+            onListOwnedWeapons={onListOwnedWeapons}
+            onUpsertOwnedWeapon={onUpsertOwnedWeapon}
+            onDeleteOwnedWeapon={onDeleteOwnedWeapon}
+            onSyncOwnedWeaponsFromBuilds={onSyncOwnedWeaponsFromBuilds}
+            onScanScreenWeaponOnce={onScanScreenWeaponOnce}
+            onGetAccountResources={onGetAccountResources}
+            onSaveAccountResources={onSaveAccountResources}
+            onExportFullProfileJson={onExportFullProfileJson}
+            onImportFullProfileJson={onImportFullProfileJson}
+            onProfileRestored={() => {
+              void refreshBuilds();
+              void refreshTeams();
+              void handleRefreshEchoesAfterTeamEquip();
+              onProfileRestored?.();
+            }}
+            onNotify={onNotify}
+          />
+        </div>
+      )}
+
+      {activeSubTab === "recommender" && (
+        <div
+          id="roster-subpanel-recommender"
+          role="tabpanel"
+          aria-labelledby="roster-subtab-recommender"
+          className="page-stack"
+        >
+          <AccountTeamRecommenderSection
+            catalog={catalog}
+            builds={builds}
+            onRecommendAccountTeams={onRecommendAccountTeams}
+            onSaveRecommendedTeam={handleSaveRecommendedTeam}
+            onNotify={onNotify}
+          />
         </div>
       )}
 

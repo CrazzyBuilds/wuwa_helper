@@ -5,8 +5,17 @@ use std::collections::{HashMap, HashSet};
 use serde::{Deserialize, Serialize};
 use tauri::State;
 use wuwa_data::import::default_weapon_id_for_resonator;
-use wuwa_data::static_data::ResonatorDefinition;
-use wuwa_data::storage::SavedResonatorBuild;
+use wuwa_data::static_data::{ResonatorDefinition, StaticDataset};
+use wuwa_data::storage::{AccountResources, ResourceInventoryMode, SavedResonatorBuild};
+use wuwa_domain::account_roadmap::{
+    generate_account_roadmap as generate_account_roadmap_domain, AccountResourceStock,
+    AccountRoadmapInput, AccountRoadmapMode, AccountRoadmapReport, EchoStoppingProfile,
+    RoadmapResourceInventoryMode,
+};
+use wuwa_domain::account_solver::{
+    solve_account_teams, AccountResonatorEntry, AccountSolverInput, AccountTeamRecommendations,
+    AccountTeamSolverConstraints, AccountTeamSortMetric, AccountWeaponCandidate, GearSharingPolicy,
+};
 use wuwa_domain::damage::{calculate_direct_hit, DamageResult, DirectHitInput};
 use wuwa_domain::echo::{
     analyze_weak_links, canonical_lv25_main_stat_value, evaluate_echo_tuning_advice,
@@ -14,7 +23,9 @@ use wuwa_domain::echo::{
     OptimizerConstraints, ScoredLoadout, SubstatKind, SubstatRoll, TuningStrategyProfile,
     WeakLinkReport,
 };
-use wuwa_domain::model::{DamageKind, EnemyProfile, ResonatorStats, ScalingStat, WeaponStats};
+use wuwa_domain::model::{
+    DamageKind, Element, EnemyProfile, ResonatorStats, ScalingStat, WeaponStats,
+};
 use wuwa_domain::rotation::{
     apply_build_scaling_to_rotation_steps, compare_weapon_options_extended, estimate_refarm_gains,
     evaluate_team_rotation, evaluate_waveplate_upgrade_plan, optimize_echoes_for_dps,
@@ -28,6 +39,7 @@ use wuwa_domain::stats::{
     forte_bonus_nodes_buffs, forte_level_for_damage_kind, forte_skill_level_multiplier,
     scale_resonator_stats_for_level, scale_weapon_stats_for_level, ActiveBuffs,
 };
+use wuwa_domain::theorycraft::{ArchetypeTag, RotationStyle};
 
 use super::{default_top_n, default_true, validate_sequence_node, DEFAULT_TARGET_ROTATION_SECS};
 use crate::error::IpcError;
@@ -1062,4 +1074,497 @@ pub fn estimate_refarm_gains_cmd(
     request: EstimateRefarmRequest,
 ) -> Result<Vec<RefarmSlotEstimate>, IpcError> {
     estimate_refarm_gains_impl(state.inner(), &request)
+}
+
+/// Request payload for account-wide team recommendations and extensible disjoint multi-team solving.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AccountTeamRecommendationRequest {
+    /// Rotation execution style (`"standard"` or `"quickswap"`, default `"standard"`).
+    pub rotation_style: RotationStyle,
+    /// Gear sharing policy across disjoint teams (`"toa_swap_between_teams"` or `"strict_no_share"`).
+    pub gear_sharing_policy: GearSharingPolicy,
+    /// Ranking metric (`"current_dps"` or `"potential_dps"`, default `"current_dps"`).
+    pub sort_by: AccountTeamSortMetric,
+    /// Maximum number of top ranked teams returned (default `5`, clamped `1..=20`).
+    pub top_n: usize,
+    /// Target disjoint team count (`None` = Auto max viable, `Some(k)` clamped `1..=8`).
+    pub max_disjoint_teams: Option<usize>,
+    /// Target enemy level (`1..=120`, default `100`).
+    pub enemy_level: u8,
+    /// Target enemy base elemental resistance as a decimal (default `0.10`).
+    pub enemy_resistance: f64,
+    /// If non-empty, each candidate team must include at least one member of one of these elements.
+    pub required_elements: Vec<Element>,
+    /// Candidate teams cannot include any member of these elements.
+    pub excluded_elements: Vec<Element>,
+    /// If non-empty, prioritize/require pinned Resonators in recommendations.
+    pub pinned_resonator_ids: Vec<String>,
+}
+
+impl Default for AccountTeamRecommendationRequest {
+    fn default() -> Self {
+        Self {
+            rotation_style: RotationStyle::Standard,
+            gear_sharing_policy: GearSharingPolicy::ToaSwapBetweenTeams,
+            sort_by: AccountTeamSortMetric::CurrentDps,
+            top_n: 5,
+            max_disjoint_teams: None,
+            enemy_level: 100,
+            enemy_resistance: 0.10,
+            required_elements: Vec::new(),
+            excluded_elements: Vec::new(),
+            pinned_resonator_ids: Vec::new(),
+        }
+    }
+}
+
+fn find_resonator_case_insensitive<'a>(
+    dataset: &'a StaticDataset,
+    raw_id: &str,
+) -> Option<&'a ResonatorDefinition> {
+    let trimmed = raw_id.trim();
+    dataset.resonator(trimmed).or_else(|| {
+        dataset
+            .resonators
+            .iter()
+            .find(|r| r.id.eq_ignore_ascii_case(trimmed))
+    })
+}
+
+fn build_fallback_weapon_for_resonator(
+    dataset: &StaticDataset,
+    resonator_def: &ResonatorDefinition,
+    weapon_type: &str,
+    is_pure_support: bool,
+    saved_build: &SavedResonatorBuild,
+) -> Option<AccountWeaponCandidate> {
+    // 1. Prefer the Resonator's saved build weapon when valid and class-compatible.
+    if let Some(ref raw_wpn_id) = saved_build.weapon_id {
+        let trimmed = raw_wpn_id.trim();
+        if !trimmed.is_empty() {
+            let wpn_def = dataset.weapon(trimmed).or_else(|| {
+                dataset
+                    .weapons
+                    .iter()
+                    .find(|w| w.id.eq_ignore_ascii_case(trimmed))
+            });
+            if let Some(wpn) = wpn_def {
+                if wpn.weapon_type.eq_ignore_ascii_case(weapon_type) {
+                    let rank = saved_build.weapon_rank.clamp(1, 5);
+                    if let Some(stats) = wpn.stats_for_rank(rank) {
+                        return Some(AccountWeaponCandidate {
+                            owned_weapon_id: None,
+                            weapon_id: wpn.id.clone(),
+                            weapon_name: wpn.name.clone(),
+                            weapon_type: wpn.weapon_type.clone(),
+                            rarity: wpn.rarity,
+                            level: saved_build.weapon_level.clamp(1, 90),
+                            rank,
+                            equipped_by_resonator: None,
+                            stats_lvl90: stats.clone(),
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    // 2. Otherwise fall back to a sensible class default 4-star Lv.90 R1 weapon.
+    let class_default_id = match (weapon_type.to_ascii_lowercase().as_str(), is_pure_support) {
+        ("rectifier", true) => "variation",
+        ("rectifier", false) => "jinzhou_keeper",
+        ("sword", true) => "overture",
+        ("sword", false) => "commando_of_conviction",
+        ("broadblade", true) => "discord",
+        ("broadblade", false) => "helios_cleaver",
+        ("gauntlets", true) => "marcato",
+        ("gauntlets", false) => "hollow_mirage",
+        ("pistols", true) => "cadenza",
+        ("pistols", false) => "novaburst",
+        _ => "commando_of_conviction",
+    };
+
+    let wpn = dataset
+        .weapon(class_default_id)
+        .filter(|w| w.weapon_type.eq_ignore_ascii_case(weapon_type))
+        .or_else(|| {
+            default_weapon_id_for_resonator(&resonator_def.id, dataset)
+                .and_then(|id| dataset.weapon(&id))
+                .filter(|w| w.weapon_type.eq_ignore_ascii_case(weapon_type))
+        })
+        .or_else(|| {
+            dataset
+                .weapons
+                .iter()
+                .find(|w| w.weapon_type.eq_ignore_ascii_case(weapon_type))
+        })?;
+
+    let stats = wpn.stats_for_rank(1)?;
+    Some(AccountWeaponCandidate {
+        owned_weapon_id: None,
+        weapon_id: wpn.id.clone(),
+        weapon_name: wpn.name.clone(),
+        weapon_type: wpn.weapon_type.clone(),
+        rarity: wpn.rarity,
+        level: 90,
+        rank: 1,
+        equipped_by_resonator: None,
+        stats_lvl90: stats.clone(),
+    })
+}
+
+struct LoadedAccountSolverData {
+    resonators: Vec<AccountResonatorEntry>,
+    owned_weapons: Vec<AccountWeaponCandidate>,
+    reported_owned_weapon_count: usize,
+    echoes: Vec<Echo>,
+    initial_warnings: Vec<String>,
+}
+
+fn load_account_solver_data(
+    state: &AppState,
+) -> Result<(LoadedAccountSolverData, AccountResources), IpcError> {
+    let (saved_builds, sql_owned_weapons, echoes, resources) = {
+        let repo = state.lock_repo()?;
+        (
+            repo.list_resonator_builds()?,
+            repo.list_owned_weapons()?,
+            repo.list_echoes()?,
+            repo.get_account_resources()?,
+        )
+    };
+
+    let dataset = state.dataset();
+    let mut initial_warnings: Vec<String> = Vec::new();
+
+    // Deduplicate saved builds by canonical lowercase resonator_id (keep highest level / latest).
+    let mut builds_by_id: HashMap<String, SavedResonatorBuild> = HashMap::new();
+    for build in saved_builds {
+        let Some(res_def) = find_resonator_case_insensitive(dataset, &build.resonator_id) else {
+            continue;
+        };
+        let key = res_def.id.to_ascii_lowercase();
+        let replace = match builds_by_id.get(&key) {
+            None => true,
+            Some(existing) => {
+                build.level > existing.level
+                    || (build.level == existing.level && build.updated_at > existing.updated_at)
+            }
+        };
+        if replace {
+            builds_by_id.insert(key, build);
+        }
+    }
+
+    let mut ordered_builds: Vec<(String, SavedResonatorBuild)> = builds_by_id.into_iter().collect();
+    ordered_builds.sort_by(|a, b| a.0.cmp(&b.0));
+
+    let mut resonator_entries: Vec<AccountResonatorEntry> =
+        Vec::with_capacity(ordered_builds.len());
+    for (_, build) in &ordered_builds {
+        let Some(res_def) = find_resonator_case_insensitive(dataset, &build.resonator_id) else {
+            continue;
+        };
+        let Some(profile) = dataset.rotation_profile(&res_def.id) else {
+            continue;
+        };
+        let weapon_type = res_def
+            .weapon_type
+            .map_or("Sword", |wt| wt.as_str())
+            .to_string();
+        let is_pure_support = !profile.has_tag(ArchetypeTag::MainDps)
+            && !profile.has_tag(ArchetypeTag::SubDps);
+        let Some(fallback_weapon) = build_fallback_weapon_for_resonator(
+            dataset,
+            res_def,
+            &weapon_type,
+            is_pure_support,
+            build,
+        ) else {
+            continue;
+        };
+
+        let seq_node = build.sequence_node.min(6);
+        let seq_buffs = if seq_node > 0 {
+            res_def.cumulative_sequence_buffs(seq_node)
+        } else {
+            ActiveBuffs::default()
+        };
+
+        resonator_entries.push(AccountResonatorEntry {
+            resonator_lvl90: res_def.base_stats_lvl90.clone(),
+            role: res_def.role.clone(),
+            weapon_type,
+            level: build.level.clamp(1, 120),
+            sequence_node: seq_node,
+            sequence_buffs: seq_buffs,
+            forte_levels: build.forte_levels.map(|lv| lv.clamp(1, 10)),
+            forte_bonus_nodes_unlocked: build.forte_bonus_nodes_unlocked.min(10),
+            fallback_weapon,
+            scaling_stat: res_def.scaling_stat,
+            primary_damage_kind: res_def.primary_damage_kind,
+            recommended_layout: res_def.recommended_layout.clone(),
+            recommended_sonata_id: res_def.recommended_sonata_id.clone(),
+            recommended_secondary_sonata_id: res_def.recommended_secondary_sonata_id.clone(),
+            recommended_sonata_pieces: res_def.recommended_sonata_pieces,
+            recommended_substats: res_def.recommended_substats.clone(),
+            profile: profile.clone(),
+        });
+    }
+
+    // Source owned Weapons from SQLite, or synthesize virtual weapon entries from saved builds
+    // when `owned_weapons` is empty.
+    let reported_owned_weapon_count = sql_owned_weapons.len();
+    let mut owned_weapon_candidates: Vec<AccountWeaponCandidate> = Vec::new();
+
+    if !sql_owned_weapons.is_empty() {
+        for ow in &sql_owned_weapons {
+            let trimmed_id = ow.weapon_id.trim();
+            let wpn_def = dataset.weapon(trimmed_id).or_else(|| {
+                dataset
+                    .weapons
+                    .iter()
+                    .find(|w| w.id.eq_ignore_ascii_case(trimmed_id))
+            });
+            let Some(wpn) = wpn_def else {
+                continue;
+            };
+            let rank = ow.rank.clamp(1, 5);
+            let Some(stats) = wpn.stats_for_rank(rank) else {
+                continue;
+            };
+            owned_weapon_candidates.push(AccountWeaponCandidate {
+                owned_weapon_id: Some(ow.id.clone()),
+                weapon_id: wpn.id.clone(),
+                weapon_name: wpn.name.clone(),
+                weapon_type: wpn.weapon_type.clone(),
+                rarity: wpn.rarity,
+                level: ow.level.clamp(1, 90),
+                rank,
+                equipped_by_resonator: ow.equipped_by_resonator.clone(),
+                stats_lvl90: stats.clone(),
+            });
+        }
+    } else if !ordered_builds.is_empty() {
+        let mut synthesized_any = false;
+        for (_, build) in &ordered_builds {
+            let Some(res_def) = find_resonator_case_insensitive(dataset, &build.resonator_id)
+            else {
+                continue;
+            };
+            let Some(ref raw_wpn_id) = build.weapon_id else {
+                continue;
+            };
+            let trimmed = raw_wpn_id.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let wpn_def = dataset.weapon(trimmed).or_else(|| {
+                dataset
+                    .weapons
+                    .iter()
+                    .find(|w| w.id.eq_ignore_ascii_case(trimmed))
+            });
+            let Some(wpn) = wpn_def else {
+                continue;
+            };
+            let expected_type = res_def.weapon_type.map_or("Sword", |wt| wt.as_str());
+            if !wpn.weapon_type.eq_ignore_ascii_case(expected_type) {
+                continue;
+            }
+            let rank = build.weapon_rank.clamp(1, 5);
+            let Some(stats) = wpn.stats_for_rank(rank) else {
+                continue;
+            };
+            synthesized_any = true;
+            owned_weapon_candidates.push(AccountWeaponCandidate {
+                owned_weapon_id: Some(format!("virtual:{}:{}", res_def.id, wpn.id)),
+                weapon_id: wpn.id.clone(),
+                weapon_name: wpn.name.clone(),
+                weapon_type: wpn.weapon_type.clone(),
+                rarity: wpn.rarity,
+                level: build.weapon_level.clamp(1, 90),
+                rank,
+                equipped_by_resonator: Some(res_def.id.clone()),
+                stats_lvl90: stats.clone(),
+            });
+        }
+        if synthesized_any {
+            initial_warnings.push(
+                "Inventaire d'armes vide : armes déduites depuis vos builds persos. Importez vos armes dans Armes & Ressources pour une attribution optimale.".to_string(),
+            );
+        }
+    }
+
+    Ok((
+        LoadedAccountSolverData {
+            resonators: resonator_entries,
+            owned_weapons: owned_weapon_candidates,
+            reported_owned_weapon_count,
+            echoes,
+            initial_warnings,
+        },
+        resources,
+    ))
+}
+
+fn convert_storage_resources_to_domain(resources: AccountResources) -> AccountResourceStock {
+    AccountResourceStock {
+        mode: match resources.mode {
+            ResourceInventoryMode::Quick => RoadmapResourceInventoryMode::Quick,
+            ResourceInventoryMode::Detailed => RoadmapResourceInventoryMode::Detailed,
+        },
+        shell_credits: resources.shell_credits,
+        resonator_exp: resources.resonator_exp,
+        weapon_exp: resources.weapon_exp,
+        echo_exp: resources.echo_exp,
+        premium_tuners: resources.premium_tuners,
+        crystal_solvents: resources.crystal_solvents,
+        generic_forgery_gold: resources.generic_forgery_gold,
+        generic_weekly_boss_mats: resources.generic_weekly_boss_mats,
+        forgery_gold_by_weapon_type: resources.forgery_gold_by_weapon_type,
+        weekly_boss_mats_by_key: resources.weekly_boss_mats_by_key,
+        overworld_boss_mats_by_key: resources.overworld_boss_mats_by_key,
+        ascension_flowers_by_key: resources.ascension_flowers_by_key,
+    }
+}
+
+/// Pure implementation for account-wide team recommendation and disjoint multi-team solving
+/// using persisted Resonator builds, owned Weapons, and Echoes from SQLite.
+pub fn recommend_account_teams_impl(
+    state: &AppState,
+    request: AccountTeamRecommendationRequest,
+) -> Result<AccountTeamRecommendations, IpcError> {
+    let enemy =
+        EnemyProfile::try_new(request.enemy_level, request.enemy_resistance).map_err(IpcError::from)?;
+    let (data, _) = load_account_solver_data(state)?;
+
+    let solver_input = AccountSolverInput {
+        resonators: data.resonators,
+        owned_weapons: data.owned_weapons,
+        reported_owned_weapon_count: Some(data.reported_owned_weapon_count),
+        echoes: data.echoes,
+        constraints: AccountTeamSolverConstraints {
+            rotation_style: request.rotation_style,
+            gear_sharing_policy: request.gear_sharing_policy,
+            sort_by: request.sort_by,
+            top_n: request.top_n.clamp(1, 20),
+            max_disjoint_teams: request.max_disjoint_teams.map(|k| k.clamp(1, 8)),
+            enemy,
+            required_elements: request.required_elements,
+            excluded_elements: request.excluded_elements,
+            pinned_resonator_ids: request.pinned_resonator_ids,
+        },
+        initial_warnings: data.initial_warnings,
+    };
+
+    solve_account_teams(&solver_input).map_err(IpcError::from)
+}
+
+/// Tauri command wrapper for account-wide team recommendation and disjoint multi-team solving.
+#[tauri::command]
+pub fn recommend_account_teams(
+    state: State<'_, AppState>,
+    request: AccountTeamRecommendationRequest,
+) -> Result<AccountTeamRecommendations, IpcError> {
+    recommend_account_teams_impl(state.inner(), request)
+}
+
+/// Request payload for multi-mode account progression roadmap, net Waveplate/material deduction,
+/// and Echo stopping-criteria diagnostics.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AccountRoadmapRequest {
+    /// Roadmap planning mode (`"focus_team"`, `"toa_multi_team"`, or `"global_account"`).
+    pub mode: AccountRoadmapMode,
+    /// Optional explicit Resonator IDs targeted in `"focus_team"` mode (falls back to best team if empty).
+    pub focus_member_ids: Vec<String>,
+    /// Rotation execution style (`"standard"` or `"quickswap"`, default `"standard"`).
+    pub rotation_style: RotationStyle,
+    /// Gear sharing policy across disjoint teams (`"toa_swap_between_teams"` or `"strict_no_share"`).
+    pub gear_sharing_policy: GearSharingPolicy,
+    /// Echo stopping-criteria strictness profile (`"resource_saver"`, `"balanced"`, or `"min_max"`).
+    pub stopping_profile: EchoStoppingProfile,
+    /// Target disjoint team count (`None` = Auto max viable up to 4; `Some(k)` clamped `1..=6`).
+    pub target_team_count: Option<usize>,
+    /// Target clear DPS baseline before safety margin (default `38_000.0`, must be `> 0.0`).
+    pub target_clear_dps: f64,
+    /// Comfort safety margin percentage above `target_clear_dps` (default `15.0`, clamped `0.0..=100.0`).
+    pub safety_margin_pct: f64,
+    /// Target enemy level (`1..=120`, default `100`).
+    pub enemy_level: u8,
+    /// Target enemy base elemental resistance as a decimal (default `0.10`, must be finite).
+    pub enemy_resistance: f64,
+}
+
+impl Default for AccountRoadmapRequest {
+    fn default() -> Self {
+        Self {
+            mode: AccountRoadmapMode::ToaMultiTeam,
+            focus_member_ids: Vec::new(),
+            rotation_style: RotationStyle::Standard,
+            gear_sharing_policy: GearSharingPolicy::ToaSwapBetweenTeams,
+            stopping_profile: EchoStoppingProfile::Balanced,
+            target_team_count: None,
+            target_clear_dps: 38_000.0,
+            safety_margin_pct: 15.0,
+            enemy_level: 100,
+            enemy_resistance: 0.10,
+        }
+    }
+}
+
+/// Pure implementation for multi-mode account progression roadmap, sequential stock deduction
+/// (`Quick` or `Detailed`), and per-slot Echo stopping diagnostics.
+pub fn generate_account_roadmap_impl(
+    state: &AppState,
+    request: AccountRoadmapRequest,
+) -> Result<AccountRoadmapReport, IpcError> {
+    let enemy =
+        EnemyProfile::try_new(request.enemy_level, request.enemy_resistance).map_err(IpcError::from)?;
+    if !request.target_clear_dps.is_finite() || request.target_clear_dps <= 0.0 {
+        return Err(IpcError::invalid_input(format!(
+            "target_clear_dps must be finite and > 0.0 (got {})",
+            request.target_clear_dps
+        )));
+    }
+    if !request.safety_margin_pct.is_finite() {
+        return Err(IpcError::invalid_input(format!(
+            "safety_margin_pct must be finite (got {})",
+            request.safety_margin_pct
+        )));
+    }
+
+    let (data, storage_resources) = load_account_solver_data(state)?;
+    let domain_resources = convert_storage_resources_to_domain(storage_resources);
+
+    let domain_input = AccountRoadmapInput {
+        resonators: data.resonators,
+        owned_weapons: data.owned_weapons,
+        reported_owned_weapon_count: Some(data.reported_owned_weapon_count),
+        echoes: data.echoes,
+        resources: domain_resources,
+        mode: request.mode,
+        focus_member_ids: request.focus_member_ids,
+        rotation_style: request.rotation_style,
+        gear_sharing_policy: request.gear_sharing_policy,
+        stopping_profile: request.stopping_profile,
+        target_team_count: request.target_team_count.map(|k| k.clamp(1, 6)),
+        target_clear_dps: request.target_clear_dps,
+        safety_margin_pct: request.safety_margin_pct.clamp(0.0, 100.0),
+        enemy,
+        initial_warnings: data.initial_warnings,
+    };
+
+    generate_account_roadmap_domain(&domain_input).map_err(IpcError::from)
+}
+
+/// Tauri command wrapper for multi-mode account progression roadmap & Echo stopping diagnostics.
+#[tauri::command]
+pub fn generate_account_roadmap(
+    state: State<'_, AppState>,
+    request: AccountRoadmapRequest,
+) -> Result<AccountRoadmapReport, IpcError> {
+    generate_account_roadmap_impl(state.inner(), request)
 }

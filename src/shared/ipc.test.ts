@@ -1,5 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
 import {
+  type AccountResources,
+  type AccountRoadmapRequest,
+  type AccountTeamRecommendationRequest,
   type ActiveBuffs,
   type CaptureSettings,
   type CommandInvoker,
@@ -12,6 +15,7 @@ import {
   type NegativeStatusProcSpec,
   type OptimizeTeamEchoesRequest,
   type OverlaySettings,
+  type OwnedWeapon,
   type RunAnalysisInput,
   SCANNER_ECHO_TOAST_EVENT,
   SCANNER_ROSTER_DETECTED_EVENT,
@@ -32,6 +36,7 @@ import {
   compareWeaponsAb,
   deleteCombatRun,
   deleteCustomStageBuff,
+  deleteOwnedWeapon,
   deleteResonatorBuild,
   deleteTeam,
   equipEchoLoadout,
@@ -41,6 +46,8 @@ import {
   evaluateWaveplatePriority,
   exportFullProfileJson,
   exportInventoryJson,
+  generateAccountRoadmap,
+  getAccountResources,
   getCaptureCapabilities,
   getCaptureSettings,
   getCombatRunReport,
@@ -57,18 +64,22 @@ import {
   listCaptureTargets,
   listCombatRuns,
   listCustomStageBuffs,
+  listOwnedWeapons,
   listResonatorBuilds,
   listTeams,
   optimizeEchoesDps,
   optimizeTeamEchoes,
   parseDiscordCardOcr,
+  recommendAccountTeams,
   resetToaCycle,
   runDemoTelemetrySimulation,
+  saveAccountResources,
   saveOverlayPosition,
   saveToaVigorPlan,
   scanImageBase64DiscordCard,
   scanScreenEchoOnce,
   scanScreenRosterOnce,
+  scanScreenWeaponOnce,
   setKeyboardLayout,
   setOverlayLocked,
   startLiveTelemetry,
@@ -77,6 +88,7 @@ import {
   stopLiveTelemetry,
   stopWatchAndScanEchoes,
   stopWatchAndScanRoster,
+  syncOwnedWeaponsFromBuilds,
   testCaptureDiagnostics,
   testEchoCaptureDiagnostics,
   testRosterCaptureDiagnostics,
@@ -85,6 +97,7 @@ import {
   updateCombatRunNote,
   updateOverlaySettings,
   upsertCustomStageBuff,
+  upsertOwnedWeapon,
   upsertResonatorBuild,
   upsertTeam,
 } from "./ipc";
@@ -929,5 +942,115 @@ describe("Phase 2 typed Tauri IPC client helpers", () => {
       { cmd: "reset_toa_cycle", args: undefined },
       { cmd: "evaluate_team_rotation_cmd", args: { input: teamInput } },
     ]);
+  });
+
+  it("dispatches Lot A owned weapons, weapon scan, and account resources commands with exact names and keys", async () => {
+    const calls: Array<{ cmd: string; args?: Record<string, unknown> }> = [];
+    const invoker: CommandInvoker = async <T>(cmd: string, args?: Record<string, unknown>) => {
+      calls.push({ cmd, args });
+      return {} as T;
+    };
+
+    const ownedWeapon: OwnedWeapon = {
+      id: "ow-1",
+      weapon_id: "lethean_elegy",
+      level: 90,
+      rank: 1,
+      equipped_by_resonator: "phrolova",
+      locked: false,
+      updated_at: "2026-12-09T12:00:00Z",
+    };
+
+    const resources: AccountResources = {
+      mode: "detailed",
+      shell_credits: 2_500_000,
+      resonator_exp: 120,
+      weapon_exp: 80,
+      echo_exp: 240,
+      premium_tuners: 1_500,
+      crystal_solvents: 12,
+      generic_forgery_gold: 18,
+      generic_weekly_boss_mats: 9,
+      forgery_gold_by_weapon_type: {
+        Broadblade: 4,
+        Sword: 6,
+        Pistols: 2,
+        Gauntlets: 0,
+        Rectifier: 10,
+      },
+      weekly_boss_mats_by_key: { dreamless_feather: 5 },
+      overworld_boss_mats_by_key: { rage_tacet_core: 14 },
+      ascension_flowers_by_key: { pecok_flower: 45 },
+      updated_at: "2026-12-09T12:00:00Z",
+    };
+
+    await listOwnedWeapons(invoker);
+    await upsertOwnedWeapon(ownedWeapon, invoker);
+    await deleteOwnedWeapon("ow-1", invoker);
+    await syncOwnedWeaponsFromBuilds(invoker);
+    await scanScreenWeaponOnce(true, invoker);
+    await scanScreenWeaponOnce(undefined, invoker);
+    await getAccountResources(invoker);
+    await saveAccountResources(resources, invoker);
+
+    expect(calls).toEqual([
+      { cmd: "list_owned_weapons", args: undefined },
+      { cmd: "upsert_owned_weapon", args: { weapon: ownedWeapon } },
+      { cmd: "delete_owned_weapon", args: { id: "ow-1" } },
+      { cmd: "sync_owned_weapons_from_builds", args: undefined },
+      { cmd: "scan_screen_weapon_once", args: { save_to_inventory: true } },
+      { cmd: "scan_screen_weapon_once", args: { save_to_inventory: false } },
+      { cmd: "get_account_resources", args: undefined },
+      { cmd: "save_account_resources", args: { resources } },
+    ]);
+  });
+
+  it("dispatches Lot C recommendAccountTeams command with exact command name and request payload", async () => {
+    const calls: Array<{ cmd: string; args?: Record<string, unknown> }> = [];
+    const invoker: CommandInvoker = async <T>(cmd: string, args?: Record<string, unknown>) => {
+      calls.push({ cmd, args });
+      return {} as T;
+    };
+
+    const request: AccountTeamRecommendationRequest = {
+      rotation_style: "quickswap",
+      gear_sharing_policy: "strict_no_share",
+      sort_by: "potential_dps",
+      top_n: 5,
+      max_disjoint_teams: 3,
+      enemy_level: 100,
+      enemy_resistance: 0.2,
+      required_elements: ["Fusion"],
+      excluded_elements: ["Glacio"],
+      pinned_resonator_ids: ["changli"],
+    };
+
+    await recommendAccountTeams(request, invoker);
+
+    expect(calls).toEqual([{ cmd: "recommend_account_teams", args: { request } }]);
+  });
+
+  it("dispatches Lot D generateAccountRoadmap command with exact command name and request payload", async () => {
+    const calls: Array<{ cmd: string; args?: Record<string, unknown> }> = [];
+    const invoker: CommandInvoker = async <T>(cmd: string, args?: Record<string, unknown>) => {
+      calls.push({ cmd, args });
+      return {} as T;
+    };
+
+    const request: AccountRoadmapRequest = {
+      mode: "toa_multi_team",
+      rotation_style: "quickswap",
+      gear_sharing_policy: "strict_no_share",
+      stopping_profile: "resource_saver",
+      target_team_count: 3,
+      target_clear_dps: 45_000,
+      safety_margin_pct: 15,
+      enemy_level: 100,
+      enemy_resistance: 0.1,
+    };
+
+    await generateAccountRoadmap(request, invoker);
+
+    expect(calls).toEqual([{ cmd: "generate_account_roadmap", args: { request } }]);
   });
 });

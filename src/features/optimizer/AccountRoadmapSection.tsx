@@ -1,0 +1,845 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  type AccountRoadmapMode,
+  type AccountRoadmapReport,
+  type AccountRoadmapRequest,
+  type EchoSlotDiagnostic,
+  type EchoSlotVerdict,
+  type EchoStoppingProfile,
+  type GearSharingPolicy,
+  type IpcError,
+  type RoadmapActionKind,
+  type RoadmapMaterialRequirement,
+  type RotationStyle,
+  type SavedResonatorBuild,
+  type SavedTeam,
+  type StaticCatalogResponse,
+  generateAccountRoadmap,
+  listResonatorBuilds,
+  listTeams,
+  parseIpcError,
+} from "../../shared/ipc";
+import { formatNumber } from "../../shared/wuwaHelpers";
+
+export interface AccountRoadmapSectionProps {
+  catalog?: StaticCatalogResponse | null;
+  savedBuilds?: SavedResonatorBuild[];
+  savedTeams?: SavedTeam[];
+  onListResonatorBuilds?: () => Promise<SavedResonatorBuild[]>;
+  onListTeams?: () => Promise<SavedTeam[]>;
+  onGenerateAccountRoadmap?: (request: AccountRoadmapRequest) => Promise<AccountRoadmapReport>;
+}
+
+type VerdictFilter = "all" | EchoSlotVerdict;
+
+const ROADMAP_MODES: ReadonlyArray<{ value: AccountRoadmapMode; label: string }> = [
+  { value: "toa_multi_team", label: "ToA Multi-Teams" },
+  { value: "focus_team", label: "Focus 1 Team" },
+  { value: "global_account", label: "Compte Global" },
+];
+
+const STOPPING_PROFILES: ReadonlyArray<{ value: EchoStoppingProfile; label: string }> = [
+  { value: "resource_saver", label: "Économe (< 1,0 % / 1000 WP)" },
+  { value: "balanced", label: "Équilibré (< 0,5 % / 1000 WP)" },
+  { value: "min_max", label: "Min-Max (< 0,25 % / 1000 WP)" },
+];
+
+const ACTION_KIND_LABELS: Record<RoadmapActionKind, string> = {
+  weapon_level: "Arme",
+  forte_skill: "Forte",
+  forte_bonus_nodes: "Nœuds",
+  resonator_level: "Niveau",
+  echo_tune_stock: "Tuner +0",
+  echo_refarm: "Re-farm Écho",
+};
+
+const ACTION_KIND_TONE_CLASSES: Record<RoadmapActionKind, string> = {
+  weapon_level: "roadmap-kind-badge--weapon",
+  forte_skill: "roadmap-kind-badge--forte",
+  forte_bonus_nodes: "roadmap-kind-badge--nodes",
+  resonator_level: "roadmap-kind-badge--level",
+  echo_tune_stock: "roadmap-kind-badge--tune",
+  echo_refarm: "roadmap-kind-badge--refarm",
+};
+
+function formatSignedPct(value: number, decimals = 2): string {
+  const safe = Number.isFinite(value) ? value : 0;
+  return `${safe >= 0 ? "+" : ""}${safe.toFixed(decimals)}%`;
+}
+
+function buildMissingMaterialsPills(mat: RoadmapMaterialRequirement): string[] {
+  const pills: string[] = [];
+  if (mat.shell_credits > 0) {
+    pills.push(`${formatNumber(mat.shell_credits, 0)} Shell Credits`);
+  }
+  if (mat.resonator_exp > 0) {
+    pills.push(`${formatNumber(mat.resonator_exp, 0)} EXP Perso`);
+  }
+  if (mat.weapon_exp > 0) {
+    pills.push(`${formatNumber(mat.weapon_exp, 0)} EXP Arme`);
+  }
+  if (mat.echo_exp > 0) {
+    pills.push(`${formatNumber(mat.echo_exp, 0)} EXP Écho`);
+  }
+  if (mat.forgery_gold > 0) {
+    const suffix = mat.forgery_weapon_type ? ` (${mat.forgery_weapon_type})` : "";
+    pills.push(`${formatNumber(mat.forgery_gold, 0)} Forgery Or${suffix}`);
+  }
+  if (mat.weekly_boss_mats > 0) {
+    pills.push(`${formatNumber(mat.weekly_boss_mats, 0)} Boss Hebdo`);
+  }
+  if (mat.premium_tuners > 0) {
+    pills.push(`${formatNumber(mat.premium_tuners, 0)} Tuners`);
+  }
+  if (mat.tacet_field_runs > 0) {
+    pills.push(`${formatNumber(mat.tacet_field_runs, 0)} Tacet Field`);
+  }
+  return pills;
+}
+
+function renderVerdictBadge(diag: EchoSlotDiagnostic) {
+  if (diag.verdict === "sufficient_stop") {
+    return (
+      <span
+        className="roadmap-verdict-badge roadmap-verdict-badge--stop"
+        data-testid={`roadmap-echo-verdict-${diag.resonator_id}-${diag.slot_index}`}
+      >
+        Suffisant ✓ — Stop ici
+      </span>
+    );
+  }
+  if (diag.verdict === "tune_owned_stock") {
+    return (
+      <span
+        className="roadmap-verdict-badge roadmap-verdict-badge--tune"
+        data-testid={`roadmap-echo-verdict-${diag.resonator_id}-${diag.slot_index}`}
+      >
+        Tuner +0 (×{diag.matching_plus0_stock_count})
+      </span>
+    );
+  }
+  return (
+    <span
+      className="roadmap-verdict-badge roadmap-verdict-badge--refarm"
+      data-testid={`roadmap-echo-verdict-${diag.resonator_id}-${diag.slot_index}`}
+    >
+      Re-farmer
+    </span>
+  );
+}
+
+export function AccountRoadmapSection({
+  savedBuilds: externalSavedBuilds,
+  savedTeams: externalSavedTeams,
+  onListResonatorBuilds = listResonatorBuilds,
+  onListTeams = listTeams,
+  onGenerateAccountRoadmap = generateAccountRoadmap,
+}: AccountRoadmapSectionProps) {
+  const [loadedBuilds, setLoadedBuilds] = useState<SavedResonatorBuild[]>(
+    externalSavedBuilds ?? [],
+  );
+  const [loadedTeams, setLoadedTeams] = useState<SavedTeam[]>(externalSavedTeams ?? []);
+
+  const [mode, setMode] = useState<AccountRoadmapMode>("toa_multi_team");
+  const [selectedFocusTeamId, setSelectedFocusTeamId] = useState<string>("");
+  const [rotationStyle, setRotationStyle] = useState<RotationStyle>("standard");
+  const [gearSharingPolicy, setGearSharingPolicy] =
+    useState<GearSharingPolicy>("toa_swap_between_teams");
+  const [stoppingProfile, setStoppingProfile] = useState<EchoStoppingProfile>("balanced");
+  const [verdictFilter, setVerdictFilter] = useState<VerdictFilter>("all");
+
+  const [report, setReport] = useState<AccountRoadmapReport | null>(null);
+  const [isLoading, setIsLoading] = useState<boolean>(false);
+  const [error, setError] = useState<IpcError | null>(null);
+
+  const hasRequestedOnceRef = useRef<boolean>(false);
+  const requestSeqRef = useRef<number>(0);
+  const generateFnRef = useRef(onGenerateAccountRoadmap);
+  generateFnRef.current = onGenerateAccountRoadmap;
+
+  useEffect(() => {
+    if (externalSavedBuilds !== undefined) {
+      setLoadedBuilds(externalSavedBuilds);
+      return;
+    }
+    let active = true;
+    onListResonatorBuilds()
+      .then((items) => {
+        if (active) {
+          setLoadedBuilds(items);
+        }
+      })
+      .catch(() => {
+        // Non-blocking outside desktop runtime.
+      });
+    return () => {
+      active = false;
+    };
+  }, [externalSavedBuilds, onListResonatorBuilds]);
+
+  useEffect(() => {
+    if (externalSavedTeams !== undefined) {
+      setLoadedTeams(externalSavedTeams);
+      return;
+    }
+    let active = true;
+    onListTeams()
+      .then((items) => {
+        if (active) {
+          setLoadedTeams(items);
+        }
+      })
+      .catch(() => {
+        // Non-blocking outside desktop runtime.
+      });
+    return () => {
+      active = false;
+    };
+  }, [externalSavedTeams, onListTeams]);
+
+  const selectedFocusTeam = useMemo(
+    () => loadedTeams.find((team) => team.id === selectedFocusTeamId) ?? null,
+    [loadedTeams, selectedFocusTeamId],
+  );
+
+  const activeRequest = useMemo<AccountRoadmapRequest>(() => {
+    const req: AccountRoadmapRequest = {
+      mode,
+      rotation_style: rotationStyle,
+      gear_sharing_policy: gearSharingPolicy,
+      stopping_profile: stoppingProfile,
+    };
+    if (mode === "focus_team" && selectedFocusTeam && selectedFocusTeam.member_ids.length > 0) {
+      req.focus_member_ids = selectedFocusTeam.member_ids;
+    }
+    return req;
+  }, [gearSharingPolicy, mode, rotationStyle, selectedFocusTeam, stoppingProfile]);
+
+  const runGenerate = useCallback(async (request: AccountRoadmapRequest) => {
+    const seq = requestSeqRef.current + 1;
+    requestSeqRef.current = seq;
+    hasRequestedOnceRef.current = true;
+    setIsLoading(true);
+    setError(null);
+
+    try {
+      const result = await generateFnRef.current(request);
+      if (requestSeqRef.current === seq) {
+        setReport(result);
+      }
+    } catch (err) {
+      if (requestSeqRef.current === seq) {
+        setError(parseIpcError(err));
+      }
+    } finally {
+      if (requestSeqRef.current === seq) {
+        setIsLoading(false);
+      }
+    }
+  }, []);
+
+  const hasBuilds = loadedBuilds.length > 0;
+
+  useEffect(() => {
+    if (!hasBuilds && !hasRequestedOnceRef.current) {
+      return;
+    }
+    void runGenerate(activeRequest);
+  }, [activeRequest, hasBuilds, runGenerate]);
+
+  const filteredDiagnostics = useMemo(() => {
+    if (!report) {
+      return [];
+    }
+    if (verdictFilter === "all") {
+      return report.echo_diagnostics;
+    }
+    return report.echo_diagnostics.filter((item) => item.verdict === verdictFilter);
+  }, [report, verdictFilter]);
+
+  const savedWaveplates =
+    report && report.total_gross_waveplates > report.total_net_waveplates
+      ? report.total_gross_waveplates - report.total_net_waveplates
+      : 0;
+
+  return (
+    <div className="page-stack" data-testid="account-roadmap-section">
+      {/* Barre de contrôles */}
+      <section className="card card-wide" aria-labelledby="roadmap-heading">
+        <div className="section-header-row">
+          <div>
+            <h2 id="roadmap-heading" className="card-title">
+              Roadmap Compte Multi-Modes &amp; Seuils d'Arrêt Échos
+            </h2>
+            <p className="card-description">
+              Ordonne vos prochains upgrades (Armes, Forte, Nœuds, Niveaux, Échos) sur le vrai DPS
+              d'équipe, déduit votre stock de matériaux et indique précisément quand arrêter de
+              farmer un Écho (« Suffisant ✓ »).
+            </p>
+          </div>
+          <button
+            type="button"
+            className="btn btn-primary"
+            data-testid="roadmap-generate-btn"
+            onClick={() => void runGenerate(activeRequest)}
+            disabled={isLoading}
+          >
+            {isLoading ? "Génération..." : "Générer la Roadmap"}
+          </button>
+        </div>
+
+        <div className="recommender-controls-grid" data-testid="roadmap-controls">
+          {/* Mode de Roadmap */}
+          <fieldset className="recommender-control-group">
+            <legend className="kv-label">Mode de Roadmap</legend>
+            <div className="recommender-toggle-row">
+              {ROADMAP_MODES.map((opt) => (
+                <button
+                  key={opt.value}
+                  type="button"
+                  className={`btn btn-sm ${mode === opt.value ? "btn-primary" : ""}`}
+                  aria-pressed={mode === opt.value}
+                  data-testid={`roadmap-mode-${opt.value}`}
+                  onClick={() => setMode(opt.value)}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+          </fieldset>
+
+          {/* Sélecteur de team si Focus 1 Team */}
+          {mode === "focus_team" && (
+            <div className="field recommender-select-field">
+              <label htmlFor="roadmap-focus-team-select">Équipe ciblée (Focus 1 Team)</label>
+              <select
+                id="roadmap-focus-team-select"
+                data-testid="roadmap-focus-team-select"
+                value={selectedFocusTeamId}
+                onChange={(e) => setSelectedFocusTeamId(e.target.value)}
+              >
+                <option value="">Meilleure team auto</option>
+                {loadedTeams.map((team) => (
+                  <option key={team.id} value={team.id}>
+                    {team.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+
+          {/* Style de rotation */}
+          <fieldset className="recommender-control-group">
+            <legend className="kv-label">Style de rotation</legend>
+            <div className="recommender-toggle-row">
+              <button
+                type="button"
+                className={`btn btn-sm ${rotationStyle === "standard" ? "btn-primary" : ""}`}
+                aria-pressed={rotationStyle === "standard"}
+                data-testid="roadmap-rotation-standard"
+                onClick={() => setRotationStyle("standard")}
+              >
+                Classique (Standard)
+              </button>
+              <button
+                type="button"
+                className={`btn btn-sm ${rotationStyle === "quickswap" ? "btn-primary" : ""}`}
+                aria-pressed={rotationStyle === "quickswap"}
+                data-testid="roadmap-rotation-quickswap"
+                onClick={() => setRotationStyle("quickswap")}
+              >
+                Quickswap
+              </button>
+            </div>
+          </fieldset>
+
+          {/* Partage d'équipement */}
+          <fieldset className="recommender-control-group">
+            <legend className="kv-label">Partage d'équipement</legend>
+            <div className="recommender-toggle-row">
+              <button
+                type="button"
+                className={`btn btn-sm ${
+                  gearSharingPolicy === "toa_swap_between_teams" ? "btn-primary" : ""
+                }`}
+                aria-pressed={gearSharingPolicy === "toa_swap_between_teams"}
+                data-testid="roadmap-policy-toa"
+                onClick={() => setGearSharingPolicy("toa_swap_between_teams")}
+              >
+                ToA (Swap entre teams)
+              </button>
+              <button
+                type="button"
+                className={`btn btn-sm ${
+                  gearSharingPolicy === "strict_no_share" ? "btn-primary" : ""
+                }`}
+                aria-pressed={gearSharingPolicy === "strict_no_share"}
+                data-testid="roadmap-policy-strict"
+                onClick={() => setGearSharingPolicy("strict_no_share")}
+              >
+                Strict (Zéro partage)
+              </button>
+            </div>
+          </fieldset>
+
+          {/* Profil d'arrêt Échos */}
+          <fieldset className="recommender-control-group roadmap-control-wide">
+            <legend className="kv-label">Profil d'arrêt Échos (rendements décroissants)</legend>
+            <div className="recommender-toggle-row">
+              {STOPPING_PROFILES.map((opt) => (
+                <button
+                  key={opt.value}
+                  type="button"
+                  className={`btn btn-sm ${stoppingProfile === opt.value ? "btn-primary" : ""}`}
+                  aria-pressed={stoppingProfile === opt.value}
+                  data-testid={`roadmap-stopping-${opt.value}`}
+                  onClick={() => setStoppingProfile(opt.value)}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+          </fieldset>
+        </div>
+
+        {report && report.warnings.length > 0 && (
+          <output className="recommender-warnings-box" data-testid="roadmap-warnings">
+            {report.warnings.map((warning) => (
+              <div key={warning} className="recommender-warning-line">
+                ⚠ {warning}
+              </div>
+            ))}
+          </output>
+        )}
+
+        {error && (
+          <div className="error-banner field-spaced" role="alert" data-testid="roadmap-error">
+            <span className="error-code">{error.code}</span>
+            <span>{error.message}</span>
+          </div>
+        )}
+      </section>
+
+      {/* État vide si aucun build */}
+      {!report && !isLoading && !error && (
+        <section className="card card-wide">
+          <div className="empty-state-card" data-testid="roadmap-empty-state">
+            <h3 className="empty-state-title">Aucun build sauvegardé pour générer la roadmap</h3>
+            <p className="empty-state-subtitle">
+              Enregistrez vos personnages dans « Persos &amp; Équipes » (ou cliquez sur « Générer la
+              Roadmap ») pour obtenir votre plan d'investissement multi-teams et vos critères
+              d'arrêt Échos.
+            </p>
+          </div>
+        </section>
+      )}
+
+      {report && (
+        <>
+          {/* Vue 1 — Maturité des Teams */}
+          <section
+            className="card card-wide"
+            aria-labelledby="roadmap-teams-heading"
+            data-testid="roadmap-teams-section"
+          >
+            <div className="section-header-row">
+              <div>
+                <h3 id="roadmap-teams-heading" className="card-title">
+                  Maturité des Équipes ({report.teams.length})
+                </h3>
+                <p className="card-description">
+                  Progression de chaque équipe vers le seuil de clear confortable (
+                  {formatNumber(report.target_ready_dps, 0)} DPS).
+                </p>
+              </div>
+              <span className="badge-sonata" data-testid="roadmap-target-dps-badge">
+                Seuil prête : {formatNumber(report.target_ready_dps, 0)} DPS
+              </span>
+            </div>
+
+            {report.teams.length === 0 ? (
+              <p className="empty-state">
+                Aucune équipe retenue pour ce mode. Vérifiez votre roster ou vos équipes
+                sauvegardées.
+              </p>
+            ) : (
+              <div className="roadmap-teams-grid" data-testid="roadmap-teams-grid">
+                {report.teams.map((team) => {
+                  const clampedPct = Math.min(100, Math.max(0, team.readiness_pct));
+                  return (
+                    <article
+                      key={team.team_key}
+                      className={`roadmap-team-card ${
+                        team.is_ready ? "roadmap-team-card--ready" : "roadmap-team-card--building"
+                      }`}
+                      data-testid={`roadmap-team-card-${team.team_key}`}
+                    >
+                      <div className="roadmap-team-card-header">
+                        <h4 className="echo-card-title">{team.team_name}</h4>
+                        <span
+                          className={`roadmap-status-badge ${
+                            team.is_ready
+                              ? "roadmap-status-badge--ready"
+                              : "roadmap-status-badge--building"
+                          }`}
+                          data-testid={`roadmap-team-status-${team.team_key}`}
+                        >
+                          {team.is_ready ? "Prête ✓" : "À monter"}
+                        </span>
+                      </div>
+
+                      <div className="roadmap-progress-header">
+                        <span className="text-muted">
+                          Actuel <strong>{formatNumber(team.current_dps, 0)} DPS</strong> /{" "}
+                          {formatNumber(team.target_ready_dps, 0)} DPS
+                        </span>
+                        <strong className="roadmap-progress-pct">
+                          {team.readiness_pct.toFixed(0)}%
+                        </strong>
+                      </div>
+
+                      <div className="roadmap-progress-track" aria-hidden="true">
+                        <div
+                          className={`roadmap-progress-fill ${
+                            team.is_ready
+                              ? "roadmap-progress-fill--ready"
+                              : "roadmap-progress-fill--building"
+                          }`}
+                          style={{ width: `${clampedPct}%` }}
+                        />
+                      </div>
+
+                      <div className="roadmap-team-meta">
+                        <span className="badge-cost">
+                          Potentiel : {formatNumber(team.potential_dps, 0)} DPS
+                        </span>
+                        <span
+                          className="badge-sonata"
+                          data-testid={`roadmap-team-echo-count-${team.team_key}`}
+                        >
+                          Échos suffisants : {team.sufficient_echo_slots} / {team.total_echo_slots}
+                        </span>
+                      </div>
+
+                      <p
+                        className="roadmap-team-focus"
+                        data-testid={`roadmap-team-focus-${team.team_key}`}
+                      >
+                        {team.recommended_next_focus}
+                      </p>
+                    </article>
+                  );
+                })}
+              </div>
+            )}
+          </section>
+
+          {/* Vue 2 — Liste de courses nette + Plan d'action ordonné */}
+          <section
+            className="card card-wide"
+            aria-labelledby="roadmap-actions-heading"
+            data-testid="roadmap-actions-section"
+          >
+            <div className="section-header-row">
+              <div>
+                <h3 id="roadmap-actions-heading" className="card-title">
+                  Plan d'Action Ordonné &amp; Liste de Courses Nette
+                </h3>
+                <p className="card-description">
+                  Coûts nets après déduction de votre inventaire ressources, ordonnés par impact DPS
+                  d'équipe et priorité de mode.
+                </p>
+              </div>
+              <span className="badge-sonata" data-testid="roadmap-inventory-mode-badge">
+                Stock déduit :{" "}
+                {report.resource_inventory_mode === "detailed" ? "Mode Détaillé" : "Mode Rapide"}
+              </span>
+            </div>
+
+            {/* Encart Liste de courses nette */}
+            <div className="roadmap-shopping-panel" data-testid="roadmap-shopping-list">
+              <div className="roadmap-shopping-header">
+                <h4 className="subsection-title">Liste de courses nette (manquant à farmer)</h4>
+                <div className="roadmap-shopping-totals">
+                  <span
+                    className="waveplate-metric-pill waveplate-metric-pill--roi"
+                    data-testid="roadmap-total-net-wp"
+                  >
+                    Total net : <strong>{formatNumber(report.total_net_waveplates, 0)} WP</strong>
+                    {savedWaveplates > 0 && (
+                      <span className="roadmap-gross-inline">
+                        {" "}
+                        (brut {formatNumber(report.total_gross_waveplates, 0)} WP · -
+                        {formatNumber(savedWaveplates, 0)} WP stock)
+                      </span>
+                    )}
+                  </span>
+                  <span className="waveplate-metric-pill" data-testid="roadmap-total-days">
+                    Durée estimée : <strong>~{report.total_estimated_days.toFixed(1)} jours</strong>
+                  </span>
+                </div>
+              </div>
+
+              <div className="roadmap-materials-grid">
+                <div className="roadmap-material-box">
+                  <span className="kv-label">Shell Credits</span>
+                  <strong>{formatNumber(report.shopping_list.shell_credits, 0)}</strong>
+                </div>
+                <div className="roadmap-material-box">
+                  <span className="kv-label">EXP Perso</span>
+                  <strong>{formatNumber(report.shopping_list.resonator_exp, 0)}</strong>
+                </div>
+                <div className="roadmap-material-box">
+                  <span className="kv-label">EXP Arme</span>
+                  <strong>{formatNumber(report.shopping_list.weapon_exp, 0)}</strong>
+                </div>
+                <div className="roadmap-material-box">
+                  <span className="kv-label">EXP Écho</span>
+                  <strong>{formatNumber(report.shopping_list.echo_exp, 0)}</strong>
+                </div>
+                <div className="roadmap-material-box">
+                  <span className="kv-label">
+                    Forgery (Or)
+                    {report.shopping_list.forgery_weapon_type
+                      ? ` · ${report.shopping_list.forgery_weapon_type}`
+                      : ""}
+                  </span>
+                  <strong>{formatNumber(report.shopping_list.forgery_gold, 0)}</strong>
+                </div>
+                <div className="roadmap-material-box">
+                  <span className="kv-label">Boss Hebdo</span>
+                  <strong>{formatNumber(report.shopping_list.weekly_boss_mats, 0)}</strong>
+                </div>
+                <div className="roadmap-material-box">
+                  <span className="kv-label">Premium Tuners</span>
+                  <strong>{formatNumber(report.shopping_list.premium_tuners, 0)}</strong>
+                </div>
+                <div className="roadmap-material-box">
+                  <span className="kv-label">Runs Tacet Field</span>
+                  <strong>{formatNumber(report.shopping_list.tacet_field_runs, 0)}</strong>
+                </div>
+              </div>
+            </div>
+
+            {/* Liste ordonnée #1..#N */}
+            {report.actions.length === 0 ? (
+              <p className="empty-state field-spaced" data-testid="roadmap-actions-empty">
+                Aucune action prioritaire restante : vos équipes cibles respectent déjà vos seuils
+                d'investissement !
+              </p>
+            ) : (
+              <div className="waveplate-rec-list field-spaced" data-testid="roadmap-actions-list">
+                {report.actions.map((action) => {
+                  const missingPills = buildMissingMaterialsPills(action.materials_missing);
+                  const hasStockDeduction = action.gross_waveplates > action.net_waveplates;
+                  return (
+                    <article
+                      key={`${action.rank}-${action.team_key}-${action.resonator_id}-${action.kind}-${action.title}`}
+                      className={`waveplate-rec-card ${
+                        action.rank === 1 ? "waveplate-rec-card--top" : ""
+                      }`}
+                      data-testid={`roadmap-action-${action.rank}`}
+                    >
+                      <div className="waveplate-rec-header">
+                        <div className="waveplate-rec-title-group">
+                          <span className="recommender-rank-badge">#{action.rank}</span>
+                          <span
+                            className={`roadmap-kind-badge ${ACTION_KIND_TONE_CLASSES[action.kind]}`}
+                          >
+                            {ACTION_KIND_LABELS[action.kind]}
+                          </span>
+                          <span className="badge-cost">{action.resonator_name}</span>
+                          <span className="badge-sonata">{action.team_name}</span>
+                          <strong className="waveplate-rec-title">{action.title}</strong>
+                          <span className="waveplate-rec-transition">
+                            {action.current_state} → {action.target_state}
+                          </span>
+                        </div>
+
+                        <div className="waveplate-rec-metrics">
+                          <span className="waveplate-metric-pill waveplate-metric-pill--gain">
+                            <strong>{formatSignedPct(action.team_dps_gain_pct)}</strong> DPS équipe
+                            (+{formatNumber(action.team_dps_gain, 0)} DPS)
+                          </span>
+                          <span className="waveplate-metric-pill">
+                            Coût : <strong>{formatNumber(action.net_waveplates, 0)} WP net</strong>
+                            {hasStockDeduction && (
+                              <span className="roadmap-gross-inline">
+                                {" "}
+                                (brut {formatNumber(action.gross_waveplates, 0)} WP)
+                              </span>
+                            )}{" "}
+                            · ~{action.estimated_days.toFixed(1)} j
+                          </span>
+                          <span className="waveplate-metric-pill waveplate-metric-pill--roi">
+                            ROI :{" "}
+                            <strong>{formatSignedPct(action.roi_pct_per_100_wp)} / 100 WP</strong>
+                          </span>
+                        </div>
+                      </div>
+
+                      <p className="waveplate-rec-rationale">{action.detail}</p>
+
+                      {missingPills.length > 0 && (
+                        <div className="roadmap-action-materials">
+                          {missingPills.map((pill) => (
+                            <span key={pill} className="roadmap-material-pill">
+                              {pill}
+                            </span>
+                          ))}
+                        </div>
+                      )}
+                    </article>
+                  );
+                })}
+              </div>
+            )}
+          </section>
+
+          {/* Vue 3 — Diagnostic Échos & Critères d'Arrêt */}
+          <section
+            className="card card-wide"
+            aria-labelledby="roadmap-echo-diag-heading"
+            data-testid="roadmap-echo-diagnostics-section"
+          >
+            <div className="section-header-row">
+              <div>
+                <h3 id="roadmap-echo-diag-heading" className="card-title">
+                  Diagnostic Échos &amp; Critères d'Arrêt (« Suffisant ✓ »)
+                </h3>
+                <p className="card-description">
+                  Évalue chaque slot d'Écho selon son gain marginal DPS/Waveplate pour savoir quand
+                  arrêter de farmer, quand tuner vos +0 en stock ou quand re-farmer en priorité.
+                </p>
+              </div>
+              <span className="badge-cost" data-testid="roadmap-stopping-threshold-badge">
+                Seuil d'arrêt : &lt; {report.stopping_threshold_pct_per_1000_wp.toFixed(2)}% DPS /
+                1000 WP
+              </span>
+            </div>
+
+            {/* Filtres rapides par verdict */}
+            <fieldset
+              className="roadmap-verdict-filters"
+              aria-label="Filtrer les diagnostics Échos par verdict"
+              data-testid="roadmap-verdict-filters"
+            >
+              <button
+                type="button"
+                className={`btn btn-sm ${verdictFilter === "all" ? "btn-primary" : ""}`}
+                aria-pressed={verdictFilter === "all"}
+                data-testid="roadmap-filter-all"
+                onClick={() => setVerdictFilter("all")}
+              >
+                Tous ({report.echo_diagnostics.length})
+              </button>
+              <button
+                type="button"
+                className={`btn btn-sm ${verdictFilter === "sufficient_stop" ? "btn-primary" : ""}`}
+                aria-pressed={verdictFilter === "sufficient_stop"}
+                data-testid="roadmap-filter-sufficient_stop"
+                onClick={() => setVerdictFilter("sufficient_stop")}
+              >
+                Suffisant ✓ (Stop) ({report.stopped_echo_count})
+              </button>
+              <button
+                type="button"
+                className={`btn btn-sm ${
+                  verdictFilter === "tune_owned_stock" ? "btn-primary" : ""
+                }`}
+                aria-pressed={verdictFilter === "tune_owned_stock"}
+                data-testid="roadmap-filter-tune_owned_stock"
+                onClick={() => setVerdictFilter("tune_owned_stock")}
+              >
+                Tuner +0 en stock ({report.tune_stock_echo_count})
+              </button>
+              <button
+                type="button"
+                className={`btn btn-sm ${verdictFilter === "refarm_priority" ? "btn-primary" : ""}`}
+                aria-pressed={verdictFilter === "refarm_priority"}
+                data-testid="roadmap-filter-refarm_priority"
+                onClick={() => setVerdictFilter("refarm_priority")}
+              >
+                À re-farmer ({report.refarm_echo_count})
+              </button>
+            </fieldset>
+
+            {filteredDiagnostics.length === 0 ? (
+              <p className="empty-state field-spaced" data-testid="roadmap-echo-diag-empty">
+                Aucun slot d'Écho ne correspond à ce filtre.
+              </p>
+            ) : (
+              <div className="echo-table-wrap">
+                <table className="echo-table" data-testid="roadmap-echo-diagnostics-table">
+                  <thead>
+                    <tr>
+                      <th>Perso &amp; Slot</th>
+                      <th>Écho / Sonata</th>
+                      <th>RV%</th>
+                      <th>Gain marginal</th>
+                      <th>Stock +0</th>
+                      <th>Verdict &amp; Conseil</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {filteredDiagnostics.map((diag) => (
+                      <tr
+                        key={`${diag.team_key}-${diag.resonator_id}-${diag.slot_index}`}
+                        className="echo-row"
+                        data-testid={`roadmap-echo-row-${diag.resonator_id}-${diag.slot_index}`}
+                      >
+                        <td>
+                          <div className="roadmap-diag-owner">
+                            <strong>{diag.resonator_name}</strong>
+                            <span className="badge-cost">Slot #{diag.slot_index + 1}</span>
+                            {diag.role && <span className="badge-sonata">{diag.role}</span>}
+                          </div>
+                          <div className="text-muted roadmap-diag-sub">{diag.team_name}</div>
+                        </td>
+                        <td>
+                          <div className="roadmap-diag-echo">
+                            <strong>{diag.echo_name}</strong>
+                            <span className="badge-cost">Cost {diag.cost}</span>
+                          </div>
+                          <div className="text-muted roadmap-diag-sub">{diag.sonata_set}</div>
+                        </td>
+                        <td className="roadmap-num-cell">
+                          <strong>{diag.roll_value_pct.toFixed(1)}%</strong>
+                        </td>
+                        <td className="roadmap-num-cell">
+                          <span>
+                            {formatSignedPct(diag.marginal_team_dps_gain_pct_per_1000_wp)} / 1000 WP
+                          </span>
+                        </td>
+                        <td className="roadmap-num-cell">
+                          {diag.matching_plus0_stock_count > 0 ? (
+                            <div className="roadmap-stock-cell">
+                              <span className="badge-echo-quantity">
+                                ×{diag.matching_plus0_stock_count}
+                              </span>
+                              {diag.stock_upgrade_probability_pct !== null && (
+                                <span className="text-muted roadmap-diag-sub">
+                                  {diag.stock_upgrade_probability_pct.toFixed(0)}% proba
+                                </span>
+                              )}
+                            </div>
+                          ) : (
+                            <span className="text-muted">—</span>
+                          )}
+                        </td>
+                        <td className="roadmap-verdict-cell">
+                          <div>{renderVerdictBadge(diag)}</div>
+                          <p className="roadmap-diag-reason">{diag.reason}</p>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </section>
+        </>
+      )}
+    </div>
+  );
+}

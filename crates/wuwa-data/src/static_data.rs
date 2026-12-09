@@ -12,6 +12,7 @@ use wuwa_domain::echo::{EchoCost, SubstatKind};
 use wuwa_domain::error::DomainError;
 use wuwa_domain::model::{DamageKind, Element, ResonatorStats, ScalingStat, WeaponStats};
 use wuwa_domain::stats::ActiveBuffs;
+use wuwa_domain::theorycraft::CanonicalRotationProfile;
 
 use crate::error::DataError;
 
@@ -20,6 +21,7 @@ const RESONATORS_FILE: &str = "resonators.json";
 const WEAPONS_FILE: &str = "weapons.json";
 const TOA_FLOORS_FILE: &str = "toa_floors.json";
 const ECHOES_FILE: &str = "echoes.json";
+const ROTATIONS_FILE: &str = "rotations.json";
 
 /// Canonical Wuthering Waves weapon class.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -292,6 +294,9 @@ pub struct StaticDataset {
     /// All canonical Echo species definitions (loaded from `echoes.json` when present).
     #[serde(default)]
     pub echoes: Vec<EchoSpeciesDefinition>,
+    /// All canonical Resonator rotation profiles (loaded from `rotations.json`).
+    #[serde(default)]
+    pub rotation_profiles: Vec<CanonicalRotationProfile>,
 }
 
 impl StaticDataset {
@@ -320,6 +325,8 @@ impl StaticDataset {
         } else {
             Vec::new()
         };
+        let rotation_profiles: Vec<CanonicalRotationProfile> =
+            read_json_file(&dir.join(ROTATIONS_FILE))?;
 
         let dataset = Self {
             schema_version,
@@ -328,6 +335,7 @@ impl StaticDataset {
             weapons,
             toa_floors,
             echoes,
+            rotation_profiles,
         };
         dataset.validate()?;
         Ok(dataset)
@@ -341,6 +349,7 @@ impl StaticDataset {
         validate_weapons(&self.weapons)?;
         validate_toa_floors(&self.toa_floors)?;
         validate_echoes(&self.echoes, &self.sonata_sets)?;
+        validate_rotation_profiles(&self.rotation_profiles, &self.resonators)?;
         Ok(())
     }
 
@@ -372,6 +381,20 @@ impl StaticDataset {
     #[must_use]
     pub fn echo_species(&self, id: &str) -> Option<&EchoSpeciesDefinition> {
         self.echoes.iter().find(|entry| entry.id == id)
+    }
+
+    /// Looks up a canonical rotation profile by Resonator ID.
+    #[must_use]
+    pub fn rotation_profile(&self, resonator_id: &str) -> Option<&CanonicalRotationProfile> {
+        self.rotation_profiles
+            .iter()
+            .find(|entry| entry.resonator_id == resonator_id)
+    }
+
+    /// Returns all canonical rotation profiles in dataset order.
+    #[must_use]
+    pub fn rotation_profiles(&self) -> &[CanonicalRotationProfile] {
+        &self.rotation_profiles
     }
 
     /// Looks up a Resonator by ID or returns [`DataError::NotFound`].
@@ -412,6 +435,18 @@ impl StaticDataset {
             entity: "echo_species",
             id: id.to_owned(),
         })
+    }
+
+    /// Looks up a canonical rotation profile by Resonator ID or returns [`DataError::NotFound`].
+    pub fn require_rotation_profile(
+        &self,
+        resonator_id: &str,
+    ) -> Result<&CanonicalRotationProfile, DataError> {
+        self.rotation_profile(resonator_id)
+            .ok_or_else(|| DataError::NotFound {
+                entity: "rotation_profile",
+                id: resonator_id.to_owned(),
+            })
     }
 }
 
@@ -748,6 +783,43 @@ fn validate_echoes(
     Ok(())
 }
 
+fn validate_rotation_profiles(
+    profiles: &[CanonicalRotationProfile],
+    resonators: &[ResonatorDefinition],
+) -> Result<(), DataError> {
+    let resonator_ids: HashSet<&str> = resonators.iter().map(|r| r.id.as_str()).collect();
+    let mut seen_ids = HashSet::with_capacity(profiles.len());
+
+    for profile in profiles {
+        validate_non_empty("rotation_profile", "resonator_id", &profile.resonator_id)?;
+        validate_unique_id(&mut seen_ids, "rotation_profile", &profile.resonator_id)?;
+        if !resonator_ids.contains(profile.resonator_id.as_str()) {
+            return Err(DataError::Validation(format!(
+                "rotation_profile '{}': unknown resonator_id not present in resonators.json",
+                profile.resonator_id
+            )));
+        }
+        if profile.actions.is_empty() {
+            return Err(DataError::Validation(format!(
+                "rotation_profile '{}': actions must not be empty",
+                profile.resonator_id
+            )));
+        }
+        profile.validate()?;
+    }
+
+    for resonator in resonators {
+        if !seen_ids.contains(resonator.id.as_str()) {
+            return Err(DataError::Validation(format!(
+                "rotations.json missing canonical rotation_profile for resonator '{}'",
+                resonator.id
+            )));
+        }
+    }
+
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;
@@ -798,6 +870,7 @@ mod tests {
             WEAPONS_FILE,
             TOA_FLOORS_FILE,
             ECHOES_FILE,
+            ROTATIONS_FILE,
         ] {
             fs::copy(src.join(file), guard.path().join(file)).expect("copy seed json");
         }
@@ -814,6 +887,16 @@ mod tests {
         assert_eq!(dataset.resonators.len(), 45);
         assert_eq!(dataset.weapons.len(), 67);
         assert_eq!(dataset.toa_floors.len(), 12);
+        assert_eq!(dataset.rotation_profiles().len(), 45);
+        assert!(dataset.rotation_profile("jinhsi").is_some());
+        assert!(dataset.require_rotation_profile("cartethyia").is_ok());
+        assert!(matches!(
+            dataset.require_rotation_profile("nonexistent"),
+            Err(DataError::NotFound {
+                entity: "rotation_profile",
+                ..
+            })
+        ));
         for floor_id in [
             "toa_v1_resonant_f1",
             "toa_v1_resonant_f2",
@@ -1390,6 +1473,67 @@ mod tests {
             StaticDataset::load_from_dir(temp_bad_seq_buff.path()),
             Err(DataError::Domain(DomainError::InvalidStat {
                 field: "def_ignore",
+                ..
+            }))
+        ));
+    }
+
+    #[test]
+    fn validates_rotation_profiles_coverage_and_numeric_invariants() {
+        // Missing resonator coverage rejected
+        let temp_missing = copy_v1_to_temp("missing_rotation");
+        let mut profiles: Vec<CanonicalRotationProfile> = serde_json::from_str(
+            &fs::read_to_string(temp_missing.path().join(ROTATIONS_FILE)).expect("read rotations"),
+        )
+        .expect("parse rotations");
+        profiles.pop();
+        fs::write(
+            temp_missing.path().join(ROTATIONS_FILE),
+            serde_json::to_string_pretty(&profiles).expect("serialize rotations"),
+        )
+        .expect("write truncated rotations");
+        assert!(matches!(
+            StaticDataset::load_from_dir(temp_missing.path()),
+            Err(DataError::Validation(msg)) if msg.contains("missing canonical rotation_profile")
+        ));
+
+        // Negative mv_lvl10 rejected
+        let temp_neg_mv = copy_v1_to_temp("neg_rotation_mv");
+        let mut profiles: Vec<CanonicalRotationProfile> = serde_json::from_str(
+            &fs::read_to_string(temp_neg_mv.path().join(ROTATIONS_FILE)).expect("read rotations"),
+        )
+        .expect("parse rotations");
+        profiles[0].actions[0].mv_lvl10 = -1.5;
+        fs::write(
+            temp_neg_mv.path().join(ROTATIONS_FILE),
+            serde_json::to_string_pretty(&profiles).expect("serialize rotations"),
+        )
+        .expect("write bad mv");
+        assert!(matches!(
+            StaticDataset::load_from_dir(temp_neg_mv.path()),
+            Err(DataError::Domain(DomainError::InvalidStat {
+                field: "action.mv_lvl10",
+                ..
+            }))
+        ));
+
+        // Invalid forte_tree (> 4) rejected
+        let temp_bad_tree = copy_v1_to_temp("bad_forte_tree");
+        let mut profiles: Vec<CanonicalRotationProfile> = serde_json::from_str(
+            &fs::read_to_string(temp_bad_tree.path().join(ROTATIONS_FILE))
+                .expect("read rotations"),
+        )
+        .expect("parse rotations");
+        profiles[0].actions[0].forte_tree = Some(5);
+        fs::write(
+            temp_bad_tree.path().join(ROTATIONS_FILE),
+            serde_json::to_string_pretty(&profiles).expect("serialize rotations"),
+        )
+        .expect("write bad forte_tree");
+        assert!(matches!(
+            StaticDataset::load_from_dir(temp_bad_tree.path()),
+            Err(DataError::Domain(DomainError::InvalidStat {
+                field: "action.forte_tree",
                 ..
             }))
         ));
