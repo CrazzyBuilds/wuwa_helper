@@ -7,8 +7,8 @@ use std::process::ExitCode;
 
 use wuwa_bench::{
     endgame_mode_from_str, evaluate_case, hud_profile_from_str, inspect_frame,
-    load_default_dataset, load_frame_from_path, replay_frames_dir, BenchCaseReport, BenchSuite,
-    TesseractCliOcrEngine,
+    load_default_dataset, load_frame_from_path, replay_frames_dir_with_inputs, BenchCaseReport,
+    BenchSuite, TesseractCliOcrEngine,
 };
 use wuwa_capture::platform::default_ocr_engine;
 use wuwa_capture::ports::OcrEngine;
@@ -29,6 +29,7 @@ enum CliCommand {
     },
     ReplayDir {
         frames_dir: PathBuf,
+        inputs_path: Option<PathBuf>,
         mode: EndgameMode,
         fps: u32,
         use_tesseract: bool,
@@ -44,7 +45,7 @@ wuwa-bench — Offline CV/OCR regression & video-frame replay CLI
 USAGE:
     wuwa-bench <fixtures_dir> [--tesseract] [--profile 16:9|21:9]
     wuwa-bench --inspect <image_path> [--tesseract] [--profile 16:9|21:9] [--mode toa|whiwa]
-    wuwa-bench --replay-dir <frames_dir> [--mode toa|whiwa] [--fps 2] [--tesseract] [--profile 16:9|21:9]"
+    wuwa-bench --replay-dir <frames_dir> [--inputs <inputs.json>] [--mode toa|whiwa] [--fps 2] [--tesseract] [--profile 16:9|21:9]"
     );
 }
 
@@ -55,6 +56,7 @@ fn parse_args(args: &[String]) -> Result<CliCommand, String> {
 
     let mut inspect_path: Option<PathBuf> = None;
     let mut replay_dir: Option<PathBuf> = None;
+    let mut inputs_path: Option<PathBuf> = None;
     let mut fixtures_dir: Option<PathBuf> = None;
     let mut use_tesseract = false;
     let mut profile_override: Option<String> = None;
@@ -110,6 +112,13 @@ fn parse_args(args: &[String]) -> Result<CliCommand, String> {
                 replay_dir = Some(PathBuf::from(value));
                 i += 2;
             }
+            "--inputs" => {
+                let value = args
+                    .get(i + 1)
+                    .ok_or_else(|| "--inputs requires a JSON file path".to_string())?;
+                inputs_path = Some(PathBuf::from(value));
+                i += 2;
+            }
             other if other.starts_with('-') => {
                 return Err(format!("unrecognized flag '{other}'"));
             }
@@ -135,6 +144,7 @@ fn parse_args(args: &[String]) -> Result<CliCommand, String> {
     if let Some(frames_dir) = replay_dir {
         return Ok(CliCommand::ReplayDir {
             frames_dir,
+            inputs_path,
             mode: mode.unwrap_or(EndgameMode::Toa),
             fps,
             use_tesseract,
@@ -294,6 +304,7 @@ fn run_inspect(
 
 fn run_replay(
     frames_dir: &Path,
+    inputs_path: Option<&Path>,
     mode: EndgameMode,
     fps: u32,
     use_tesseract: bool,
@@ -301,15 +312,37 @@ fn run_replay(
 ) -> Result<ExitCode, String> {
     let profile = hud_profile_from_str(profile_override)?;
     let (ocr_engine, ocr_available) = resolve_ocr_engine(use_tesseract)?;
-    let report = replay_frames_dir(frames_dir, mode, fps, &profile, ocr_engine.as_deref())?;
+
+    let (effective_inputs, inputs_label) = match inputs_path {
+        Some(path) => (Some(path.to_path_buf()), path.display().to_string()),
+        None => {
+            let candidate = frames_dir.join("inputs.json");
+            if candidate.is_file() {
+                let label = format!("{} (auto)", candidate.display());
+                (Some(candidate), label)
+            } else {
+                (None, "none".to_string())
+            }
+        }
+    };
+
+    let report = replay_frames_dir_with_inputs(
+        frames_dir,
+        effective_inputs.as_deref(),
+        mode,
+        fps,
+        &profile,
+        ocr_engine.as_deref(),
+    )?;
 
     println!(
-        "wuwa-bench replay: {} (mode: {:?}, fps: {}, profile: {}, OCR: {})",
+        "wuwa-bench replay: {} (mode: {:?}, fps: {}, profile: {}, OCR: {}, inputs: {})",
         frames_dir.display(),
         report.mode,
         fps,
         profile.name,
-        if ocr_available { "active" } else { "CV-only" }
+        if ocr_available { "active" } else { "CV-only" },
+        inputs_label,
     );
     println!("{}", "-".repeat(78));
     println!("Stage        : {}", report.floor_name);
@@ -323,17 +356,50 @@ fn run_replay(
             whiwa.final_score, whiwa.grade, whiwa.points_per_sec, whiwa.projected_score
         );
     }
+    if report.total_inputs > 0 {
+        let inp = &report.input_summary;
+        println!(
+            "Inputs       : {} total ({:.1} APM | swaps: {}, skills: {}, libs: {}, echoes: {}, dodges: {})",
+            inp.total_inputs,
+            inp.actions_per_minute,
+            inp.swap_count,
+            inp.skill_count,
+            inp.liberation_count,
+            inp.echo_count,
+            inp.dodge_count,
+        );
+    }
     if let Some(avg_rot) = report.measured_avg_rotation_secs {
         println!(
             "Avg Rotation : {:.2}s (cycles: {})",
             avg_rot,
             report.rotation_cycles.len()
         );
+    } else if !report.rotation_cycles.is_empty() {
+        println!("Rotations    : {} cycles", report.rotation_cycles.len());
+    }
+    if !report.field_shares.is_empty() {
+        let breakdown = report
+            .field_shares
+            .iter()
+            .map(|s| {
+                format!(
+                    "{} {:.1}s ({:.1}%)",
+                    s.member_name, s.total_secs, s.share_pct
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(" | ");
+        println!("Field-Time   : {breakdown}");
     }
     if let Some(ref concerto) = report.concerto_summary {
         println!(
-            "Concerto     : {}/{} Outro-ready swaps ({:.1}%)",
-            concerto.outro_ready_swaps, concerto.total_swaps, concerto.outro_efficiency_pct
+            "Concerto     : {}/{} Outro-ready swaps ({:.1}%, avg {:.1}%, peak {:.1}%)",
+            concerto.outro_ready_swaps,
+            concerto.total_swaps,
+            concerto.outro_efficiency_pct,
+            concerto.avg_concerto_at_swap_pct,
+            concerto.peak_concerto_pct,
         );
     }
     println!("Summary      : {}", report.summary_message);
@@ -384,12 +450,14 @@ fn main() -> ExitCode {
         ),
         CliCommand::ReplayDir {
             frames_dir,
+            inputs_path,
             mode,
             fps,
             use_tesseract,
             profile_override,
         } => run_replay(
             &frames_dir,
+            inputs_path.as_deref(),
             mode,
             fps,
             use_tesseract,

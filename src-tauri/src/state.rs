@@ -1,5 +1,6 @@
 //! Shared Tauri managed application state.
 
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::JoinHandle;
@@ -367,12 +368,15 @@ pub struct CollectedLiveTelemetry {
     pub samples: Vec<FrameTelemetrySample>,
     /// Combat input events logged during the live session.
     pub inputs: Vec<InputEvent>,
+    /// Sampled 2 fps JPEG frames (`(timestamp_ms, jpeg_bytes)`) recorded when `record_debug_bundle` is enabled.
+    pub recorded_frames: Vec<(u64, Vec<u8>)>,
 }
 
 /// Managed application state shared across Tauri IPC commands.
 pub struct AppState {
     repo: Mutex<SqliteRepository>,
     dataset: StaticDataset,
+    recordings_base_dir: PathBuf,
     overlay_locked: Mutex<bool>,
     active_hotkeys: Mutex<HotkeyConfig>,
     telemetry_stop: Mutex<Option<Arc<AtomicBool>>>,
@@ -387,9 +391,35 @@ pub struct AppState {
 }
 
 impl AppState {
-    /// Creates a new [`AppState`] wrapping a local SQLite repository and loaded static dataset.
+    /// Creates a new [`AppState`] wrapping a local SQLite repository and loaded static dataset,
+    /// storing debug recording bundles under a temporary directory (ideal for in-memory tests).
     #[must_use]
     pub fn new(repo: SqliteRepository, dataset: StaticDataset) -> Self {
+        Self::with_recordings_base_dir(
+            repo,
+            dataset,
+            std::env::temp_dir().join("wuwa-helper-recordings"),
+        )
+    }
+
+    /// Creates a new [`AppState`] deriving `recordings_base_dir` from the parent directory of `db_path`.
+    #[must_use]
+    pub fn from_db_path(db_path: &Path, repo: SqliteRepository, dataset: StaticDataset) -> Self {
+        let base_dir = db_path
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| std::env::temp_dir().join("wuwa-helper-recordings"));
+        Self::with_recordings_base_dir(repo, dataset, base_dir)
+    }
+
+    /// Creates a new [`AppState`] with an explicit base directory for 0-Touch debug recordings.
+    #[must_use]
+    pub fn with_recordings_base_dir(
+        repo: SqliteRepository,
+        dataset: StaticDataset,
+        recordings_base_dir: PathBuf,
+    ) -> Self {
         let initial_hotkeys =
             parse_persisted_capture_settings(repo.get_setting(CAPTURE_SETTINGS_KEY).ok().flatten())
                 .hotkeys;
@@ -397,6 +427,7 @@ impl AppState {
         Self {
             repo: Mutex::new(repo),
             dataset,
+            recordings_base_dir,
             overlay_locked: Mutex::new(true),
             active_hotkeys: Mutex::new(initial_hotkeys),
             telemetry_stop: Mutex::new(None),
@@ -409,6 +440,12 @@ impl AppState {
             last_scanned_resonator_id: Mutex::new(None),
             dashboard_capture_exclusion_count: Arc::new(AtomicUsize::new(0)),
         }
+    }
+
+    /// Returns the base directory under which `<base>/recordings/run_<ts>_<mode>/` bundles are saved.
+    #[must_use]
+    pub fn recordings_base_dir(&self) -> &Path {
+        &self.recordings_base_dir
     }
 
     /// Returns a shared handle to the reference count of active dashboard capture-exclusion guards.
@@ -1169,6 +1206,7 @@ mod tests {
                     whiwa_target_s_score: None,
                     samples: Vec::new(),
                     inputs: Vec::new(),
+                    recorded_frames: Vec::new(),
                 }
             });
             state

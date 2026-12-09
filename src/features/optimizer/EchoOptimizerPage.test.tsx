@@ -1105,6 +1105,82 @@ describe("EchoOptimizerPage", () => {
     expect(screen.getByLabelText("Crit DMG (%)")).toHaveValue(16.8);
   });
 
+  it("preserves stock_quantity for a stacked +0 Echo and renders the tuning-stock-verdict callout banner", async () => {
+    const user = userEvent.setup();
+    const stackedPlusZeroEcho: Echo = {
+      id: "e-stack-0",
+      name: "Reminiscence: Denia",
+      cost: "Cost4",
+      sonata_set: "Song of Feathered Trace",
+      main_stat_kind: "CritRate",
+      main_stat_value: 0.22,
+      substats: [],
+      locked_by_resonator: null,
+      quantity: 12,
+    };
+    const mockAdvise = vi
+      .fn<(input: EchoTuningAdviceInput) => Promise<EchoTuningAdvice>>()
+      .mockResolvedValue({
+        unlocked_slots: 0,
+        remaining_slots: 5,
+        current_roll_value: 0,
+        expected_final_roll_value: 1.54,
+        double_crit_probability_pct: 12.82,
+        at_least_one_crit_probability_pct: 64.1,
+        hit_3_plus_desired_probability_pct: 31.2,
+        beat_target_rv_probability_pct: 18.5,
+        remaining_tuners: 50,
+        remaining_echo_exp: 142_600,
+        remaining_premium_tubes: 29,
+        verdict: "Roll",
+        rationale: "Départ +0 sain : tester le palier +10.",
+        stock_quantity: 12,
+        stock_beat_target_probability_pct: 91.4,
+        expected_echoes_needed_to_beat_target: 5.4,
+        stock_verdict:
+          "Avec 12 copies +0 en stock, vous avez 91.4% de chances de battre la cible — pas besoin de re-farm avant de roll !",
+      });
+
+    render(
+      <EchoOptimizerPage
+        catalog={SAMPLE_CATALOG}
+        echoes={[...SAMPLE_ECHOES, stackedPlusZeroEcho]}
+        onAdviseEchoTuning={mockAdvise}
+      />,
+    );
+
+    await user.click(screen.getByText("Echo Roll Advisor (+0 → +25)"));
+
+    const stackPill = screen.getByTestId("advisor-unmaxed-pick-e-stack-0");
+    expect(stackPill).toHaveTextContent("Reminiscence: Denia (+0 · 0/5 · ×12)");
+    await user.click(stackPill);
+
+    expect(screen.getByTestId("advisor-stock-quantity-input")).toHaveValue(12);
+
+    const targetRvInput = screen.getByLabelText(/Roll Value cible à battre/i);
+    await user.type(targetRvInput, "2.1");
+    await user.click(screen.getByRole("button", { name: "Analyser les probabilités (+25)" }));
+
+    await waitFor(() => {
+      expect(mockAdvise).toHaveBeenCalledTimes(1);
+    });
+    expect(mockAdvise).toHaveBeenCalledWith({
+      current_substats: [],
+      desired_substats: ["CritRate", "CritDmg", "AtkPct", "EnergyRegen"],
+      target_min_roll_value: 2.1,
+      strategy: "Balanced",
+      stock_quantity: 12,
+    });
+
+    const stockBanner = await screen.findByTestId("tuning-stock-verdict");
+    expect(stockBanner).toHaveTextContent("Stock ×12");
+    expect(stockBanner).toHaveTextContent("91.4%");
+    expect(stockBanner).toHaveTextContent("~5.4 pièces");
+    expect(stockBanner).toHaveTextContent(
+      "Avec 12 copies +0 en stock, vous avez 91.4% de chances de battre la cible — pas besoin de re-farm avant de roll !",
+    );
+  });
+
   it("matches canonical WuWa legal_roll_values in SUBSTAT_ROLL_BOUNDS", () => {
     expect(SUBSTAT_ROLL_BOUNDS.EnergyRegen).toEqual({ min: 0.068, median: 0.096, max: 0.124 });
     expect(SUBSTAT_ROLL_BOUNDS.BasicDmgPct).toEqual({ min: 0.064, median: 0.09, max: 0.116 });

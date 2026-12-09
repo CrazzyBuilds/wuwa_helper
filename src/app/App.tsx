@@ -71,6 +71,8 @@ import {
   type TeamEchoAllocationResult,
   type TeamEquipAssignment,
   type TeamRotationInput,
+  type WaveplatePriorityReport,
+  type WaveplatePriorityRequest,
   type WeaponComparisonResult,
   compareWeaponsAb,
   computeDirectDamage,
@@ -81,6 +83,7 @@ import {
   equipTeamEchoLoadouts,
   estimateRefarmGains,
   evaluateTeamRotation,
+  evaluateWaveplatePriority,
   exportFullProfileJson,
   exportInventoryJson,
   getCaptureCapabilities,
@@ -198,6 +201,9 @@ export interface AppProps {
   onEstimateRefarmGains?: (request: EstimateRefarmRequest) => Promise<RefarmSlotEstimate[]>;
   onCompareWeaponsAb?: (request: CompareWeaponsRequest) => Promise<WeaponComparisonResult>;
   onEvaluateTeamRotation?: (input: TeamRotationInput) => Promise<RotationSummary>;
+  onEvaluateWaveplatePriority?: (
+    request: WaveplatePriorityRequest,
+  ) => Promise<WaveplatePriorityReport>;
   onGetCaptureCapabilities?: () => Promise<PlatformCapabilities>;
   onListCaptureTargets?: () => Promise<CaptureTargetInfo[]>;
   onGetCaptureSettings?: () => Promise<CaptureSettings>;
@@ -250,6 +256,7 @@ export function App({
   onEstimateRefarmGains = estimateRefarmGains,
   onCompareWeaponsAb = compareWeaponsAb,
   onEvaluateTeamRotation = evaluateTeamRotation,
+  onEvaluateWaveplatePriority = evaluateWaveplatePriority,
   onGetCaptureCapabilities = getCaptureCapabilities,
   onListCaptureTargets = listCaptureTargets,
   onGetCaptureSettings = getCaptureSettings,
@@ -279,7 +286,7 @@ export function App({
   const [catalog, setCatalog] = useState<StaticCatalogResponse | null>(initialCatalog ?? null);
   const [catalogHint, setCatalogHint] = useState<string | null>(null);
   const [sharedEchoes, setSharedEchoes] = useState<Echo[] | undefined>(undefined);
-  const [savedBuildsCount, setSavedBuildsCount] = useState<number | null>(null);
+  const [sharedBuilds, setSharedBuilds] = useState<SavedResonatorBuild[] | undefined>(undefined);
   const [savedRunsCount, setSavedRunsCount] = useState<number | null>(null);
   const [countsHydrated, setCountsHydrated] = useState(false);
   const [inventorySubTabRequest, setInventorySubTabRequest] = useState<{
@@ -326,7 +333,7 @@ export function App({
   }, [selectTab]);
 
   const handleBuildsChanged = useCallback((builds: SavedResonatorBuild[]) => {
-    setSavedBuildsCount(builds.length);
+    setSharedBuilds(builds);
   }, []);
 
   const handleRunsChanged = useCallback((runs: CombatRunRecord[]) => {
@@ -371,7 +378,7 @@ export function App({
     const buildsPromise = onListResonatorBuilds()
       .then((items) => {
         if (!cancelled) {
-          setSavedBuildsCount(items.length);
+          setSharedBuilds((prev) => prev ?? items);
         }
       })
       .catch(() => {
@@ -461,7 +468,7 @@ export function App({
         void onListResonatorBuilds()
           .then((items) => {
             if (!cancelled) {
-              setSavedBuildsCount(items.length);
+              setSharedBuilds(items);
             }
           })
           .catch(() => {
@@ -707,7 +714,7 @@ export function App({
       });
     onListResonatorBuilds()
       .then((items) => {
-        setSavedBuildsCount(items.length);
+        setSharedBuilds(items);
       })
       .catch(() => {
         // Ignore refresh error outside desktop runtime.
@@ -722,6 +729,7 @@ export function App({
   };
 
   const echoCount = sharedEchoes !== undefined ? sharedEchoes.length : null;
+  const savedBuildsCount = sharedBuilds !== undefined ? sharedBuilds.length : null;
   const incompleteEchoCount =
     sharedEchoes !== undefined ? sharedEchoes.filter((echo) => echo.substats.length < 5).length : 0;
 
@@ -929,9 +937,11 @@ export function App({
           {activeTab === "optimizer" && (
             <OptimizerHubPage
               catalog={catalog}
+              savedBuilds={sharedBuilds}
               echoes={sharedEchoes}
               initialSubTab={optimizerInitialSubTab}
               onListEchoes={onListEchoes}
+              onListResonatorBuilds={onListResonatorBuilds}
               onOptimizeEchoLoadout={onOptimizeEchoLoadout}
               onOptimizeEchoesDps={onOptimizeEchoesDps}
               onEstimateRefarmGains={onEstimateRefarmGains}
@@ -939,6 +949,7 @@ export function App({
               onCompareWeaponsAb={onCompareWeaponsAb}
               onEvaluateTeamRotation={onEvaluateTeamRotation}
               onComputeDirectDamage={onComputeDirectDamage}
+              onEvaluateWaveplatePriority={onEvaluateWaveplatePriority}
               onEchoesChanged={setSharedEchoes}
               onNotify={handleNotify}
             />

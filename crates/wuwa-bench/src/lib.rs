@@ -14,10 +14,10 @@ use image::{ExtendedColorType, ImageEncoder};
 use serde::{Deserialize, Deserializer, Serialize};
 use wuwa_capture::ports::{CaptureError, Frame, OcrEngine};
 use wuwa_capture::roi::{
-    crop_roi_rgba, detect_forte_bonus_nodes, detect_pause_modal, detect_resonance_chain_sequence,
-    echo_backpack_title_roi, extract_forte_screen_with_ocr, extract_telemetry_sample_for_mode,
-    extract_whiwa_score_for_mode, measure_concerto_pct, preprocess_dark_panel_for_ocr,
-    ForteScreenDetection, HudCalibrationProfile, NormalizedRect,
+    classify_backpack_sonata_icon, crop_roi_rgba, detect_forte_bonus_nodes, detect_pause_modal,
+    detect_resonance_chain_sequence, echo_backpack_title_roi, extract_forte_screen_with_ocr,
+    extract_telemetry_sample_for_mode, extract_whiwa_score_for_mode, measure_concerto_pct,
+    preprocess_dark_panel_for_ocr, ForteScreenDetection, HudCalibrationProfile, NormalizedRect,
 };
 use wuwa_data::import::{
     parse_discord_card_ocr, parse_roster_screen_ocr, refine_parsed_echoes_with_dataset,
@@ -26,7 +26,7 @@ use wuwa_data::import::{
 use wuwa_data::static_data::StaticDataset;
 use wuwa_domain::telemetry::{
     analyze_combat_run, AutoRunController, AutoRunPhase, AutoRunTransition, EndgameMode,
-    FrameTelemetrySample, RunAnalysisInput, RunDiagnosticReport,
+    FrameTelemetrySample, InputEvent, RunAnalysisInput, RunDiagnosticReport,
 };
 
 /// Default absolute tolerance in percentage points for Boss HP assertions (`±3.5%`).
@@ -337,6 +337,9 @@ pub struct BenchObservation {
     pub echo_count: usize,
     /// Names of Echoes parsed from the Echo details panel.
     pub echo_names: Vec<String>,
+    /// Resolved Sonata set names of Echoes parsed from the Echo details panel.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub echo_sonata_sets: Vec<String>,
     /// Stack quantities (`Owned: N`) of Echoes parsed from the Echo details panel.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub echo_quantities: Vec<u32>,
@@ -510,7 +513,39 @@ fn scan_echo_panel_dual_pass(
 
     refine_parsed_echoes_with_dataset(&mut chosen, dataset);
     maybe_recover_echo_title_from_backpack_roi(frame, &mut chosen, ocr, dataset);
+    maybe_recover_echo_sonata_from_backpack_icon(frame, &mut chosen, dataset);
     Some(chosen)
+}
+
+fn maybe_recover_echo_sonata_from_backpack_icon(
+    frame: &Frame,
+    card: &mut ParsedDiscordCard,
+    dataset: &StaticDataset,
+) {
+    if card.echoes.len() != 1 || is_known_sonata_set(&card.echoes[0].sonata_set, dataset) {
+        return;
+    }
+
+    let echo_name = card.echoes[0].name.trim();
+    let Some(echo_def) = dataset
+        .echoes
+        .iter()
+        .find(|e| e.name.eq_ignore_ascii_case(echo_name))
+    else {
+        return;
+    };
+
+    let allowed_ids: Vec<&str> = echo_def.sonata_set_ids.iter().map(String::as_str).collect();
+    let Some(sonata_id) = classify_backpack_sonata_icon(frame, &allowed_ids) else {
+        return;
+    };
+
+    let resolved_name = dataset
+        .sonata_sets
+        .iter()
+        .find(|s| s.id.eq_ignore_ascii_case(&sonata_id))
+        .map_or(sonata_id, |s| s.name.clone());
+    card.echoes[0].sonata_set = resolved_name;
 }
 
 fn score_scanned_roster(item: &ScannedRosterItem) -> isize {
@@ -645,18 +680,20 @@ pub fn inspect_frame(
         (None, None, None, None)
     };
 
-    let (echo_count, echo_names, echo_quantities) = if let Some(engine) = active_ocr {
-        match scan_echo_panel_dual_pass(frame, profile.echo_details_panel, engine, dataset) {
-            Some(card) => {
-                let names = card.echoes.iter().map(|e| e.name.clone()).collect();
-                let quantities = card.echoes.iter().map(|e| e.quantity).collect();
-                (card.echoes.len(), names, quantities)
+    let (echo_count, echo_names, echo_sonata_sets, echo_quantities) =
+        if let Some(engine) = active_ocr {
+            match scan_echo_panel_dual_pass(frame, profile.echo_details_panel, engine, dataset) {
+                Some(card) => {
+                    let names = card.echoes.iter().map(|e| e.name.clone()).collect();
+                    let sonata_sets = card.echoes.iter().map(|e| e.sonata_set.clone()).collect();
+                    let quantities = card.echoes.iter().map(|e| e.quantity).collect();
+                    (card.echoes.len(), names, sonata_sets, quantities)
+                }
+                None => (0, Vec::new(), Vec::new(), Vec::new()),
             }
-            None => (0, Vec::new(), Vec::new()),
-        }
-    } else {
-        (0, Vec::new(), Vec::new())
-    };
+        } else {
+            (0, Vec::new(), Vec::new(), Vec::new())
+        };
 
     BenchObservation {
         width: frame.width(),
@@ -681,6 +718,7 @@ pub fn inspect_frame(
         weapon_name,
         echo_count,
         echo_names,
+        echo_sonata_sets,
         echo_quantities,
     }
 }
@@ -899,11 +937,51 @@ fn is_supported_image_path(path: &Path) -> bool {
             .is_some_and(|ext| matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "webp"))
 }
 
+fn load_input_events_from_path(path: &Path) -> Result<Vec<InputEvent>, String> {
+    let raw = fs::read_to_string(path).map_err(|err| {
+        format!(
+            "failed to read input events file '{}': {err}",
+            path.display()
+        )
+    })?;
+    let mut events: Vec<InputEvent> = serde_json::from_str(&raw).map_err(|err| {
+        format!(
+            "failed to parse input events JSON '{}': {err}",
+            path.display()
+        )
+    })?;
+    events.sort_by_key(|ev| ev.timestamp_ms);
+    Ok(events)
+}
+
 /// Replays all `.png`/`.jpg`/`.jpeg`/`.webp` frames in `frames_dir` (sorted lexicographically,
 /// spaced by `1000 / fps` ms) through [`extract_telemetry_sample_for_mode`],
 /// [`AutoRunController`], and [`analyze_combat_run`], returning the full [`RunDiagnosticReport`].
+///
+/// Auto-discovers `<frames_dir>/inputs.json` when present; use [`replay_frames_dir_with_inputs`]
+/// to pass an explicit synchronized input event log path.
 pub fn replay_frames_dir(
     frames_dir: &Path,
+    mode: EndgameMode,
+    fps: u32,
+    profile: &HudCalibrationProfile,
+    ocr: Option<&dyn OcrEngine>,
+) -> Result<RunDiagnosticReport, String> {
+    replay_frames_dir_with_inputs(frames_dir, None, mode, fps, profile, ocr)
+}
+
+/// Replays all `.png`/`.jpg`/`.jpeg`/`.webp` frames in `frames_dir` alongside an optional
+/// synchronized `inputs.json` (`Vec<InputEvent>`) log.
+///
+/// - When `inputs_path` is `Some(path)`, loads input events from `path` (erroring if unreadable
+///   or malformed).
+/// - When `inputs_path` is `None`, auto-discovers `<frames_dir>/inputs.json` if it exists.
+/// - Synchronizes input timestamps through [`AutoRunController::active_timestamp_ms`] and trims
+///   them cleanly to `[start_ts_ms, end_ts_ms]` / `last_active_combat_ts_ms`, matching live
+///   telemetry analysis.
+pub fn replay_frames_dir_with_inputs(
+    frames_dir: &Path,
+    inputs_path: Option<&Path>,
     mode: EndgameMode,
     fps: u32,
     profile: &HudCalibrationProfile,
@@ -912,6 +990,18 @@ pub fn replay_frames_dir(
     if fps == 0 {
         return Err("fps must be >= 1".to_string());
     }
+
+    let raw_inputs: Vec<InputEvent> = match inputs_path {
+        Some(path) => load_input_events_from_path(path)?,
+        None => {
+            let candidate = frames_dir.join("inputs.json");
+            if candidate.is_file() {
+                load_input_events_from_path(&candidate)?
+            } else {
+                Vec::new()
+            }
+        }
+    };
 
     let entries = fs::read_dir(frames_dir).map_err(|err| {
         format!(
@@ -947,7 +1037,9 @@ pub fn replay_frames_dir(
     let mut controller = AutoRunController::new();
     let mut all_samples: Vec<FrameTelemetrySample> = Vec::with_capacity(image_paths.len());
     let mut active_samples: Vec<FrameTelemetrySample> = Vec::new();
-    let mut completed_attempts: Vec<Vec<FrameTelemetrySample>> = Vec::new();
+    let mut active_inputs: Vec<InputEvent> = Vec::new();
+    let mut completed_attempts: Vec<(Vec<FrameTelemetrySample>, Vec<InputEvent>)> = Vec::new();
+    let mut input_cursor = 0usize;
 
     for (idx, path) in image_paths.iter().enumerate() {
         let ts_ms = (idx as u64).saturating_mul(step_ms);
@@ -958,6 +1050,7 @@ pub fn replay_frames_dir(
         all_samples.push(sample.clone());
 
         let whiwa_hud_visible = mode == EndgameMode::WhiWa && sample.whiwa_score.is_some();
+        let was_running = controller.phase() == AutoRunPhase::Running;
         let pause_offset_ms = frame
             .timestamp_ms
             .saturating_sub(controller.active_timestamp_ms(frame.timestamp_ms));
@@ -972,16 +1065,38 @@ pub fn replay_frames_dir(
 
         match transition {
             AutoRunTransition::Completed | AutoRunTransition::ResetPreviousAndWaiting => {
+                if was_running {
+                    while input_cursor < raw_inputs.len()
+                        && raw_inputs[input_cursor].timestamp_ms <= ts_ms
+                    {
+                        let mut ev = raw_inputs[input_cursor];
+                        ev.timestamp_ms = ev.timestamp_ms.saturating_sub(pause_offset_ms);
+                        active_inputs.push(ev);
+                        input_cursor += 1;
+                    }
+                } else {
+                    while input_cursor < raw_inputs.len()
+                        && raw_inputs[input_cursor].timestamp_ms <= ts_ms
+                    {
+                        input_cursor += 1;
+                    }
+                }
+
                 if matches!(transition, AutoRunTransition::Completed) {
                     if let Some(last_raw_ts) = controller.last_active_combat_ts_ms() {
                         let cutoff_ts = last_raw_ts.saturating_sub(pause_offset_ms);
                         active_samples.retain(|s| s.timestamp_ms <= cutoff_ts);
+                        active_inputs.retain(|ev| ev.timestamp_ms <= cutoff_ts);
                     }
                 }
                 if active_samples.len() >= 2 {
-                    completed_attempts.push(std::mem::take(&mut active_samples));
+                    completed_attempts.push((
+                        std::mem::take(&mut active_samples),
+                        std::mem::take(&mut active_inputs),
+                    ));
                 } else {
                     active_samples.clear();
+                    active_inputs.clear();
                 }
             }
             AutoRunTransition::Started
@@ -991,19 +1106,53 @@ pub fn replay_frames_dir(
                 if controller.phase() == AutoRunPhase::Running {
                     sample.timestamp_ms = controller.active_timestamp_ms(sample.timestamp_ms);
                     active_samples.push(sample);
+
+                    if matches!(
+                        transition,
+                        AutoRunTransition::Started | AutoRunTransition::Resumed
+                    ) {
+                        while input_cursor < raw_inputs.len()
+                            && raw_inputs[input_cursor].timestamp_ms < ts_ms
+                        {
+                            input_cursor += 1;
+                        }
+                    }
+
+                    while input_cursor < raw_inputs.len()
+                        && raw_inputs[input_cursor].timestamp_ms <= ts_ms
+                    {
+                        let mut ev = raw_inputs[input_cursor];
+                        ev.timestamp_ms = controller.active_timestamp_ms(ev.timestamp_ms);
+                        active_inputs.push(ev);
+                        input_cursor += 1;
+                    }
+                } else {
+                    while input_cursor < raw_inputs.len()
+                        && raw_inputs[input_cursor].timestamp_ms <= ts_ms
+                    {
+                        input_cursor += 1;
+                    }
                 }
             }
         }
     }
 
     if active_samples.len() >= 2 {
-        completed_attempts.push(active_samples);
+        completed_attempts.push((active_samples, active_inputs));
     }
 
-    let chosen_samples = completed_attempts
+    let (chosen_samples, mut chosen_inputs) = completed_attempts
         .into_iter()
-        .max_by_key(Vec::len)
-        .unwrap_or(all_samples);
+        .max_by_key(|(samples, _)| samples.len())
+        .unwrap_or((all_samples, raw_inputs));
+
+    if let (Some(first), Some(last)) = (chosen_samples.first(), chosen_samples.last()) {
+        let start_ts = first.timestamp_ms;
+        let end_ts = last.timestamp_ms;
+        chosen_inputs.retain(|ev| ev.timestamp_ms >= start_ts && ev.timestamp_ms <= end_ts);
+    } else {
+        chosen_inputs.clear();
+    }
 
     let floor_name = frames_dir
         .file_name()
@@ -1030,7 +1179,7 @@ pub fn replay_frames_dir(
             "Slot 3".to_string(),
         ],
         samples: chosen_samples,
-        inputs: Vec::new(),
+        inputs: chosen_inputs,
         whiwa_target_s_score: (mode == EndgameMode::WhiWa).then_some(2_250),
     };
 
@@ -1066,6 +1215,7 @@ mod tests {
             weapon_name: Some("Ages of Harvest".to_string()),
             echo_count: 1,
             echo_names: vec!["Jué".to_string()],
+            echo_sonata_sets: vec!["Celestial Light".to_string()],
             echo_quantities: vec![1],
         }
     }
@@ -1272,5 +1422,276 @@ mod tests {
         assert_eq!(report.mode, EndgameMode::Toa);
         assert!(report.duration_secs > 0.0);
         assert!(report.boss_hp_remaining_pct < 90.0);
+    }
+
+    #[test]
+    fn replay_frames_dir_with_inputs_loads_inputs_and_computes_rotation_and_field_metrics() {
+        use wuwa_domain::telemetry::CombatAction;
+
+        let profile = HudCalibrationProfile::default_16_9();
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "wuwa-bench-replay-inputs-test-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&tmp_dir);
+        fs::create_dir_all(&tmp_dir).expect("create temp replay dir");
+
+        // Write 28 synthetic frames at 1 fps (0..27s) with Boss HP draining 100% -> 46%.
+        for idx in 0..28u32 {
+            let hp = 100.0 - f64::from(idx) * 2.0;
+            let active_slot = if !(8..20).contains(&idx) {
+                1
+            } else if idx < 14 {
+                2
+            } else {
+                3
+            };
+            let synth = SyntheticHudBuilder::new(640, 360, profile.clone())
+                .boss_hp_pct(hp)
+                .active_slot(active_slot)
+                .build()
+                .expect("synthetic replay frame");
+            let mut png_bytes = Vec::new();
+            PngEncoder::new(&mut png_bytes)
+                .write_image(
+                    synth.rgba(),
+                    synth.width(),
+                    synth.height(),
+                    ExtendedColorType::Rgba8,
+                )
+                .expect("encode replay png");
+            let path = tmp_dir.join(format!("frame_{idx:04}.png"));
+            fs::write(&path, &png_bytes).expect("write replay png");
+        }
+
+        // Write synchronized combat inputs covering a full 1 -> 2 -> 3 -> 1 rotation cycle
+        // plus one out-of-window trailing event at 99_000ms that must be trimmed.
+        let events = vec![
+            InputEvent {
+                timestamp_ms: 2_000,
+                action: CombatAction::Swap(1),
+            },
+            InputEvent {
+                timestamp_ms: 3_000,
+                action: CombatAction::Skill,
+            },
+            InputEvent {
+                timestamp_ms: 4_500,
+                action: CombatAction::BasicAttack,
+            },
+            InputEvent {
+                timestamp_ms: 6_000,
+                action: CombatAction::Echo,
+            },
+            InputEvent {
+                timestamp_ms: 8_000,
+                action: CombatAction::Swap(2),
+            },
+            InputEvent {
+                timestamp_ms: 9_500,
+                action: CombatAction::Skill,
+            },
+            InputEvent {
+                timestamp_ms: 11_000,
+                action: CombatAction::Liberation,
+            },
+            InputEvent {
+                timestamp_ms: 14_000,
+                action: CombatAction::Swap(3),
+            },
+            InputEvent {
+                timestamp_ms: 15_500,
+                action: CombatAction::Skill,
+            },
+            InputEvent {
+                timestamp_ms: 17_500,
+                action: CombatAction::Liberation,
+            },
+            InputEvent {
+                timestamp_ms: 20_000,
+                action: CombatAction::Swap(1),
+            },
+            InputEvent {
+                timestamp_ms: 22_000,
+                action: CombatAction::BasicAttack,
+            },
+            InputEvent {
+                timestamp_ms: 24_000,
+                action: CombatAction::Dodge,
+            },
+            InputEvent {
+                timestamp_ms: 99_000,
+                action: CombatAction::Dodge,
+            },
+        ];
+
+        let inputs_path = tmp_dir.join("inputs.json");
+        fs::write(
+            &inputs_path,
+            serde_json::to_string_pretty(&events).expect("serialize inputs"),
+        )
+        .expect("write inputs.json");
+
+        let seq_ocr = StubOcrEngine::with_fn(|f| {
+            let rem = 180u64.saturating_sub(f.timestamp_ms / 1_000);
+            Ok(format!("{:02}:{:02}", rem / 60, rem % 60))
+        });
+
+        // 1. Explicit `--inputs` path
+        let report_explicit = replay_frames_dir_with_inputs(
+            &tmp_dir,
+            Some(&inputs_path),
+            EndgameMode::Toa,
+            1,
+            &profile,
+            Some(&seq_ocr),
+        )
+        .expect("replay_frames_dir_with_inputs explicit succeeds");
+
+        // 2. Auto-discovery of `<frames_dir>/inputs.json` when `inputs_path` is `None`
+        let report_auto = replay_frames_dir_with_inputs(
+            &tmp_dir,
+            None,
+            EndgameMode::Toa,
+            1,
+            &profile,
+            Some(&seq_ocr),
+        )
+        .expect("replay_frames_dir_with_inputs auto-discovery succeeds");
+
+        let _ = fs::remove_dir_all(&tmp_dir);
+
+        assert_eq!(report_explicit, report_auto);
+        assert!(
+            report_explicit.total_inputs >= 10,
+            "expected >= 10 trimmed combat inputs, got {}",
+            report_explicit.total_inputs
+        );
+        // Trailing 99_000ms dodge must have been trimmed out.
+        assert_eq!(report_explicit.dodge_count, 1);
+        assert!(report_explicit.input_summary.swap_count >= 3);
+        assert!(report_explicit.input_summary.liberation_count >= 2);
+        assert!(
+            report_explicit
+                .measured_avg_rotation_secs
+                .is_some_and(|rot| rot >= 8.0),
+            "expected measured rotation duration, got {:?}",
+            report_explicit.measured_avg_rotation_secs
+        );
+        assert!(
+            !report_explicit.rotation_cycles.is_empty(),
+            "expected at least one completed rotation cycle"
+        );
+        let active_slots_with_time = report_explicit
+            .field_shares
+            .iter()
+            .filter(|s| s.total_secs > 0.0)
+            .count();
+        assert!(
+            active_slots_with_time >= 3,
+            "expected field-time across all 3 slots, got {:?}",
+            report_explicit.field_shares
+        );
+    }
+
+    #[test]
+    fn classify_backpack_sonata_icon_verified_against_real_backpack_fixtures() {
+        let fixtures_dir =
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../docs/test_fixtures");
+        if !fixtures_dir.is_dir() {
+            return;
+        }
+        let dataset = load_default_dataset().expect("load default dataset");
+
+        // 1. Havoc Dreadmane (+25) -> echoes.json allows ["molten_rift", "sun_sinking_eclipse"]
+        let dreadmane =
+            load_frame_from_path(&fixtures_dir.join("echo_backpack_havoc_dreadmane.jpg"), 0)
+                .expect("load dreadmane fixture");
+        let dreadmane_allowed: Vec<&str> = dataset
+            .echoes
+            .iter()
+            .find(|e| e.id == "havoc_dreadmane")
+            .expect("havoc_dreadmane in dataset")
+            .sonata_set_ids
+            .iter()
+            .map(String::as_str)
+            .collect();
+        assert_eq!(
+            classify_backpack_sonata_icon(&dreadmane, &dreadmane_allowed).as_deref(),
+            Some("sun_sinking_eclipse")
+        );
+
+        // 2. Reminiscence: Fenrico (+20, blue Law of Harmony ring) -> ["dream_of_the_lost", "law_of_harmony"]
+        let fenrico =
+            load_frame_from_path(&fixtures_dir.join("echo_unmaxed_fenrico_plus20.png"), 0)
+                .expect("load fenrico fixture");
+        let fenrico_allowed: Vec<&str> = dataset
+            .echoes
+            .iter()
+            .find(|e| e.id == "reminiscence_fenrico")
+            .expect("reminiscence_fenrico in dataset")
+            .sonata_set_ids
+            .iter()
+            .map(String::as_str)
+            .collect();
+        assert_eq!(
+            classify_backpack_sonata_icon(&fenrico, &fenrico_allowed).as_deref(),
+            Some("law_of_harmony")
+        );
+
+        // 3. Reminiscence: Threnodian - Leviathan (+10, Havoc pink scissors) -> ["flamewings_shadow", "thread_of_severed_fate"]
+        let leviathan =
+            load_frame_from_path(&fixtures_dir.join("echo_unmaxed_leviathan_plus10.png"), 0)
+                .expect("load leviathan fixture");
+        let leviathan_allowed: Vec<&str> = dataset
+            .echoes
+            .iter()
+            .find(|e| e.id == "reminiscence_threnodian_leviathan")
+            .expect("reminiscence_threnodian_leviathan in dataset")
+            .sonata_set_ids
+            .iter()
+            .map(String::as_str)
+            .collect();
+        assert_eq!(
+            classify_backpack_sonata_icon(&leviathan, &leviathan_allowed).as_deref(),
+            Some("thread_of_severed_fate")
+        );
+
+        // 4. Thousand-Puppet Pavilion (+0, Neutral white feather ring)
+        let pavilion = load_frame_from_path(
+            &fixtures_dir.join("echo_stacked_backpack_pavilion_x3.png"),
+            0,
+        )
+        .expect("load pavilion fixture");
+        assert_eq!(
+            classify_backpack_sonata_icon(&pavilion, &["song_of_feathered_trace", "molten_rift"])
+                .as_deref(),
+            Some("song_of_feathered_trace")
+        );
+
+        // 5. Reminiscence: Denia (+0, vivid red Fusion ring):
+        //    - Disambiguates cleanly vs non-Fusion set (e.g. Aero green)
+        //    - Refuses to hallucinate between two same-hue Fusion sets
+        let denia =
+            load_frame_from_path(&fixtures_dir.join("echo_stacked_backpack_denia_x4.png"), 0)
+                .expect("load denia fixture");
+        assert_eq!(
+            classify_backpack_sonata_icon(&denia, &["flaming_clawprint", "windward_pilgrimage"])
+                .as_deref(),
+            Some("flaming_clawprint")
+        );
+        assert_eq!(
+            classify_backpack_sonata_icon(&denia, &["flaming_clawprint", "flamewings_shadow"]),
+            None
+        );
+
+        // 6. Equip screen (different layout, no icon at Backpack ROI) -> cleanly returns None
+        let equip_fenrico =
+            load_frame_from_path(&fixtures_dir.join("echo_equip_fenrico_dream.jpg"), 0)
+                .expect("load equip fenrico fixture");
+        assert_eq!(
+            classify_backpack_sonata_icon(&equip_fenrico, &fenrico_allowed),
+            None
+        );
     }
 }

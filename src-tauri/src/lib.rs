@@ -158,7 +158,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             let dataset_dir = resolve_static_dataset_dir(app)?;
             let dataset = StaticDataset::load_from_dir(&dataset_dir)?;
 
-            let state = AppState::new(repo, dataset);
+            let state = AppState::from_db_path(&db_path, repo, dataset);
             if let Some(overlay) = app.get_webview_window("overlay") {
                 // Exclude the overlay HUD from OS screen capture (Win32 WDA_EXCLUDEFROMCAPTURE)
                 // so xcap never captures the overlay on top of Echo panels or Boss HP bars.
@@ -185,6 +185,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             commands::optimize_echoes_dps,
             commands::optimize_team_echoes,
             commands::advise_echo_tuning,
+            commands::evaluate_waveplate_priority,
             commands::toggle_overlay_window,
             commands::get_overlay_state,
             commands::set_overlay_locked,

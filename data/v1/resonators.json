@@ -2485,5 +2485,121 @@
       "5": "+30% Liberation DMG",
       "6": "+50% Basic DMG après Skill en Striding Lion"
     }
+  },
+  {
+    "id": "suisui",
+    "name": "Suisui",
+    "element": "Glacio",
+    "rarity": 5,
+    "weapon_type": "Rectifier",
+    "base_stats_lvl90": {
+      "id": "suisui",
+      "name": "Suisui",
+      "element": "Glacio",
+      "level": 90,
+      "base_atk": 287.5,
+      "base_hp": 16250,
+      "base_def": 1124,
+      "base_crit_rate": 0.05,
+      "base_crit_dmg": 1.5,
+      "base_energy_regen": 1
+    },
+    "skill_multipliers": {
+      "frost_chime_skill": 1.48,
+      "glacial_chafe_forte": 1.92,
+      "snowdrop_basic": 1.24,
+      "winter_hymn_liberation": 4.25
+    },
+    "outro_buff_note": "+15% All-DMG Amp / +18% ATK (équipe)",
+    "outro_buffs": {
+      "amplification_bonus": 0.15,
+      "atk_pct": 0.18
+    },
+    "scaling_stat": "Hp",
+    "primary_damage_kind": "Liberation",
+    "role": "Support / Healer",
+    "recommended_er_pct": 220,
+    "recommended_layout": "4-3-3-1-1",
+    "recommended_sonata_id": "song_of_feathered_trace",
+    "recommended_sonata_pieces": 5,
+    "recommended_substats": ["EnergyRegen", "HpPct", "CritDmg", "FlatHp"],
+    "outro_is_teamwide": true,
+    "sequence_bonuses": {
+      "1": {
+        "hp_pct": 0.15,
+        "energy_regen": 0.15
+      },
+      "2": {
+        "atk_pct": 0.25
+      },
+      "3": {
+        "amplification_bonus": 0.15
+      },
+      "6": {
+        "hp_pct": 0.3,
+        "liberation_dmg_bonus": 0.4
+      }
+    },
+    "sequence_notes": {
+      "1": "+15% HP & +15% ER (Glacio Chafe prolongé)",
+      "2": "+25% ATK équipe supplémentaire après Libération",
+      "3": "+15% All-DMG Amp équipe sur Outro",
+      "6": "+30% HP & +40% Liberation DMG"
+    }
+  },
+  {
+    "id": "yangyang_xuanling",
+    "name": "Yangyang: Xuanling",
+    "element": "Havoc",
+    "rarity": 5,
+    "weapon_type": "Sword",
+    "base_stats_lvl90": {
+      "id": "yangyang_xuanling",
+      "name": "Yangyang: Xuanling",
+      "element": "Havoc",
+      "level": 90,
+      "base_atk": 425,
+      "base_hp": 11025,
+      "base_def": 1148,
+      "base_crit_rate": 0.05,
+      "base_crit_dmg": 1.5,
+      "base_energy_regen": 1
+    },
+    "skill_multipliers": {
+      "eclipse_zephyr_liberation": 13.24,
+      "havoc_bane_forte": 6.85,
+      "umbral_feather_skill": 4.18,
+      "xuanling_tempest_heavy": 7.42
+    },
+    "scaling_stat": "Atk",
+    "primary_damage_kind": "Heavy",
+    "role": "Main DPS",
+    "recommended_er_pct": 120,
+    "recommended_layout": "4-3-3-1-1",
+    "recommended_sonata_id": "song_of_feathered_trace",
+    "recommended_sonata_pieces": 5,
+    "recommended_substats": ["CritRate", "CritDmg", "HeavyDmgPct", "AtkPct", "EnergyRegen"],
+    "outro_is_teamwide": false,
+    "sequence_bonuses": {
+      "1": {
+        "crit_rate": 0.15
+      },
+      "2": {
+        "heavy_dmg_bonus": 0.35
+      },
+      "3": {
+        "atk_pct": 0.25
+      },
+      "6": {
+        "def_ignore": 0.2,
+        "amplification_bonus": 0.3
+      }
+    },
+    "sequence_notes": {
+      "1": "+15% Crit Rate sous Havoc Bane",
+      "2": "+35% Heavy Attack DMG",
+      "3": "+25% ATK après Circuit Forte",
+      "6": "Ignore 20% DEF & +30% Amp"
+    }
   }
 ]

@@ -1394,6 +1394,9 @@ pub struct RunDiagnosticReport {
     /// Optional persisted SQLite run identifier attached by the backend upon storage.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub run_id: Option<String>,
+    /// Optional local directory path of the 0-Touch debug recording bundle (`2 fps` JPEGs + `inputs.json`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recording_dir: Option<String>,
 }
 
 /// Configuration for the streaming [`LiveOverlayTracker`].
@@ -2810,6 +2813,7 @@ pub fn analyze_combat_run(input: &RunAnalysisInput) -> Result<RunDiagnosticRepor
             rotation_cycles: Vec::new(),
             concerto_summary: None,
             run_id: None,
+            recording_dir: None,
         });
     };
 
@@ -2872,6 +2876,7 @@ pub fn analyze_combat_run(input: &RunAnalysisInput) -> Result<RunDiagnosticRepor
             rotation_cycles: Vec::new(),
             concerto_summary: None,
             run_id: None,
+            recording_dir: None,
         });
     }
 
@@ -3056,6 +3061,7 @@ pub fn analyze_combat_run(input: &RunAnalysisInput) -> Result<RunDiagnosticRepor
         rotation_cycles,
         concerto_summary,
         run_id: None,
+        recording_dir: None,
     })
 }
 

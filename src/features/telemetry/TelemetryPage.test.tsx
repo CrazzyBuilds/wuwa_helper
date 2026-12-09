@@ -2719,4 +2719,73 @@ describe("TelemetryPage", () => {
     );
     expect(whiwaModeBtn).toHaveAttribute("aria-pressed", "false");
   });
+
+  it("toggles record_debug_bundle in live telemetry start request and renders recording_dir badge with copy button", async () => {
+    const user = userEvent.setup();
+    const mockCaps = vi
+      .fn<() => Promise<PlatformCapabilities>>()
+      .mockResolvedValue(WINDOWS_CAPABILITIES);
+    const mockRuns = vi.fn<(limit: number) => Promise<CombatRunRecord[]>>().mockResolvedValue([]);
+    const mockStart = vi
+      .fn<(request: StartLiveTelemetryRequest) => Promise<boolean>>()
+      .mockResolvedValue(true);
+    const savedDir =
+      "C:\\Users\\Nathan\\AppData\\Local\\wuwa_helper\\recordings\\run_20261209_1400";
+    const mockStop = vi.fn<() => Promise<RunDiagnosticReport | null>>().mockResolvedValue({
+      ...SAMPLE_REPORT,
+      verdict: "Cleared",
+      recording_dir: savedDir,
+    });
+
+    const writeText = vi.fn<(text: string) => Promise<void>>().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText },
+      configurable: true,
+    });
+
+    render(
+      <TelemetryPage
+        catalog={SAMPLE_CATALOG}
+        onGetCaptureCapabilities={mockCaps}
+        onListCombatRuns={mockRuns}
+        onStartLiveTelemetry={mockStart}
+        onStopLiveTelemetry={mockStop}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId("platform-capabilities-badge")).toHaveTextContent(
+        /windows DXGI\/OCR\/Inputs Ready/,
+      );
+    });
+
+    const bundleCheckbox = screen.getByTestId("record-debug-bundle-checkbox");
+    expect(bundleCheckbox).not.toBeChecked();
+    await user.click(bundleCheckbox);
+    expect(bundleCheckbox).toBeChecked();
+
+    await user.click(screen.getByRole("button", { name: "Démarrer Capture Live" }));
+
+    await waitFor(() => {
+      expect(mockStart).toHaveBeenCalledWith(
+        expect.objectContaining({
+          record_debug_bundle: true,
+        }),
+      );
+    });
+
+    const stopBtn = await screen.findByRole("button", { name: "Arrêter & Analyser" });
+    await user.click(stopBtn);
+
+    const recordingBadge = await screen.findByTestId("recording-dir-badge");
+    expect(recordingBadge).toHaveTextContent(savedDir);
+
+    const copyBtn = within(recordingBadge).getByRole("button", { name: "Copier le chemin" });
+    await user.click(copyBtn);
+
+    await waitFor(() => {
+      expect(writeText).toHaveBeenCalledWith(savedDir);
+    });
+    expect(copyBtn).toHaveTextContent("Copié !");
+  });
 });

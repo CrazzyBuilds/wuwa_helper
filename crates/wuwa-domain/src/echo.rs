@@ -1491,7 +1491,7 @@ impl TuningStrategyProfile {
 }
 
 /// Input parameters for evaluating exact combinatorial tuning odds up to `+25`.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct EchoTuningAdviceInput {
     /// Substats already unlocked on the Echo (`0..=5` unique kinds, finite non-negative values).
     pub current_substats: Vec<SubstatRoll>,
@@ -1504,6 +1504,21 @@ pub struct EchoTuningAdviceInput {
     /// Personalized tuning & resource-economy strategy profile (defaults to `Balanced`).
     #[serde(default)]
     pub strategy: TuningStrategyProfile,
+    /// Stack quantity of identical unlevelled (`+0`) Echoes in stock (defaults to `1`, clamped to `>= 1`).
+    #[serde(default = "default_echo_quantity")]
+    pub stock_quantity: u32,
+}
+
+impl Default for EchoTuningAdviceInput {
+    fn default() -> Self {
+        Self {
+            current_substats: Vec::new(),
+            desired_substats: Vec::new(),
+            target_min_roll_value: None,
+            strategy: TuningStrategyProfile::default(),
+            stock_quantity: 1,
+        }
+    }
 }
 
 /// Exact combinatorial tuning probabilities, resource cost, and verdict for a 5-star Echo.
@@ -1564,6 +1579,74 @@ pub struct EchoTuningAdvice {
     /// Concise French guidance specific to the selected strategy profile and next checkpoint.
     #[serde(default)]
     pub strategy_note: String,
+    /// Stack quantity of identical Echoes evaluated (`>= 1`).
+    #[serde(default = "default_echo_quantity")]
+    pub stock_quantity: u32,
+    /// Combined probability (`0.0..=100.0`) that at least one Echo in a stack (`stock_quantity > 1`)
+    /// beats `target_min_roll_value` (`(1 - (1 - p)^q) * 100`), or `None` when `stock_quantity == 1`.
+    #[serde(default)]
+    pub stock_beat_target_probability_pct: Option<f64>,
+    /// Expected number of independent Echo rolls needed to beat `target_min_roll_value` (`1 / p`,
+    /// capped at `999.0`), or `None` when no target is set or `p <= 0.001`.
+    #[serde(default)]
+    pub expected_echoes_needed_to_beat_target: Option<f64>,
+    /// Concise French stock summary when `stock_quantity > 1` and a target RV is specified.
+    #[serde(default)]
+    pub stock_verdict: Option<String>,
+}
+
+fn round_two_decimals(value: f64) -> f64 {
+    (value * 100.0).round() / 100.0
+}
+
+/// Computes stacked `+0` stock roll odds from a single-echo target probability (`0.0..=100.0`)
+/// and a stack quantity (clamped to `>= 1`).
+///
+/// Returns `(stock_quantity, stock_beat_target_probability_pct, expected_echoes_needed_to_beat_target, stock_verdict)`.
+#[must_use]
+pub fn compute_stock_beat_target_metrics(
+    beat_target_rv_probability_pct: Option<f64>,
+    stock_quantity: u32,
+) -> (u32, Option<f64>, Option<f64>, Option<String>) {
+    let q = stock_quantity.max(1);
+    let Some(p_pct) = beat_target_rv_probability_pct else {
+        return (q, None, None, None);
+    };
+    let p = (p_pct / 100.0).clamp(0.0, 1.0);
+    let expected_echoes_needed = if p > 0.001 {
+        Some(round_two_decimals((1.0 / p).min(999.0)))
+    } else {
+        None
+    };
+    if q <= 1 {
+        return (q, None, expected_echoes_needed, None);
+    }
+    let combined = round_two_decimals((1.0 - (1.0 - p).powi(q.min(999) as i32)) * 100.0);
+    let verdict = if let Some(exp) = expected_echoes_needed {
+        format!(
+            "Stock ×{q} : {combined:.1}% de chances d'obtenir au moins une pièce au-dessus de la cible (moyenne ~{exp:.1} pièces)."
+        )
+    } else {
+        format!("Stock ×{q} : cible quasi inatteignable avec ce main stat/profil.")
+    };
+    (q, Some(combined), expected_echoes_needed, Some(verdict))
+}
+
+/// Convenience helper evaluating [`evaluate_echo_tuning_advice`] directly from an [`Echo`],
+/// propagating `echo.quantity.max(1)` into stacked stock roll probability metrics.
+pub fn evaluate_echo_tuning_advice_for_echo(
+    echo: &Echo,
+    desired_substats: Vec<SubstatKind>,
+    target_min_roll_value: Option<f64>,
+    strategy: TuningStrategyProfile,
+) -> Result<EchoTuningAdvice, DomainError> {
+    evaluate_echo_tuning_advice(&EchoTuningAdviceInput {
+        current_substats: echo.substats.clone(),
+        desired_substats,
+        target_min_roll_value,
+        strategy,
+        stock_quantity: echo.quantity.max(1),
+    })
 }
 
 /// Computes the exact binomial coefficient `C(n, k)` without overflow for small combinatorics (`n <= 13`).
@@ -1943,6 +2026,13 @@ pub fn evaluate_echo_tuning_advice(
         ),
     };
 
+    let (
+        stock_quantity,
+        stock_beat_target_probability_pct,
+        expected_echoes_needed_to_beat_target,
+        stock_verdict,
+    ) = compute_stock_beat_target_metrics(beat_target_rv_probability_pct, input.stock_quantity);
+
     Ok(EchoTuningAdvice {
         unlocked_slots: unlocked as u8,
         remaining_slots: remaining as u8,
@@ -1966,6 +2056,10 @@ pub fn evaluate_echo_tuning_advice(
         net_exp_loss_if_recycled_now,
         net_tuners_loss_if_recycled_now,
         strategy_note,
+        stock_quantity,
+        stock_beat_target_probability_pct,
+        expected_echoes_needed_to_beat_target,
+        stock_verdict,
     })
 }
 
@@ -2708,6 +2802,7 @@ fn triage_single_echo(
             desired_substats,
             target_min_roll_value: None,
             strategy: TuningStrategyProfile::default(),
+            stock_quantity: echo.quantity.max(1),
         })
         .ok();
         let tuning_verdict = tuning_advice.as_ref().map(|advice| advice.verdict);
@@ -4257,6 +4352,7 @@ mod tests {
             desired_substats: vec![], // defaults to [CritRate, CritDmg, AtkPct, EnergyRegen]
             target_min_roll_value: None,
             strategy: TuningStrategyProfile::default(),
+            ..EchoTuningAdviceInput::default()
         })
         .expect("+0 advice");
         assert_eq!(plus0.unlocked_slots, 0);
@@ -4293,6 +4389,7 @@ mod tests {
             ],
             target_min_roll_value: None,
             strategy: TuningStrategyProfile::default(),
+            ..EchoTuningAdviceInput::default()
         })
         .expect("+5 no crit advice");
         assert_eq!(plus5_no_crit.unlocked_slots, 1);
@@ -4323,6 +4420,7 @@ mod tests {
             ],
             target_min_roll_value: Some(1.8), // needs j >= 2 desired hits (0.8 + 1*~0.783 < 1.8 <= 0.8 + 2*~0.783)
             strategy: TuningStrategyProfile::default(),
+            ..EchoTuningAdviceInput::default()
         })
         .expect("+10 1 crit advice");
         assert_eq!(plus10_one_crit.unlocked_slots, 2);
@@ -4379,6 +4477,7 @@ mod tests {
             ],
             target_min_roll_value: Some(2.0), // impossible with max j=2 -> max expected RV ≈ 1.575 < 2.0
             strategy: TuningStrategyProfile::default(),
+            ..EchoTuningAdviceInput::default()
         })
         .expect("+15 0 crit advice");
         assert_eq!(plus15_zero_crit.unlocked_slots, 3);
@@ -4424,6 +4523,7 @@ mod tests {
             ],
             target_min_roll_value: None,
             strategy: TuningStrategyProfile::default(),
+            ..EchoTuningAdviceInput::default()
         })
         .expect("+20 double crit advice");
         assert_eq!(plus20_double_crit.unlocked_slots, 4);
@@ -4467,6 +4567,7 @@ mod tests {
             ],
             target_min_roll_value: Some(2.5),
             strategy: TuningStrategyProfile::default(),
+            ..EchoTuningAdviceInput::default()
         })
         .expect("+25 complete advice");
         assert_eq!(plus25_complete.unlocked_slots, 5);
@@ -4501,6 +4602,7 @@ mod tests {
             desired_substats: vec![SubstatKind::CritRate, SubstatKind::CritDmg],
             target_min_roll_value: None,
             strategy: TuningStrategyProfile::default(),
+            ..EchoTuningAdviceInput::default()
         })
         .expect_err("duplicate substat must fail");
         assert!(matches!(dup_err, DomainError::DuplicateSubstat { .. }));
@@ -4536,6 +4638,7 @@ mod tests {
             desired_substats: vec![],
             target_min_roll_value: None,
             strategy: TuningStrategyProfile::default(),
+            ..EchoTuningAdviceInput::default()
         })
         .expect_err("6 substats must fail");
         assert!(matches!(
@@ -4552,6 +4655,7 @@ mod tests {
             desired_substats: vec![],
             target_min_roll_value: None,
             strategy: TuningStrategyProfile::default(),
+            ..EchoTuningAdviceInput::default()
         })
         .expect_err("negative substat value must fail");
         assert!(matches!(
@@ -4568,6 +4672,7 @@ mod tests {
             desired_substats: vec![],
             target_min_roll_value: Some(f64::NAN),
             strategy: TuningStrategyProfile::default(),
+            ..EchoTuningAdviceInput::default()
         })
         .expect_err("NaN target RV must fail");
         assert!(matches!(
@@ -5079,6 +5184,7 @@ mod tests {
             desired_substats: desired.clone(),
             target_min_roll_value: None,
             strategy: TuningStrategyProfile::SaveExp,
+            ..EchoTuningAdviceInput::default()
         })
         .expect("+0 save exp");
         assert_eq!(plus0_save_exp.verdict, TuningAdviceVerdict::Roll);
@@ -5095,6 +5201,7 @@ mod tests {
             desired_substats: desired.clone(),
             target_min_roll_value: None,
             strategy: TuningStrategyProfile::FastBuild,
+            ..EchoTuningAdviceInput::default()
         })
         .expect("+0 fast build");
         assert_eq!(plus0_fast.verdict, TuningAdviceVerdict::Roll);
@@ -5125,6 +5232,7 @@ mod tests {
                 desired_substats: desired.clone(),
                 target_min_roll_value: None,
                 strategy: strict_profile,
+                ..EchoTuningAdviceInput::default()
             })
             .expect("+10 strict profile");
             assert_eq!(res.strategy, strict_profile);
@@ -5146,6 +5254,7 @@ mod tests {
             desired_substats: desired.clone(),
             target_min_roll_value: None,
             strategy: TuningStrategyProfile::Balanced,
+            ..EchoTuningAdviceInput::default()
         })
         .expect("+10 balanced");
         assert_eq!(plus10_balanced.verdict, TuningAdviceVerdict::Risky);
@@ -5158,6 +5267,7 @@ mod tests {
             desired_substats: desired.clone(),
             target_min_roll_value: None,
             strategy: TuningStrategyProfile::FastBuild,
+            ..EchoTuningAdviceInput::default()
         })
         .expect("+10 fast build");
         assert_eq!(plus10_fast.verdict, TuningAdviceVerdict::Roll);
@@ -5191,6 +5301,7 @@ mod tests {
             desired_substats: desired.clone(),
             target_min_roll_value: None,
             strategy: TuningStrategyProfile::SaveExp,
+            ..EchoTuningAdviceInput::default()
         })
         .expect("+20 save exp");
         assert_eq!(p20_save_exp.verdict, TuningAdviceVerdict::Trash);
@@ -5209,6 +5320,7 @@ mod tests {
             desired_substats: desired.clone(),
             target_min_roll_value: None,
             strategy: TuningStrategyProfile::Balanced,
+            ..EchoTuningAdviceInput::default()
         })
         .expect("+20 balanced");
         assert_eq!(p20_balanced.verdict, TuningAdviceVerdict::Risky);
@@ -5222,6 +5334,7 @@ mod tests {
             desired_substats: desired.clone(),
             target_min_roll_value: None,
             strategy: TuningStrategyProfile::FastBuild,
+            ..EchoTuningAdviceInput::default()
         })
         .expect("+20 fast build");
         assert_eq!(p20_fast.verdict, TuningAdviceVerdict::Roll);
@@ -5253,6 +5366,7 @@ mod tests {
             desired_substats: desired.clone(),
             target_min_roll_value: None,
             strategy: TuningStrategyProfile::SaveExp,
+            ..EchoTuningAdviceInput::default()
         })
         .expect("+20 1 crit 2 desired save exp");
         assert_eq!(p20_two_save.verdict, TuningAdviceVerdict::Risky);
@@ -5264,6 +5378,7 @@ mod tests {
             desired_substats: desired,
             target_min_roll_value: None,
             strategy: TuningStrategyProfile::Balanced,
+            ..EchoTuningAdviceInput::default()
         })
         .expect("+20 1 crit 2 desired balanced");
         assert_eq!(p20_two_balanced.verdict, TuningAdviceVerdict::Roll);
@@ -5536,5 +5651,95 @@ mod tests {
             stacked.validate(),
             Err(DomainError::InvalidInput(msg)) if msg.contains("quantity")
         ));
+    }
+
+    #[test]
+    fn stacked_stock_tuning_probability_handles_single_stack_multi_stack_and_unreachable_target() {
+        // Direct math check: quantity == 1 keeps stock_beat_target_probability_pct == None
+        let (q1, prob1, exp1, verdict1) = compute_stock_beat_target_metrics(Some(30.0), 1);
+        assert_eq!(q1, 1);
+        assert_eq!(prob1, None);
+        assert!((exp1.expect("expected echoes for 30%") - 3.33).abs() < 1e-9);
+        assert_eq!(verdict1, None);
+
+        // quantity == 0 clamps to 1
+        let (q0, prob0, _, verdict0) = compute_stock_beat_target_metrics(Some(30.0), 0);
+        assert_eq!(q0, 1);
+        assert_eq!(prob0, None);
+        assert_eq!(verdict0, None);
+
+        // quantity == 4 with single-echo p = 30% -> 1 - 0.7^4 = 75.99%, expected = 3.33
+        let (q4, prob4, exp4, verdict4) = compute_stock_beat_target_metrics(Some(30.0), 4);
+        assert_eq!(q4, 4);
+        assert!((prob4.expect("combined prob") - 75.99).abs() < 1e-9);
+        assert!((exp4.expect("expected echoes") - 3.33).abs() < 1e-9);
+        let v4 = verdict4.expect("stock verdict for q=4");
+        assert!(v4.contains("Stock ×4"));
+        assert!(v4.contains("76.0%"));
+        assert!(v4.contains("3.3"));
+
+        // Unreachable target (p <= 0.001)
+        let (qu, prob_u, exp_u, verdict_u) = compute_stock_beat_target_metrics(Some(0.05), 5);
+        assert_eq!(qu, 5);
+        assert!(prob_u.is_some());
+        assert_eq!(exp_u, None);
+        assert!(verdict_u
+            .expect("unreachable verdict")
+            .contains("quasi inatteignable"));
+
+        // End-to-end via Echo helper: quantity == 1 vs quantity == 4 on a +0 Echo
+        let mut echo = make_echo(
+            "stack-opt",
+            "Thousand-Puppet Pavilion",
+            EchoCost::Cost4,
+            "Song of Feathered Trace",
+            MainStatKind::CritRate,
+            0.044,
+            Vec::new(),
+        );
+        let desired = vec![
+            SubstatKind::CritRate,
+            SubstatKind::CritDmg,
+            SubstatKind::AtkPct,
+            SubstatKind::EnergyRegen,
+        ];
+        let single_advice = evaluate_echo_tuning_advice_for_echo(
+            &echo,
+            desired.clone(),
+            Some(2.0),
+            TuningStrategyProfile::Balanced,
+        )
+        .expect("single echo tuning advice");
+        assert_eq!(single_advice.stock_quantity, 1);
+        assert_eq!(single_advice.stock_beat_target_probability_pct, None);
+        assert_eq!(single_advice.stock_verdict, None);
+        let single_p = single_advice
+            .beat_target_rv_probability_pct
+            .expect("single beat target pct");
+        assert!(single_p > 0.0 && single_p < 100.0);
+
+        echo.quantity = 4;
+        let stack_advice = evaluate_echo_tuning_advice_for_echo(
+            &echo,
+            desired,
+            Some(2.0),
+            TuningStrategyProfile::Balanced,
+        )
+        .expect("stacked echo tuning advice");
+        assert_eq!(stack_advice.stock_quantity, 4);
+        let combined_p = stack_advice
+            .stock_beat_target_probability_pct
+            .expect("combined stack probability");
+        let expected_combined =
+            round_two_decimals((1.0 - (1.0 - single_p / 100.0).powi(4)) * 100.0);
+        assert!((combined_p - expected_combined).abs() < 1e-9);
+        assert!(combined_p > single_p);
+        assert!(stack_advice
+            .expected_echoes_needed_to_beat_target
+            .is_some_and(|e| e > 1.0));
+        assert!(stack_advice
+            .stock_verdict
+            .as_deref()
+            .is_some_and(|v| v.contains("Stock ×4")));
     }
 }

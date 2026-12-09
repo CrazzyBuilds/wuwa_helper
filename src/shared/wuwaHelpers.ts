@@ -813,6 +813,7 @@ export const KNOWN_SONATA_SET_NAMES: ReadonlyArray<string> = [
   "Law of Harmony",
   "Thread of Severed Fate",
   "Pact of Neonlight Leap",
+  "Halo of Starry Radiance",
   "Rite of Gilded Revelation",
   "Song of Feathered Trace",
 ];

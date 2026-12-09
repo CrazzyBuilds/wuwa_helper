@@ -1100,6 +1100,7 @@ fn live_telemetry_processor_auto_mode_drives_continuous_recording_reset_and_anti
             "Shorekeeper".to_string(),
         ],
         whiwa_target_s_score: None,
+        record_debug_bundle: false,
     };
     let mut proc = LiveTelemetryProcessor::new(meta);
 
@@ -1228,6 +1229,7 @@ fn live_telemetry_processor_manual_mode_continues_recording_when_escape_modal_vi
         target_rotation_secs: 25.0,
         member_names: ["A".to_string(), "B".to_string(), "C".to_string()],
         whiwa_target_s_score: None,
+        record_debug_bundle: false,
     };
     let mut proc = LiveTelemetryProcessor::new(meta);
 
@@ -1289,6 +1291,7 @@ fn live_telemetry_processor_manual_mode_stays_active_on_blank_frames_and_analyze
             "Shorekeeper".to_string(),
         ],
         whiwa_target_s_score: None,
+        record_debug_bundle: false,
     };
     let mut proc = LiveTelemetryProcessor::new(meta);
 
@@ -2936,6 +2939,7 @@ fn advise_echo_tuning_impl_computes_exact_odds_and_maps_domain_errors() {
         ],
         target_min_roll_value: Some(2.0),
         strategy: TuningStrategyProfile::default(),
+        stock_quantity: 1,
     })
     .expect("valid tuning advice");
 
@@ -2962,6 +2966,7 @@ fn advise_echo_tuning_impl_computes_exact_odds_and_maps_domain_errors() {
         desired_substats: vec![],
         target_min_roll_value: None,
         strategy: TuningStrategyProfile::default(),
+        stock_quantity: 1,
     })
     .expect_err("duplicate substats must return IpcError");
     assert_eq!(err.code, "DUPLICATE_SUBSTAT");
@@ -4767,6 +4772,7 @@ fn live_telemetry_processor_blocks_whiwa_in_toa_and_guards_whiwa_vfx_timer_gaps(
         target_rotation_secs: 25.0,
         member_names: ["A".to_string(), "B".to_string(), "C".to_string()],
         whiwa_target_s_score: None,
+        record_debug_bundle: false,
     });
     let (_, _, timer_w, timer_h) = profile
         .stage_timer
@@ -4795,6 +4801,7 @@ fn live_telemetry_processor_blocks_whiwa_in_toa_and_guards_whiwa_vfx_timer_gaps(
         target_rotation_secs: 25.0,
         member_names: ["A".to_string(), "B".to_string(), "C".to_string()],
         whiwa_target_s_score: Some(2_250),
+        record_debug_bundle: false,
     });
 
     let timer_glyph_rect = NormalizedRect {
@@ -5055,6 +5062,7 @@ fn advise_echo_tuning_strategies_and_net_recycle_math_roundtrip() {
         desired_substats: desired.clone(),
         target_min_roll_value: None,
         strategy: TuningStrategyProfile::SaveExp,
+        stock_quantity: 1,
     })
     .expect("save exp +10");
     assert_eq!(save_exp.verdict, TuningAdviceVerdict::Trash);
@@ -5071,6 +5079,7 @@ fn advise_echo_tuning_strategies_and_net_recycle_math_roundtrip() {
         desired_substats: desired.clone(),
         target_min_roll_value: None,
         strategy: TuningStrategyProfile::Balanced,
+        stock_quantity: 1,
     })
     .expect("balanced +10");
     assert_eq!(balanced.verdict, TuningAdviceVerdict::Risky);
@@ -5083,6 +5092,7 @@ fn advise_echo_tuning_strategies_and_net_recycle_math_roundtrip() {
         desired_substats: desired.clone(),
         target_min_roll_value: None,
         strategy: TuningStrategyProfile::FastBuild,
+        stock_quantity: 1,
     })
     .expect("fast build +10");
     assert_eq!(fast_build.verdict, TuningAdviceVerdict::Roll);
@@ -5114,6 +5124,7 @@ fn advise_echo_tuning_strategies_and_net_recycle_math_roundtrip() {
         desired_substats: desired.clone(),
         target_min_roll_value: None,
         strategy: TuningStrategyProfile::SaveExp,
+        stock_quantity: 1,
     })
     .expect("save exp +20");
     assert_eq!(p20_save_exp.verdict, TuningAdviceVerdict::Trash);
@@ -5125,6 +5136,7 @@ fn advise_echo_tuning_strategies_and_net_recycle_math_roundtrip() {
         desired_substats: desired,
         target_min_roll_value: None,
         strategy: TuningStrategyProfile::FastBuild,
+        stock_quantity: 1,
     })
     .expect("fast build +20");
     assert_eq!(p20_fast.verdict, TuningAdviceVerdict::Roll);
@@ -6287,4 +6299,455 @@ fn persist_scanned_echoes_dedup_updates_stacked_echo_quantity_in_place() {
         IpcError::from(DomainError::InvalidInput("bad quantity".to_string())).code,
         "INVALID_INPUT"
     );
+}
+
+#[test]
+fn evaluate_waveplate_priority_impl_ranks_upgrades_for_saved_lv80_build_with_echoes() {
+    use wuwa_domain::echo::SubstatRoll;
+    use wuwa_domain::rotation::WaveplateUpgradeCategory;
+
+    let state = test_state();
+
+    let saved_build = SavedResonatorBuild {
+        id: "build-jinhsi-wp".to_string(),
+        resonator_id: "jinhsi".to_string(),
+        level: 80,
+        sequence_node: 1,
+        weapon_id: Some("ages_of_harvest".to_string()),
+        weapon_level: 80,
+        weapon_rank: 1,
+        forte_levels: [6, 6, 6, 6, 6],
+        forte_bonus_nodes_unlocked: 6,
+        updated_at: String::new(),
+    };
+    upsert_resonator_build_impl(&state, &saved_build).expect("seed lv80 jinhsi build");
+
+    let equipped_echoes = vec![
+        Echo {
+            id: "wp-jue-c4".to_string(),
+            name: "Jue".to_string(),
+            cost: EchoCost::Cost4,
+            sonata_set: "Celestial Light".to_string(),
+            main_stat_kind: MainStatKind::CritDmg,
+            main_stat_value: 0.44,
+            substats: vec![
+                SubstatRoll {
+                    kind: SubstatKind::CritRate,
+                    value: 0.081,
+                },
+                SubstatRoll {
+                    kind: SubstatKind::CritDmg,
+                    value: 0.162,
+                },
+                SubstatRoll {
+                    kind: SubstatKind::AtkPct,
+                    value: 0.086,
+                },
+            ],
+            locked_by_resonator: Some("Jinhsi".to_string()),
+            quantity: 1,
+        },
+        Echo {
+            id: "wp-c3-a".to_string(),
+            name: "Mourning Aix".to_string(),
+            cost: EchoCost::Cost3,
+            sonata_set: "Celestial Light".to_string(),
+            main_stat_kind: MainStatKind::ElementalDmg(Element::Spectro),
+            main_stat_value: 0.30,
+            substats: vec![
+                SubstatRoll {
+                    kind: SubstatKind::FlatDef,
+                    value: 50.0,
+                },
+                SubstatRoll {
+                    kind: SubstatKind::FlatHp,
+                    value: 390.0,
+                },
+            ],
+            locked_by_resonator: Some("jinhsi".to_string()),
+            quantity: 1,
+        },
+        Echo {
+            id: "wp-c3-b".to_string(),
+            name: "Lightcrusher".to_string(),
+            cost: EchoCost::Cost3,
+            sonata_set: "Celestial Light".to_string(),
+            main_stat_kind: MainStatKind::ElementalDmg(Element::Spectro),
+            main_stat_value: 0.30,
+            substats: vec![SubstatRoll {
+                kind: SubstatKind::CritRate,
+                value: 0.069,
+            }],
+            locked_by_resonator: Some("jinhsi".to_string()),
+            quantity: 1,
+        },
+        Echo {
+            id: "wp-c1-a".to_string(),
+            name: "Spectro Prism".to_string(),
+            cost: EchoCost::Cost1,
+            sonata_set: "Celestial Light".to_string(),
+            main_stat_kind: MainStatKind::AtkPct,
+            main_stat_value: 0.18,
+            substats: vec![SubstatRoll {
+                kind: SubstatKind::CritDmg,
+                value: 0.150,
+            }],
+            locked_by_resonator: Some("jinhsi".to_string()),
+            quantity: 1,
+        },
+        Echo {
+            id: "wp-c1-b".to_string(),
+            name: "Cruisewing".to_string(),
+            cost: EchoCost::Cost1,
+            sonata_set: "Celestial Light".to_string(),
+            main_stat_kind: MainStatKind::AtkPct,
+            main_stat_value: 0.18,
+            substats: vec![SubstatRoll {
+                kind: SubstatKind::AtkPct,
+                value: 0.079,
+            }],
+            locked_by_resonator: Some("jinhsi".to_string()),
+            quantity: 1,
+        },
+    ];
+    for echo in &equipped_echoes {
+        upsert_echo_impl(&state, echo).expect("seed equipped echo");
+    }
+
+    let report = evaluate_waveplate_priority_impl(
+        &state,
+        WaveplatePriorityRequest {
+            resonator_id: "jinhsi".to_string(),
+            weapon_id: None,
+            weapon_rank: None,
+            enemy_level: Some(100),
+            enemy_resistance: Some(0.10),
+        },
+    )
+    .expect("evaluate waveplate priority");
+
+    assert_eq!(report.resonator_name, "Jinhsi");
+    assert!(report.baseline_dps > 0.0);
+    assert!(
+        report.recommendations.len() >= 4,
+        "expected Resonator/Weapon/Forte/Nodes/Echo recommendations, got {:?}",
+        report.recommendations
+    );
+    assert!(report
+        .recommendations
+        .iter()
+        .all(|opt| opt.dps_gain_pct > 0.0 && opt.dps_gain_per_100_wp > 0.0));
+    assert!(report
+        .recommendations
+        .windows(2)
+        .all(|pair| pair[0].dps_gain_per_100_wp >= pair[1].dps_gain_per_100_wp - 1e-9));
+    assert!(report
+        .recommendations
+        .iter()
+        .any(|opt| opt.category == WaveplateUpgradeCategory::ResonatorLevel));
+    assert!(report
+        .recommendations
+        .iter()
+        .any(|opt| opt.category == WaveplateUpgradeCategory::WeaponLevel));
+    assert!(report
+        .recommendations
+        .iter()
+        .any(|opt| opt.category == WaveplateUpgradeCategory::ForteSkill));
+    assert!(report
+        .recommendations
+        .iter()
+        .any(|opt| opt.category == WaveplateUpgradeCategory::ForteBonusNodes));
+    assert!(!report.top_pick_summary.trim().is_empty());
+}
+
+#[test]
+fn advise_echo_tuning_request_forwards_stock_quantity_and_returns_stock_metrics() {
+    use wuwa_domain::echo::TuningStrategyProfile;
+
+    let desired = vec![
+        SubstatKind::CritRate,
+        SubstatKind::CritDmg,
+        SubstatKind::AtkPct,
+        SubstatKind::EnergyRegen,
+    ];
+
+    let single = advise_echo_tuning_request_impl(EchoTuningAdviceRequest {
+        current_substats: Vec::new(),
+        desired_substats: desired.clone(),
+        target_min_roll_value: Some(2.4),
+        strategy: TuningStrategyProfile::Balanced,
+        stock_quantity: None,
+    })
+    .expect("single tuning advice");
+    assert_eq!(single.stock_quantity, 1);
+    assert_eq!(single.stock_beat_target_probability_pct, None);
+    assert_eq!(single.stock_verdict, None);
+
+    let stacked = advise_echo_tuning_request_impl(EchoTuningAdviceRequest {
+        current_substats: Vec::new(),
+        desired_substats: desired,
+        target_min_roll_value: Some(2.4),
+        strategy: TuningStrategyProfile::Balanced,
+        stock_quantity: Some(4),
+    })
+    .expect("stacked tuning advice");
+    assert_eq!(stacked.stock_quantity, 4);
+    let single_prob = single
+        .beat_target_rv_probability_pct
+        .expect("single beat target prob");
+    let stacked_prob = stacked
+        .stock_beat_target_probability_pct
+        .expect("stacked beat target prob");
+    assert!(
+        stacked_prob > single_prob,
+        "4 stacked echoes ({stacked_prob}%) must have higher combined probability than 1 ({single_prob}%)"
+    );
+    let verdict = stacked
+        .stock_verdict
+        .as_deref()
+        .expect("stock verdict for quantity 4");
+    assert!(
+        verdict.contains("Stock ×4"),
+        "expected Stock ×4 in verdict, got: {verdict}"
+    );
+}
+
+#[test]
+fn recover_unknown_echo_sonatas_from_frame_recovers_sun_sinking_eclipse_for_havoc_dreadmane() {
+    use wuwa_capture::roi::echo_backpack_sonata_icon_roi;
+    use wuwa_data::import::ParsedDiscordCard;
+
+    let state = test_state();
+    let width = 1920u32;
+    let height = 1080u32;
+    let mut rgba = vec![0u8; (width as usize) * (height as usize) * 4];
+    for px in rgba.as_chunks_mut::<4>().0 {
+        px[0] = 36;
+        px[1] = 44;
+        px[2] = 56;
+        px[3] = 255;
+    }
+
+    // Draw a synthetic Havoc magenta/purple Sonata ring inside `echo_backpack_sonata_icon_roi`.
+    let roi = echo_backpack_sonata_icon_roi();
+    let (x0, y0, cw, ch) = roi
+        .to_pixel_bounds(width, height)
+        .expect("valid backpack sonata icon ROI");
+    let cx = f64::from(x0) + f64::from(cw) * 0.63;
+    let cy = f64::from(y0) + f64::from(ch) * 0.5;
+    let outer_r = f64::from(ch) * 0.44;
+    let inner_r = f64::from(ch) * 0.28;
+    let glyph_r = f64::from(ch) * 0.16;
+
+    for y in y0..(y0 + ch) {
+        for x in x0..(x0 + cw) {
+            let dist = (f64::from(x) - cx).hypot(f64::from(y) - cy);
+            let idx = ((y as usize) * (width as usize) + (x as usize)) * 4;
+            if dist <= outer_r && dist >= inner_r {
+                rgba[idx] = 210;
+                rgba[idx + 1] = 145;
+                rgba[idx + 2] = 195;
+                rgba[idx + 3] = 255;
+            } else if dist <= glyph_r {
+                rgba[idx] = 240;
+                rgba[idx + 1] = 240;
+                rgba[idx + 2] = 240;
+                rgba[idx + 3] = 255;
+            }
+        }
+    }
+    let frame = Frame::try_new(0, width, height, rgba).expect("synthetic backpack frame");
+
+    let mut card = ParsedDiscordCard {
+        resonator_name: None,
+        resonator_level: None,
+        weapon_name: None,
+        weapon_rank: None,
+        echoes: vec![Echo {
+            id: "backpack-dreadmane".to_string(),
+            name: "Havoc Dreadmane".to_string(),
+            cost: EchoCost::Cost3,
+            sonata_set: "Unknown".to_string(),
+            main_stat_kind: MainStatKind::ElementalDmg(Element::Havoc),
+            main_stat_value: 0.30,
+            substats: Vec::new(),
+            locked_by_resonator: None,
+            quantity: 1,
+        }],
+        warnings: Vec::new(),
+        raw_ocr_text: None,
+    };
+
+    super::echoes::recover_unknown_echo_sonatas_from_frame(&frame, &mut card, state.dataset());
+    assert_eq!(card.echoes[0].sonata_set, "Sun-sinking Eclipse");
+}
+
+#[test]
+fn debug_recording_collector_writes_bundle_and_populates_report_recording_dir() {
+    use std::fs;
+
+    use super::telemetry::DebugRecordingCollector;
+    use wuwa_domain::telemetry::{analyze_combat_run, RunAnalysisInput};
+
+    let profile = HudCalibrationProfile::default_16_9();
+    let temp_base =
+        std::env::temp_dir().join(format!("wuwa-helper-rec-test-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&temp_base);
+
+    let meta = LiveTelemetryRunMeta {
+        mode: EndgameMode::Toa,
+        auto_mode: true,
+        floor_id: Some("toa_v1_hazard_f1".to_string()),
+        floor_name: "Hazard Tower Floor 1".to_string(),
+        team_id: None,
+        total_boss_hp: Some(2_000_000.0),
+        three_star_time_limit_secs: Some(150),
+        theoretical_team_dps: Some(25_000.0),
+        target_rotation_secs: 25.0,
+        member_names: [
+            "Jinhsi".to_string(),
+            "Zhezhi".to_string(),
+            "Shorekeeper".to_string(),
+        ],
+        whiwa_target_s_score: None,
+        record_debug_bundle: true,
+    };
+    let mut proc = LiveTelemetryProcessor::new(meta);
+
+    let make_frame = |ts_ms: u64, hp_pct: f64| {
+        SyntheticHudBuilder::new(320, 180, profile.clone())
+            .timestamp_ms(ts_ms)
+            .boss_hp_pct(hp_pct)
+            .active_slot(1)
+            .build()
+            .expect("synthetic frame")
+    };
+
+    // Arm Waiting -> Started (2 consecutive downward timer ticks).
+    let _ = proc.ingest_frame(
+        &make_frame(1_000, 100.0),
+        &profile,
+        Some(&StubOcrEngine::fixed("05:00:00")),
+    );
+    let _ = proc.ingest_frame(
+        &make_frame(1_500, 99.0),
+        &profile,
+        Some(&StubOcrEngine::fixed("04:59:50")),
+    );
+    let _ = proc.ingest_frame(
+        &make_frame(2_000, 96.0),
+        &profile,
+        Some(&StubOcrEngine::fixed("04:59:00")),
+    );
+
+    // Push dense frames at 100ms intervals while Running; collector must downsample to <= 2 fps (>= 500ms).
+    proc.ingest_inputs(vec![
+        InputEvent {
+            timestamp_ms: 2_100,
+            action: CombatAction::Skill,
+        },
+        InputEvent {
+            timestamp_ms: 2_800,
+            action: CombatAction::Liberation,
+        },
+        InputEvent {
+            timestamp_ms: 3_400,
+            action: CombatAction::Swap(2),
+        },
+    ]);
+    for step in 1..=15u64 {
+        let ts = 2_000 + step * 100;
+        let total_centis = 29_900u64 - step * 10;
+        let mins = total_centis / 6_000;
+        let whole_secs = (total_centis % 6_000) / 100;
+        let centis = total_centis % 100;
+        let timer_str = format!("{mins:02}:{whole_secs:02}:{centis:02}");
+        let hp = (96.0 - (step as f64) * 5.0).max(10.0);
+        let _ = proc.ingest_frame(
+            &make_frame(ts, hp),
+            &profile,
+            Some(&StubOcrEngine::fixed(timer_str)),
+        );
+    }
+
+    // Complete the run via consecutive 0.0% boss HP frames with halted timer ("04:57:50").
+    let mut completed_attempt = None;
+    let mut completed_recording = None;
+    for k in 0..4u64 {
+        let ts = 3_600 + k * 200;
+        let out = proc.ingest_frame(
+            &make_frame(ts, 0.0),
+            &profile,
+            Some(&StubOcrEngine::fixed("04:57:50")),
+        );
+        if out.completed_attempt.is_some() {
+            completed_attempt = out.completed_attempt;
+            completed_recording = out.completed_recording;
+            break;
+        }
+    }
+
+    let (samples, inputs) = completed_attempt.expect("completed attempt");
+    let recorder: DebugRecordingCollector =
+        completed_recording.expect("completed debug recording collector");
+    assert!(
+        (3..=5).contains(&recorder.frame_count()),
+        "2 fps downsampling over ~1.6s should capture 3..=5 frames, got {}",
+        recorder.frame_count()
+    );
+
+    let mut report = analyze_combat_run(&RunAnalysisInput {
+        mode: EndgameMode::Toa,
+        floor_name: "Hazard Tower Floor 1".to_string(),
+        total_boss_hp: Some(2_000_000.0),
+        three_star_time_limit_secs: Some(150),
+        theoretical_team_dps: Some(25_000.0),
+        target_rotation_secs: 25.0,
+        member_names: [
+            "Jinhsi".to_string(),
+            "Zhezhi".to_string(),
+            "Shorekeeper".to_string(),
+        ],
+        samples,
+        inputs: inputs.clone(),
+        whiwa_target_s_score: None,
+    })
+    .expect("analyze completed run");
+
+    let bundle_dir = recorder
+        .finalize_to_dir(&temp_base, report.mode, &inputs, report.duration_secs)
+        .expect("finalize debug recording bundle");
+    report.recording_dir = Some(bundle_dir.display().to_string());
+
+    assert_eq!(
+        report.recording_dir.as_deref(),
+        Some(bundle_dir.to_string_lossy().as_ref())
+    );
+    let first_frame_path = bundle_dir.join("frame_0001.jpg");
+    assert!(first_frame_path.is_file(), "frame_0001.jpg must exist");
+    let jpeg_bytes = fs::read(&first_frame_path).expect("read frame_0001.jpg");
+    let decoded = image::load_from_memory(&jpeg_bytes).expect("decode valid JPEG frame");
+    assert_eq!(decoded.width(), 320);
+    assert_eq!(decoded.height(), 180);
+
+    let inputs_path = bundle_dir.join("inputs.json");
+    assert!(inputs_path.is_file(), "inputs.json must exist");
+    let parsed_inputs: Vec<InputEvent> =
+        serde_json::from_str(&fs::read_to_string(&inputs_path).expect("read inputs.json"))
+            .expect("parse inputs.json");
+    assert_eq!(parsed_inputs.len(), 3);
+    assert!(parsed_inputs[0].timestamp_ms < 500);
+
+    let metadata_path = bundle_dir.join("metadata.json");
+    assert!(metadata_path.is_file(), "metadata.json must exist");
+    let meta_json: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&metadata_path).expect("read metadata.json"))
+            .expect("parse metadata.json");
+    assert_eq!(meta_json["mode"], "toa");
+    assert_eq!(meta_json["fps"], 2);
+    assert_eq!(meta_json["frame_count"], recorder.frame_count());
+    assert_eq!(meta_json["input_count"], 3);
+    assert!(meta_json["duration_secs"].as_f64().unwrap_or(0.0) > 0.0);
+
+    let _ = fs::remove_dir_all(&temp_base);
 }

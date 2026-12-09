@@ -260,6 +260,391 @@ pub const fn echo_backpack_title_roi() -> NormalizedRect {
     }
 }
 
+/// Returns a 16:9 normalized ROI covering the circular Sonata set icon beside `+level` on the
+/// right-hand Backpack Echo details panel (`x: 0.717, y: 0.182, w: 0.028, h: 0.030`).
+///
+/// Empirically calibrated against 1920×1080 and 1919×1079 Backpack Echo captures so it spans both
+/// single-digit (`+0`..`+9`, icon center `x ≈ 0.7255`) and two-digit (`+10`..`+25`, icon center
+/// `x ≈ 0.7344`) horizontal positions while excluding the `"COST"` row below (`y >= 0.235`).
+#[must_use]
+pub const fn echo_backpack_sonata_icon_roi() -> NormalizedRect {
+    NormalizedRect {
+        x: 0.717,
+        y: 0.182,
+        w: 0.028,
+        h: 0.030,
+    }
+}
+
+/// Canonical color signature for a Wuthering Waves Sonata set circular icon ring.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum SonataColorSignature {
+    /// Colored ring centered around `center_hue_deg` (`0.0..360.0`) with angular match tolerance
+    /// `max_delta_deg`.
+    HueRange {
+        center_hue_deg: f64,
+        max_delta_deg: f64,
+    },
+    /// Achromatic silver/white ring (`moonlit_clouds`, `lingering_tunes`, `song_of_feathered_trace`).
+    NeutralWhite,
+}
+
+/// Maps all 26 known Sonata set IDs in `data/v1/sonata_sets.json` to their canonical icon color
+/// signature.
+fn sonata_color_signature(sonata_id: &str) -> Option<SonataColorSignature> {
+    match sonata_id.trim().to_ascii_lowercase().as_str() {
+        // Fusion (vivid orange-red; empirically measured ~14.0° on Reminiscence: Denia)
+        "molten_rift" | "flaming_clawprint" | "flamewings_shadow" => {
+            Some(SonataColorSignature::HueRange {
+                center_hue_deg: 12.0,
+                max_delta_deg: 26.0,
+            })
+        }
+        // Spectro & Shield Gold (warm gold/yellow)
+        "celestial_light" | "eternal_radiance" | "rite_of_gilded_revelation" | "crown_of_valor" => {
+            Some(SonataColorSignature::HueRange {
+                center_hue_deg: 48.0,
+                max_delta_deg: 20.0,
+            })
+        }
+        // Healing Leaf Green
+        "rejuvenating_glow" => Some(SonataColorSignature::HueRange {
+            center_hue_deg: 118.0,
+            max_delta_deg: 24.0,
+        }),
+        // Aero Mint / Teal-Green
+        "sierra_gale" | "gusts_of_welkin" | "windward_pilgrimage" => {
+            Some(SonataColorSignature::HueRange {
+                center_hue_deg: 158.0,
+                max_delta_deg: 24.0,
+            })
+        }
+        // Ocean Teal / Turquoise (Tidebreaking Courage)
+        "tidebreaking_courage" => Some(SonataColorSignature::HueRange {
+            center_hue_deg: 185.0,
+            max_delta_deg: 26.0,
+        }),
+        // Starry Cyan / Light Blue (Halo of Starry Radiance)
+        "halo_of_starry_radiance" => Some(SonataColorSignature::HueRange {
+            center_hue_deg: 195.0,
+            max_delta_deg: 26.0,
+        }),
+        // Glacio Ice Blue
+        "freezing_frost" | "frosty_resolve" => Some(SonataColorSignature::HueRange {
+            center_hue_deg: 205.0,
+            max_delta_deg: 28.0,
+        }),
+        // Azure / Cobalt Blue (Empyrean Anthem)
+        "empyrean_anthem" => Some(SonataColorSignature::HueRange {
+            center_hue_deg: 215.0,
+            max_delta_deg: 28.0,
+        }),
+        // Royal / Cornflower Blue (empirically measured ~217.2° on Reminiscence: Fenrico)
+        "law_of_harmony" => Some(SonataColorSignature::HueRange {
+            center_hue_deg: 217.0,
+            max_delta_deg: 28.0,
+        }),
+        // Electro Violet / Purple
+        "void_thunder" => Some(SonataColorSignature::HueRange {
+            center_hue_deg: 274.0,
+            max_delta_deg: 24.0,
+        }),
+        // Havoc Magenta / Rose-Pink & Neon Pink (empirically measured ~311.5°-320.5°)
+        "sun_sinking_eclipse"
+        | "dream_of_the_lost"
+        | "midnight_veil"
+        | "thread_of_severed_fate"
+        | "pact_of_neonlight_leap" => Some(SonataColorSignature::HueRange {
+            center_hue_deg: 318.0,
+            max_delta_deg: 26.0,
+        }),
+        // Achromatic Silver / White (empirically measured sat ~0.004 on Thousand-Puppet Pavilion)
+        "moonlit_clouds" | "lingering_tunes" | "song_of_feathered_trace" => {
+            Some(SonataColorSignature::NeutralWhite)
+        }
+        _ => None,
+    }
+}
+
+/// Converts an 8-bit sRGB triplet `(r, g, b)` to HSV `(hue_deg in 0.0..360.0, sat in 0.0..=1.0, val in 0.0..=1.0)`.
+#[inline]
+fn rgb_u8_to_hsv(r: u8, g: u8, b: u8) -> (f64, f64, f64) {
+    let rf = f64::from(r) / 255.0;
+    let gf = f64::from(g) / 255.0;
+    let bf = f64::from(b) / 255.0;
+
+    let max = rf.max(gf).max(bf);
+    let min = rf.min(gf).min(bf);
+    let delta = max - min;
+
+    let sat = if max > 1e-9 { delta / max } else { 0.0 };
+    let hue = if delta <= 1e-9 {
+        0.0
+    } else if (max - rf).abs() <= 1e-12 {
+        60.0 * (((gf - bf) / delta).rem_euclid(6.0))
+    } else if (max - gf).abs() <= 1e-12 {
+        60.0 * (((bf - rf) / delta) + 2.0)
+    } else {
+        60.0 * (((rf - gf) / delta) + 4.0)
+    };
+
+    (hue.rem_euclid(360.0), sat, max)
+}
+
+/// Shortest angular distance in degrees (`0.0..=180.0`) between two hues on the `360°` circle.
+#[inline]
+fn circular_hue_distance_deg(a: f64, b: f64) -> f64 {
+    let diff = (a - b).abs().rem_euclid(360.0);
+    diff.min(360.0 - diff)
+}
+
+/// Classifies the circular Sonata set icon beside `+level` on the Backpack Echo panel strictly
+/// among `allowed_sonata_ids`.
+///
+/// - Returns `None` if `allowed_sonata_ids` is empty.
+/// - Deterministic single-set shortcut: if only one unique non-empty ID is legal for the Echo
+///   species, returns `Some(id)` immediately without requiring pixel inspection.
+/// - For multi-set Echo species, locates the circular icon ring inside
+///   [`echo_backpack_sonata_icon_roi`], filters dark navy/grey background pixels (`v < 0.28`),
+///   computes circular mean hue, saturation, hue concentration, and warm/cool/neutral ratios,
+///   and returns the best-matching ID from `allowed_sonata_ids` ONLY when the match is confident
+///   and unambiguously separated (`>= 18°`) from the runner-up (returning `None` rather than
+///   hallucinating when two legal sets share indistinguishable colors).
+#[must_use]
+pub fn classify_backpack_sonata_icon(frame: &Frame, allowed_sonata_ids: &[&str]) -> Option<String> {
+    let mut unique_ids: Vec<&str> = Vec::with_capacity(allowed_sonata_ids.len());
+    for &raw_id in allowed_sonata_ids {
+        let trimmed = raw_id.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if !unique_ids
+            .iter()
+            .any(|existing| existing.eq_ignore_ascii_case(trimmed))
+        {
+            unique_ids.push(trimmed);
+        }
+    }
+
+    if unique_ids.is_empty() {
+        return None;
+    }
+    if unique_ids.len() == 1 {
+        return Some(unique_ids[0].to_string());
+    }
+
+    let (w, h, rgba) = crop_roi_rgba(frame, echo_backpack_sonata_icon_roi()).ok()?;
+    if w < 8 || h < 8 {
+        return None;
+    }
+
+    let width = usize::try_from(w).ok()?;
+    let height = usize::try_from(h).ok()?;
+
+    // Precompute HSV grid for fast ring localization and circular statistics.
+    let mut hsv_grid = Vec::with_capacity(width * height);
+    for px in rgba.as_chunks::<4>().0 {
+        hsv_grid.push(rgb_u8_to_hsv(px[0], px[1], px[2]));
+    }
+
+    // Locate the circular Sonata ring horizontally (handles both +0..+9 and +10..+25 offsets).
+    let rad = (height as f64) * 0.43;
+    let cy = (height as f64) * 0.5;
+    let min_cx = (rad.floor() as usize).min(width.saturating_sub(1));
+    let max_cx =
+        ((width as f64 - rad).ceil().max(0.0) as usize).clamp(min_cx, width.saturating_sub(1));
+    let mid_cx = (width as f64) * 0.5;
+
+    let mut best_bins_hit: u32 = 0;
+    let mut best_ring_bright: u32 = 0;
+    let mut best_cx = mid_cx;
+    let mut best_center_dist = f64::INFINITY;
+
+    const RING_BINS: usize = 16;
+    const RADIAL_SAMPLES: [f64; 3] = [0.78, 0.88, 0.98];
+
+    for cx_idx in min_cx..=max_cx {
+        let cx = cx_idx as f64;
+        let mut bins_hit: u32 = 0;
+        let mut ring_bright: u32 = 0;
+
+        for bin in 0..RING_BINS {
+            let angle = std::f64::consts::TAU * (bin as f64) / (RING_BINS as f64);
+            let cos_a = angle.cos();
+            let sin_a = angle.sin();
+            let mut bin_has_bright = false;
+
+            for &rf in &RADIAL_SAMPLES {
+                let px_f = (cx + cos_a * rad * rf).round();
+                let py_f = (cy + sin_a * rad * rf).round();
+                if px_f >= 0.0 && py_f >= 0.0 && (px_f as usize) < width && (py_f as usize) < height
+                {
+                    let (_, _, val) = hsv_grid[(py_f as usize) * width + (px_f as usize)];
+                    if val >= 0.40 {
+                        bin_has_bright = true;
+                        ring_bright += 1;
+                    }
+                }
+            }
+
+            if bin_has_bright {
+                bins_hit += 1;
+            }
+        }
+
+        let center_dist = (cx - mid_cx).abs();
+        let better = bins_hit > best_bins_hit
+            || (bins_hit == best_bins_hit && ring_bright > best_ring_bright)
+            || (bins_hit == best_bins_hit
+                && ring_bright == best_ring_bright
+                && center_dist < best_center_dist);
+        if better {
+            best_bins_hit = bins_hit;
+            best_ring_bright = ring_bright;
+            best_cx = cx;
+            best_center_dist = center_dist;
+        }
+    }
+
+    // Reject crops that do not contain a bright circular icon ring (e.g., Equip screen or dark UI).
+    if best_bins_hit < 12 {
+        return None;
+    }
+
+    // Collect bright icon pixels inside the circle, filtering dark navy/grey background (`v < 0.28`).
+    let max_r_sq = (rad * 1.02) * (rad * 1.02);
+    let mut fg_count: usize = 0;
+    let mut sat_count: usize = 0;
+    let mut warm_count: usize = 0;
+    let mut cool_count: usize = 0;
+    let mut sat_sum_all = 0.0f64;
+    let mut sat_sum_chromatic = 0.0f64;
+    let mut weight_sum = 0.0f64;
+    let mut cos_sum = 0.0f64;
+    let mut sin_sum = 0.0f64;
+
+    for y in 0..height {
+        let dy = (y as f64) - cy;
+        let dy_sq = dy * dy;
+        for x in 0..width {
+            let dx = (x as f64) - best_cx;
+            if dx * dx + dy_sq > max_r_sq {
+                continue;
+            }
+            let (hue_deg, sat, val) = hsv_grid[y * width + x];
+            if val < 0.28 {
+                continue;
+            }
+            fg_count += 1;
+            sat_sum_all += sat;
+            if sat >= 0.16 {
+                sat_count += 1;
+                sat_sum_chromatic += sat;
+                let w_px = sat * val;
+                let rad_h = hue_deg.to_radians();
+                cos_sum += rad_h.cos() * w_px;
+                sin_sum += rad_h.sin() * w_px;
+                weight_sum += w_px;
+
+                if !(75.0..295.0).contains(&hue_deg) {
+                    warm_count += 1;
+                } else if (95.0..=295.0).contains(&hue_deg) {
+                    cool_count += 1;
+                }
+            }
+        }
+    }
+
+    if fg_count < 16 {
+        return None;
+    }
+
+    let sat_ratio = (sat_count as f64) / (fg_count as f64);
+    let neutral_ratio = 1.0 - sat_ratio;
+    let mean_sat_all = sat_sum_all / (fg_count as f64);
+    let mean_sat_chromatic = if sat_count > 0 {
+        sat_sum_chromatic / (sat_count as f64)
+    } else {
+        0.0
+    };
+
+    // Case 1: Achromatic silver/white icon (e.g., Moonlit Clouds, Song of Feathered Trace).
+    if neutral_ratio > 0.85 && mean_sat_all < 0.08 {
+        let neutral_matches: Vec<&str> = unique_ids
+            .iter()
+            .copied()
+            .filter(|id| {
+                matches!(
+                    sonata_color_signature(id),
+                    Some(SonataColorSignature::NeutralWhite)
+                )
+            })
+            .collect();
+        return if neutral_matches.len() == 1 {
+            Some(neutral_matches[0].to_string())
+        } else {
+            None
+        };
+    }
+
+    // Case 2: Chromatic icon ring — require coherent saturation & circular concentration.
+    if sat_ratio < 0.22 || mean_sat_all < 0.10 || mean_sat_chromatic < 0.18 || weight_sum <= 1e-9 {
+        return None;
+    }
+
+    let hue_concentration = cos_sum.hypot(sin_sum) / weight_sum;
+    if hue_concentration < 0.55 {
+        return None;
+    }
+
+    let mean_hue_deg = sin_sum.atan2(cos_sum).to_degrees().rem_euclid(360.0);
+    let warm_ratio = (warm_count as f64) / (sat_count as f64);
+    let cool_ratio = (cool_count as f64) / (sat_count as f64);
+
+    // Score every HueRange candidate strictly within `allowed_sonata_ids`.
+    let mut scored: Vec<(&str, f64, f64)> = Vec::new();
+    for &id in &unique_ids {
+        if let Some(SonataColorSignature::HueRange {
+            center_hue_deg,
+            max_delta_deg,
+        }) = sonata_color_signature(id)
+        {
+            let delta = circular_hue_distance_deg(mean_hue_deg, center_hue_deg);
+            scored.push((id, delta, max_delta_deg));
+        }
+    }
+
+    scored.sort_by(|a, b| a.1.total_cmp(&b.1));
+    let (best_id, best_delta, best_max_delta) = *scored.first()?;
+    if best_delta > best_max_delta {
+        return None;
+    }
+
+    // Sanity-check warm vs cool dominance for strongly warm/cool targets.
+    if let Some(SonataColorSignature::HueRange { center_hue_deg, .. }) =
+        sonata_color_signature(best_id)
+    {
+        let target_is_warm = !(75.0..295.0).contains(&center_hue_deg);
+        let target_is_cool = (95.0..=295.0).contains(&center_hue_deg);
+        if (target_is_warm && cool_ratio > warm_ratio)
+            || (target_is_cool && warm_ratio > cool_ratio)
+        {
+            return None;
+        }
+    }
+
+    // Require clear angular separation from any competing chromatic Sonata set so we NEVER
+    // hallucinate between same-element/same-hue pairs (e.g., Flaming Clawprint vs Flamewing's Shadow).
+    const MIN_RUNNER_UP_MARGIN_DEG: f64 = 18.0;
+    if let Some(&(_, runner_up_delta, _)) = scored.get(1) {
+        if runner_up_delta - best_delta < MIN_RUNNER_UP_MARGIN_DEG {
+            return None;
+        }
+    }
+
+    Some(best_id.to_string())
+}
+
 /// Crops an RGBA8 sub-rectangle from `frame`, returning `(crop_width, crop_height, rgba_bytes)`.
 pub fn crop_roi_rgba(
     frame: &Frame,
@@ -5990,5 +6375,209 @@ mod tests {
 
         // Words starting with 'O' after label must NOT falsely parse as 0
         assert_eq!(parse_whiwa_score_for_mode("Total Points: Open", true), None);
+    }
+
+    fn build_synthetic_backpack_icon_frame(
+        width: u32,
+        height: u32,
+        center_x_frac: f32,
+        ring_rgb: (u8, u8, u8),
+        inner_rgb: (u8, u8, u8),
+    ) -> Frame {
+        let mut rgba = vec![0u8; (width as usize) * (height as usize) * 4];
+        // Fill with realistic dark slate-blue Backpack panel background (~v=0.22).
+        for px in rgba.as_chunks_mut::<4>().0 {
+            px[0] = 36;
+            px[1] = 44;
+            px[2] = 56;
+            px[3] = 255;
+        }
+
+        let roi = echo_backpack_sonata_icon_roi();
+        let (x0, y0, cw, ch) = roi
+            .to_pixel_bounds(width, height)
+            .expect("valid backpack sonata icon ROI");
+        let cx = f64::from(x0) + f64::from(cw) * f64::from(center_x_frac);
+        let cy = f64::from(y0) + f64::from(ch) * 0.5;
+        let outer_r = f64::from(ch) * 0.44;
+        let inner_r = f64::from(ch) * 0.28;
+        let glyph_r = f64::from(ch) * 0.16;
+
+        for y in y0..(y0 + ch) {
+            for x in x0..(x0 + cw) {
+                let dx = f64::from(x) - cx;
+                let dy = f64::from(y) - cy;
+                let dist = dx.hypot(dy);
+                let idx = ((y as usize) * (width as usize) + (x as usize)) * 4;
+                if dist <= outer_r && dist >= inner_r {
+                    rgba[idx] = ring_rgb.0;
+                    rgba[idx + 1] = ring_rgb.1;
+                    rgba[idx + 2] = ring_rgb.2;
+                    rgba[idx + 3] = 255;
+                } else if dist <= glyph_r {
+                    rgba[idx] = inner_rgb.0;
+                    rgba[idx + 1] = inner_rgb.1;
+                    rgba[idx + 2] = inner_rgb.2;
+                    rgba[idx + 3] = 255;
+                }
+            }
+        }
+
+        Frame::try_new(0, width, height, rgba).expect("synthetic backpack frame")
+    }
+
+    #[test]
+    fn echo_backpack_sonata_icon_roi_is_valid_and_within_backpack_header() {
+        let roi = echo_backpack_sonata_icon_roi();
+        let title_roi = echo_backpack_title_roi();
+        assert!(roi.x >= title_roi.x);
+        assert!(roi.x + roi.w <= title_roi.x + title_roi.w);
+        assert!(roi.y >= title_roi.y);
+        assert!(roi.y + roi.h <= title_roi.y + title_roi.h);
+        assert!(roi.to_pixel_bounds(1920, 1080).is_ok());
+        assert!(roi.to_pixel_bounds(1919, 1079).is_ok());
+    }
+
+    #[test]
+    fn classify_backpack_sonata_icon_handles_empty_and_single_set_shortcut() {
+        let dark = Frame::try_new(0, 640, 360, vec![10u8; 640 * 360 * 4]).expect("dark frame");
+        assert_eq!(classify_backpack_sonata_icon(&dark, &[]), None);
+        assert_eq!(
+            classify_backpack_sonata_icon(&dark, &["song_of_feathered_trace"]),
+            Some("song_of_feathered_trace".to_string())
+        );
+        // Duplicate single ID still shortcuts deterministically.
+        assert_eq!(
+            classify_backpack_sonata_icon(&dark, &["dream_of_the_lost", "dream_of_the_lost"]),
+            Some("dream_of_the_lost".to_string())
+        );
+    }
+
+    #[test]
+    fn classify_backpack_sonata_icon_disambiguates_elemental_and_neutral_hues() {
+        struct SonataHueCase<'a> {
+            label: &'a str,
+            cx_frac: f32,
+            rgb: (u8, u8, u8),
+            allowed: &'a [&'a str],
+            expected: &'a str,
+        }
+
+        let cases = [
+            // Havoc magenta/pink ring (+25 right-aligned) vs Fusion red
+            SonataHueCase {
+                label: "havoc_vs_fusion",
+                cx_frac: 0.63,
+                rgb: (210, 145, 195),
+                allowed: &["molten_rift", "sun_sinking_eclipse"],
+                expected: "sun_sinking_eclipse",
+            },
+            // Aero mint green (+10 right-aligned) vs Fusion red
+            SonataHueCase {
+                label: "aero_vs_fusion",
+                cx_frac: 0.63,
+                rgb: (110, 225, 185),
+                allowed: &["molten_rift", "sierra_gale"],
+                expected: "sierra_gale",
+            },
+            // Fusion orange-red (+0 left-aligned) vs Aero green
+            SonataHueCase {
+                label: "fusion_vs_aero",
+                cx_frac: 0.30,
+                rgb: (235, 110, 82),
+                allowed: &["flaming_clawprint", "windward_pilgrimage"],
+                expected: "flaming_clawprint",
+            },
+            // Glacio / Law of Harmony blue (+20 right-aligned) vs Havoc Dream of the Lost
+            SonataHueCase {
+                label: "blue_vs_havoc",
+                cx_frac: 0.63,
+                rgb: (120, 165, 235),
+                allowed: &["dream_of_the_lost", "law_of_harmony"],
+                expected: "law_of_harmony",
+            },
+            // Spectro gold (+25 right-aligned) vs Glacio blue
+            SonataHueCase {
+                label: "spectro_vs_glacio",
+                cx_frac: 0.63,
+                rgb: (238, 206, 98),
+                allowed: &["freezing_frost", "celestial_light"],
+                expected: "celestial_light",
+            },
+            // Electro violet (+25 right-aligned) vs Fusion red & Spectro gold
+            SonataHueCase {
+                label: "electro_vs_fusion_spectro",
+                cx_frac: 0.63,
+                rgb: (165, 110, 235),
+                allowed: &["celestial_light", "molten_rift", "void_thunder"],
+                expected: "void_thunder",
+            },
+            // Neutral silver/white (+0 left-aligned) vs Glacio blue & Fusion red
+            SonataHueCase {
+                label: "neutral_vs_chromatic",
+                cx_frac: 0.30,
+                rgb: (235, 236, 238),
+                allowed: &["freezing_frost", "molten_rift", "moonlit_clouds"],
+                expected: "moonlit_clouds",
+            },
+        ];
+
+        for case in &cases {
+            let frame = build_synthetic_backpack_icon_frame(
+                1920,
+                1080,
+                case.cx_frac,
+                case.rgb,
+                (240, 240, 240),
+            );
+            assert_eq!(
+                classify_backpack_sonata_icon(&frame, case.allowed).as_deref(),
+                Some(case.expected),
+                "case '{}' failed to classify expected Sonata set",
+                case.label
+            );
+        }
+    }
+
+    #[test]
+    fn classify_backpack_sonata_icon_rejects_ambiguous_and_dark_crops() {
+        // 1. Dark / blank frame -> None
+        let dark = Frame::try_new(0, 1920, 1080, vec![18u8; 1920 * 1080 * 4]).expect("dark frame");
+        assert_eq!(
+            classify_backpack_sonata_icon(&dark, &["molten_rift", "sun_sinking_eclipse"]),
+            None
+        );
+
+        // 2. Two Fusion red sets -> indistinguishable hue, MUST return None (no hallucination!)
+        let red_frame =
+            build_synthetic_backpack_icon_frame(1920, 1080, 0.30, (235, 110, 82), (240, 240, 240));
+        assert_eq!(
+            classify_backpack_sonata_icon(&red_frame, &["flaming_clawprint", "flamewings_shadow"]),
+            None
+        );
+
+        // 3. Two Aero green sets -> indistinguishable hue, MUST return None!
+        let aero_frame =
+            build_synthetic_backpack_icon_frame(1920, 1080, 0.63, (110, 225, 185), (240, 240, 240));
+        assert_eq!(
+            classify_backpack_sonata_icon(&aero_frame, &["gusts_of_welkin", "windward_pilgrimage"]),
+            None
+        );
+
+        // 4. Two NeutralWhite sets -> indistinguishable, MUST return None!
+        let white_frame =
+            build_synthetic_backpack_icon_frame(1920, 1080, 0.30, (235, 236, 238), (245, 245, 245));
+        assert_eq!(
+            classify_backpack_sonata_icon(&white_frame, &["moonlit_clouds", "lingering_tunes"]),
+            None
+        );
+
+        // 5. Observed hue does not match any allowed set (blue ring when only Fusion/Aero allowed) -> None!
+        let blue_frame =
+            build_synthetic_backpack_icon_frame(1920, 1080, 0.63, (120, 165, 235), (240, 240, 240));
+        assert_eq!(
+            classify_backpack_sonata_icon(&blue_frame, &["molten_rift", "sierra_gale"]),
+            None
+        );
     }
 }

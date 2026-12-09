@@ -8153,8 +8153,15 @@ Equipped by Suisui
 ";
         let roster_echo =
             parse_roster_screen_ocr(fog_echo_panel, &dataset).expect("parse echo as roster");
-        assert_eq!(roster_echo.resonator_id, None);
-        assert_eq!(roster_echo.resonator_name, None);
+        assert_eq!(roster_echo.resonator_id.as_deref(), Some("suisui"));
+        assert_eq!(roster_echo.resonator_name.as_deref(), Some("Suisui"));
+
+        // Unequipped Echo panel with `grant ATK increase for` must STILL return None (never Brant!).
+        let unequipped_echo_panel = fog_echo_panel.replace("Equipped by Suisui\n", "");
+        let roster_unequipped = parse_roster_screen_ocr(&unequipped_echo_panel, &dataset)
+            .expect("parse unequipped echo as roster");
+        assert_eq!(roster_unequipped.resonator_id, None);
+        assert_eq!(roster_unequipped.resonator_name, None);
 
         // Explicit `Equipped by Phrolova` on an Echo panel STILL resolves cleanly.
         let equipped_echo_panel =

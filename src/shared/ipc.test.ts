@@ -25,6 +25,7 @@ import {
   type TeamEquipAssignment,
   type TeamRotationInput,
   type ToaVigorPlan,
+  type WaveplatePriorityRequest,
   adviseEchoTuning,
   analyzeCombatRun,
   compareWeaponsAb,
@@ -36,6 +37,7 @@ import {
   equipTeamEchoLoadouts,
   estimateRefarmGains,
   evaluateTeamRotation,
+  evaluateWaveplatePriority,
   exportFullProfileJson,
   exportInventoryJson,
   getCaptureCapabilities,
@@ -840,5 +842,44 @@ describe("Phase 2 typed Tauri IPC client helpers", () => {
       active_watch_scanner: null,
       latest_overlay_snapshot: null,
     });
+  });
+
+  it("dispatches Lot 27D evaluateWaveplatePriority, stock_quantity tuning advice, and record_debug_bundle live telemetry", async () => {
+    const calls: Array<{ cmd: string; args?: Record<string, unknown> }> = [];
+    const invoker: CommandInvoker = async <T>(cmd: string, args?: Record<string, unknown>) => {
+      calls.push({ cmd, args });
+      return {} as T;
+    };
+
+    const wpRequest: WaveplatePriorityRequest = {
+      resonator_id: "jinhsi",
+      weapon_id: "ages_of_harvest",
+      weapon_rank: 1,
+      enemy_level: 100,
+      enemy_resistance: 0.1,
+    };
+    const stockAdviceInput: EchoTuningAdviceInput = {
+      current_substats: [],
+      desired_substats: ["CritRate", "CritDmg", "AtkPct"],
+      target_min_roll_value: 2.1,
+      strategy: "Balanced",
+      stock_quantity: 12,
+    };
+    const bundleTelemetryReq: StartLiveTelemetryRequest = {
+      mode: "Toa",
+      floor_id: "toa_v1_hazard_f1",
+      auto_mode: true,
+      record_debug_bundle: true,
+    };
+
+    await evaluateWaveplatePriority(wpRequest, invoker);
+    await adviseEchoTuning(stockAdviceInput, invoker);
+    await startLiveTelemetry(bundleTelemetryReq, invoker);
+
+    expect(calls).toEqual([
+      { cmd: "evaluate_waveplate_priority", args: { request: wpRequest } },
+      { cmd: "advise_echo_tuning", args: { input: stockAdviceInput } },
+      { cmd: "start_live_telemetry", args: { request: bundleTelemetryReq } },
+    ]);
   });
 });

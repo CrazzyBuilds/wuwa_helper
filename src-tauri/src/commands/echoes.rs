@@ -11,9 +11,9 @@ use tauri::{AppHandle, Emitter, Manager, State};
 use wuwa_capture::platform::{default_frame_source_for_target, default_ocr_engine};
 use wuwa_capture::ports::{CaptureError, Frame, FrameSource, OcrEngine};
 use wuwa_capture::roi::{
-    compose_temporal_min_frame, crop_roi_rgba, detect_forte_bonus_nodes, detect_frame_change,
-    detect_resonance_chain_sequence, echo_backpack_title_roi, preprocess_dark_panel_for_ocr,
-    HudCalibrationProfile, NormalizedRect,
+    classify_backpack_sonata_icon, compose_temporal_min_frame, crop_roi_rgba,
+    detect_forte_bonus_nodes, detect_frame_change, detect_resonance_chain_sequence,
+    echo_backpack_title_roi, preprocess_dark_panel_for_ocr, HudCalibrationProfile, NormalizedRect,
 };
 use wuwa_data::import::{
     export_inventory_snapshot, import_echoes_from_json, parse_discord_card_ocr,
@@ -21,7 +21,8 @@ use wuwa_data::import::{
 };
 use wuwa_data::static_data::StaticDataset;
 use wuwa_domain::echo::{
-    triage_echo_inventory as evaluate_echo_triage, Echo, EchoResonatorProfile, EchoTriageSummary,
+    normalize_species_key, triage_echo_inventory as evaluate_echo_triage, Echo,
+    EchoResonatorProfile, EchoTriageSummary,
 };
 use wuwa_domain::model::Element;
 
@@ -659,11 +660,53 @@ fn maybe_recover_echo_title_from_backpack_roi(
     }
 }
 
-/// Pure testable implementation of 1-click visual & OCR Echo panel capture diagnostics.
-pub fn test_echo_capture_diagnostics_with_sources(
+/// Recovers missing (`"Unknown"` or empty) Sonata set names on parsed Backpack Echoes by
+/// inspecting the circular Sonata icon color ring beside `+level` and restricting classification
+/// strictly to the Echo species' legal `sonata_set_ids` in `dataset`.
+pub(crate) fn recover_unknown_echo_sonatas_from_frame(
+    frame: &Frame,
+    card: &mut ParsedDiscordCard,
+    dataset: &StaticDataset,
+) {
+    for echo in &mut card.echoes {
+        let sonata_trimmed = echo.sonata_set.trim();
+        if !sonata_trimmed.is_empty() && !sonata_trimmed.eq_ignore_ascii_case("unknown") {
+            continue;
+        }
+        let name_trimmed = echo.name.trim();
+        if name_trimmed.is_empty() {
+            continue;
+        }
+        let target_key = normalize_species_key(name_trimmed);
+        let Some(species) = dataset.echoes.iter().find(|e| {
+            e.name.eq_ignore_ascii_case(name_trimmed)
+                || normalize_species_key(&e.name) == target_key
+        }) else {
+            continue;
+        };
+        if species.sonata_set_ids.is_empty() {
+            continue;
+        }
+        let allowed_refs: Vec<&str> = species.sonata_set_ids.iter().map(String::as_str).collect();
+        let Some(sonata_id) = classify_backpack_sonata_icon(frame, &allowed_refs) else {
+            continue;
+        };
+        let display_name = dataset
+            .sonata_sets
+            .iter()
+            .find(|s| s.id.eq_ignore_ascii_case(&sonata_id))
+            .map_or(sonata_id, |s| s.name.clone());
+        echo.sonata_set = display_name;
+    }
+}
+
+/// Pure testable implementation of 1-click visual & OCR Echo panel capture diagnostics with optional
+/// dataset refinement and Backpack Sonata icon recovery.
+pub fn test_echo_capture_diagnostics_with_dataset(
     frame_source: &mut dyn FrameSource,
     ocr: Option<&dyn OcrEngine>,
     settings: &CaptureSettings,
+    dataset: Option<&StaticDataset>,
 ) -> Result<EchoCaptureDiagnosticsResult, IpcError> {
     let frame = frame_source.next_frame()?.ok_or_else(|| {
         IpcError::from(CaptureError::Unavailable(
@@ -697,9 +740,14 @@ pub fn test_echo_capture_diagnostics_with_sources(
             &preprocessed,
             frame.timestamp_ms,
             engine,
-            None,
+            dataset,
         ) {
-            Ok(card) => {
+            Ok(mut card) => {
+                maybe_recover_echo_title_from_backpack_roi(&frame, &mut card, engine, dataset);
+                if let Some(ds) = dataset {
+                    refine_parsed_echoes_with_dataset(&mut card, ds);
+                    recover_unknown_echo_sonatas_from_frame(&frame, &mut card, ds);
+                }
                 let raw = card
                     .raw_ocr_text
                     .clone()
@@ -726,6 +774,15 @@ pub fn test_echo_capture_diagnostics_with_sources(
     })
 }
 
+/// Pure testable implementation of 1-click visual & OCR Echo panel capture diagnostics.
+pub fn test_echo_capture_diagnostics_with_sources(
+    frame_source: &mut dyn FrameSource,
+    ocr: Option<&dyn OcrEngine>,
+    settings: &CaptureSettings,
+) -> Result<EchoCaptureDiagnosticsResult, IpcError> {
+    test_echo_capture_diagnostics_with_dataset(frame_source, ocr, settings, None)
+}
+
 /// Captures a single frame using the persisted capture settings and returns brightness,
 /// Echo ROI crop/preprocessed PNG previews, raw OCR text, and parsed Echo card.
 pub fn test_echo_capture_diagnostics_impl(
@@ -734,15 +791,12 @@ pub fn test_echo_capture_diagnostics_impl(
     let settings = state.load_capture_settings().unwrap_or_default();
     let mut frame_source = default_frame_source_for_target(Some(settings.capture_target.as_str()))?;
     let ocr = default_ocr_engine().ok();
-    let mut diag = test_echo_capture_diagnostics_with_sources(
+    test_echo_capture_diagnostics_with_dataset(
         frame_source.as_mut(),
         ocr.as_deref(),
         &settings,
-    )?;
-    if let Some(ref mut card) = diag.parsed_card {
-        refine_parsed_echoes_with_dataset(card, state.dataset());
-    }
-    Ok(diag)
+        Some(state.dataset()),
+    )
 }
 
 /// Tauri command wrapper running 1-click visual & OCR Echo capture diagnostics.
@@ -790,6 +844,9 @@ fn scan_echo_panel_single_frame(
     let (w, h, rgba) = crop_roi_rgba(frame, echo_roi)?;
     let mut card = scan_echo_panel_dual_pass(w, h, &rgba, frame.timestamp_ms, ocr, dataset)?;
     maybe_recover_echo_title_from_backpack_roi(frame, &mut card, ocr, dataset);
+    if let Some(ds) = dataset {
+        recover_unknown_echo_sonatas_from_frame(frame, &mut card, ds);
+    }
     Ok(card)
 }
 
@@ -844,6 +901,9 @@ fn scan_echo_panel_from_frames(
             dataset,
         )?;
         maybe_recover_echo_title_from_backpack_roi(latest, &mut card, ocr, dataset);
+        if let Some(ds) = dataset {
+            recover_unknown_echo_sonatas_from_frame(latest, &mut card, ds);
+        }
         Ok(card)
     });
 
@@ -880,13 +940,32 @@ pub fn scan_screen_echo_burst_with_sources(
 }
 
 /// Pure testable helper capturing one frame, cropping the Echo details panel ROI, running dual-pass
+/// OCR with optional dataset refinement and Backpack Sonata icon recovery.
+pub fn scan_screen_echo_with_sources_and_dataset(
+    frame_source: &mut dyn FrameSource,
+    ocr: &dyn OcrEngine,
+    profile: &HudCalibrationProfile,
+    dataset: Option<&StaticDataset>,
+) -> Result<ParsedDiscordCard, IpcError> {
+    let frames = capture_burst_frames(frame_source, 1, Duration::ZERO)?;
+    let mut card = scan_echo_panel_from_frames(&frames, profile.echo_details_panel, ocr, dataset)?;
+    if let Some(ds) = dataset {
+        refine_parsed_echoes_with_dataset(&mut card, ds);
+        if let Some(latest) = frames.last() {
+            recover_unknown_echo_sonatas_from_frame(latest, &mut card, ds);
+        }
+    }
+    Ok(card)
+}
+
+/// Pure testable helper capturing one frame, cropping the Echo details panel ROI, running dual-pass
 /// OCR (dark-on-white preprocessed + raw RGBA fallback), and parsing the Echo card.
 pub fn scan_screen_echo_with_sources(
     frame_source: &mut dyn FrameSource,
     ocr: &dyn OcrEngine,
     profile: &HudCalibrationProfile,
 ) -> Result<ParsedDiscordCard, IpcError> {
-    scan_screen_echo_burst_with_sources(frame_source, ocr, profile, 1, Duration::ZERO)
+    scan_screen_echo_with_sources_and_dataset(frame_source, ocr, profile, None)
 }
 
 /// Captures a 3-frame anti-particle burst using the persisted capture target and HUD profile
@@ -908,6 +987,9 @@ pub fn scan_screen_echo_once_impl(state: &AppState) -> Result<ParsedDiscordCard,
         Some(state.dataset()),
     )?;
     refine_parsed_echoes_with_dataset(&mut card, state.dataset());
+    if let Some(latest) = frames.last() {
+        recover_unknown_echo_sonatas_from_frame(latest, &mut card, state.dataset());
+    }
     Ok(card)
 }
 
@@ -1240,6 +1322,7 @@ pub fn smart_scan_burst_with_sources(
         Some(state.dataset()),
     ) {
         refine_parsed_echoes_with_dataset(&mut card, state.dataset());
+        recover_unknown_echo_sonatas_from_frame(latest_frame, &mut card, state.dataset());
         if !card.echoes.is_empty() {
             let (saved, duplicate_count) = persist_scanned_echoes_dedup(state, &card.echoes)?;
             let saved_ids_by_sig: HashMap<String, String> = saved
@@ -1463,6 +1546,11 @@ pub fn start_watch_and_scan_echoes(
                                 ) {
                                     if let Some(ds) = dataset_opt {
                                         refine_parsed_echoes_with_dataset(&mut parsed, ds);
+                                        recover_unknown_echo_sonatas_from_frame(
+                                            &curr_frame,
+                                            &mut parsed,
+                                            ds,
+                                        );
                                     }
                                     if parsed.echoes.is_empty() {
                                         pending_stable_scan = false;

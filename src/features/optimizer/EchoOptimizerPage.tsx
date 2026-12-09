@@ -41,6 +41,7 @@ import {
   formatNumber,
   formatPercentFromDecimal,
   formatSignedPercent,
+  getEchoQuantity,
   getElementToneClass,
   getWeaponStatsForRank,
   indexEchoesById,
@@ -264,6 +265,10 @@ function getSkillTypeDmgInfo(
       return { label: "Skill DMG", value: stats.skill_dmg_bonus };
     case "Liberation":
       return { label: "Lib. DMG", value: stats.liberation_dmg_bonus };
+    case "Echo":
+      return { label: "Echo DMG", value: stats.echo_dmg_bonus ?? 0 };
+    case "Coordinated":
+      return { label: "Coord. DMG", value: stats.coordinated_dmg_bonus ?? 0 };
     default:
       return { label: `${damageKind} DMG`, value: 0 };
   }
@@ -374,6 +379,7 @@ export function EchoOptimizerPage({
   const [advisorEchoId, setAdvisorEchoId] = useState<string>("");
   const [advisorStrategy, setAdvisorStrategy] = useState<TuningStrategyProfile>("Balanced");
   const [advisorSubstats, setAdvisorSubstats] = useState<AdvisorSubstatEntry[]>([]);
+  const [advisorStockQuantity, setAdvisorStockQuantity] = useState<number>(1);
   const [advisorTargetRv, setAdvisorTargetRv] = useState<string>("");
   const [advisorTargetRvAutoFilled, setAdvisorTargetRvAutoFilled] = useState<boolean>(false);
   const [isAdvisingTuning, setIsAdvisingTuning] = useState<boolean>(false);
@@ -700,10 +706,12 @@ export function EchoOptimizerPage({
     setAdvisorError(null);
     setTuningAdvice(null);
     if (!echoId) {
+      setAdvisorStockQuantity(1);
       return;
     }
     const found = echoById.get(echoId);
     if (!found) {
+      setAdvisorStockQuantity(1);
       return;
     }
     const entries: AdvisorSubstatEntry[] = found.substats.slice(0, 5).map((roll) => ({
@@ -711,6 +719,7 @@ export function EchoOptimizerPage({
       rawValue: formatSubstatForInput(roll.kind, roll.value),
     }));
     setAdvisorSubstats(entries);
+    setAdvisorStockQuantity(getEchoQuantity(found));
   };
 
   const handleToggleAdvisorSubstat = (kind: SubstatKind) => {
@@ -752,6 +761,7 @@ export function EchoOptimizerPage({
   const handleClearAdvisorSubstats = () => {
     setAdvisorEchoId("");
     setAdvisorSubstats([]);
+    setAdvisorStockQuantity(1);
     setTuningAdvice(null);
     setAdvisorError(null);
   };
@@ -790,6 +800,7 @@ export function EchoOptimizerPage({
         desiredSubstats.length > 0 ? [...desiredSubstats] : [...DEFAULT_DESIRED_SUBSTATS],
       target_min_roll_value: parsedTargetRv,
       strategy: advisorStrategy,
+      ...(advisorStockQuantity > 1 ? { stock_quantity: advisorStockQuantity } : {}),
     };
 
     setIsAdvisingTuning(true);
@@ -1685,6 +1696,7 @@ export function EchoOptimizerPage({
                 <div className="advisor-quick-pills">
                   {unmaxedEchoes.map((echo) => {
                     const active = advisorEchoId === echo.id;
+                    const qty = getEchoQuantity(echo);
                     return (
                       <button
                         key={echo.id}
@@ -1692,10 +1704,11 @@ export function EchoOptimizerPage({
                         className={`advisor-substat-pill ${active ? "advisor-substat-pill--active" : ""}`}
                         aria-pressed={active}
                         data-testid={`advisor-unmaxed-pick-${echo.id}`}
-                        title={`${echo.name} — ${echo.sonata_set} · ${formatMainStat(echo.main_stat_kind, echo.main_stat_value)}`}
+                        title={`${echo.name} — ${echo.sonata_set} · ${formatMainStat(echo.main_stat_kind, echo.main_stat_value)}${qty > 1 ? ` · Stock ×${qty}` : ""}`}
                         onClick={() => handleLoadAdvisorEcho(echo.id)}
                       >
-                        {echo.name} (+{echo.substats.length * 5} · {echo.substats.length}/5)
+                        {echo.name} (+{echo.substats.length * 5} · {echo.substats.length}/5
+                        {qty > 1 ? ` · ×${qty}` : ""})
                       </button>
                     );
                   })}
@@ -1746,13 +1759,36 @@ export function EchoOptimizerPage({
                   onChange={(e) => handleLoadAdvisorEcho(e.target.value)}
                 >
                   <option value="">Saisie manuelle</option>
-                  {loadedEchoes.map((echo) => (
-                    <option key={echo.id} value={echo.id}>
-                      {echo.name} (+{echo.substats.length * 5} · {echo.substats.length}/5 substats ·{" "}
-                      {echo.sonata_set})
-                    </option>
-                  ))}
+                  {loadedEchoes.map((echo) => {
+                    const qty = getEchoQuantity(echo);
+                    return (
+                      <option key={echo.id} value={echo.id}>
+                        {echo.name} (+{echo.substats.length * 5} · {echo.substats.length}/5 substats
+                        {qty > 1 ? ` · ×${qty}` : ""} · {echo.sonata_set})
+                      </option>
+                    );
+                  })}
                 </select>
+              </div>
+
+              <div className="field">
+                <label htmlFor="advisor-stock-quantity">Copies en stock (+0 / ×N)</label>
+                <input
+                  id="advisor-stock-quantity"
+                  type="number"
+                  step="1"
+                  min="1"
+                  max="999"
+                  data-testid="advisor-stock-quantity-input"
+                  value={advisorStockQuantity}
+                  onChange={(e) => {
+                    const parsed = Number(e.target.value);
+                    const next = Number.isFinite(parsed)
+                      ? Math.min(999, Math.max(1, Math.floor(parsed)))
+                      : 1;
+                    setAdvisorStockQuantity(next);
+                  }}
+                />
               </div>
 
               <div className="field">
@@ -1894,6 +1930,39 @@ export function EchoOptimizerPage({
                   <p className="advisor-rationale" data-testid="advisor-strategy-note">
                     {tuningAdvice.strategy_note}
                   </p>
+                )}
+
+                {(Boolean(tuningAdvice.stock_verdict) ||
+                  (tuningAdvice.stock_quantity ?? 1) > 1) && (
+                  <div className="advisor-stock-banner" data-testid="tuning-stock-verdict">
+                    <div className="advisor-stock-banner-header">
+                      <span className="badge-cost">
+                        Stock ×{tuningAdvice.stock_quantity ?? advisorStockQuantity}
+                      </span>
+                      {tuningAdvice.stock_beat_target_probability_pct !== null &&
+                        tuningAdvice.stock_beat_target_probability_pct !== undefined && (
+                          <span className="advisor-stock-stat">
+                            Prob. combinée :{" "}
+                            <strong>
+                              {tuningAdvice.stock_beat_target_probability_pct.toFixed(1)}%
+                            </strong>
+                          </span>
+                        )}
+                      {tuningAdvice.expected_echoes_needed_to_beat_target !== null &&
+                        tuningAdvice.expected_echoes_needed_to_beat_target !== undefined && (
+                          <span className="advisor-stock-stat">
+                            Copies attendues :{" "}
+                            <strong>
+                              ~{tuningAdvice.expected_echoes_needed_to_beat_target.toFixed(1)}{" "}
+                              pièces
+                            </strong>
+                          </span>
+                        )}
+                    </div>
+                    {tuningAdvice.stock_verdict && (
+                      <p className="advisor-stock-verdict-text">{tuningAdvice.stock_verdict}</p>
+                    )}
+                  </div>
                 )}
 
                 <div className="advisor-metrics-grid">

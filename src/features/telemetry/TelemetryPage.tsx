@@ -621,6 +621,7 @@ export function TelemetryPage({
   const [member3, setMember3] = useState<string>("Shorekeeper");
   const [keyboardLayout, setKeyboardLayoutState] = useState<KeyboardLayout>("Azerty");
   const [autoMode, setAutoMode] = useState<boolean>(true);
+  const [recordDebugBundle, setRecordDebugBundle] = useState<boolean>(false);
 
   // Capture source, HUD aspect ratio profile, ROI overrides & global hotkey settings
   const [captureTargets, setCaptureTargets] = useState<CaptureTargetInfo[]>([]);
@@ -663,6 +664,8 @@ export function TelemetryPage({
   const [copyDiagStatus, setCopyDiagStatus] = useState<"idle" | "copied">("idle");
   const [copyDiagError, setCopyDiagError] = useState<string | null>(null);
   const copyDiagTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [copiedRecordingDir, setCopiedRecordingDir] = useState<string | null>(null);
+  const copyRecordingDirTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const diagnoseImageInputRef = useRef<HTMLInputElement | null>(null);
 
   // Overlay HUD appearance settings
@@ -707,6 +710,10 @@ export function TelemetryPage({
       if (copyDiagTimerRef.current !== null) {
         clearTimeout(copyDiagTimerRef.current);
         copyDiagTimerRef.current = null;
+      }
+      if (copyRecordingDirTimerRef.current !== null) {
+        clearTimeout(copyRecordingDirTimerRef.current);
+        copyRecordingDirTimerRef.current = null;
       }
     };
   }, []);
@@ -1597,6 +1604,32 @@ export function TelemetryPage({
     }
   };
 
+  const handleCopyRecordingDir = async (dirPath: string) => {
+    if (!dirPath.trim()) {
+      return;
+    }
+    try {
+      if (
+        typeof navigator === "undefined" ||
+        !navigator.clipboard ||
+        typeof navigator.clipboard.writeText !== "function"
+      ) {
+        return;
+      }
+      await navigator.clipboard.writeText(dirPath);
+      setCopiedRecordingDir(dirPath);
+      if (copyRecordingDirTimerRef.current !== null) {
+        clearTimeout(copyRecordingDirTimerRef.current);
+      }
+      copyRecordingDirTimerRef.current = setTimeout(() => {
+        copyRecordingDirTimerRef.current = null;
+        setCopiedRecordingDir(null);
+      }, COPY_DIAG_FEEDBACK_MS);
+    } catch {
+      setCopiedRecordingDir(null);
+    }
+  };
+
   const handleStartLive = async () => {
     setActionError(null);
     setStatusMessage(null);
@@ -1672,6 +1705,7 @@ export function TelemetryPage({
       auto_mode: autoMode,
       keyboard_layout: keyboardLayout,
       whiwa_target_s_score: effectiveWhiwaTargetS,
+      record_debug_bundle: recordDebugBundle,
     };
 
     setIsStartingLive(true);
@@ -2069,15 +2103,28 @@ export function TelemetryPage({
         </div>
 
         <div className="telemetry-quickbar-meta-row">
-          <label className="telemetry-checkbox-label" htmlFor="telemetry-auto-mode">
-            <input
-              id="telemetry-auto-mode"
-              type="checkbox"
-              checked={autoMode}
-              onChange={(e) => setAutoMode(e.target.checked)}
-            />
-            <span>Mode Automatique (Auto-Start / Auto-Pause / Auto-Reset / Auto-Stop)</span>
-          </label>
+          <div className="telemetry-quickbar-toggles">
+            <label className="telemetry-checkbox-label" htmlFor="telemetry-auto-mode">
+              <input
+                id="telemetry-auto-mode"
+                type="checkbox"
+                checked={autoMode}
+                onChange={(e) => setAutoMode(e.target.checked)}
+              />
+              <span>Mode Automatique (Auto-Start / Auto-Pause / Auto-Reset / Auto-Stop)</span>
+            </label>
+
+            <label className="telemetry-checkbox-label" htmlFor="telemetry-record-debug-bundle">
+              <input
+                id="telemetry-record-debug-bundle"
+                type="checkbox"
+                data-testid="record-debug-bundle-checkbox"
+                checked={recordDebugBundle}
+                onChange={(e) => setRecordDebugBundle(e.target.checked)}
+              />
+              <span>Enregistrer bundle calibration (2 fps + inputs 50 Hz)</span>
+            </label>
+          </div>
 
           <div
             className="hotkey-cheat-sheet hotkey-cheat-sheet--compact"
@@ -2362,6 +2409,24 @@ export function TelemetryPage({
                     data-testid="report-export-status"
                   >
                     {exportStatus}
+                  </div>
+                )}
+                {report.recording_dir && (
+                  <div className="recording-dir-bar" data-testid="recording-dir-badge">
+                    <div className="recording-dir-info">
+                      <span className="recording-dir-label">Bundle calibration enregistré :</span>
+                      <code className="recording-dir-path" title={report.recording_dir}>
+                        {report.recording_dir}
+                      </code>
+                    </div>
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      onClick={() => void handleCopyRecordingDir(report.recording_dir ?? "")}
+                      data-testid="copy-recording-dir-btn"
+                    >
+                      {copiedRecordingDir === report.recording_dir ? "Copié !" : "Copier le chemin"}
+                    </button>
                   </div>
                 )}
                 {activeRunId && (

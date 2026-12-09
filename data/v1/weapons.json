@@ -5213,5 +5213,171 @@
         }
       }
     ]
+  },
+  {
+    "id": "firstlights_herald",
+    "name": "Firstlight's Herald",
+    "weapon_type": "Rectifier",
+    "rarity": 5,
+    "ranks": [
+      {
+        "rank": 1,
+        "stats": {
+          "id": "firstlights_herald",
+          "name": "Firstlight's Herald",
+          "base_atk": 413,
+          "atk_pct": 0.14,
+          "hp_pct": 0.12,
+          "def_pct": 0,
+          "crit_rate": 0,
+          "crit_dmg": 0,
+          "energy_regen": 0.77,
+          "dmg_bonus": 0
+        }
+      },
+      {
+        "rank": 2,
+        "stats": {
+          "id": "firstlights_herald",
+          "name": "Firstlight's Herald",
+          "base_atk": 413,
+          "atk_pct": 0.175,
+          "hp_pct": 0.15,
+          "def_pct": 0,
+          "crit_rate": 0,
+          "crit_dmg": 0,
+          "energy_regen": 0.77,
+          "dmg_bonus": 0
+        }
+      },
+      {
+        "rank": 3,
+        "stats": {
+          "id": "firstlights_herald",
+          "name": "Firstlight's Herald",
+          "base_atk": 413,
+          "atk_pct": 0.21,
+          "hp_pct": 0.18,
+          "def_pct": 0,
+          "crit_rate": 0,
+          "crit_dmg": 0,
+          "energy_regen": 0.77,
+          "dmg_bonus": 0
+        }
+      },
+      {
+        "rank": 4,
+        "stats": {
+          "id": "firstlights_herald",
+          "name": "Firstlight's Herald",
+          "base_atk": 413,
+          "atk_pct": 0.245,
+          "hp_pct": 0.21,
+          "def_pct": 0,
+          "crit_rate": 0,
+          "crit_dmg": 0,
+          "energy_regen": 0.77,
+          "dmg_bonus": 0
+        }
+      },
+      {
+        "rank": 5,
+        "stats": {
+          "id": "firstlights_herald",
+          "name": "Firstlight's Herald",
+          "base_atk": 413,
+          "atk_pct": 0.28,
+          "hp_pct": 0.24,
+          "def_pct": 0,
+          "crit_rate": 0,
+          "crit_dmg": 0,
+          "energy_regen": 0.77,
+          "dmg_bonus": 0
+        }
+      }
+    ]
+  },
+  {
+    "id": "azure_oath",
+    "name": "Azure Oath",
+    "weapon_type": "Sword",
+    "rarity": 5,
+    "ranks": [
+      {
+        "rank": 1,
+        "stats": {
+          "id": "azure_oath",
+          "name": "Azure Oath",
+          "base_atk": 587,
+          "atk_pct": 0,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0.243,
+          "crit_dmg": 0,
+          "energy_regen": 0,
+          "dmg_bonus": 0.32
+        }
+      },
+      {
+        "rank": 2,
+        "stats": {
+          "id": "azure_oath",
+          "name": "Azure Oath",
+          "base_atk": 587,
+          "atk_pct": 0,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0.243,
+          "crit_dmg": 0,
+          "energy_regen": 0,
+          "dmg_bonus": 0.4
+        }
+      },
+      {
+        "rank": 3,
+        "stats": {
+          "id": "azure_oath",
+          "name": "Azure Oath",
+          "base_atk": 587,
+          "atk_pct": 0,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0.243,
+          "crit_dmg": 0,
+          "energy_regen": 0,
+          "dmg_bonus": 0.48
+        }
+      },
+      {
+        "rank": 4,
+        "stats": {
+          "id": "azure_oath",
+          "name": "Azure Oath",
+          "base_atk": 587,
+          "atk_pct": 0,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0.243,
+          "crit_dmg": 0,
+          "energy_regen": 0,
+          "dmg_bonus": 0.56
+        }
+      },
+      {
+        "rank": 5,
+        "stats": {
+          "id": "azure_oath",
+          "name": "Azure Oath",
+          "base_atk": 587,
+          "atk_pct": 0,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0.243,
+          "crit_dmg": 0,
+          "energy_regen": 0,
+          "dmg_bonus": 0.64
+        }
+      }
+    ]
   }
 ]

@@ -235,7 +235,10 @@ export interface EchoTuningAdviceInput {
   desired_substats: SubstatKind[];
   target_min_roll_value?: number | null;
   strategy?: TuningStrategyProfile;
+  stock_quantity?: number;
 }
+
+export type EchoTuningAdviceRequest = EchoTuningAdviceInput;
 
 export interface EchoTuningAdvice {
   unlocked_slots: number;
@@ -260,6 +263,48 @@ export interface EchoTuningAdvice {
   net_exp_loss_if_recycled_now?: number;
   net_tuners_loss_if_recycled_now?: number;
   strategy_note?: string;
+  stock_quantity?: number;
+  stock_beat_target_probability_pct?: number | null;
+  expected_echoes_needed_to_beat_target?: number | null;
+  stock_verdict?: string | null;
+}
+
+export type WaveplateUpgradeCategory =
+  | "ResonatorLevel"
+  | "WeaponLevel"
+  | "ForteSkill"
+  | "ForteBonusNodes"
+  | "EchoRefarm";
+
+export interface WaveplateUpgradeOption {
+  id: string;
+  category: WaveplateUpgradeCategory;
+  title: string;
+  from_label: string;
+  to_label: string;
+  baseline_dps: number;
+  upgraded_dps: number;
+  dps_gain_pct: number;
+  estimated_waveplates: number;
+  estimated_days: number;
+  dps_gain_per_100_wp: number;
+  priority_tier: string;
+  rationale: string;
+}
+
+export interface WaveplatePriorityRequest {
+  resonator_id: string;
+  weapon_id?: string | null;
+  weapon_rank?: number | null;
+  enemy_level?: number | null;
+  enemy_resistance?: number | null;
+}
+
+export interface WaveplatePriorityReport {
+  resonator_name: string;
+  baseline_dps: number;
+  recommendations: WaveplateUpgradeOption[];
+  top_pick_summary: string;
 }
 
 export type EchoTriageVerdict = "Keep" | "UpgradeCandidate" | "Situational" | "Discard";
@@ -872,6 +917,7 @@ export interface RunDiagnosticReport {
   whiwa_timeline?: WhiwaTimelinePoint[];
   rotation_cycles?: RotationCycleSummary[];
   concerto_summary?: ConcertoExecutionSummary | null;
+  recording_dir?: string | null;
 }
 
 export interface LiveOverlaySnapshot {
@@ -1210,6 +1256,7 @@ export interface StartLiveTelemetryRequest {
   auto_mode?: boolean;
   keyboard_layout?: KeyboardLayout | null;
   whiwa_target_s_score?: number | null;
+  record_debug_bundle?: boolean;
 }
 
 export const OVERLAY_LOCK_CHANGED_EVENT = "overlay://lock-changed";
@@ -1367,6 +1414,17 @@ export function adviseEchoTuning(
   invoker?: CommandInvoker,
 ): Promise<EchoTuningAdvice> {
   return invokeCommand<EchoTuningAdvice>("advise_echo_tuning", { input }, invoker);
+}
+
+export function evaluateWaveplatePriority(
+  request: WaveplatePriorityRequest,
+  invoker?: CommandInvoker,
+): Promise<WaveplatePriorityReport> {
+  return invokeCommand<WaveplatePriorityReport>(
+    "evaluate_waveplate_priority",
+    { request },
+    invoker,
+  );
 }
 
 export function toggleOverlayWindow(invoker?: CommandInvoker): Promise<boolean> {

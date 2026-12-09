@@ -811,9 +811,13 @@ mod tests {
 
         assert_eq!(dataset.schema_version, "v1");
         assert_eq!(dataset.sonata_sets.len(), 26);
-        assert_eq!(dataset.resonators.len(), 43);
-        assert_eq!(dataset.weapons.len(), 65);
+        assert_eq!(dataset.resonators.len(), 45);
+        assert_eq!(dataset.weapons.len(), 67);
         assert_eq!(dataset.toa_floors.len(), 6);
+        assert!(dataset.resonator("suisui").is_some());
+        assert!(dataset.resonator("yangyang_xuanling").is_some());
+        assert!(dataset.weapon("firstlights_herald").is_some());
+        assert!(dataset.weapon("azure_oath").is_some());
         assert!(
             dataset.echoes.len() >= 100,
             "expected >= 100 echo species, got {}",

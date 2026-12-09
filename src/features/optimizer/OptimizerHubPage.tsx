@@ -12,11 +12,15 @@ import type {
   OptimizeEchoesResponse,
   RefarmSlotEstimate,
   RotationSummary,
+  SavedResonatorBuild,
   StaticCatalogResponse,
   TeamRotationInput,
+  WaveplatePriorityReport,
+  WaveplatePriorityRequest,
   WeaponComparisonResult,
 } from "../../shared/ipc";
 import { EchoOptimizerPage } from "./EchoOptimizerPage";
+import { WaveplatePlannerSection } from "./WaveplatePlannerSection";
 
 const WeaponComparatorPage = lazy(() =>
   import("./WeaponComparatorPage").then((module) => ({
@@ -30,15 +34,17 @@ const DamagePreview = lazy(() =>
   })),
 );
 
-export type OptimizerSubTabId = "echoes" | "comparator" | "calculator";
+export type OptimizerSubTabId = "echoes" | "comparator" | "calculator" | "waveplates";
 
 export interface OptimizerHubPageProps {
   catalog?: StaticCatalogResponse | null;
+  savedBuilds?: SavedResonatorBuild[];
   echoes?: Echo[];
   initialSubTab?: OptimizerSubTabId;
   requestedSubTab?: OptimizerSubTabId;
   requestedSubTabKey?: number;
   onListEchoes?: () => Promise<Echo[]>;
+  onListResonatorBuilds?: () => Promise<SavedResonatorBuild[]>;
   onOptimizeEchoLoadout?: (request: OptimizeEchoesRequest) => Promise<OptimizeEchoesResponse>;
   onOptimizeEchoesDps?: (request: DpsOptimizeEchoesRequest) => Promise<DpsOptimizeEchoesResult>;
   onEstimateRefarmGains?: (request: EstimateRefarmRequest) => Promise<RefarmSlotEstimate[]>;
@@ -46,17 +52,22 @@ export interface OptimizerHubPageProps {
   onCompareWeaponsAb?: (request: CompareWeaponsRequest) => Promise<WeaponComparisonResult>;
   onEvaluateTeamRotation?: (input: TeamRotationInput) => Promise<RotationSummary>;
   onComputeDirectDamage?: (input: DirectHitInput) => Promise<DamageResult>;
+  onEvaluateWaveplatePriority?: (
+    request: WaveplatePriorityRequest,
+  ) => Promise<WaveplatePriorityReport>;
   onEchoesChanged?: (echoes: Echo[]) => void;
   onNotify?: NotifyToastFn;
 }
 
 export function OptimizerHubPage({
   catalog = null,
+  savedBuilds,
   echoes,
   initialSubTab = "echoes",
   requestedSubTab,
   requestedSubTabKey = 0,
   onListEchoes,
+  onListResonatorBuilds,
   onOptimizeEchoLoadout,
   onOptimizeEchoesDps,
   onEstimateRefarmGains,
@@ -64,6 +75,7 @@ export function OptimizerHubPage({
   onCompareWeaponsAb,
   onEvaluateTeamRotation,
   onComputeDirectDamage,
+  onEvaluateWaveplatePriority,
   onEchoesChanged,
   onNotify,
 }: OptimizerHubPageProps) {
@@ -123,6 +135,19 @@ export function OptimizerHubPage({
         >
           <span>Calculateur Direct</span>
         </button>
+
+        <button
+          id="optimizer-subtab-waveplates"
+          type="button"
+          role="tab"
+          aria-selected={activeSubTab === "waveplates"}
+          aria-controls="optimizer-subpanel-waveplates"
+          className={`subtab-button ${activeSubTab === "waveplates" ? "subtab-button--active" : ""}`}
+          data-testid="optimizer-subtab-waveplates"
+          onClick={() => setActiveSubTab("waveplates")}
+        >
+          <span>Priorité Waveplates</span>
+        </button>
       </div>
 
       {activeSubTab === "echoes" && (
@@ -179,6 +204,24 @@ export function OptimizerHubPage({
           >
             <DamagePreview onCompute={onComputeDirectDamage} />
           </Suspense>
+        </div>
+      )}
+
+      {activeSubTab === "waveplates" && (
+        <div
+          id="optimizer-subpanel-waveplates"
+          role="tabpanel"
+          aria-labelledby="optimizer-subtab-waveplates"
+          className="page-stack"
+        >
+          <WaveplatePlannerSection
+            catalog={catalog}
+            savedBuilds={savedBuilds}
+            echoes={echoes}
+            onListResonatorBuilds={onListResonatorBuilds}
+            onListEchoes={onListEchoes}
+            onEvaluateWaveplatePriority={onEvaluateWaveplatePriority}
+          />
         </div>
       )}
     </div>

@@ -1,11 +1,15 @@
 //! Live 0-Touch telemetry worker, combat run history & diagnostics, demo simulation, and capture diagnostics commands.
 
 use std::collections::VecDeque;
+use std::fs;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use image::codecs::jpeg::JpegEncoder;
+use image::{ExtendedColorType, ImageEncoder};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, State};
 use wuwa_capture::platform::{
@@ -21,7 +25,6 @@ use wuwa_capture::roi::{
     threshold_whiwa_score_to_bw_padded, ForteScreenDetection, HudCalibrationProfile,
     NormalizedRect,
 };
-use wuwa_data::import::refine_parsed_echoes_with_dataset;
 use wuwa_data::storage::CombatRunRecord;
 use wuwa_domain::telemetry::{
     analyze_combat_run, AutoRunController, AutoRunPhase, AutoRunTransition, CombatAction,
@@ -30,7 +33,7 @@ use wuwa_domain::telemetry::{
     RunAnalysisInput, RunDiagnosticReport,
 };
 
-use super::echoes::{test_echo_capture_diagnostics_with_sources, EchoCaptureDiagnosticsResult};
+use super::echoes::{test_echo_capture_diagnostics_with_dataset, EchoCaptureDiagnosticsResult};
 use super::roster::{test_roster_capture_diagnostics_with_sources, RosterCaptureDiagnosticsResult};
 use super::{
     compute_frame_mean_brightness, decode_base64_image_bytes, encode_rgba_to_png_data_url,
@@ -50,6 +53,10 @@ const BOSS_HP_MEDIAN_WINDOW: usize = 3;
 const BOSS_HP_UPWARD_CONFIRM_STREAK: u8 = 4;
 const BOSS_HP_MAX_SINGLE_STEP_DROP_PCT: f64 = 25.0;
 const MIN_AUTO_RUN_REPORT_DURATION_SECS: f64 = 2.0;
+pub(crate) const MAX_RECORDED_FRAMES: usize = 300;
+pub(crate) const RECORDING_FRAME_INTERVAL_MS: u64 = 500;
+const RECORDING_JPEG_QUALITY: u8 = 75;
+const RECORDING_FPS: u32 = 2;
 
 /// Event payload emitted on `"telemetry://status-changed"` when live telemetry starts or stops.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -90,6 +97,10 @@ pub struct StartLiveTelemetryRequest {
     /// Optional Whimpering Wastes Grade `S` target score (defaults to `2250` when `None` or `0`).
     #[serde(default)]
     pub whiwa_target_s_score: Option<u32>,
+    /// When `true`, records sampled 2 fps JPEG frames + `inputs.json` into a replayable bundle
+    /// under `<app_data_dir>/recordings/run_<unix_ms>_<toa|whiwa>/` upon run completion or stop.
+    #[serde(default)]
+    pub record_debug_bundle: bool,
 }
 
 fn default_stage_timer_roi() -> NormalizedRect {
@@ -284,6 +295,7 @@ fn parse_stored_diagnostic_report(
                     whiwa_timeline: Vec::new(),
                     rotation_cycles: Vec::new(),
                     concerto_summary: None,
+                    recording_dir: None,
                 });
             }
         }
@@ -715,6 +727,191 @@ fn paused_overlay_snapshot(
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+struct DebugRecordingMetadata {
+    mode: String,
+    fps: u32,
+    frame_count: usize,
+    input_count: usize,
+    duration_secs: f64,
+}
+
+fn encode_frame_jpeg(frame: &Frame, quality: u8) -> Result<Vec<u8>, String> {
+    let width = frame.width();
+    let height = frame.height();
+    let pixel_count = (width as usize).saturating_mul(height as usize);
+    let mut rgb = Vec::with_capacity(pixel_count.saturating_mul(3));
+    for px in frame.rgba().as_chunks::<4>().0 {
+        rgb.push(px[0]);
+        rgb.push(px[1]);
+        rgb.push(px[2]);
+    }
+    let mut out = Vec::new();
+    let encoder = JpegEncoder::new_with_quality(&mut out, quality);
+    encoder
+        .write_image(&rgb, width, height, ExtendedColorType::Rgb8)
+        .map_err(|err| format!("failed to encode JPEG ({width}x{height}): {err}"))?;
+    Ok(out)
+}
+
+/// Lightweight in-memory `2 fps` JPEG frame collector for 0-Touch debug recording bundles.
+///
+/// Encodes sampled frames (minimum `500ms` apart, capped at [`MAX_RECORDED_FRAMES`] = 300) into
+/// memory with zero blocking disk I/O during combat, then flushes `frame_0001.jpg..`,
+/// `inputs.json`, and `metadata.json` on completion or stop.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct DebugRecordingCollector {
+    frames: Vec<(u64, Vec<u8>)>,
+    last_sampled_ts_ms: Option<u64>,
+}
+
+impl DebugRecordingCollector {
+    pub(crate) fn new() -> Self {
+        Self::default()
+    }
+
+    pub(crate) fn from_recorded_frames(frames: Vec<(u64, Vec<u8>)>) -> Self {
+        let last_sampled_ts_ms = frames.last().map(|(ts, _)| *ts);
+        Self {
+            frames,
+            last_sampled_ts_ms,
+        }
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.frames.is_empty()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn frame_count(&self) -> usize {
+        self.frames.len()
+    }
+
+    pub(crate) fn reset(&mut self) {
+        self.frames.clear();
+        self.last_sampled_ts_ms = None;
+    }
+
+    pub(crate) fn trim_after(&mut self, cutoff_ts_ms: u64) {
+        self.frames.retain(|(ts, _)| *ts <= cutoff_ts_ms);
+        self.last_sampled_ts_ms = self.frames.last().map(|(ts, _)| *ts);
+    }
+
+    pub(crate) fn take_for_finalize(&mut self) -> Self {
+        Self {
+            frames: std::mem::take(&mut self.frames),
+            last_sampled_ts_ms: self.last_sampled_ts_ms.take(),
+        }
+    }
+
+    pub(crate) fn into_recorded_frames(self) -> Vec<(u64, Vec<u8>)> {
+        self.frames
+    }
+
+    /// Samples `frame` at max `2 fps` (`>= 500ms` interval) up to [`MAX_RECORDED_FRAMES`],
+    /// encoding it directly to JPEG (quality 75) in memory.
+    pub(crate) fn record_frame(&mut self, frame: &Frame, timestamp_ms: u64) -> bool {
+        if self.frames.len() >= MAX_RECORDED_FRAMES {
+            return false;
+        }
+        if let Some(last_ts) = self.last_sampled_ts_ms {
+            if timestamp_ms.saturating_sub(last_ts) < RECORDING_FRAME_INTERVAL_MS {
+                return false;
+            }
+        }
+        let Ok(jpeg_bytes) = encode_frame_jpeg(frame, RECORDING_JPEG_QUALITY) else {
+            return false;
+        };
+        self.last_sampled_ts_ms = Some(timestamp_ms);
+        self.frames.push((timestamp_ms, jpeg_bytes));
+        true
+    }
+
+    /// Flushes recorded JPEG frames, normalized `inputs.json`, and `metadata.json` to
+    /// `<base_dir>/recordings/run_<unix_ms>_<toa|whiwa>/` and returns the created folder path.
+    pub(crate) fn finalize_to_dir(
+        &self,
+        base_dir: &Path,
+        mode: EndgameMode,
+        inputs: &[InputEvent],
+        duration_secs: f64,
+    ) -> Result<PathBuf, String> {
+        if self.frames.is_empty() {
+            return Err("cannot finalize debug recording bundle with 0 frames".to_string());
+        }
+
+        let mode_slug = match mode {
+            EndgameMode::Toa => "toa",
+            EndgameMode::WhiWa => "whiwa",
+        };
+        let unix_ms = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis());
+        let recordings_root = base_dir.join("recordings");
+        fs::create_dir_all(&recordings_root).map_err(|err| {
+            format!(
+                "failed to create recordings directory '{}': {err}",
+                recordings_root.display()
+            )
+        })?;
+
+        let mut bundle_dir = recordings_root.join(format!("run_{unix_ms}_{mode_slug}"));
+        if bundle_dir.exists() {
+            let seq = RUN_ID_COUNTER.fetch_add(1, Ordering::Relaxed);
+            bundle_dir = recordings_root.join(format!("run_{unix_ms}_{seq}_{mode_slug}"));
+        }
+        fs::create_dir_all(&bundle_dir).map_err(|err| {
+            format!(
+                "failed to create recording bundle directory '{}': {err}",
+                bundle_dir.display()
+            )
+        })?;
+
+        for (idx, (_, jpeg)) in self.frames.iter().enumerate() {
+            let frame_path = bundle_dir.join(format!("frame_{:04}.jpg", idx + 1));
+            fs::write(&frame_path, jpeg).map_err(|err| {
+                format!(
+                    "failed to write recorded frame '{}': {err}",
+                    frame_path.display()
+                )
+            })?;
+        }
+
+        let origin_ts_ms = self.frames.first().map_or(0, |(ts, _)| *ts);
+        let normalized_inputs: Vec<InputEvent> = inputs
+            .iter()
+            .map(|ev| InputEvent {
+                timestamp_ms: ev.timestamp_ms.saturating_sub(origin_ts_ms),
+                action: ev.action,
+            })
+            .collect();
+        let inputs_json = serde_json::to_string_pretty(&normalized_inputs)
+            .map_err(|err| format!("failed to serialize inputs.json: {err}"))?;
+        let inputs_path = bundle_dir.join("inputs.json");
+        fs::write(&inputs_path, inputs_json)
+            .map_err(|err| format!("failed to write '{}': {err}", inputs_path.display()))?;
+
+        let metadata = DebugRecordingMetadata {
+            mode: mode_slug.to_string(),
+            fps: RECORDING_FPS,
+            frame_count: self.frames.len(),
+            input_count: normalized_inputs.len(),
+            duration_secs: if duration_secs.is_finite() && duration_secs >= 0.0 {
+                duration_secs
+            } else {
+                0.0
+            },
+        };
+        let metadata_json = serde_json::to_string_pretty(&metadata)
+            .map_err(|err| format!("failed to serialize metadata.json: {err}"))?;
+        let metadata_path = bundle_dir.join("metadata.json");
+        fs::write(&metadata_path, metadata_json)
+            .map_err(|err| format!("failed to write '{}': {err}", metadata_path.display()))?;
+
+        Ok(bundle_dir)
+    }
+}
+
 #[derive(Debug, Clone)]
 pub(super) struct LiveTelemetryRunMeta {
     pub(super) mode: EndgameMode,
@@ -728,6 +925,7 @@ pub(super) struct LiveTelemetryRunMeta {
     pub(super) target_rotation_secs: f64,
     pub(super) member_names: [String; 3],
     pub(super) whiwa_target_s_score: Option<u32>,
+    pub(super) record_debug_bundle: bool,
 }
 
 impl LiveTelemetryRunMeta {
@@ -735,6 +933,7 @@ impl LiveTelemetryRunMeta {
         self,
         samples: Vec<FrameTelemetrySample>,
         inputs: Vec<InputEvent>,
+        recorded_frames: Vec<(u64, Vec<u8>)>,
     ) -> CollectedLiveTelemetry {
         CollectedLiveTelemetry {
             mode: self.mode,
@@ -750,6 +949,7 @@ impl LiveTelemetryRunMeta {
             whiwa_target_s_score: self.whiwa_target_s_score,
             samples,
             inputs,
+            recorded_frames,
         }
     }
 
@@ -776,6 +976,7 @@ impl LiveTelemetryRunMeta {
 pub(super) struct LiveFrameStepOutput {
     pub(super) snapshot: LiveOverlaySnapshot,
     pub(super) completed_attempt: Option<(Vec<FrameTelemetrySample>, Vec<InputEvent>)>,
+    pub(super) completed_recording: Option<DebugRecordingCollector>,
 }
 
 fn smooth_live_boss_hp(
@@ -834,6 +1035,7 @@ pub(super) struct LiveTelemetryProcessor {
     boss_hp_upward_streak: u8,
     last_smoothed_boss_hp: Option<f64>,
     last_snapshot: Option<LiveOverlaySnapshot>,
+    recorder: Option<DebugRecordingCollector>,
     pub(super) samples: Vec<FrameTelemetrySample>,
     pub(super) inputs: Vec<InputEvent>,
 }
@@ -848,6 +1050,7 @@ impl LiveTelemetryProcessor {
             mode: Some(meta.mode),
         };
         let tracker = LiveOverlayTracker::new(overlay_config.clone());
+        let recorder = meta.record_debug_bundle.then(DebugRecordingCollector::new);
         Self {
             meta,
             overlay_config,
@@ -857,6 +1060,7 @@ impl LiveTelemetryProcessor {
             boss_hp_upward_streak: 0,
             last_smoothed_boss_hp: None,
             last_snapshot: None,
+            recorder,
             samples: Vec::new(),
             inputs: Vec::new(),
         }
@@ -940,13 +1144,26 @@ impl LiveTelemetryProcessor {
 
             match transition {
                 AutoRunTransition::ResetPreviousAndWaiting | AutoRunTransition::Completed => {
-                    if matches!(transition, AutoRunTransition::Completed) {
+                    let completed_recording = if matches!(transition, AutoRunTransition::Completed)
+                    {
                         if let Some(last_raw_ts) = self.auto_controller.last_active_combat_ts_ms() {
                             let cutoff_ts = last_raw_ts.saturating_sub(pause_offset_ms);
                             self.samples.retain(|s| s.timestamp_ms <= cutoff_ts);
                             self.inputs.retain(|ev| ev.timestamp_ms <= cutoff_ts);
+                            if let Some(ref mut rec) = self.recorder {
+                                rec.trim_after(cutoff_ts);
+                            }
                         }
-                    }
+                        self.recorder
+                            .as_mut()
+                            .map(DebugRecordingCollector::take_for_finalize)
+                            .filter(|rec| !rec.is_empty())
+                    } else {
+                        if let Some(ref mut rec) = self.recorder {
+                            rec.reset();
+                        }
+                        None
+                    };
                     let completed_attempt = if self.samples.len() >= 2 {
                         Some((
                             std::mem::take(&mut self.samples),
@@ -969,6 +1186,7 @@ impl LiveTelemetryProcessor {
                             raw_timer_ocr,
                         ),
                         completed_attempt,
+                        completed_recording,
                     }
                 }
                 AutoRunTransition::Paused => LiveFrameStepOutput {
@@ -982,6 +1200,7 @@ impl LiveTelemetryProcessor {
                         raw_timer_ocr,
                     ),
                     completed_attempt: None,
+                    completed_recording: None,
                 },
                 AutoRunTransition::Started
                 | AutoRunTransition::Resumed
@@ -995,6 +1214,7 @@ impl LiveTelemetryProcessor {
                             raw_timer_ocr,
                         ),
                         completed_attempt: None,
+                        completed_recording: None,
                     },
                     AutoRunPhase::Paused => LiveFrameStepOutput {
                         snapshot: paused_overlay_snapshot(
@@ -1007,6 +1227,7 @@ impl LiveTelemetryProcessor {
                             raw_timer_ocr,
                         ),
                         completed_attempt: None,
+                        completed_recording: None,
                     },
                     AutoRunPhase::Running => {
                         sample.timestamp_ms = self
@@ -1014,6 +1235,9 @@ impl LiveTelemetryProcessor {
                             .active_timestamp_ms(sample.timestamp_ms);
                         if is_black_frame {
                             sample.confidence = 0.0;
+                        }
+                        if let Some(ref mut rec) = self.recorder {
+                            rec.record_frame(frame, sample.timestamp_ms);
                         }
                         let mut snapshot = self.tracker.ingest_sample(sample.clone());
                         snapshot.raw_timer_ocr = raw_timer_ocr;
@@ -1024,6 +1248,7 @@ impl LiveTelemetryProcessor {
                         LiveFrameStepOutput {
                             snapshot,
                             completed_attempt: None,
+                            completed_recording: None,
                         }
                     }
                 },
@@ -1037,6 +1262,9 @@ impl LiveTelemetryProcessor {
             } else if !sample.confidence.is_finite() || sample.confidence < 0.5 {
                 sample.confidence = 0.6;
             }
+            if let Some(ref mut rec) = self.recorder {
+                rec.record_frame(frame, sample.timestamp_ms);
+            }
             let mut snapshot = self.tracker.ingest_sample(sample.clone());
             snapshot.raw_timer_ocr = raw_timer_ocr;
             if self.samples.len() < MAX_IN_MEMORY_SAMPLES {
@@ -1046,12 +1274,17 @@ impl LiveTelemetryProcessor {
             LiveFrameStepOutput {
                 snapshot,
                 completed_attempt: None,
+                completed_recording: None,
             }
         }
     }
 
     pub(super) fn into_collected(self) -> CollectedLiveTelemetry {
-        self.meta.into_collected(self.samples, self.inputs)
+        let recorded_frames = self
+            .recorder
+            .map_or_else(Vec::new, DebugRecordingCollector::into_recorded_frames);
+        self.meta
+            .into_collected(self.samples, self.inputs, recorded_frames)
     }
 }
 
@@ -1225,6 +1458,7 @@ pub fn start_live_telemetry_with_handle(
         target_rotation_secs,
         member_names,
         whiwa_target_s_score: request.whiwa_target_s_score,
+        record_debug_bundle: request.record_debug_bundle,
     };
 
     let join_handle = match thread::Builder::new()
@@ -1247,6 +1481,7 @@ pub fn start_live_telemetry_with_handle(
                     let step = processor.ingest_frame(&frame, &profile, ocr_engine.as_deref());
 
                     if let Some((attempt_samples, attempt_inputs)) = step.completed_attempt {
+                        let recording_inputs = attempt_inputs.clone();
                         let analysis_input = processor
                             .meta
                             .build_analysis_input(attempt_samples, attempt_inputs);
@@ -1255,6 +1490,16 @@ pub fn start_live_telemetry_with_handle(
                                 && report.duration_secs >= MIN_AUTO_RUN_REPORT_DURATION_SECS
                             {
                                 if let Some(app_state) = worker_app.try_state::<AppState>() {
+                                    if let Some(recorder) = step.completed_recording {
+                                        if let Ok(dir) = recorder.finalize_to_dir(
+                                            app_state.recordings_base_dir(),
+                                            report.mode,
+                                            &recording_inputs,
+                                            report.duration_secs,
+                                        ) {
+                                            report.recording_dir = Some(dir.display().to_string());
+                                        }
+                                    }
                                     let _ = persist_diagnostic_report(
                                         app_state.inner(),
                                         "live",
@@ -1368,6 +1613,20 @@ pub fn stop_live_telemetry_with_handle(
         None
     } else {
         let mut analyzed = analyze_combat_run(&input)?;
+        if !collected.recorded_frames.is_empty()
+            && analyzed.duration_secs.is_finite()
+            && analyzed.duration_secs > 0.0
+        {
+            let recorder = DebugRecordingCollector::from_recorded_frames(collected.recorded_frames);
+            if let Ok(dir) = recorder.finalize_to_dir(
+                state.recordings_base_dir(),
+                analyzed.mode,
+                &input.inputs,
+                analyzed.duration_secs,
+            ) {
+                analyzed.recording_dir = Some(dir.display().to_string());
+            }
+        }
         let _ = persist_diagnostic_report(
             state,
             "live",
@@ -1428,6 +1687,7 @@ pub fn toggle_live_telemetry_from_hotkey(app: &AppHandle) -> Result<bool, IpcErr
             auto_mode: true,
             keyboard_layout: None,
             whiwa_target_s_score: None,
+            record_debug_bundle: false,
         }
     });
 
@@ -1592,11 +1852,12 @@ pub fn diagnose_image_bytes_with_ocr(
     let capture = test_capture_diagnostics_with_sources(&mut capture_source, ocr_opt, &settings)?;
 
     let mut echo_source = MemoryFrameSource::new([frame.clone()]);
-    let mut echo =
-        test_echo_capture_diagnostics_with_sources(&mut echo_source, ocr_opt, &settings)?;
-    if let Some(ref mut card) = echo.parsed_card {
-        refine_parsed_echoes_with_dataset(card, state.dataset());
-    }
+    let echo = test_echo_capture_diagnostics_with_dataset(
+        &mut echo_source,
+        ocr_opt,
+        &settings,
+        Some(state.dataset()),
+    )?;
 
     let mut roster_source = MemoryFrameSource::new([frame]);
     let roster = test_roster_capture_diagnostics_with_sources(

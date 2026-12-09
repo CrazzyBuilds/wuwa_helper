@@ -4,29 +4,32 @@ use std::collections::{HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 use tauri::State;
+use wuwa_data::import::default_weapon_id_for_resonator;
 use wuwa_data::static_data::ResonatorDefinition;
 use wuwa_data::storage::SavedResonatorBuild;
 use wuwa_domain::damage::{calculate_direct_hit, DamageResult, DirectHitInput};
 use wuwa_domain::echo::{
     analyze_weak_links, canonical_lv25_main_stat_value, evaluate_echo_tuning_advice,
-    optimize_echoes, Echo, EchoTuningAdvice, EchoTuningAdviceInput, OptimizerConstraints,
-    ScoredLoadout, SubstatKind, TuningStrategyProfile, WeakLinkReport,
+    normalize_species_key, optimize_echoes, Echo, EchoTuningAdvice, EchoTuningAdviceInput,
+    OptimizerConstraints, ScoredLoadout, SubstatKind, SubstatRoll, TuningStrategyProfile,
+    WeakLinkReport,
 };
-use wuwa_domain::model::{EnemyProfile, ResonatorStats, WeaponStats};
+use wuwa_domain::model::{DamageKind, EnemyProfile, ResonatorStats, ScalingStat, WeaponStats};
 use wuwa_domain::rotation::{
     apply_build_scaling_to_rotation_steps, compare_weapon_options_extended, estimate_refarm_gains,
-    evaluate_team_rotation, optimize_echoes_for_dps, optimize_team_echoes_conflict_free,
-    DpsOptimizeEchoesInput, DpsOptimizeEchoesResult, RefarmSlotEstimate, RotationStep,
-    RotationSummary, TeamEchoAllocationInput, TeamEchoAllocationMemberInput,
-    TeamEchoAllocationResult, TeamMemberBuild, TeamRotationInput, ToaClearTarget,
-    WeaponComparisonResult, WeaponOption,
+    evaluate_team_rotation, evaluate_waveplate_upgrade_plan, optimize_echoes_for_dps,
+    optimize_team_echoes_conflict_free, DpsOptimizeEchoesInput, DpsOptimizeEchoesResult,
+    RefarmSlotEstimate, RotationStep, RotationSummary, TeamEchoAllocationInput,
+    TeamEchoAllocationMemberInput, TeamEchoAllocationResult, TeamMemberBuild, TeamRotationInput,
+    ToaClearTarget, WaveplatePriorityInput, WaveplatePriorityReport, WeaponComparisonResult,
+    WeaponOption,
 };
 use wuwa_domain::stats::{
     forte_bonus_nodes_buffs, forte_level_for_damage_kind, forte_skill_level_multiplier,
     scale_resonator_stats_for_level, scale_weapon_stats_for_level, ActiveBuffs,
 };
 
-use super::{default_top_n, default_true, validate_sequence_node};
+use super::{default_top_n, default_true, validate_sequence_node, DEFAULT_TARGET_ROTATION_SECS};
 use crate::error::IpcError;
 use crate::state::AppState;
 
@@ -176,6 +179,56 @@ pub struct CompareWeaponsRequest {
     pub option_b_sequence: u8,
 }
 
+/// IPC request payload for exact combinatorial Echo tuning advice (`+0`..`+20` → `+25`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct EchoTuningAdviceRequest {
+    /// Substats already unlocked on the Echo (`0..=5` unique kinds, finite non-negative values).
+    pub current_substats: Vec<SubstatRoll>,
+    /// Target desired substats (defaults to `[CritRate, CritDmg, AtkPct, EnergyRegen]` if empty).
+    #[serde(default)]
+    pub desired_substats: Vec<SubstatKind>,
+    /// Optional benchmark Roll Value of the player's currently equipped Echo in that slot.
+    #[serde(default)]
+    pub target_min_roll_value: Option<f64>,
+    /// Personalized tuning & resource-economy strategy profile (defaults to `Balanced`).
+    #[serde(default)]
+    pub strategy: TuningStrategyProfile,
+    /// Optional stack quantity of identical `+0` Echoes in stock (defaults to `1`, clamped `1..=999`).
+    #[serde(default)]
+    pub stock_quantity: Option<u32>,
+}
+
+impl From<EchoTuningAdviceRequest> for EchoTuningAdviceInput {
+    fn from(req: EchoTuningAdviceRequest) -> Self {
+        Self {
+            current_substats: req.current_substats,
+            desired_substats: req.desired_substats,
+            target_min_roll_value: req.target_min_roll_value,
+            strategy: req.strategy,
+            stock_quantity: req.stock_quantity.unwrap_or(1).clamp(1, 999),
+        }
+    }
+}
+
+/// Request payload for evaluating ranked Waveplate upgrade ROI for a Resonator build.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WaveplatePriorityRequest {
+    /// Static catalog ID of the target Resonator (e.g., `"jinhsi"`, `"phrolova"`).
+    pub resonator_id: String,
+    /// Optional Weapon ID override (falls back to saved build weapon, then class default).
+    #[serde(default)]
+    pub weapon_id: Option<String>,
+    /// Optional Weapon Syntonization rank override (`1..=5`, falls back to saved build rank or `1`).
+    #[serde(default)]
+    pub weapon_rank: Option<u8>,
+    /// Optional target enemy level (`1..=120`, defaults to `100`).
+    #[serde(default)]
+    pub enemy_level: Option<u32>,
+    /// Optional target enemy base resistance as a decimal (defaults to `0.10`).
+    #[serde(default)]
+    pub enemy_resistance: Option<f64>,
+}
+
 /// Request payload for estimating expected solo rotation DPS gain from re-farming equipped Echoes.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct EstimateRefarmRequest {
@@ -272,6 +325,7 @@ pub fn optimize_echo_loadout_impl(
                             desired_substats: request.desired_substats.clone(),
                             target_min_roll_value: None,
                             strategy: TuningStrategyProfile::Balanced,
+                            stock_quantity: echo.quantity.max(1),
                         })
                         .map_or_else(
                             |_| echo.roll_value_score(&request.desired_substats),
@@ -545,10 +599,274 @@ pub fn advise_echo_tuning_impl(input: EchoTuningAdviceInput) -> Result<EchoTunin
     evaluate_echo_tuning_advice(&input).map_err(IpcError::from)
 }
 
+/// Pure implementation accepting an IPC [`EchoTuningAdviceRequest`] with optional `stock_quantity`
+/// (defaulting to `1`, clamped `1..=999`) and forwarding it into [`evaluate_echo_tuning_advice`].
+pub fn advise_echo_tuning_request_impl(
+    request: EchoTuningAdviceRequest,
+) -> Result<EchoTuningAdvice, IpcError> {
+    advise_echo_tuning_impl(request.into())
+}
+
 /// Tauri command wrapper for the Echo Roll Advisor probability engine.
 #[tauri::command]
-pub fn advise_echo_tuning(input: EchoTuningAdviceInput) -> Result<EchoTuningAdvice, IpcError> {
-    advise_echo_tuning_impl(input)
+pub fn advise_echo_tuning(input: EchoTuningAdviceRequest) -> Result<EchoTuningAdvice, IpcError> {
+    advise_echo_tuning_request_impl(input)
+}
+
+fn infer_damage_kind_for_skill_key(skill_key: &str, fallback_kind: DamageKind) -> DamageKind {
+    let lower = skill_key.to_ascii_lowercase();
+    if lower.contains("liberation") || lower.contains("burst") {
+        return DamageKind::Liberation;
+    }
+    if lower.contains("intro") {
+        return DamageKind::Intro;
+    }
+    if lower.contains("outro") {
+        return DamageKind::Outro;
+    }
+    if lower.contains("heavy") {
+        return DamageKind::Heavy;
+    }
+    if lower.contains("basic") {
+        return DamageKind::Basic;
+    }
+    if lower.contains("coordinated") {
+        return DamageKind::Coordinated;
+    }
+    if lower.contains("echo") {
+        return DamageKind::Echo;
+    }
+    if lower.contains("skill")
+        || lower.contains("epiphany")
+        || lower.contains("incarnation")
+        || lower.contains("ephemeral")
+    {
+        return DamageKind::Skill;
+    }
+    fallback_kind
+}
+
+fn infer_scaling_stat_for_skill_key(skill_key: &str, default_scaling: ScalingStat) -> ScalingStat {
+    let lower = skill_key.to_ascii_lowercase();
+    if lower.contains("_hp") || lower.contains("hp_scaling") {
+        return ScalingStat::Hp;
+    }
+    if lower.contains("_def") || lower.contains("def_scaling") {
+        return ScalingStat::Def;
+    }
+    default_scaling
+}
+
+fn format_skill_step_label(skill_key: &str) -> String {
+    skill_key
+        .split('_')
+        .filter(|part| !part.is_empty())
+        .map(|part| {
+            let mut chars = part.chars();
+            match chars.next() {
+                Some(first) => format!("{}{}", first.to_ascii_uppercase(), chars.as_str()),
+                None => String::new(),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn build_canonical_rotation_steps(resonator_def: &ResonatorDefinition) -> Vec<RotationStep> {
+    let entries: Vec<(&String, f64)> = resonator_def
+        .skill_multipliers
+        .iter()
+        .filter(|(_, &mult)| mult.is_finite() && mult > 0.0)
+        .map(|(k, &v)| (k, v))
+        .collect();
+
+    if entries.is_empty() {
+        return vec![RotationStep {
+            resonator_id: resonator_def.id.clone(),
+            label: format!("{} Standard Rotation", resonator_def.name),
+            damage_kind: resonator_def.primary_damage_kind,
+            scaling_stat: resonator_def.scaling_stat,
+            skill_multiplier: 10.0,
+            hits: 1,
+            flat_damage_bonus: 0.0,
+            step_buffs: ActiveBuffs::default(),
+            negative_status: None,
+        }];
+    }
+
+    entries
+        .into_iter()
+        .map(|(skill_key, multiplier)| {
+            let is_per_stack = skill_key.to_ascii_lowercase().contains("per_");
+            RotationStep {
+                resonator_id: resonator_def.id.clone(),
+                label: format_skill_step_label(skill_key),
+                damage_kind: infer_damage_kind_for_skill_key(
+                    skill_key,
+                    resonator_def.primary_damage_kind,
+                ),
+                scaling_stat: infer_scaling_stat_for_skill_key(
+                    skill_key,
+                    resonator_def.scaling_stat,
+                ),
+                skill_multiplier: multiplier,
+                hits: if is_per_stack { 20 } else { 1 },
+                flat_damage_bonus: 0.0,
+                step_buffs: ActiveBuffs::default(),
+                negative_status: None,
+            }
+        })
+        .collect()
+}
+
+/// Pure implementation evaluating all applicable next-milestone Waveplate upgrades for a Resonator
+/// (Resonator level, Weapon level, Forte skills, Forte bonus nodes, and Echo Weak-Link re-farm)
+/// ranked by true solo rotation DPS ROI (`dps_gain_per_100_wp`).
+pub fn evaluate_waveplate_priority_impl(
+    state: &AppState,
+    request: WaveplatePriorityRequest,
+) -> Result<WaveplatePriorityReport, IpcError> {
+    let dataset = state.dataset();
+    let resonator_def = dataset.require_resonator(request.resonator_id.trim())?;
+
+    let (all_echoes, saved_build) = {
+        let repo = state.lock_repo()?;
+        let echoes = repo.list_echoes()?;
+        let build = repo
+            .list_resonator_builds()?
+            .into_iter()
+            .find(|b| b.resonator_id.eq_ignore_ascii_case(&resonator_def.id));
+        (echoes, build)
+    };
+
+    let resolved_weapon_id = request
+        .weapon_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+        .map(str::to_string)
+        .or_else(|| {
+            saved_build
+                .as_ref()
+                .and_then(|b| b.weapon_id.as_deref())
+                .map(str::trim)
+                .filter(|id| !id.is_empty())
+                .map(str::to_string)
+        })
+        .or_else(|| default_weapon_id_for_resonator(&resonator_def.id, dataset))
+        .ok_or_else(|| {
+            IpcError::new(
+                "NOT_FOUND",
+                format!(
+                    "no weapon found for resonator '{}' in request, saved build, or static catalog",
+                    resonator_def.id
+                ),
+            )
+        })?;
+
+    let weapon_rank = if let Some(explicit_rank) = request.weapon_rank {
+        if !(1..=5).contains(&explicit_rank) {
+            return Err(IpcError::invalid_input(format!(
+                "weapon_rank must be in 1..=5 (got {explicit_rank})"
+            )));
+        }
+        explicit_rank
+    } else {
+        saved_build
+            .as_ref()
+            .map_or(1, |b| b.weapon_rank.clamp(1, 5))
+    };
+
+    let weapon_def = dataset.require_weapon(&resolved_weapon_id)?;
+    let weapon_lvl90 = weapon_def
+        .stats_for_rank(weapon_rank)
+        .ok_or_else(|| {
+            IpcError::invalid_input(format!(
+                "weapon '{}' has no stats for rank {}",
+                weapon_def.id, weapon_rank
+            ))
+        })?
+        .clone();
+
+    let enemy_level_u32 = request.enemy_level.unwrap_or(100);
+    if !(1..=120).contains(&enemy_level_u32) {
+        return Err(IpcError::invalid_input(format!(
+            "enemy_level must be in 1..=120 (got {enemy_level_u32})"
+        )));
+    }
+    let enemy_level = u8::try_from(enemy_level_u32).unwrap_or(100);
+    let enemy_resistance = request.enemy_resistance.unwrap_or(0.10);
+    let enemy = EnemyProfile::try_new(enemy_level, enemy_resistance).map_err(IpcError::from)?;
+
+    let target_id_key = normalize_species_key(&resonator_def.id);
+    let target_name_key = normalize_species_key(&resonator_def.name);
+    let mut equipped_echoes: Vec<Echo> = all_echoes
+        .into_iter()
+        .filter(|e| {
+            e.locked_by_resonator.as_deref().is_some_and(|owner| {
+                let owner_key = normalize_species_key(owner);
+                owner_key == target_id_key || owner_key == target_name_key
+            })
+        })
+        .collect();
+    equipped_echoes.sort_by(|a, b| {
+        b.cost
+            .cost_value()
+            .cmp(&a.cost.cost_value())
+            .then_with(|| a.id.cmp(&b.id))
+    });
+    equipped_echoes.truncate(5);
+
+    let current_level = saved_build.as_ref().map_or(90, |b| b.level.clamp(1, 90));
+    let current_weapon_level = saved_build
+        .as_ref()
+        .map_or(90, |b| b.weapon_level.clamp(1, 90));
+    let current_forte_levels = saved_build
+        .as_ref()
+        .map_or([10; 5], |b| b.forte_levels.map(|lv| lv.clamp(1, 10)));
+    let current_forte_bonus_nodes = saved_build
+        .as_ref()
+        .map_or(10, |b| b.forte_bonus_nodes_unlocked.min(10));
+    let sequence_node = saved_build.as_ref().map_or(0, |b| b.sequence_node.min(6));
+
+    let mut resonator_lvl90 = resonator_def.base_stats_lvl90.clone();
+    let mut extra_buffs = ActiveBuffs::default();
+    if sequence_node > 0 {
+        let mut seq_buffs = resonator_def.cumulative_sequence_buffs(sequence_node);
+        if seq_buffs.energy_regen.abs() > 0.0 {
+            resonator_lvl90.base_energy_regen += seq_buffs.energy_regen;
+            seq_buffs.energy_regen = 0.0;
+        }
+        extra_buffs.merge_add(&seq_buffs);
+    }
+
+    let rotation_steps = build_canonical_rotation_steps(resonator_def);
+    let input = WaveplatePriorityInput {
+        resonator_lvl90,
+        weapon_lvl90,
+        scaling_stat: resonator_def.scaling_stat,
+        current_level,
+        current_weapon_level,
+        current_forte_levels,
+        current_forte_bonus_nodes,
+        echoes: equipped_echoes,
+        rotation_steps,
+        rotation_duration_secs: DEFAULT_TARGET_ROTATION_SECS,
+        extra_buffs,
+        enemy,
+        desired_substats: resonator_def.recommended_substats.clone(),
+    };
+
+    evaluate_waveplate_upgrade_plan(&input).map_err(IpcError::from)
+}
+
+/// Tauri command wrapper for the Waveplate Upgrade Priority Planner.
+#[tauri::command(rename_all = "snake_case")]
+pub fn evaluate_waveplate_priority(
+    state: State<'_, AppState>,
+    request: WaveplatePriorityRequest,
+) -> Result<WaveplatePriorityReport, IpcError> {
+    evaluate_waveplate_priority_impl(state.inner(), request)
 }
 
 /// Pure implementation for evaluating a full multi-character team rotation.

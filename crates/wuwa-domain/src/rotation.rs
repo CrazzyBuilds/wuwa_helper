@@ -9,15 +9,15 @@ use crate::damage::{
     NegativeStatusInput, NegativeStatusKind,
 };
 use crate::echo::{
-    optimize_echoes_with_desired_substats, project_echo_to_lv25_ev, Echo, OptimizerConstraints,
-    ScoredLoadout, SubstatKind, SubstatRoll,
+    default_desired_substats_for, optimize_echoes_with_desired_substats, project_echo_to_lv25_ev,
+    Echo, OptimizerConstraints, ScoredLoadout, SubstatKind, SubstatRoll,
 };
 use crate::error::DomainError;
 use crate::model::{DamageKind, EnemyProfile, ResonatorStats, ScalingStat, WeaponStats};
 use crate::stats::{
     evaluate_echo_loadout_passives, forte_bonus_nodes_buffs, forte_level_for_damage_kind,
-    forte_skill_level_multiplier, ActiveBuffs, AggregatedStats, EchoLoadoutPassiveBreakdown,
-    UnbuffedStatTotals,
+    forte_skill_level_multiplier, scale_resonator_stats_for_level, scale_weapon_stats_for_level,
+    ActiveBuffs, AggregatedStats, EchoLoadoutPassiveBreakdown, UnbuffedStatTotals,
 };
 
 /// Floating-point tolerance for ER threshold and ToA clearability checks.
@@ -929,6 +929,567 @@ pub fn estimate_refarm_gains(
     });
 
     Ok(estimates)
+}
+
+/// Upgrade category evaluated by the Waveplate Upgrade Priority Planner.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum WaveplateUpgradeCategory {
+    /// Raising Resonator level & ascension (e.g., Lv.70 → 80 or Lv.80 → 90).
+    ResonatorLevel,
+    /// Raising equipped Weapon level & ascension (e.g., Lv.70 → 80 or Lv.80 → 90).
+    WeaponLevel,
+    /// Leveling a Forte active skill (`Normal`, `Skill`, `Forte`, `Liberation`, `Intro`).
+    ForteSkill,
+    /// Unlocking remaining Forte minor/major stat & inherent bonus nodes up to `10/10`.
+    ForteBonusNodes,
+    /// Re-farming the weakest equipped Echo slot in Tacet Fields (~600 Waveplates).
+    EchoRefarm,
+}
+
+/// Single ranked Waveplate investment option with DPS gain, cost, and ROI tier.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WaveplateUpgradeOption {
+    /// Stable unique identifier for this upgrade option (e.g., `"forte_liberation_8"`).
+    pub id: String,
+    /// Upgrade category.
+    pub category: WaveplateUpgradeCategory,
+    /// Human-readable French title (e.g., `"Forte Libération (R) → Nv.8"`).
+    pub title: String,
+    /// Current state label (e.g., `"Nv.6"`).
+    pub from_label: String,
+    /// Target milestone label (e.g., `"Nv.8"`).
+    pub to_label: String,
+    /// Baseline solo rotation DPS before this upgrade.
+    pub baseline_dps: f64,
+    /// Projected solo rotation DPS after this upgrade.
+    pub upgraded_dps: f64,
+    /// Percentage DPS gain (`((upgraded_dps - baseline_dps) / baseline_dps) * 100`).
+    pub dps_gain_pct: f64,
+    /// Estimated Waveplate investment required for this milestone.
+    pub estimated_waveplates: u32,
+    /// Estimated natural regen days required (`estimated_waveplates / 240.0`).
+    pub estimated_days: f64,
+    /// ROI efficiency metric: percentage DPS gained per 100 Waveplates invested.
+    pub dps_gain_per_100_wp: f64,
+    /// Priority tier (`"S"`, `"A"`, `"B"`, or `"C"`).
+    pub priority_tier: String,
+    /// Concise French rationale explaining the gain and resource cost.
+    pub rationale: String,
+}
+
+/// Complete input specification for [`evaluate_waveplate_upgrade_plan`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WaveplatePriorityInput {
+    /// Base Resonator statistics at Lv.90 (provides `id`, `name`, `element`, and Lv.90 base stats).
+    pub resonator_lvl90: ResonatorStats,
+    /// Equipped Weapon statistics at Lv.90 (provides base ATK, level-scaled secondary stat, passive DMG%).
+    pub weapon_lvl90: WeaponStats,
+    /// Primary scaling attribute for this Resonator (`Atk`, `Hp`, or `Def`).
+    pub scaling_stat: ScalingStat,
+    /// Current Resonator level (`1..=90`).
+    pub current_level: u8,
+    /// Current equipped Weapon level (`1..=90`).
+    pub current_weapon_level: u8,
+    /// Current Forte skill levels (`[Normal, Skill, Forte, Liberation, Intro]`, each `1..=10`).
+    pub current_forte_levels: [u8; 5],
+    /// Current count of unlocked Forte bonus & inherent nodes (`0..=10`).
+    pub current_forte_bonus_nodes: u8,
+    /// Currently equipped Echoes (`0..=5`).
+    pub echoes: Vec<Echo>,
+    /// Unscaled Lv.10 base rotation steps for this Resonator.
+    pub rotation_steps: Vec<RotationStep>,
+    /// Total cycle duration of the rotation in seconds (`> 0.0`).
+    pub rotation_duration_secs: f64,
+    /// Additional constant combat buffs (e.g., Sequence bonuses, weapon conditional passives, team buffs).
+    #[serde(default)]
+    pub extra_buffs: ActiveBuffs,
+    /// Target enemy defensive and resistance profile.
+    pub enemy: EnemyProfile,
+    /// Desired substats used when evaluating Echo Weak-Link re-farm potential.
+    #[serde(default)]
+    pub desired_substats: Vec<SubstatKind>,
+}
+
+/// Ranked Waveplate Upgrade Priority Planner report for a Resonator build.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WaveplatePriorityReport {
+    /// Display name of the evaluated Resonator.
+    pub resonator_name: String,
+    /// Current solo rotation DPS at the Resonator's current levels, Forte, and Echoes.
+    pub baseline_dps: f64,
+    /// Applicable next-milestone upgrades sorted descending by ROI (`dps_gain_per_100_wp`).
+    pub recommendations: Vec<WaveplateUpgradeOption>,
+    /// Concise French summary recommending the #1 ROI Waveplate investment.
+    pub top_pick_summary: String,
+}
+
+/// Natural Waveplates regenerated per 24-hour day (1 every 6 minutes).
+const WAVEPLATES_PER_DAY: f64 = 240.0;
+
+/// Minimum actionable percentage DPS gain (`0.05%`) required to emit a Waveplate recommendation.
+const MIN_ACTIONABLE_WP_GAIN_PCT: f64 = 0.05;
+
+/// Estimated Waveplates for 10 Tacet Field runs (`10 * 60 WP`) to re-farm the weakest Echo slot.
+const ECHO_REFARM_WAVEPLATES: u32 = 600;
+
+fn waveplate_priority_tier(dps_gain_per_100_wp: f64) -> &'static str {
+    if dps_gain_per_100_wp >= 3.0 {
+        "S"
+    } else if dps_gain_per_100_wp >= 1.5 {
+        "A"
+    } else if dps_gain_per_100_wp >= 0.7 {
+        "B"
+    } else {
+        "C"
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_waveplate_option(
+    id: String,
+    category: WaveplateUpgradeCategory,
+    title: String,
+    from_label: String,
+    to_label: String,
+    baseline_dps: f64,
+    upgraded_dps: f64,
+    estimated_waveplates: u32,
+    rationale: String,
+) -> Option<WaveplateUpgradeOption> {
+    if estimated_waveplates == 0 || baseline_dps <= 0.0 {
+        return None;
+    }
+    let dps_gain_pct = ((upgraded_dps - baseline_dps) / baseline_dps) * 100.0;
+    if !dps_gain_pct.is_finite() || dps_gain_pct < MIN_ACTIONABLE_WP_GAIN_PCT {
+        return None;
+    }
+    let wp_f = f64::from(estimated_waveplates);
+    let estimated_days = ((wp_f / WAVEPLATES_PER_DAY) * 100.0).round() / 100.0;
+    let dps_gain_per_100_wp = dps_gain_pct / (wp_f / 100.0);
+    let priority_tier = waveplate_priority_tier(dps_gain_per_100_wp).to_string();
+    Some(WaveplateUpgradeOption {
+        id,
+        category,
+        title,
+        from_label,
+        to_label,
+        baseline_dps,
+        upgraded_dps,
+        dps_gain_pct,
+        estimated_waveplates,
+        estimated_days,
+        dps_gain_per_100_wp,
+        priority_tier,
+        rationale,
+    })
+}
+
+/// Evaluates all applicable next-milestone Waveplate investments (Resonator level, Weapon level,
+/// Forte skills, Forte bonus nodes, and Echo Weak-Link re-farm) and ranks them by true rotation
+/// DPS ROI (`dps_gain_per_100_wp`).
+pub fn evaluate_waveplate_upgrade_plan(
+    input: &WaveplatePriorityInput,
+) -> Result<WaveplatePriorityReport, DomainError> {
+    validate_positive_duration("rotation_duration_secs", input.rotation_duration_secs)?;
+    if !(1..=90).contains(&input.current_level) {
+        return Err(DomainError::InvalidLevel(input.current_level));
+    }
+    if !(1..=90).contains(&input.current_weapon_level) {
+        return Err(DomainError::InvalidLevel(input.current_weapon_level));
+    }
+    for &lv in &input.current_forte_levels {
+        if !(1..=10).contains(&lv) {
+            return Err(DomainError::InvalidStat {
+                field: "current_forte_levels",
+                value: f64::from(lv),
+            });
+        }
+    }
+    if input.current_forte_bonus_nodes > 10 {
+        return Err(DomainError::InvalidStat {
+            field: "current_forte_bonus_nodes",
+            value: f64::from(input.current_forte_bonus_nodes),
+        });
+    }
+    input.enemy.validate()?;
+    input.extra_buffs.validate()?;
+
+    let eval_dps = |level: u8,
+                    weapon_level: u8,
+                    forte_levels: [u8; 5],
+                    bonus_nodes: u8,
+                    echoes: &[Echo]|
+     -> Result<f64, DomainError> {
+        let resonator = scale_resonator_stats_for_level(&input.resonator_lvl90, level);
+        let weapon = scale_weapon_stats_for_level(&input.weapon_lvl90, weapon_level);
+        let echo_refs: Vec<&Echo> = echoes.iter().collect();
+        let totals = UnbuffedStatTotals::from_loadout(&resonator, &weapon, &echo_refs)?;
+        let passives = evaluate_echo_loadout_passives(
+            &echo_refs,
+            resonator.element,
+            totals.energy_regen,
+            Some(&resonator.id),
+        );
+        let mut combined_extra = input.extra_buffs.clone();
+        combined_extra.merge_add(&passives.combined_buffs);
+        let node_buffs = forte_bonus_nodes_buffs(bonus_nodes, input.scaling_stat);
+        combined_extra.merge_add(&node_buffs);
+
+        let scaled_steps = apply_build_scaling_to_rotation_steps(
+            &input.rotation_steps,
+            &resonator.id,
+            Some(forte_levels),
+            None,
+        );
+        let total_damage = evaluate_solo_rotation_damage(
+            &resonator,
+            &weapon,
+            &echo_refs,
+            Some(&combined_extra),
+            &scaled_steps,
+            &input.enemy,
+        )?;
+        Ok(total_damage / input.rotation_duration_secs)
+    };
+
+    let baseline_dps = eval_dps(
+        input.current_level,
+        input.current_weapon_level,
+        input.current_forte_levels,
+        input.current_forte_bonus_nodes,
+        &input.echoes,
+    )?;
+
+    let mut recommendations: Vec<WaveplateUpgradeOption> = Vec::new();
+
+    // 1. Resonator Level milestones
+    if input.current_level < 80 {
+        let dps_80 = eval_dps(
+            80,
+            input.current_weapon_level,
+            input.current_forte_levels,
+            input.current_forte_bonus_nodes,
+            &input.echoes,
+        )?;
+        if let Some(opt) = build_waveplate_option(
+            "resonator_level_80".to_string(),
+            WaveplateUpgradeCategory::ResonatorLevel,
+            "Niveau Résonateur → 80".to_string(),
+            format!("Nv.{}", input.current_level),
+            "Nv.80".to_string(),
+            baseline_dps,
+            dps_80,
+            240,
+            format!(
+                "Monter {} du Nv.{} au Nv.80 améliore les stats de base et réduit la pénalité de DEF ennemie.",
+                input.resonator_lvl90.name, input.current_level
+            ),
+        ) {
+            recommendations.push(opt);
+        }
+
+        let dps_90 = eval_dps(
+            90,
+            input.current_weapon_level,
+            input.current_forte_levels,
+            input.current_forte_bonus_nodes,
+            &input.echoes,
+        )?;
+        if let Some(opt) = build_waveplate_option(
+            "resonator_level_90".to_string(),
+            WaveplateUpgradeCategory::ResonatorLevel,
+            "Niveau Résonateur → 90".to_string(),
+            format!("Nv.{}", input.current_level),
+            "Nv.90".to_string(),
+            baseline_dps,
+            dps_90,
+            660,
+            format!(
+                "Ascension finale de {} jusqu'au Nv.90 (stats de base max + multiplicateur de DEF optimal).",
+                input.resonator_lvl90.name
+            ),
+        ) {
+            recommendations.push(opt);
+        }
+    } else if input.current_level < 90 {
+        let dps_90 = eval_dps(
+            90,
+            input.current_weapon_level,
+            input.current_forte_levels,
+            input.current_forte_bonus_nodes,
+            &input.echoes,
+        )?;
+        if let Some(opt) = build_waveplate_option(
+            "resonator_level_90".to_string(),
+            WaveplateUpgradeCategory::ResonatorLevel,
+            "Niveau Résonateur → 90".to_string(),
+            format!("Nv.{}", input.current_level),
+            "Nv.90".to_string(),
+            baseline_dps,
+            dps_90,
+            420,
+            format!(
+                "Ascension finale de {} du Nv.{} au Nv.90 (gain garanti de stats de base et de pénétration DEF par niveau).",
+                input.resonator_lvl90.name, input.current_level
+            ),
+        ) {
+            recommendations.push(opt);
+        }
+    }
+
+    // 2. Weapon Level milestones
+    if input.current_weapon_level < 80 {
+        let dps_80 = eval_dps(
+            input.current_level,
+            80,
+            input.current_forte_levels,
+            input.current_forte_bonus_nodes,
+            &input.echoes,
+        )?;
+        if let Some(opt) = build_waveplate_option(
+            "weapon_level_80".to_string(),
+            WaveplateUpgradeCategory::WeaponLevel,
+            "Niveau Arme → 80".to_string(),
+            format!("Nv.{}", input.current_weapon_level),
+            "Nv.80".to_string(),
+            baseline_dps,
+            dps_80,
+            180,
+            format!(
+                "Monter {} au Nv.80 augmente l'ATK de base et la stat secondaire pour un coût modéré.",
+                input.weapon_lvl90.name
+            ),
+        ) {
+            recommendations.push(opt);
+        }
+
+        let dps_90 = eval_dps(
+            input.current_level,
+            90,
+            input.current_forte_levels,
+            input.current_forte_bonus_nodes,
+            &input.echoes,
+        )?;
+        if let Some(opt) = build_waveplate_option(
+            "weapon_level_90".to_string(),
+            WaveplateUpgradeCategory::WeaponLevel,
+            "Niveau Arme → 90".to_string(),
+            format!("Nv.{}", input.current_weapon_level),
+            "Nv.90".to_string(),
+            baseline_dps,
+            dps_90,
+            500,
+            format!(
+                "Maximiser {} au Nv.90 débloque 100% de son ATK de base et de sa stat secondaire.",
+                input.weapon_lvl90.name
+            ),
+        ) {
+            recommendations.push(opt);
+        }
+    } else if input.current_weapon_level < 90 {
+        let dps_90 = eval_dps(
+            input.current_level,
+            90,
+            input.current_forte_levels,
+            input.current_forte_bonus_nodes,
+            &input.echoes,
+        )?;
+        if let Some(opt) = build_waveplate_option(
+            "weapon_level_90".to_string(),
+            WaveplateUpgradeCategory::WeaponLevel,
+            "Niveau Arme → 90".to_string(),
+            format!("Nv.{}", input.current_weapon_level),
+            "Nv.90".to_string(),
+            baseline_dps,
+            dps_90,
+            320,
+            format!(
+                "Passer {} du Nv.{} au Nv.90 offre un gain garanti sans RNG.",
+                input.weapon_lvl90.name, input.current_weapon_level
+            ),
+        ) {
+            recommendations.push(opt);
+        }
+    }
+
+    // 3. Forte Skills (5 slots: Normal, Skill, Forte, Liberation, Intro)
+    const FORTE_SLOT_NAMES: [&str; 5] = [
+        "Attaque Normale",
+        "Compétence (E)",
+        "Circuit Forte",
+        "Libération (R)",
+        "Intro",
+    ];
+    const FORTE_SLOT_IDS: [&str; 5] = ["normal", "skill", "forte", "liberation", "intro"];
+
+    for slot_idx in 0..5 {
+        let lv = input.current_forte_levels[slot_idx];
+        let milestone = if lv < 6 {
+            Some((6u8, 120u32))
+        } else if lv < 8 {
+            Some((8u8, 200u32))
+        } else if lv < 10 {
+            Some((10u8, 360u32))
+        } else {
+            None
+        };
+        if let Some((target_lv, wp_cost)) = milestone {
+            let mut next_levels = input.current_forte_levels;
+            next_levels[slot_idx] = target_lv;
+            let upgraded_dps = eval_dps(
+                input.current_level,
+                input.current_weapon_level,
+                next_levels,
+                input.current_forte_bonus_nodes,
+                &input.echoes,
+            )?;
+            let slot_name = FORTE_SLOT_NAMES[slot_idx];
+            if let Some(opt) = build_waveplate_option(
+                format!("forte_{}_{target_lv}", FORTE_SLOT_IDS[slot_idx]),
+                WaveplateUpgradeCategory::ForteSkill,
+                format!("Forte {slot_name} → Nv.{target_lv}"),
+                format!("Nv.{lv}"),
+                format!("Nv.{target_lv}"),
+                baseline_dps,
+                upgraded_dps,
+                wp_cost,
+                format!(
+                    "Monter {slot_name} de Nv.{lv} à Nv.{target_lv} augmente directement les multiplicateurs de la rotation."
+                ),
+            ) {
+                recommendations.push(opt);
+            }
+        }
+    }
+
+    // 4. Forte Bonus Nodes (0..=10)
+    if input.current_forte_bonus_nodes < 10 {
+        let missing_nodes = 10 - input.current_forte_bonus_nodes;
+        let wp_cost = (u32::from(missing_nodes) * 60).max(60);
+        let upgraded_dps = eval_dps(
+            input.current_level,
+            input.current_weapon_level,
+            input.current_forte_levels,
+            10,
+            &input.echoes,
+        )?;
+        if let Some(opt) = build_waveplate_option(
+            "forte_bonus_nodes_10".to_string(),
+            WaveplateUpgradeCategory::ForteBonusNodes,
+            "Nœuds Bonus & Passifs Forte → 10/10".to_string(),
+            format!("{}/10", input.current_forte_bonus_nodes),
+            "10/10".to_string(),
+            baseline_dps,
+            upgraded_dps,
+            wp_cost,
+            format!(
+                "Débloquer les {missing_nodes} nœuds Forte restants octroie des stats permanentes et les passifs inhérents."
+            ),
+        ) {
+            recommendations.push(opt);
+        }
+    }
+
+    // 5. Echo Weak-Link Re-farm (Tacet Fields)
+    if !input.echoes.is_empty() {
+        let baseline_resonator =
+            scale_resonator_stats_for_level(&input.resonator_lvl90, input.current_level);
+        let baseline_weapon =
+            scale_weapon_stats_for_level(&input.weapon_lvl90, input.current_weapon_level);
+        let node_buffs =
+            forte_bonus_nodes_buffs(input.current_forte_bonus_nodes, input.scaling_stat);
+
+        let mut baseline_steps = apply_build_scaling_to_rotation_steps(
+            &input.rotation_steps,
+            &baseline_resonator.id,
+            Some(input.current_forte_levels),
+            None,
+        );
+        for step in &mut baseline_steps {
+            step.step_buffs.merge_add(&input.extra_buffs);
+            step.step_buffs.merge_add(&node_buffs);
+        }
+
+        let effective_desired = if input.desired_substats.is_empty() {
+            let inferred_kind = input
+                .rotation_steps
+                .iter()
+                .max_by(|a, b| {
+                    (a.skill_multiplier * f64::from(a.hits))
+                        .total_cmp(&(b.skill_multiplier * f64::from(b.hits)))
+                })
+                .map_or(DamageKind::Skill, |s| s.damage_kind);
+            default_desired_substats_for(input.scaling_stat, inferred_kind)
+        } else {
+            input.desired_substats.clone()
+        };
+
+        let refarm_estimates = estimate_refarm_gains(
+            &baseline_resonator,
+            &baseline_weapon,
+            &input.echoes,
+            &effective_desired,
+            &baseline_steps,
+            input.rotation_duration_secs,
+            &input.enemy,
+        )?;
+
+        if let Some(weakest) = refarm_estimates.first() {
+            if let Some(opt) = build_waveplate_option(
+                format!("echo_refarm_slot_{}", weakest.slot_index + 1),
+                WaveplateUpgradeCategory::EchoRefarm,
+                format!("Re-farm Écho — {}", weakest.echo_name),
+                format!("Slot {} actuel", weakest.slot_index + 1),
+                "Remplacement solide (P75)".to_string(),
+                baseline_dps,
+                weakest.strong_replacement_dps,
+                ECHO_REFARM_WAVEPLATES,
+                format!(
+                    "Maillon faible (slot {} · {}) : un remplacement P75 apporte +{:.1}% DPS (médian : +{:.1}%) pour ~{} WP (10 Champs Tacets).",
+                    weakest.slot_index + 1,
+                    weakest.echo_name,
+                    weakest.expected_strong_gain_pct,
+                    weakest.expected_median_gain_pct,
+                    ECHO_REFARM_WAVEPLATES
+                ),
+            ) {
+                recommendations.push(opt);
+            }
+        }
+    }
+
+    recommendations.sort_by(|a, b| {
+        b.dps_gain_per_100_wp
+            .total_cmp(&a.dps_gain_per_100_wp)
+            .then_with(|| b.dps_gain_pct.total_cmp(&a.dps_gain_pct))
+            .then_with(|| a.id.cmp(&b.id))
+    });
+
+    let top_pick_summary = if let Some(top) = recommendations.first() {
+        format!(
+            "Priorité #1 (Tier {}) : {} ({} → {}) pour +{:.1}% DPS (~{} WP · {:.1} j · +{:.2}% / 100 WP).",
+            top.priority_tier,
+            top.title,
+            top.from_label,
+            top.to_label,
+            top.dps_gain_pct,
+            top.estimated_waveplates,
+            top.estimated_days,
+            top.dps_gain_per_100_wp
+        )
+    } else {
+        format!(
+            "{} est déjà optimisé : aucune amélioration Waveplates rentable (> +0.05% DPS) détectée.",
+            input.resonator_lvl90.name
+        )
+    };
+
+    Ok(WaveplatePriorityReport {
+        resonator_name: input.resonator_lvl90.name.clone(),
+        baseline_dps,
+        recommendations,
+        top_pick_summary,
+    })
 }
 
 /// Optimizes Echo loadouts by true expected damage against a reference Lv90 / 10% RES target,
@@ -4603,5 +5164,247 @@ mod tests {
             .expect("+20 EV projection with >5 synthetic entries must succeed");
         assert_eq!(res.loadouts.len(), 1);
         assert!(res.loadouts[0].expected_damage > 0.0);
+    }
+
+    #[test]
+    fn waveplate_priority_planner_ranks_high_roi_skills_above_low_weight_skills() {
+        let res = jinhsi();
+        let wpn = weapon_crit_rate();
+        let enemy = EnemyProfile::standard(90, 0.10);
+
+        let steps = vec![
+            RotationStep {
+                resonator_id: res.id.clone(),
+                label: "Liberation Burst".to_string(),
+                damage_kind: DamageKind::Liberation,
+                scaling_stat: ScalingStat::Atk,
+                skill_multiplier: 16.0,
+                hits: 1,
+                flat_damage_bonus: 0.0,
+                step_buffs: ActiveBuffs::default(),
+                negative_status: None,
+            },
+            RotationStep {
+                resonator_id: res.id.clone(),
+                label: "Skill Combo".to_string(),
+                damage_kind: DamageKind::Skill,
+                scaling_stat: ScalingStat::Atk,
+                skill_multiplier: 4.0,
+                hits: 1,
+                flat_damage_bonus: 0.0,
+                step_buffs: ActiveBuffs::default(),
+                negative_status: None,
+            },
+            RotationStep {
+                resonator_id: res.id.clone(),
+                label: "Intro Hit".to_string(),
+                damage_kind: DamageKind::Intro,
+                scaling_stat: ScalingStat::Atk,
+                skill_multiplier: 0.8,
+                hits: 1,
+                flat_damage_bonus: 0.0,
+                step_buffs: ActiveBuffs::default(),
+                negative_status: None,
+            },
+        ];
+
+        let echoes = vec![
+            make_echo(
+                "wp-e1",
+                "Jue",
+                EchoCost::Cost4,
+                "Celestial Light",
+                MainStatKind::CritDmg,
+                0.44,
+                vec![
+                    (SubstatKind::CritRate, 0.069),
+                    (SubstatKind::FlatHp, 390.0),
+                    (SubstatKind::FlatDef, 50.0),
+                    (SubstatKind::DefPct, 0.090),
+                    (SubstatKind::HpPct, 0.071),
+                ],
+            ),
+            make_echo(
+                "wp-e2",
+                "Mourning Aix",
+                EchoCost::Cost3,
+                "Celestial Light",
+                MainStatKind::ElementalDmg(Element::Spectro),
+                0.30,
+                vec![
+                    (SubstatKind::CritRate, 0.087),
+                    (SubstatKind::CritDmg, 0.174),
+                    (SubstatKind::AtkPct, 0.094),
+                    (SubstatKind::EnergyRegen, 0.092),
+                    (SubstatKind::LiberationDmgPct, 0.086),
+                ],
+            ),
+        ];
+
+        let input = WaveplatePriorityInput {
+            resonator_lvl90: res,
+            weapon_lvl90: wpn,
+            scaling_stat: ScalingStat::Atk,
+            current_level: 80,
+            current_weapon_level: 80,
+            current_forte_levels: [6, 6, 6, 6, 6],
+            current_forte_bonus_nodes: 6,
+            echoes,
+            rotation_steps: steps,
+            rotation_duration_secs: 20.0,
+            extra_buffs: ActiveBuffs::default(),
+            enemy,
+            desired_substats: vec![
+                SubstatKind::CritRate,
+                SubstatKind::CritDmg,
+                SubstatKind::AtkPct,
+                SubstatKind::LiberationDmgPct,
+                SubstatKind::EnergyRegen,
+            ],
+        };
+
+        let report = evaluate_waveplate_upgrade_plan(&input).expect("valid waveplate plan");
+        assert_eq!(report.resonator_name, "Jinhsi");
+        assert!(report.baseline_dps > 0.0);
+        assert!(report.recommendations.len() >= 5);
+        assert!(report.top_pick_summary.contains("Priorité #1"));
+
+        // Must be sorted descending by dps_gain_per_100_wp
+        for pair in report.recommendations.windows(2) {
+            assert!(
+                pair[0].dps_gain_per_100_wp >= pair[1].dps_gain_per_100_wp - 1e-9,
+                "recommendations not sorted: {} ({}) before {} ({})",
+                pair[0].id,
+                pair[0].dps_gain_per_100_wp,
+                pair[1].id,
+                pair[1].dps_gain_per_100_wp
+            );
+        }
+
+        let lib_opt = report
+            .recommendations
+            .iter()
+            .find(|opt| opt.id == "forte_liberation_8")
+            .expect("Liberation 6->8 option must be present");
+        let intro_opt = report
+            .recommendations
+            .iter()
+            .find(|opt| opt.id == "forte_intro_8")
+            .expect("Intro 6->8 option must be present");
+        assert!(
+            lib_opt.dps_gain_per_100_wp > intro_opt.dps_gain_per_100_wp,
+            "high-weight Liberation ({:.2}/100WP) must beat low-weight Intro ({:.2}/100WP)",
+            lib_opt.dps_gain_per_100_wp,
+            intro_opt.dps_gain_per_100_wp
+        );
+        assert_eq!(lib_opt.estimated_waveplates, 200);
+        assert!(approx_eq(lib_opt.estimated_days, 0.83, 1e-9));
+        assert!(report
+            .recommendations
+            .iter()
+            .any(|opt| opt.category == WaveplateUpgradeCategory::ResonatorLevel));
+        assert!(report
+            .recommendations
+            .iter()
+            .any(|opt| opt.category == WaveplateUpgradeCategory::WeaponLevel));
+        assert!(report
+            .recommendations
+            .iter()
+            .any(|opt| opt.category == WaveplateUpgradeCategory::ForteBonusNodes));
+        assert!(report
+            .recommendations
+            .iter()
+            .any(|opt| opt.category == WaveplateUpgradeCategory::EchoRefarm));
+    }
+
+    #[test]
+    fn waveplate_priority_planner_maxed_resonator_recommends_only_echo_refarm() {
+        let res = jinhsi();
+        let wpn = weapon_crit_rate();
+        let enemy = EnemyProfile::standard(90, 0.10);
+
+        let steps = vec![RotationStep {
+            resonator_id: res.id.clone(),
+            label: "Skill Nuke".to_string(),
+            damage_kind: DamageKind::Skill,
+            scaling_stat: ScalingStat::Atk,
+            skill_multiplier: 12.0,
+            hits: 1,
+            flat_damage_bonus: 0.0,
+            step_buffs: ActiveBuffs::default(),
+            negative_status: None,
+        }];
+
+        // Weak echo with only flat/DEF dead rolls -> strong refarm gain available
+        let weak_echo = make_echo(
+            "wp-weak-1",
+            "Jue",
+            EchoCost::Cost4,
+            "Celestial Light",
+            MainStatKind::CritDmg,
+            0.44,
+            vec![
+                (SubstatKind::FlatHp, 360.0),
+                (SubstatKind::FlatDef, 50.0),
+                (SubstatKind::DefPct, 0.090),
+                (SubstatKind::HpPct, 0.071),
+                (SubstatKind::BasicDmgPct, 0.071),
+            ],
+        );
+
+        let input = WaveplatePriorityInput {
+            resonator_lvl90: res,
+            weapon_lvl90: wpn,
+            scaling_stat: ScalingStat::Atk,
+            current_level: 90,
+            current_weapon_level: 90,
+            current_forte_levels: [10, 10, 10, 10, 10],
+            current_forte_bonus_nodes: 10,
+            echoes: vec![weak_echo],
+            rotation_steps: steps,
+            rotation_duration_secs: 20.0,
+            extra_buffs: ActiveBuffs::default(),
+            enemy,
+            desired_substats: vec![
+                SubstatKind::CritRate,
+                SubstatKind::CritDmg,
+                SubstatKind::AtkPct,
+                SubstatKind::SkillDmgPct,
+                SubstatKind::EnergyRegen,
+            ],
+        };
+
+        let report = evaluate_waveplate_upgrade_plan(&input).expect("maxed resonator plan");
+        assert_eq!(report.recommendations.len(), 1);
+        assert_eq!(
+            report.recommendations[0].category,
+            WaveplateUpgradeCategory::EchoRefarm
+        );
+        assert_eq!(report.recommendations[0].estimated_waveplates, 600);
+        assert!(approx_eq(
+            report.recommendations[0].estimated_days,
+            2.5,
+            1e-9
+        ));
+        assert!(report.recommendations[0].dps_gain_pct > 5.0);
+        assert!(report.top_pick_summary.contains("Re-farm Écho"));
+
+        // Invalid level / forte / bonus nodes must fail cleanly
+        let mut bad_level = input.clone();
+        bad_level.current_level = 91;
+        assert!(matches!(
+            evaluate_waveplate_upgrade_plan(&bad_level),
+            Err(DomainError::InvalidLevel(91))
+        ));
+
+        let mut bad_nodes = input;
+        bad_nodes.current_forte_bonus_nodes = 11;
+        assert!(matches!(
+            evaluate_waveplate_upgrade_plan(&bad_nodes),
+            Err(DomainError::InvalidStat {
+                field: "current_forte_bonus_nodes",
+                ..
+            })
+        ));
     }
 }
