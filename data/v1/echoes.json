@@ -945,5 +945,77 @@
     "name": "Phantom: Smolder",
     "cost": 1,
     "sonata_set_ids": ["song_of_feathered_trace"]
+  },
+  {
+    "id": "reminiscence_suhsin_the_inevitable",
+    "name": "Reminiscence: Suhsin the Inevitable",
+    "cost": 4,
+    "sonata_set_ids": [
+      "wishes_of_quiet_snowfall",
+      "song_of_feathered_trace",
+      "reel_of_spliced_memories"
+    ]
+  },
+  {
+    "id": "myriad_snare_rustfire_chassis",
+    "name": "Myriad Snare: Rustfire Chassis",
+    "cost": 4,
+    "sonata_set_ids": ["trailblazing_star", "flaming_clawprint", "reel_of_spliced_memories"]
+  },
+  {
+    "id": "glommoth",
+    "name": "Glommoth",
+    "cost": 3,
+    "sonata_set_ids": ["sound_of_true_name", "trailblazing_star", "pact_of_neonlight_leap"]
+  },
+  {
+    "id": "iceglint_dancer",
+    "name": "Iceglint Dancer",
+    "cost": 3,
+    "sonata_set_ids": ["wishes_of_quiet_snowfall", "freezing_frost", "halo_of_starry_radiance"]
+  },
+  {
+    "id": "ironhoof",
+    "name": "Ironhoof",
+    "cost": 3,
+    "sonata_set_ids": ["trailblazing_star", "rite_of_gilded_revelation", "reel_of_spliced_memories"]
+  },
+  {
+    "id": "mining_reindeer",
+    "name": "Mining Reindeer",
+    "cost": 3,
+    "sonata_set_ids": [
+      "halo_of_starry_radiance",
+      "pact_of_neonlight_leap",
+      "wishes_of_quiet_snowfall"
+    ]
+  },
+  {
+    "id": "nameless_explorer",
+    "name": "Nameless Explorer",
+    "cost": 3,
+    "sonata_set_ids": [
+      "rite_of_gilded_revelation",
+      "sound_of_true_name",
+      "reel_of_spliced_memories"
+    ]
+  },
+  {
+    "id": "forbidden_bastion",
+    "name": "Forbidden Bastion",
+    "cost": 3,
+    "sonata_set_ids": ["trailblazing_star", "reel_of_spliced_memories", "halo_of_starry_radiance"]
+  },
+  {
+    "id": "phantom_forbidden_bastion",
+    "name": "Phantom: Forbidden Bastion",
+    "cost": 3,
+    "sonata_set_ids": ["trailblazing_star", "reel_of_spliced_memories", "halo_of_starry_radiance"]
+  },
+  {
+    "id": "shadow_stepper",
+    "name": "Shadow Stepper",
+    "cost": 1,
+    "sonata_set_ids": ["trailblazing_star", "sun_sinking_eclipse", "song_of_feathered_trace"]
   }
 ]

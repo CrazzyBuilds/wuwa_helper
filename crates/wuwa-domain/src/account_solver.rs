@@ -347,6 +347,7 @@ struct PreparedResonator<'a> {
     primary_sonata_key: Option<String>,
     secondary_sonata_key: Option<String>,
     is_pure_support: bool,
+    is_healer: bool,
     role_priority: u8,
     solo_score: f64,
 }
@@ -884,6 +885,16 @@ fn index_echo(echo: &Echo) -> IndexedEcho<'_> {
     }
 }
 
+/// Returns `true` for dedicated sustain Healers (e.g., Shorekeeper, Verina, Baizhi, Mornye,
+/// Suisui, Youhu, Buling, Rover Aero) while excluding Sub-DPS hybrids that carry secondary
+/// healing utility (e.g., Cantarella, Brant, Iuno) so meta teams like
+/// `Phrolova + Cantarella + Shorekeeper` remain legal.
+fn is_healer(entry: &AccountResonatorEntry) -> bool {
+    entry.profile.has_tag(ArchetypeTag::Healer)
+        && !entry.profile.has_tag(ArchetypeTag::MainDps)
+        && !entry.profile.has_tag(ArchetypeTag::SubDps)
+}
+
 fn prepare_resonator<'a>(
     entry: &'a AccountResonatorEntry,
     constraints: &AccountTeamSolverConstraints,
@@ -893,6 +904,7 @@ fn prepare_resonator<'a>(
     let is_main = profile.has_tag(ArchetypeTag::MainDps);
     let is_sub = profile.has_tag(ArchetypeTag::SubDps);
     let is_pure_support = !is_main && !is_sub;
+    let dedicated_healer = is_healer(entry);
     let role_priority = if is_main {
         0
     } else if is_sub {
@@ -957,6 +969,7 @@ fn prepare_resonator<'a>(
             .map(normalize_sonata_key)
             .filter(|k| !k.is_empty()),
         is_pure_support,
+        is_healer: dedicated_healer,
         role_priority,
         solo_score,
     }
@@ -1156,6 +1169,13 @@ fn screen_candidate_trios(
     rotation_style: RotationStyle,
 ) -> Vec<ScreenedCandidate> {
     let n = prepared.len();
+    let distinct_non_healer_identities: usize = prepared
+        .iter()
+        .filter(|p| !p.is_healer)
+        .map(|p| p.identity_slot)
+        .collect::<HashSet<_>>()
+        .len();
+    let forbid_double_healer = distinct_non_healer_identities >= 2;
     let mut all_trios: Vec<ScreenedCandidate> = Vec::new();
 
     for i in 0..n {
@@ -1168,6 +1188,14 @@ fn screen_candidate_trios(
                     || prepared[j].identity_slot == prepared[k].identity_slot
                 {
                     continue;
+                }
+                if forbid_double_healer {
+                    let healer_count = usize::from(prepared[i].is_healer)
+                        + usize::from(prepared[j].is_healer)
+                        + usize::from(prepared[k].is_healer);
+                    if healer_count >= 2 {
+                        continue;
+                    }
                 }
                 if !required_elements.is_empty() {
                     let has_req = required_elements
@@ -2996,6 +3024,13 @@ fn find_fallback_disjoint_trios(
     if rem.len() < 3 {
         return Vec::new();
     }
+    let distinct_non_healer_identities: usize = rem
+        .iter()
+        .filter(|&&i| !prepared[i].is_healer)
+        .map(|&i| prepared[i].identity_slot)
+        .collect::<HashSet<_>>()
+        .len();
+    let forbid_double_healer = distinct_non_healer_identities >= 2;
     let mut scored: Vec<(f64, Vec<usize>, u128, usize)> = Vec::new();
     for a in 0..rem.len() {
         for b in (a + 1)..rem.len() {
@@ -3008,6 +3043,14 @@ fn find_fallback_disjoint_trios(
                     || prepared[j].identity_slot == prepared[k].identity_slot
                 {
                     continue;
+                }
+                if forbid_double_healer {
+                    let healer_count = usize::from(prepared[i].is_healer)
+                        + usize::from(prepared[j].is_healer)
+                        + usize::from(prepared[k].is_healer);
+                    if healer_count >= 2 {
+                        continue;
+                    }
                 }
                 if !required_elements.is_empty() {
                     let has_req = required_elements
@@ -4953,6 +4996,302 @@ mod tests {
         assert!(
             (ratio - (0.60 / 0.90)).abs() < 1e-6,
             "40% Havoc RES must scale Havoc member DPS by exact 0.60/0.90 bracket ratio (got {ratio:.6})"
+        );
+    }
+
+    #[test]
+    fn rejects_double_healer_trios_and_prefers_phrolova_qiuyuan_shorekeeper_over_chixia_s6() {
+        let mut phrolova = make_resonator(
+            "phrolova",
+            "Phrolova",
+            Element::Havoc,
+            "Main DPS",
+            "Rectifier",
+            "dream_of_the_lost",
+            90,
+            10,
+            vec![ArchetypeTag::MainDps, ArchetypeTag::EchoSkillDps],
+            DamageKind::Echo,
+            75.6,
+            11.5,
+            10.8,
+            1.0,
+            false,
+            TargetedOutroRule::default(),
+        );
+        phrolova.resonator_lvl90.base_atk = 437.5;
+        phrolova.profile.self_passives = ActiveBuffs {
+            crit_dmg: 0.24,
+            echo_dmg_bonus: 0.20,
+            ..ActiveBuffs::default()
+        };
+
+        let mut qiuyuan = make_resonator(
+            "qiuyuan",
+            "Qiuyuan",
+            Element::Aero,
+            "Sub-DPS",
+            "Sword",
+            "law_of_harmony",
+            90,
+            10,
+            vec![
+                ArchetypeTag::SubDps,
+                ArchetypeTag::EchoSkillDps,
+                ArchetypeTag::QuickswapFriendly,
+            ],
+            DamageKind::Heavy,
+            32.2,
+            6.5,
+            5.5,
+            1.04,
+            false,
+            TargetedOutroRule {
+                is_teamwide: true,
+                target_damage_kind: Some(DamageKind::Echo),
+                damage_kind_amp: 0.50,
+                extra_buffs: ActiveBuffs {
+                    crit_dmg: 0.30,
+                    ..ActiveBuffs::default()
+                },
+                ..TargetedOutroRule::default()
+            },
+        );
+        qiuyuan.resonator_lvl90.base_atk = 387.5;
+
+        let mut chixia = make_resonator(
+            "chixia",
+            "Chixia",
+            Element::Fusion,
+            "Main DPS",
+            "Pistols",
+            "molten_rift",
+            90,
+            10,
+            vec![ArchetypeTag::MainDps, ArchetypeTag::QuickswapFriendly],
+            DamageKind::Skill,
+            40.5,
+            11.5,
+            9.8,
+            1.03,
+            false,
+            TargetedOutroRule::default(),
+        );
+        chixia.resonator_lvl90.base_atk = 300.0;
+        chixia.sequence_node = 6;
+        chixia.sequence_buffs = ActiveBuffs {
+            crit_rate: 0.20,
+            liberation_dmg_bonus: 0.40,
+            atk_pct: 0.30,
+            basic_dmg_bonus: 0.25,
+            ..ActiveBuffs::default()
+        };
+
+        let mut shorekeeper = make_resonator(
+            "shorekeeper",
+            "Shorekeeper",
+            Element::Spectro,
+            "Support",
+            "Rectifier",
+            "rejuvenating_glow",
+            90,
+            10,
+            vec![ArchetypeTag::Support, ArchetypeTag::Healer],
+            DamageKind::Intro,
+            5.75,
+            5.5,
+            5.2,
+            1.0,
+            false,
+            TargetedOutroRule {
+                is_teamwide: true,
+                all_dmg_amp: 0.15,
+                extra_buffs: ActiveBuffs {
+                    crit_rate: 0.125,
+                    crit_dmg: 0.25,
+                    ..ActiveBuffs::default()
+                },
+                ..TargetedOutroRule::default()
+            },
+        );
+        shorekeeper.resonator_lvl90.base_atk = 287.5;
+
+        let mut verina = make_resonator(
+            "verina",
+            "Verina",
+            Element::Spectro,
+            "Support",
+            "Rectifier",
+            "rejuvenating_glow",
+            90,
+            10,
+            vec![
+                ArchetypeTag::Support,
+                ArchetypeTag::Healer,
+                ArchetypeTag::CoordinatedAttacker,
+            ],
+            DamageKind::Coordinated,
+            11.0,
+            4.2,
+            4.0,
+            1.0,
+            false,
+            TargetedOutroRule {
+                is_teamwide: true,
+                all_dmg_amp: 0.15,
+                extra_buffs: ActiveBuffs {
+                    atk_pct: 0.20,
+                    ..ActiveBuffs::default()
+                },
+                ..TargetedOutroRule::default()
+            },
+        );
+        verina.resonator_lvl90.base_atk = 337.5;
+
+        let mut sanhua = make_resonator(
+            "sanhua",
+            "Sanhua",
+            Element::Glacio,
+            "Sub-DPS",
+            "Sword",
+            "moonlit_clouds",
+            90,
+            10,
+            vec![ArchetypeTag::SubDps, ArchetypeTag::QuickswapFriendly],
+            DamageKind::Skill,
+            24.53,
+            4.2,
+            3.5,
+            1.05,
+            false,
+            TargetedOutroRule {
+                is_teamwide: false,
+                target_damage_kind: Some(DamageKind::Basic),
+                damage_kind_amp: 0.38,
+                ..TargetedOutroRule::default()
+            },
+        );
+        sanhua.resonator_lvl90.base_atk = 275.0;
+
+        let roster = vec![
+            phrolova.clone(),
+            qiuyuan,
+            chixia,
+            shorekeeper.clone(),
+            verina.clone(),
+            sanhua,
+        ];
+
+        let rec = solve_account_teams(&AccountSolverInput {
+            resonators: roster,
+            owned_weapons: Vec::new(),
+            reported_owned_weapon_count: None,
+            echoes: Vec::new(),
+            constraints: AccountTeamSolverConstraints {
+                top_n: 15,
+                sort_by: AccountTeamSortMetric::PotentialDps,
+                ..AccountTeamSolverConstraints::default()
+            },
+            initial_warnings: Vec::new(),
+        })
+        .expect("solve account teams");
+
+        let best = rec.best_team.as_ref().expect("best team exists");
+        assert_eq!(
+            best.team_key, "phrolova+qiuyuan+shorekeeper",
+            "best_team must be Phrolova + Qiuyuan + Shorekeeper, got {} ({})",
+            best.suggested_name, best.team_key
+        );
+
+        let is_double_healer = |team: &RecommendedTeamSummary| {
+            let ids: HashSet<&str> = team
+                .members
+                .iter()
+                .map(|m| m.resonator_id.as_str())
+                .collect();
+            ids.contains("shorekeeper") && ids.contains("verina")
+        };
+        assert!(
+            rec.top_teams.iter().all(|t| !is_double_healer(t)),
+            "no top_team may stack 2 dedicated healers (Shorekeeper + Verina)"
+        );
+        assert!(
+            rec.disjoint_teams.iter().all(|t| !is_double_healer(t)),
+            "no disjoint_team may stack 2 dedicated healers (Shorekeeper + Verina)"
+        );
+
+        // Sub-DPS hybrids with secondary healing (e.g., Cantarella) MUST still be allowed with Shorekeeper.
+        let cantarella = make_resonator(
+            "cantarella",
+            "Cantarella",
+            Element::Havoc,
+            "Sub-DPS",
+            "Rectifier",
+            "midnight_veil",
+            90,
+            10,
+            vec![
+                ArchetypeTag::SubDps,
+                ArchetypeTag::Healer,
+                ArchetypeTag::CoordinatedAttacker,
+                ArchetypeTag::EchoSkillDps,
+            ],
+            DamageKind::Echo,
+            46.3,
+            6.8,
+            6.0,
+            1.02,
+            false,
+            TargetedOutroRule {
+                is_teamwide: false,
+                target_element: Some(Element::Havoc),
+                element_amp: 0.20,
+                target_damage_kind: Some(DamageKind::Skill),
+                damage_kind_amp: 0.25,
+                ..TargetedOutroRule::default()
+            },
+        );
+        let hybrid_rec = solve_account_teams(&AccountSolverInput {
+            resonators: vec![
+                phrolova.clone(),
+                cantarella,
+                shorekeeper.clone(),
+                verina.clone(),
+            ],
+            owned_weapons: Vec::new(),
+            reported_owned_weapon_count: None,
+            echoes: Vec::new(),
+            constraints: AccountTeamSolverConstraints {
+                top_n: 10,
+                sort_by: AccountTeamSortMetric::PotentialDps,
+                ..AccountTeamSolverConstraints::default()
+            },
+            initial_warnings: Vec::new(),
+        })
+        .expect("hybrid sub-dps healer solve");
+        let hybrid_best = hybrid_rec.best_team.expect("hybrid best team");
+        assert_eq!(
+            hybrid_best.team_key, "cantarella+phrolova+shorekeeper",
+            "Cantarella (Sub-DPS+Healer hybrid) must pair legally with Shorekeeper"
+        );
+        assert!(
+            hybrid_rec.top_teams.iter().all(|t| !is_double_healer(t)),
+            "Shorekeeper + Verina must still be rejected in hybrid roster"
+        );
+
+        // Fallback: roster with only 1 non-healer ([Phrolova, Shorekeeper, Verina]) must still form a team.
+        let fallback_rec = solve_account_teams(&AccountSolverInput {
+            resonators: vec![phrolova, shorekeeper, verina],
+            owned_weapons: Vec::new(),
+            reported_owned_weapon_count: None,
+            echoes: Vec::new(),
+            constraints: AccountTeamSolverConstraints::default(),
+            initial_warnings: Vec::new(),
+        })
+        .expect("fallback single-non-healer solve");
+        assert!(
+            fallback_rec.best_team.is_some(),
+            "roster with < 2 non-healers must fall back gracefully instead of returning empty"
         );
     }
 }

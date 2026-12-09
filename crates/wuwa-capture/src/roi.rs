@@ -750,13 +750,16 @@ pub fn threshold_bright_text_to_bw_padded(
     Frame::try_new(timestamp_ms, out_w_u32, out_h_u32, out)
 }
 
-/// Converts a dark-panel RGBA8 UI crop (light text on a dark translucent background, such as
-/// Wuthering Waves' Echo details panel) into a crisp dark-on-white grayscale padded [`Frame`].
+/// Converts a dark-panel RGBA8 UI crop (light or vivid rarity-colored text on a dark translucent
+/// background, such as Wuthering Waves' Echo and Weapon details panels) into a crisp dark-on-white
+/// grayscale padded [`Frame`].
 ///
-/// Computes Rec.709 luminance (`0.0..=255.0`), stretches contrast linearly mapping dark panel
-/// pixels (`luma <= 85`) to `0` and bright text (`luma >= 215`) to `255`, then inverts
-/// (`255 - stretched`) so light text becomes dark ink on a clean white canvas padded with
-/// `border` pixels of pure white on every side.
+/// Computes Rec.709 luminance (`0.0..=255.0`), boosts vivid rarity-colored foreground text
+/// (4★ purple, 5★ gold, 3★ blue, 2★ green) using `max(r, g, b)` so low-green hues like 4★ purple
+/// (`#C470FF`) remain crisp ink instead of fading to gray, stretches contrast linearly mapping
+/// dark panel pixels (`<= 85`) to `0` and bright text (`>= 215`) to `255`, then inverts
+/// (`255 - stretched`) so text becomes dark ink on a clean white canvas padded with `border`
+/// pixels of pure white on every side.
 pub fn preprocess_dark_panel_for_ocr(
     width: u32,
     height: u32,
@@ -801,16 +804,42 @@ pub fn preprocess_dark_panel_for_ocr(
         let dst_row = (y + border_us) * out_w + border_us;
         for x in 0..src_w {
             let src_idx = (src_row + x) * 4;
-            let r = f64::from(rgba[src_idx]);
-            let g = f64::from(rgba[src_idx + 1]);
-            let b = f64::from(rgba[src_idx + 2]);
+            let r_u8 = rgba[src_idx];
+            let g_u8 = rgba[src_idx + 1];
+            let b_u8 = rgba[src_idx + 2];
+            let r = f64::from(r_u8);
+            let g = f64::from(g_u8);
+            let b = f64::from(b_u8);
             let luma = 0.2126 * r + 0.7152 * g + 0.0722 * b;
-            let stretched = if luma <= DARK_CLIP {
+
+            let max_rgb = r_u8.max(g_u8).max(b_u8);
+            let min_rgb = r_u8.min(g_u8).min(b_u8);
+            let chroma = max_rgb - min_rgb;
+            let is_vivid_rarity_text = max_rgb >= 165
+                && chroma >= 45
+                && (
+                    // 4★ Purple weapon title (e.g. Variation #C470FF)
+                    (r_u8 >= 130 && b_u8 >= 165 && b_u8 > g_u8.saturating_add(25))
+                    // 5★ Gold weapon/echo title
+                    || (r_u8 >= 185 && g_u8 >= 145 && r_u8 > b_u8.saturating_add(40))
+                    // 3★ Blue weapon title (vivid azure, excluding low-saturation light-blue mist)
+                    || (b_u8 >= 170 && g_u8 >= 120 && b_u8 > r_u8.saturating_add(45))
+                    // 2★ Green weapon title
+                    || (g_u8 >= 165 && g_u8 > r_u8.saturating_add(25))
+                );
+
+            let signal = if is_vivid_rarity_text {
+                luma.max(f64::from(max_rgb))
+            } else {
+                luma
+            };
+
+            let stretched = if signal <= DARK_CLIP {
                 0.0
-            } else if luma >= BRIGHT_CLIP {
+            } else if signal >= BRIGHT_CLIP {
                 255.0
             } else {
-                ((luma - DARK_CLIP) / RANGE) * 255.0
+                ((signal - DARK_CLIP) / RANGE) * 255.0
             };
             let inv = (255.0 - stretched).round().clamp(0.0, 255.0) as u8;
             let dst_idx = (dst_row + x) * 4;
@@ -822,6 +851,94 @@ pub fn preprocess_dark_panel_for_ocr(
     }
 
     Frame::try_new(timestamp_ms, out_w_u32, out_h_u32, out)
+}
+
+/// Normalized ROI covering the bottom-right golden `"Equipped by <Resonator>"` strip on
+/// Backpack → Echoes and Backpack → Weapons detail panels (`x: 0.68..0.98, y: 0.78..0.88`).
+pub const BACKPACK_EQUIPPED_BY_STRIP_ROI: NormalizedRect = NormalizedRect {
+    x: 0.680,
+    y: 0.780,
+    w: 0.300,
+    h: 0.100,
+};
+
+/// Isolates warm golden-yellow UI text (such as `"Equipped by <Resonator>"` over the bright
+/// light-blue glowing Backpack backdrop) as crisp dark ink on a pure white padded canvas.
+///
+/// Marks pixels matching warm gold (`r >= 165 && g >= 145 && r > b + 28 && g > b + 12`) as dark
+/// ink and clears everything else (including bright cyan/sky glow) to pure white (`255`).
+pub fn preprocess_gold_text_on_light_bg_for_ocr(
+    width: u32,
+    height: u32,
+    rgba: &[u8],
+    border: u32,
+    timestamp_ms: u64,
+) -> Result<Frame, CaptureError> {
+    let invalid = || CaptureError::InvalidFrame { width, height };
+    if width == 0 || height == 0 {
+        return Err(invalid());
+    }
+
+    let src_w = usize::try_from(width).map_err(|_| invalid())?;
+    let src_h = usize::try_from(height).map_err(|_| invalid())?;
+    let expected_len = src_w
+        .checked_mul(src_h)
+        .and_then(|px| px.checked_mul(4))
+        .ok_or_else(invalid)?;
+    if rgba.len() != expected_len {
+        return Err(invalid());
+    }
+
+    let pad_total = border.checked_mul(2).ok_or_else(invalid)?;
+    let out_w_u32 = width.checked_add(pad_total).ok_or_else(invalid)?;
+    let out_h_u32 = height.checked_add(pad_total).ok_or_else(invalid)?;
+    let out_w = usize::try_from(out_w_u32).map_err(|_| invalid())?;
+    let out_h = usize::try_from(out_h_u32).map_err(|_| invalid())?;
+    let border_us = usize::try_from(border).map_err(|_| invalid())?;
+    let out_len = out_w
+        .checked_mul(out_h)
+        .and_then(|px| px.checked_mul(4))
+        .ok_or_else(invalid)?;
+
+    let mut out = vec![255u8; out_len];
+
+    for y in 0..src_h {
+        let src_row = y * src_w;
+        let dst_row = (y + border_us) * out_w + border_us;
+        for x in 0..src_w {
+            let src_idx = (src_row + x) * 4;
+            let r = rgba[src_idx];
+            let g = rgba[src_idx + 1];
+            let b = rgba[src_idx + 2];
+            if r >= 165 && g >= 145 && r > b.saturating_add(28) && g > b.saturating_add(12) {
+                let gold_margin = r.saturating_sub(b);
+                let gray = if gold_margin >= 44 {
+                    0u8
+                } else {
+                    ((44 - gold_margin) as u16 * 12).min(180) as u8
+                };
+                let dst_idx = (dst_row + x) * 4;
+                out[dst_idx] = gray;
+                out[dst_idx + 1] = gray;
+                out[dst_idx + 2] = gray;
+                out[dst_idx + 3] = 255;
+            }
+        }
+    }
+
+    Frame::try_new(timestamp_ms, out_w_u32, out_h_u32, out)
+}
+
+/// Returns the number of dark-ink pixels (`r < 180`) inside a preprocessed black-on-white frame.
+#[must_use]
+pub fn count_preprocessed_ink_pixels(frame: &Frame) -> usize {
+    frame
+        .rgba()
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .filter(|px| px[0] < 180)
+        .count()
 }
 
 /// Converts a HUD countdown timer RGBA8 crop into a color-filtered black-on-white padded [`Frame`].
@@ -2837,16 +2954,43 @@ pub const RIGHT_SIDEBAR_PORTRAIT_ROI: NormalizedRect = NormalizedRect {
     h: 0.680,
 };
 
-/// Mean absolute luma difference threshold (`0..=255` scale) above which two right-sidebar
-/// portrait strip fingerprints indicate the user switched or scrolled to a different character.
-pub const SIDEBAR_FINGERPRINT_CHANGE_THRESHOLD: f64 = 12.0;
+/// Median per-disc absolute luma difference threshold (`0..=255` scale) above which the 6 opaque
+/// right-sidebar portrait interiors indicate the list scrolled to different characters.
+pub const SIDEBAR_FINGERPRINT_CHANGE_THRESHOLD: f64 = 14.0;
 
-/// Downsamples the right-side character portrait strip (`x: 0.915..0.985, y: 0.14..0.82`)
-/// into an `8x8` Rec.709 luminance grid (`[u8; 64]`) for detecting character switches across
-/// non-Overview Character Menu tabs (`Weapon`, `Forte`, `Resonance Chain`).
+/// Minimum golden selection-ring score (`0..=255`) required on a right-sidebar portrait slot to
+/// consider that slot clearly highlighted as the active character.
+const SIDEBAR_GOLDEN_RING_MIN_SCORE: u8 = 25;
+
+/// Normalized center X of the 6 circular character portraits on the right sidebar (16:9).
+const SIDEBAR_PORTRAIT_CENTER_X: f64 = 0.946;
+
+/// Normalized center Y coordinates of the 6 circular character portrait slots on the right sidebar.
+const SIDEBAR_PORTRAIT_CENTER_YS: [f64; 6] = [0.20, 0.32, 0.44, 0.56, 0.68, 0.80];
+
+/// Returns `true` when `(r, g, b)` matches the warm golden selection ring / diagonal arc around
+/// the active Resonator portrait on the right sidebar.
+#[inline]
+fn is_sidebar_golden_ring_pixel(r: u8, g: u8, b: u8) -> bool {
+    r >= 170
+        && g >= 145
+        && r > b.saturating_add(35)
+        && g > b.saturating_add(20)
+        && r >= g.saturating_sub(25)
+}
+
+/// Computes a 64-byte fingerprint of the 6 right-sidebar circular character portraits strictly
+/// immune to 3D camera background changes across Character Menu tabs (`Overview`, `Weapon`,
+/// `Forte`, `Resonance Chain`):
 ///
-/// Returns `None` if `frame` is too small (`< 64x64`) or the ROI cannot be mapped to at least
-/// `8x8` pixels.
+/// - Bytes `0..54`: 3×3 Rec.709 luminance grids sampled strictly inside the opaque circular face
+///   interior (`rx = 0.011 * w`, `ry = 0.019 * h`) of each of the 6 portrait slots (`6 * 9 = 54`).
+/// - Bytes `54..60`: golden selection ring score (`0..=255`) sampled in the elliptical annulus
+///   immediately surrounding each of the 6 portrait slots so clicking another visible portrait
+///   registers immediately even without scrolling.
+/// - Bytes `60..64`: reserved zeros.
+///
+/// Returns `None` if `frame` is too small (`< 64x64`).
 #[must_use]
 pub fn compute_right_sidebar_fingerprint(frame: &Frame) -> Option<[u8; 64]> {
     let width = frame.width();
@@ -2855,58 +2999,159 @@ pub fn compute_right_sidebar_fingerprint(frame: &Frame) -> Option<[u8; 64]> {
         return None;
     }
 
-    let (x0, y0, rw, rh) = RIGHT_SIDEBAR_PORTRAIT_ROI
-        .to_pixel_bounds(width, height)
-        .ok()?;
-    if rw < 8 || rh < 8 {
-        return None;
-    }
-
+    let w_f = f64::from(width);
+    let h_f = f64::from(height);
     let frame_w = width as usize;
     let rgba = frame.rgba();
-    let mut grid = [0u8; 64];
+    let mut fp = [0u8; 64];
 
-    for gy in 0..8u32 {
-        let cy0 = y0 + (gy * rh) / 8;
-        let cy1 = (y0 + ((gy + 1) * rh) / 8).max(cy0 + 1);
-        for gx in 0..8u32 {
-            let cx0 = x0 + (gx * rw) / 8;
-            let cx1 = (x0 + ((gx + 1) * rw) / 8).max(cx0 + 1);
+    let xc_f = SIDEBAR_PORTRAIT_CENTER_X * w_f;
+    let rx_f = (0.011 * w_f).max(2.0);
+    let ry_f = (0.019 * h_f).max(2.0);
 
-            let mut luma_sum = 0.0f64;
-            let mut count = 0u64;
-            for py in cy0..cy1 {
-                let row_base = py as usize * frame_w;
-                for px in cx0..cx1 {
-                    let idx = (row_base + px as usize) * 4;
-                    let r = f64::from(rgba[idx]);
-                    let g = f64::from(rgba[idx + 1]);
-                    let b = f64::from(rgba[idx + 2]);
-                    luma_sum += 0.2126 * r + 0.7152 * g + 0.0722 * b;
-                    count += 1;
+    // Elliptical annulus strictly outside the opaque circular portrait disc (excluding blonde hair
+    // inside the avatar) while capturing the bright golden selection ring and diagonal slash.
+    let excl_rx = (0.020 * w_f).max(3.0);
+    let excl_ry = (0.036 * h_f).max(3.0);
+    let ring_rx = (0.031 * w_f).max(5.0);
+    let ring_ry = (0.055 * h_f).max(5.0);
+
+    for (slot_idx, &yc_norm) in SIDEBAR_PORTRAIT_CENTER_YS.iter().enumerate() {
+        let yc_f = yc_norm * h_f;
+
+        // 1. 3×3 luma grid inside the opaque portrait face box `[xc - rx, xc + rx] x [yc - ry, yc + ry]`.
+        let bx0 = (xc_f - rx_f).floor().clamp(0.0, w_f - 1.0) as u32;
+        let bx1 = (xc_f + rx_f).ceil().clamp(f64::from(bx0 + 1), w_f) as u32;
+        let by0 = (yc_f - ry_f).floor().clamp(0.0, h_f - 1.0) as u32;
+        let by1 = (yc_f + ry_f).ceil().clamp(f64::from(by0 + 1), h_f) as u32;
+        let bw = bx1 - bx0;
+        let bh = by1 - by0;
+
+        for gy in 0..3u32 {
+            let cy0 = by0 + (gy * bh) / 3;
+            let cy1 = (by0 + ((gy + 1) * bh) / 3).max(cy0 + 1).min(height);
+            for gx in 0..3u32 {
+                let cx0 = bx0 + (gx * bw) / 3;
+                let cx1 = (bx0 + ((gx + 1) * bw) / 3).max(cx0 + 1).min(width);
+
+                let mut luma_sum = 0.0f64;
+                let mut count = 0u64;
+                for py in cy0..cy1 {
+                    let row_base = py as usize * frame_w;
+                    for px in cx0..cx1 {
+                        let idx = (row_base + px as usize) * 4;
+                        let r = f64::from(rgba[idx]);
+                        let g = f64::from(rgba[idx + 1]);
+                        let b = f64::from(rgba[idx + 2]);
+                        luma_sum += 0.2126 * r + 0.7152 * g + 0.0722 * b;
+                        count += 1;
+                    }
+                }
+                if count > 0 {
+                    fp[slot_idx * 9 + (gy * 3 + gx) as usize] =
+                        (luma_sum / count as f64).round().clamp(0.0, 255.0) as u8;
                 }
             }
-            if count > 0 {
-                grid[(gy * 8 + gx) as usize] =
-                    (luma_sum / count as f64).round().clamp(0.0, 255.0) as u8;
+        }
+
+        // 2. Golden selection ring score in the surrounding elliptical annulus.
+        let ax0 = (xc_f - ring_rx).floor().clamp(0.0, w_f - 1.0) as u32;
+        let ax1 = (xc_f + ring_rx).ceil().clamp(f64::from(ax0 + 1), w_f) as u32;
+        let ay0 = (yc_f - ring_ry).floor().clamp(0.0, h_f - 1.0) as u32;
+        let ay1 = (yc_f + ring_ry).ceil().clamp(f64::from(ay0 + 1), h_f) as u32;
+
+        let mut gold_hits = 0u64;
+        let mut annulus_total = 0u64;
+        for py in ay0..ay1 {
+            let dy = f64::from(py) + 0.5 - yc_f;
+            let dy_in = dy / excl_ry;
+            let dy_out = dy / ring_ry;
+            let dy_in_sq = dy_in * dy_in;
+            let dy_out_sq = dy_out * dy_out;
+            let row_base = py as usize * frame_w;
+            for px in ax0..ax1 {
+                let dx = f64::from(px) + 0.5 - xc_f;
+                let dx_out = dx / ring_rx;
+                if dx_out * dx_out + dy_out_sq > 1.0 {
+                    continue;
+                }
+                let dx_in = dx / excl_rx;
+                if dx_in * dx_in + dy_in_sq < 1.0 {
+                    continue;
+                }
+                annulus_total += 1;
+                let idx = (row_base + px as usize) * 4;
+                if is_sidebar_golden_ring_pixel(rgba[idx], rgba[idx + 1], rgba[idx + 2]) {
+                    gold_hits += 1;
+                }
             }
+        }
+
+        if annulus_total > 0 {
+            let gold_frac = gold_hits as f64 / annulus_total as f64;
+            fp[54 + slot_idx] = (gold_frac * 2000.0).round().clamp(0.0, 255.0) as u8;
         }
     }
 
-    Some(grid)
+    Some(fp)
 }
 
-/// Returns `true` when the `8x8` right-sidebar portrait strip fingerprint changed by more than
-/// [`SIDEBAR_FINGERPRINT_CHANGE_THRESHOLD`] (`12.0` mean absolute luma difference), indicating
-/// that the user switched or scrolled to another Resonator outside the Overview tab.
+/// Returns the dominant golden-ringed portrait slot index (`0..6`) when that slot has a clear
+/// golden selection ring (`>= 25`) standing out above the runner-up slot.
+fn dominant_sidebar_golden_slot(fp: &[u8; 64]) -> Option<usize> {
+    let mut best_idx = 0usize;
+    let mut best_score = 0u8;
+    let mut second_score = 0u8;
+
+    for (idx, &score) in fp[54..60].iter().enumerate() {
+        if score > best_score {
+            second_score = best_score;
+            best_score = score;
+            best_idx = idx;
+        } else if score > second_score {
+            second_score = score;
+        }
+    }
+
+    if best_score >= SIDEBAR_GOLDEN_RING_MIN_SCORE && best_score >= second_score.saturating_add(10)
+    {
+        Some(best_idx)
+    } else {
+        None
+    }
+}
+
+/// Returns `true` when the right-sidebar portrait fingerprint indicates the user switched or
+/// scrolled to another Resonator:
+///
+/// 1. The dominant golden-ringed portrait slot (`0..6`, score `>= 25`) changed between `prev` and
+///    `curr` (clicking another visible character in the sidebar), OR
+/// 2. The median per-disc luma difference across the 6 opaque portrait interiors exceeds
+///    [`SIDEBAR_FINGERPRINT_CHANGE_THRESHOLD`] (`14.0`, meaning the sidebar scrolled).
 #[must_use]
 pub fn sidebar_fingerprint_changed(prev: &[u8; 64], curr: &[u8; 64]) -> bool {
-    let sum_abs_diff: u32 = prev
-        .iter()
-        .zip(curr.iter())
-        .map(|(&a, &b)| u32::from(a.abs_diff(b)))
-        .sum();
-    (f64::from(sum_abs_diff) / 64.0) > SIDEBAR_FINGERPRINT_CHANGE_THRESHOLD
+    if let (Some(prev_slot), Some(curr_slot)) = (
+        dominant_sidebar_golden_slot(prev),
+        dominant_sidebar_golden_slot(curr),
+    ) {
+        if prev_slot != curr_slot {
+            return true;
+        }
+    }
+
+    let mut disc_diffs = [0.0f64; 6];
+    for (slot_idx, slot_diff) in disc_diffs.iter_mut().enumerate() {
+        let base = slot_idx * 9;
+        let sum_abs: u32 = prev[base..base + 9]
+            .iter()
+            .zip(curr[base..base + 9].iter())
+            .map(|(&a, &b)| u32::from(a.abs_diff(b)))
+            .sum();
+        *slot_diff = f64::from(sum_abs) / 9.0;
+    }
+    disc_diffs.sort_by(|a, b| a.total_cmp(b));
+    let median_diff = (disc_diffs[2] + disc_diffs[3]) / 2.0;
+    median_diff > SIDEBAR_FINGERPRINT_CHANGE_THRESHOLD
 }
 
 /// Calibrated 16:9 normalized wide lower Forte strip covering all 5 skill badges and their
@@ -4631,12 +4876,63 @@ fn contains_word_bounded(haystack: &str, needle: &str) -> bool {
         if left_ok && right_ok {
             return true;
         }
-        start = idx + 1;
+        let step = haystack[idx..].chars().next().map_or(1, char::len_utf8);
+        start = idx + step;
     }
     false
 }
 
+fn is_bare_weapon_class_header(raw: &str) -> bool {
+    let norm = normalize_alnum_spaces(raw);
+    matches!(
+        norm.as_str(),
+        "broadblade"
+            | "sword"
+            | "pistols"
+            | "gauntlets"
+            | "rectifier"
+            | "epee"
+            | "lame large"
+            | "pistolets"
+            | "gantelets"
+            | "redresseur"
+            | "rectificateur"
+    )
+}
+
+fn candidate_allowed_for_known_name(raw_cand: &str, known_name: &str, weapon_mode: bool) -> bool {
+    if !weapon_mode {
+        return true;
+    }
+    if is_bare_weapon_class_header(raw_cand) {
+        return false;
+    }
+    if known_name.contains('#') {
+        let has_hash_or_digit =
+            raw_cand.contains('#') || raw_cand.chars().any(|c| c.is_ascii_digit());
+        if !has_hash_or_digit {
+            return false;
+        }
+        let required_digits: String = known_name.chars().filter(|c| c.is_ascii_digit()).collect();
+        if !required_digits.is_empty() {
+            let cand_compact = normalize_compact(raw_cand);
+            if !cand_compact.contains(&required_digits) {
+                return false;
+            }
+        }
+    }
+    true
+}
+
 fn fuzzy_match_known_name(candidates: &[String], known_names: &[&str]) -> Option<String> {
+    fuzzy_match_known_name_with_mode(candidates, known_names, false)
+}
+
+fn fuzzy_match_known_name_with_mode(
+    candidates: &[String],
+    known_names: &[&str],
+    weapon_mode: bool,
+) -> Option<String> {
     let entries: Vec<(&str, String, String, String, usize)> = known_names
         .iter()
         .copied()
@@ -4664,6 +4960,9 @@ fn fuzzy_match_known_name(candidates: &[String], known_names: &[&str]) -> Option
             continue;
         }
         for &(name, _, ref compact, _, _) in &entries {
+            if !candidate_allowed_for_known_name(cand, name, weapon_mode) {
+                continue;
+            }
             if cand_compact == *compact {
                 let better = match exact_best {
                     None => true,
@@ -4690,6 +4989,9 @@ fn fuzzy_match_known_name(candidates: &[String], known_names: &[&str]) -> Option
             continue;
         }
         for &(name, ref spaced, _, _, _) in &entries {
+            if !candidate_allowed_for_known_name(cand, name, weapon_mode) {
+                continue;
+            }
             if spaced.len() >= 4 && contains_word_bounded(&cand_spaced, spaced) {
                 let better = match substr_best {
                     None => true,
@@ -4721,6 +5023,9 @@ fn fuzzy_match_known_name(candidates: &[String], known_names: &[&str]) -> Option
         let words: Vec<&str> = cand_spaced.split_whitespace().collect();
 
         for &(name, _, ref compact, ref lookalike, word_count) in &entries {
+            if !candidate_allowed_for_known_name(cand, name, weapon_mode) {
+                continue;
+            }
             let mut slices_to_score: Vec<String> = Vec::new();
             let full_compact = normalize_compact(&cand_spaced);
             if !full_compact.is_empty() {
@@ -4825,7 +5130,7 @@ fn parse_weapon_level_from_line(line: &str) -> Option<u8> {
                     }
                 }
             }
-            search_from = idx + 1;
+            search_from = idx + prefix.len();
         }
     }
 
@@ -4834,8 +5139,10 @@ fn parse_weapon_level_from_line(line: &str) -> Option<u8> {
         let left = lower[..slash_idx].trim_end();
         let right = lower[slash_idx + 1..].trim_start();
         let left_digit_start = left
-            .rfind(|c: char| !c.is_ascii_digit())
-            .map_or(0, |pos| pos + 1);
+            .char_indices()
+            .rev()
+            .find(|&(_, c)| !c.is_ascii_digit())
+            .map_or(0, |(pos, c)| pos + c.len_utf8());
         let left_num_str = &left[left_digit_start..];
         if left_num_str.is_empty() || left_num_str.len() > 2 {
             continue;
@@ -4942,7 +5249,7 @@ fn parse_weapon_rank_from_line_with_shorthand(line: &str, allow_standalone_r: bo
                     return Some(rank);
                 }
             }
-            search_from = idx + 1;
+            search_from = after_idx;
         }
     }
 
@@ -5037,15 +5344,31 @@ fn parse_weapon_equipped_resonator(
     None
 }
 
+/// Parses an `"Equipped by <Resonator>"` / `"Équipé par <Resonator>"` OCR strip against
+/// `known_resonator_names`, returning the matched display name when found.
+#[must_use]
+pub fn parse_equipped_by_resonator_from_ocr(
+    raw_ocr_text: &str,
+    known_resonator_names: &[&str],
+) -> Option<String> {
+    let lines: Vec<&str> = raw_ocr_text
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect();
+    if lines.is_empty() {
+        return None;
+    }
+    parse_weapon_equipped_resonator(&lines, known_resonator_names)
+}
+
 fn is_weapon_metadata_or_stat_line(line: &str) -> bool {
     let norm = normalize_alnum_spaces(line);
     if norm.is_empty() {
         return true;
     }
-    matches!(
-        norm.as_str(),
-        "broadblade" | "sword" | "pistols" | "gauntlets" | "rectifier"
-    ) || norm.starts_with("equipped")
+    is_bare_weapon_class_header(line)
+        || norm.starts_with("equipped")
         || norm.starts_with("equipe")
         || norm.starts_with("syntonization")
         || norm.starts_with("syntonisation")
@@ -5062,6 +5385,8 @@ fn strip_inline_level_or_rank(line: &str) -> String {
     let lower: String = line.chars().map(fold_latin_char).collect();
     let mut cut = lower.len();
     for marker in [
+        " level ",
+        " niveau ",
         " lv.",
         " lv ",
         " niv.",
@@ -5128,6 +5453,9 @@ pub fn parse_weapon_bag_ocr_text(
             continue;
         }
         let cleaned = strip_inline_level_or_rank(line);
+        if is_bare_weapon_class_header(&cleaned) {
+            continue;
+        }
         if !cleaned.is_empty() {
             weapon_candidates.push(cleaned.clone());
             title_lines.push(cleaned);
@@ -5143,7 +5471,8 @@ pub fn parse_weapon_bag_ocr_text(
         }
     }
 
-    let weapon_name = fuzzy_match_known_name(&weapon_candidates, known_weapon_names);
+    let weapon_name =
+        fuzzy_match_known_name_with_mode(&weapon_candidates, known_weapon_names, true);
 
     if weapon_name.is_none() {
         warnings.push("Could not match any known weapon name from OCR text".to_string());
@@ -7957,6 +8286,228 @@ mod tests {
             partial_calls.load(std::sync::atomic::Ordering::SeqCst),
             3,
             "1 wide strip call + 2 missing badge fallback calls"
+        );
+    }
+
+    #[test]
+    fn lot33b_utf8_punctuation_and_em_dash_never_panic_in_weapon_parsers() {
+        let weapons = &["Variation", "Lethean Elegy", "Rectifier#25"];
+        let resonators = &["Phrolova", "Shorekeeper", "Yangyang"];
+
+        // Em-dash / yen / smart quotes / French accents directly adjacent to slashes and markers
+        // must never panic on UTF-8 char boundaries.
+        assert_eq!(parse_weapon_level_from_line("—/90"), None);
+        assert_eq!(parse_weapon_level_from_line("Lv.80—/90"), Some(80));
+        assert_eq!(parse_weapon_level_from_line("¥—/90"), None);
+        assert_eq!(parse_weapon_level_from_line("é‘’80/90"), Some(80));
+
+        let parsed = parse_weapon_bag_ocr_text(
+            "Variation\n—/90\nLv.80—/90\nRank 5 — ‘é’\nEquipped by Shorekeeper",
+            weapons,
+            resonators,
+        );
+        assert_eq!(parsed.weapon_name.as_deref(), Some("Variation"));
+        assert_eq!(parsed.level, Some(80));
+        assert_eq!(parsed.rank, Some(5));
+        assert_eq!(parsed.equipped_by_resonator.as_deref(), Some("Shorekeeper"));
+    }
+
+    #[test]
+    fn lot33b_preprocess_dark_panel_preserves_vivid_rarity_colored_titles() {
+        // 6x1 RGBA: dark bg, 4★ purple (#C470FF), 5★ gold (#F2C964), 3★ blue (#58B4FF), 2★ green (#60DC82), misty light-blue bg
+        let rgba: Vec<u8> = vec![
+            38, 42, 50, 255, // dark bg -> white
+            196, 112, 255, 255, // 4★ purple (Variation) -> crisp dark ink
+            242, 201, 100, 255, // 5★ gold -> crisp dark ink
+            88, 180, 255, 255, // 3★ blue -> crisp dark ink
+            96, 220, 130, 255, // 2★ green -> crisp dark ink
+            70, 76, 84, 255, // translucent dark panel -> white
+        ];
+
+        let border = 4;
+        let out = preprocess_dark_panel_for_ocr(6, 1, &rgba, border, 123)
+            .expect("dark panel with rarity colors");
+        let luma_at = |x: u32| -> u8 {
+            let idx = (border as usize * out.width() as usize + (border + x) as usize) * 4;
+            out.rgba()[idx]
+        };
+
+        assert!(
+            luma_at(0) >= 245,
+            "dark bg must be white, got {}",
+            luma_at(0)
+        );
+        assert!(
+            luma_at(1) <= 25,
+            "4★ purple must be crisp dark ink, got {}",
+            luma_at(1)
+        );
+        assert!(
+            luma_at(2) <= 25,
+            "5★ gold must be crisp dark ink, got {}",
+            luma_at(2)
+        );
+        assert!(
+            luma_at(3) <= 25,
+            "3★ blue must be crisp dark ink, got {}",
+            luma_at(3)
+        );
+        assert!(
+            luma_at(4) <= 25,
+            "2★ green must be crisp dark ink, got {}",
+            luma_at(4)
+        );
+        assert!(
+            luma_at(5) >= 245,
+            "translucent dark bg must be white, got {}",
+            luma_at(5)
+        );
+    }
+
+    #[test]
+    fn lot33b_preprocess_gold_text_on_light_bg_isolates_equipped_by_strip() {
+        // 4x1 RGBA: bright light-blue sky glow, white mist, warm golden text, deeper golden edge
+        let rgba: Vec<u8> = vec![
+            145, 178, 198, 255, // light-blue Backpack glow -> cleared to white
+            235, 240, 245, 255, // bright white mist -> cleared to white
+            230, 206, 126, 255, // warm gold "Equipped by ..." -> black ink
+            195, 172, 118, 255, // warm gold stroke -> dark ink
+        ];
+        let border = 4;
+        let out =
+            preprocess_gold_text_on_light_bg_for_ocr(4, 1, &rgba, border, 456).expect("gold strip");
+        let px_at = |x: u32| -> u8 {
+            let idx = (border as usize * out.width() as usize + (border + x) as usize) * 4;
+            out.rgba()[idx]
+        };
+
+        assert_eq!(px_at(0), 255);
+        assert_eq!(px_at(1), 255);
+        assert_eq!(px_at(2), 0);
+        assert_eq!(px_at(3), 0);
+        assert_eq!(count_preprocessed_ink_pixels(&out), 2);
+    }
+
+    #[test]
+    fn lot33b_bare_weapon_class_never_matches_hash_weapons_while_variation_and_hash_exact_match() {
+        let weapons = &[
+            "Variation",
+            "Rectifier#25",
+            "Sword#18",
+            "Broadblade#41",
+            "Pistols#26",
+            "Gauntlets#21D",
+        ];
+        let resonators = &["Shorekeeper", "Phrolova", "Yangyang"];
+
+        for bare_text in [
+            "Rectifier\nLevel 90/90\nATK 337\nRank 1",
+            "Rectifier / #\nLevel 90/90",
+            "Sword\nLevel 90/90",
+            "Broadblade\nLevel 90/90",
+            "Pistols\nLevel 90/90",
+            "Gauntlets\nLevel 90/90",
+            "Épée\nNiveau 90/90",
+            "Lame large\nNiveau 90/90",
+            "Pistolets\nNiveau 90/90",
+            "Gantelets\nNiveau 90/90",
+            "Redresseur\nNiveau 90/90",
+            "Rectifier Level 90/90",
+        ] {
+            let parsed = parse_weapon_bag_ocr_text(bare_text, weapons, resonators);
+            assert_eq!(
+                parsed.weapon_name, None,
+                "bare weapon class header `{bare_text}` must NEVER match a #XX catalog weapon"
+            );
+        }
+
+        let variation = parse_weapon_bag_ocr_text(
+            "Variation\nRectifier\nLevel 90/90\nRank 1\nEquipped by Shorekeeper",
+            weapons,
+            resonators,
+        );
+        assert_eq!(variation.weapon_name.as_deref(), Some("Variation"));
+        assert_eq!(variation.level, Some(90));
+        assert_eq!(variation.rank, Some(1));
+        assert_eq!(
+            variation.equipped_by_resonator.as_deref(),
+            Some("Shorekeeper")
+        );
+
+        let rect25 = parse_weapon_bag_ocr_text(
+            "Rectifier#25\nRectifier\nLevel 90/90\nRank 5",
+            weapons,
+            resonators,
+        );
+        assert_eq!(rect25.weapon_name.as_deref(), Some("Rectifier#25"));
+    }
+
+    #[test]
+    fn lot33b_sidebar_fingerprint_ignores_3d_bg_changes_and_detects_golden_ring_click() {
+        let make_sidebar_frame = |bg: [u8; 4], selected_slot: usize| -> Frame {
+            let w = 1280u32;
+            let h = 720u32;
+            let mut rgba = vec![0u8; (w * h * 4) as usize];
+            for px in rgba.as_chunks_mut::<4>().0 {
+                px.copy_from_slice(&bg);
+            }
+            let xc = (0.946 * w as f64) as i32;
+            let rx_in = (0.014 * w as f64) as i32;
+            let ry_in = (0.024 * h as f64) as i32;
+            let ring_rx = (0.027 * w as f64) as i32;
+            let ring_ry = (0.048 * h as f64) as i32;
+            let slot_colors: [[u8; 4]; 6] = [
+                [170, 185, 190, 255],
+                [90, 105, 95, 255],
+                [115, 160, 210, 255],
+                [220, 145, 170, 255],
+                [75, 80, 90, 255],
+                [210, 195, 165, 255],
+            ];
+            for (slot_idx, &yf) in [0.20f64, 0.32, 0.44, 0.56, 0.68, 0.80].iter().enumerate() {
+                let yc = (yf * h as f64) as i32;
+                // Draw golden selection ring around selected slot
+                if slot_idx == selected_slot {
+                    for py in (yc - ring_ry).max(0)..(yc + ring_ry).min(h as i32) {
+                        for px in (xc - ring_rx).max(0)..(xc + ring_rx).min(w as i32) {
+                            let dx = (px - xc) as f64 / ring_rx as f64;
+                            let dy = (py - yc) as f64 / ring_ry as f64;
+                            let r2 = dx * dx + dy * dy;
+                            if (0.72..=1.0).contains(&r2) {
+                                let idx = (py as usize * w as usize + px as usize) * 4;
+                                rgba[idx..idx + 4].copy_from_slice(&[240, 215, 120, 255]);
+                            }
+                        }
+                    }
+                }
+                // Draw opaque portrait interior disc
+                for py in (yc - ry_in).max(0)..(yc + ry_in).min(h as i32) {
+                    for px in (xc - rx_in).max(0)..(xc + rx_in).min(w as i32) {
+                        let idx = (py as usize * w as usize + px as usize) * 4;
+                        rgba[idx..idx + 4].copy_from_slice(&slot_colors[slot_idx]);
+                    }
+                }
+            }
+            Frame::try_new(0, w, h, rgba).expect("sidebar frame")
+        };
+
+        // Same character selected (slot 0) while 3D camera background behind sidebar swings from
+        // dark space to bright blue-white aura -> MUST NOT trigger a false switch!
+        let phrolova_weapon = make_sidebar_frame([18, 22, 30, 255], 0);
+        let phrolova_forte = make_sidebar_frame([160, 190, 215, 255], 0);
+        let qiuyuan_overview = make_sidebar_frame([18, 22, 30, 255], 1);
+
+        let fp_w = compute_right_sidebar_fingerprint(&phrolova_weapon).expect("fp_w");
+        let fp_f = compute_right_sidebar_fingerprint(&phrolova_forte).expect("fp_f");
+        let fp_q = compute_right_sidebar_fingerprint(&qiuyuan_overview).expect("fp_q");
+
+        assert!(
+            !sidebar_fingerprint_changed(&fp_w, &fp_f),
+            "changing 3D background behind opaque portraits must NOT trigger character switch"
+        );
+        assert!(
+            sidebar_fingerprint_changed(&fp_w, &fp_q),
+            "moving golden selection ring from slot 0 to slot 1 MUST trigger character switch"
         );
     }
 }

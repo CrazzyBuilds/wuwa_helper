@@ -12,10 +12,12 @@ use tauri::{AppHandle, Emitter, Manager, State};
 use wuwa_capture::platform::{default_frame_source_for_target, default_ocr_engine};
 use wuwa_capture::ports::{CaptureError, Frame, FrameSource, OcrEngine};
 use wuwa_capture::roi::{
-    compute_right_sidebar_fingerprint, crop_roi_rgba, detect_forte_bonus_nodes,
-    detect_frame_change, detect_resonance_chain_sequence, extract_forte_screen_with_ocr,
-    parse_weapon_bag_ocr_text, preprocess_dark_panel_for_ocr, HudCalibrationProfile,
-    NormalizedRect, ParsedWeaponBagCard, RIGHT_SIDEBAR_PORTRAIT_ROI,
+    compute_right_sidebar_fingerprint, count_preprocessed_ink_pixels, crop_roi_rgba,
+    detect_forte_bonus_nodes, detect_frame_change, detect_resonance_chain_sequence,
+    extract_forte_screen_with_ocr, parse_equipped_by_resonator_from_ocr, parse_weapon_bag_ocr_text,
+    preprocess_dark_panel_for_ocr, preprocess_gold_text_on_light_bg_for_ocr, HudCalibrationProfile,
+    NormalizedRect, ParsedWeaponBagCard, BACKPACK_EQUIPPED_BY_STRIP_ROI,
+    RIGHT_SIDEBAR_PORTRAIT_ROI,
 };
 use wuwa_data::error::DataError;
 use wuwa_data::import::{
@@ -841,6 +843,22 @@ pub(super) fn scan_frame_for_roster_with_mask(
         {
             if right_item.weapon_id.is_some() && right_item.source_screen == "resonator_weapon" {
                 right_item.source_screen = "backpack_weapon".to_string();
+            }
+            if right_item.source_screen == "backpack_weapon" && right_item.resonator_id.is_none() {
+                let known_resonator_names: Vec<&str> =
+                    dataset.resonators.iter().map(|r| r.name.as_str()).collect();
+                if let Some(matched_name) =
+                    recover_backpack_equipped_by_from_gold_strip(frame, ocr, &known_resonator_names)
+                {
+                    if let Some(res) = dataset
+                        .resonators
+                        .iter()
+                        .find(|r| r.name.eq_ignore_ascii_case(&matched_name))
+                    {
+                        right_item.resonator_id = Some(res.id.clone());
+                        right_item.resonator_name = Some(res.name.clone());
+                    }
+                }
             }
             Ok((right_item, None))
         }
@@ -2326,6 +2344,26 @@ fn weapon_scan_signature(result: &WeaponScanResult) -> String {
     )
 }
 
+/// Recovers `"Equipped by <Resonator>"` from the bottom-right golden-text strip
+/// (`x: 0.68..0.98, y: 0.78..0.88`) over the bright light-blue Backpack backdrop.
+fn recover_backpack_equipped_by_from_gold_strip(
+    frame: &Frame,
+    ocr: &dyn OcrEngine,
+    known_resonator_names: &[&str],
+) -> Option<String> {
+    let (sw, sh, srgba) = crop_roi_rgba(frame, BACKPACK_EQUIPPED_BY_STRIP_ROI).ok()?;
+    let pre =
+        preprocess_gold_text_on_light_bg_for_ocr(sw, sh, &srgba, 16, frame.timestamp_ms).ok()?;
+    if count_preprocessed_ink_pixels(&pre) < 15 {
+        return None;
+    }
+    let strip_text = ocr.read_text(&pre).ok()?;
+    if strip_text.trim().is_empty() {
+        return None;
+    }
+    parse_equipped_by_resonator_from_ocr(&strip_text, known_resonator_names)
+}
+
 fn scan_weapon_panel_dual_pass(
     frame: &Frame,
     roi: NormalizedRect,
@@ -2342,50 +2380,73 @@ fn scan_weapon_panel_dual_pass(
         (score_parsed_weapon_card(&parsed), parsed, text.clone())
     });
 
-    if let Some((score1, ref parsed, ref text)) = pass1_scored {
+    let mut chosen = if let Some((score1, ref parsed, ref text)) = pass1_scored {
         if parsed.weapon_name.is_some()
             && parsed.level.is_some()
             && parsed.rank.is_some()
             && parsed.warnings.is_empty()
         {
-            return Ok((score1, parsed.clone(), text.clone()));
+            Some((score1, parsed.clone(), text.clone()))
+        } else {
+            None
         }
-    }
+    } else {
+        None
+    };
 
-    let raw_crop = Frame::try_new(frame.timestamp_ms, w, h, rgba)?;
-    let pass2_ocr = ocr.read_text(&raw_crop);
-    let pass2_scored = pass2_ocr.as_ref().ok().map(|text| {
-        let parsed = parse_weapon_bag_ocr_text(text, known_weapon_names, known_resonator_names);
-        (score_parsed_weapon_card(&parsed), parsed, text.clone())
-    });
+    if chosen.is_none() {
+        let raw_crop = Frame::try_new(frame.timestamp_ms, w, h, rgba)?;
+        let pass2_ocr = ocr.read_text(&raw_crop);
+        let pass2_scored = pass2_ocr.as_ref().ok().map(|text| {
+            let parsed = parse_weapon_bag_ocr_text(text, known_weapon_names, known_resonator_names);
+            (score_parsed_weapon_card(&parsed), parsed, text.clone())
+        });
 
-    match (pass1_scored, pass2_scored) {
-        (Some((s1, p1, t1)), Some((s2, p2, t2))) => {
-            if s1 >= s2 {
-                Ok((s1, p1, t1))
-            } else {
-                Ok((s2, p2, t2))
+        chosen = match (pass1_scored, pass2_scored) {
+            (Some((s1, p1, t1)), Some((s2, p2, t2))) => {
+                if s1 >= s2 {
+                    Some((s1, p1, t1))
+                } else {
+                    Some((s2, p2, t2))
+                }
             }
-        }
-        (Some(res), None) | (None, Some(res)) => Ok(res),
-        (None, None) => match pass1_ocr {
-            Err(err) => Err(IpcError::from(err)),
-            Ok(_) => match pass2_ocr {
-                Err(err) => Err(IpcError::from(err)),
-                Ok(_) => Ok((
-                    0,
-                    ParsedWeaponBagCard {
-                        weapon_name: None,
-                        level: None,
-                        rank: None,
-                        equipped_by_resonator: None,
-                        warnings: vec!["Weapon OCR text was empty".to_string()],
-                    },
-                    String::new(),
-                )),
+            (Some(res), None) | (None, Some(res)) => Some(res),
+            (None, None) => match pass1_ocr {
+                Err(err) => return Err(IpcError::from(err)),
+                Ok(_) => match pass2_ocr {
+                    Err(err) => return Err(IpcError::from(err)),
+                    Ok(_) => Some((
+                        0,
+                        ParsedWeaponBagCard {
+                            weapon_name: None,
+                            level: None,
+                            rank: None,
+                            equipped_by_resonator: None,
+                            warnings: vec!["Weapon OCR text was empty".to_string()],
+                        },
+                        String::new(),
+                    )),
+                },
             },
-        },
+        };
     }
+
+    let (mut score, mut parsed, mut text) = chosen.expect("chosen weapon scan result");
+    if parsed.weapon_name.is_some() && parsed.equipped_by_resonator.is_none() {
+        if let Some(matched_name) =
+            recover_backpack_equipped_by_from_gold_strip(frame, ocr, known_resonator_names)
+        {
+            parsed.equipped_by_resonator = Some(matched_name.clone());
+            if !text.is_empty() {
+                text.push('\n');
+            }
+            text.push_str("Equipped by ");
+            text.push_str(&matched_name);
+            score = score_parsed_weapon_card(&parsed);
+        }
+    }
+
+    Ok((score, parsed, text))
 }
 
 /// Scans a single captured frame for a Weapon card: tries the right-side Backpack → Weapons

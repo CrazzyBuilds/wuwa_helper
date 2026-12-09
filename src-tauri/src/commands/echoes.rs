@@ -15,9 +15,11 @@ use wuwa_capture::platform::{default_frame_source_for_target, default_ocr_engine
 use wuwa_capture::ports::{CaptureError, Frame, FrameSource, OcrEngine};
 use wuwa_capture::roi::{
     classify_backpack_sonata_icon, compose_temporal_min_frame, compute_right_sidebar_fingerprint,
-    crop_roi_rgba, detect_forte_bonus_nodes, detect_frame_change, detect_resonance_chain_sequence,
-    echo_backpack_title_roi, preprocess_dark_panel_for_ocr, sidebar_fingerprint_changed,
-    HudCalibrationProfile, NormalizedRect,
+    count_preprocessed_ink_pixels, crop_roi_rgba, detect_forte_bonus_nodes, detect_frame_change,
+    detect_resonance_chain_sequence, echo_backpack_title_roi, parse_equipped_by_resonator_from_ocr,
+    preprocess_dark_panel_for_ocr, preprocess_gold_text_on_light_bg_for_ocr,
+    sidebar_fingerprint_changed, HudCalibrationProfile, NormalizedRect,
+    BACKPACK_EQUIPPED_BY_STRIP_ROI,
 };
 use wuwa_data::import::{
     export_inventory_snapshot, import_echoes_from_json, parse_discord_card_ocr,
@@ -767,6 +769,52 @@ fn maybe_recover_echo_title_from_backpack_roi(
     }
 }
 
+/// When a parsed single Backpack Echo missed its golden `"Equipped by <Resonator>"` line over
+/// the bright light-blue bottom-right glow (`x: 0.68..0.98, y: 0.78..0.88`), isolates warm-gold
+/// text pixels via [`preprocess_gold_text_on_light_bg_for_ocr`] and recovers the owning Resonator
+/// ID in a single lightweight 1-line OCR pass.
+fn maybe_recover_echo_equipped_by_from_backpack_roi(
+    frame: &Frame,
+    card: &mut ParsedDiscordCard,
+    ocr: &dyn OcrEngine,
+    dataset: Option<&StaticDataset>,
+) {
+    if card.echoes.len() != 1 || card.echoes[0].locked_by_resonator.is_some() {
+        return;
+    }
+    let Some(ds) = dataset else {
+        return;
+    };
+    let Ok((sw, sh, srgba)) = crop_roi_rgba(frame, BACKPACK_EQUIPPED_BY_STRIP_ROI) else {
+        return;
+    };
+    let Ok(pre) = preprocess_gold_text_on_light_bg_for_ocr(sw, sh, &srgba, 16, frame.timestamp_ms)
+    else {
+        return;
+    };
+    if count_preprocessed_ink_pixels(&pre) < 15 {
+        return;
+    }
+    let Ok(strip_text) = ocr.read_text(&pre) else {
+        return;
+    };
+    if strip_text.trim().is_empty() {
+        return;
+    }
+    let known_resonator_names: Vec<&str> = ds.resonators.iter().map(|r| r.name.as_str()).collect();
+    let Some(matched_name) =
+        parse_equipped_by_resonator_from_ocr(&strip_text, &known_resonator_names)
+    else {
+        return;
+    };
+    let canonical_id = ds
+        .resonators
+        .iter()
+        .find(|r| r.name.eq_ignore_ascii_case(&matched_name))
+        .map_or(matched_name, |r| r.id.clone());
+    card.echoes[0].locked_by_resonator = Some(canonical_id);
+}
+
 /// Recovers missing (`"Unknown"` or empty) Sonata set names on parsed Backpack Echoes by
 /// inspecting the circular Sonata icon color ring beside `+level` and restricting classification
 /// strictly to the Echo species' legal `sonata_set_ids` in `dataset`.
@@ -851,6 +899,9 @@ pub fn test_echo_capture_diagnostics_with_dataset(
         ) {
             Ok(mut card) => {
                 maybe_recover_echo_title_from_backpack_roi(&frame, &mut card, engine, dataset);
+                maybe_recover_echo_equipped_by_from_backpack_roi(
+                    &frame, &mut card, engine, dataset,
+                );
                 if let Some(ds) = dataset {
                     refine_parsed_echoes_with_dataset(&mut card, ds);
                     recover_unknown_echo_sonatas_from_frame(&frame, &mut card, ds);
@@ -951,6 +1002,7 @@ fn scan_echo_panel_single_frame(
     let (w, h, rgba) = crop_roi_rgba(frame, echo_roi)?;
     let mut card = scan_echo_panel_dual_pass(w, h, &rgba, frame.timestamp_ms, ocr, dataset)?;
     maybe_recover_echo_title_from_backpack_roi(frame, &mut card, ocr, dataset);
+    maybe_recover_echo_equipped_by_from_backpack_roi(frame, &mut card, ocr, dataset);
     if let Some(ds) = dataset {
         recover_unknown_echo_sonatas_from_frame(frame, &mut card, ds);
     }
@@ -1008,6 +1060,7 @@ fn scan_echo_panel_from_frames(
             dataset,
         )?;
         maybe_recover_echo_title_from_backpack_roi(latest, &mut card, ocr, dataset);
+        maybe_recover_echo_equipped_by_from_backpack_roi(latest, &mut card, ocr, dataset);
         if let Some(ds) = dataset {
             recover_unknown_echo_sonatas_from_frame(latest, &mut card, ds);
         }
@@ -1144,8 +1197,28 @@ fn echo_base_identity_key(echo: &Echo) -> String {
     )
 }
 
-fn substats_is_strict_superset(smaller: &Echo, larger: &Echo) -> bool {
-    if larger.substats.len() <= smaller.substats.len() {
+fn echo_sonata_agnostic_key(echo: &Echo) -> String {
+    let main_scaled = (echo.main_stat_value * 10_000.0).round() as i64;
+    format!(
+        "{}|{:?}|{:?}|{}",
+        echo.name.trim().to_ascii_lowercase(),
+        echo.cost,
+        echo.main_stat_kind,
+        main_scaled
+    )
+}
+
+fn is_unknown_sonata(sonata: &str) -> bool {
+    let trimmed = sonata.trim();
+    trimmed.is_empty() || trimmed.eq_ignore_ascii_case("unknown")
+}
+
+fn sonatas_compatible_for_cross_screen_merge(a: &str, b: &str) -> bool {
+    a.trim().eq_ignore_ascii_case(b.trim()) || is_unknown_sonata(a) || is_unknown_sonata(b)
+}
+
+fn substats_is_subset(smaller: &Echo, larger: &Echo) -> bool {
+    if smaller.substats.len() > larger.substats.len() {
         return false;
     }
     smaller.substats.iter().all(|s| {
@@ -1154,6 +1227,58 @@ fn substats_is_strict_superset(smaller: &Echo, larger: &Echo) -> bool {
             l.kind == s.kind && ((l.value * 10_000.0).round() as i64 - s_scaled).abs() <= 1
         })
     })
+}
+
+fn substats_is_strict_superset(smaller: &Echo, larger: &Echo) -> bool {
+    larger.substats.len() > smaller.substats.len() && substats_is_subset(smaller, larger)
+}
+
+fn substats_compatible_for_cross_screen_merge(a: &Echo, b: &Echo) -> bool {
+    if a.substats.len() == b.substats.len() {
+        return substats_is_subset(a, b) && substats_is_subset(b, a);
+    }
+    (!a.substats.is_empty() && substats_is_strict_superset(a, b))
+        || (!b.substats.is_empty() && substats_is_strict_superset(b, a))
+}
+
+/// Finds an existing Echo matching across Backpack vs Character Menu screens: same
+/// `(normalized_name, cost, main_stat_kind, main_stat_value)`, compatible Sonata (equal or at
+/// least one `"Unknown"`), and equal or strict-subset substats.
+fn find_cross_screen_echo_match(existing: &[Echo], echo: &Echo) -> Option<usize> {
+    let agnostic_key = echo_sonata_agnostic_key(echo);
+    existing.iter().position(|prev| {
+        echo_sonata_agnostic_key(prev) == agnostic_key
+            && sonatas_compatible_for_cross_screen_merge(&prev.sonata_set, &echo.sonata_set)
+            && substats_compatible_for_cross_screen_merge(prev, echo)
+    })
+}
+
+/// Merges a cross-screen scan `incoming` into `prev` in-place, always preserving the known Sonata,
+/// the richer substat list, and any newly discovered `locked_by_resonator`. Returns `true` when
+/// `prev` was meaningfully upgraded.
+fn merge_cross_screen_echo_in_place(prev: &mut Echo, incoming: &Echo) -> bool {
+    let mut changed = false;
+    if is_unknown_sonata(&prev.sonata_set) && !is_unknown_sonata(&incoming.sonata_set) {
+        prev.sonata_set = incoming.sonata_set.clone();
+        changed = true;
+    }
+    if incoming.substats.len() > prev.substats.len() {
+        prev.substats = incoming.substats.clone();
+        changed = true;
+    }
+    if incoming.locked_by_resonator.is_some()
+        && prev.locked_by_resonator != incoming.locked_by_resonator
+    {
+        prev.locked_by_resonator = incoming.locked_by_resonator.clone();
+        changed = true;
+    }
+    if incoming.quantity > prev.quantity
+        || (incoming.substats.len() == prev.substats.len() && incoming.quantity != prev.quantity)
+    {
+        prev.quantity = incoming.quantity;
+        changed = true;
+    }
+    changed
 }
 
 /// Persists unseen scanned Echoes into SQLite in a single transaction via `upsert_echoes_batch`,
@@ -1216,6 +1341,26 @@ pub fn persist_scanned_echoes_dedup(
             }
             index_by_sig.insert(sig, upgrade_idx);
             to_upsert.push(prev.clone());
+            continue;
+        }
+
+        // Cross-screen Backpack ↔ Character Menu upgrade fallback: merges an Echo whose Sonata
+        // was `"Unknown"` on one screen and resolved on the other (and/or whose substat list is
+        // equal or a strict subset), eliminating cross-screen duplicates.
+        if let Some(merge_idx) = find_cross_screen_echo_match(&existing, echo) {
+            let old_sig = echo_dedup_signature(&existing[merge_idx]);
+            let prev = &mut existing[merge_idx];
+            let changed = merge_cross_screen_echo_in_place(prev, echo);
+            let new_sig = echo_dedup_signature(prev);
+            if new_sig != old_sig {
+                index_by_sig.remove(&old_sig);
+                index_by_sig.insert(new_sig, merge_idx);
+            }
+            if changed {
+                to_upsert.push(prev.clone());
+            } else {
+                duplicate_count += 1;
+            }
             continue;
         }
 
@@ -2241,6 +2386,23 @@ fn dedup_echoes_in_memory(
             }
             index_by_sig.insert(sig, upgrade_idx);
             saved_count += 1;
+            continue;
+        }
+
+        if let Some(merge_idx) = find_cross_screen_echo_match(existing, echo) {
+            let old_sig = echo_dedup_signature(&existing[merge_idx]);
+            let prev = &mut existing[merge_idx];
+            let changed = merge_cross_screen_echo_in_place(prev, echo);
+            let new_sig = echo_dedup_signature(prev);
+            if new_sig != old_sig {
+                index_by_sig.remove(&old_sig);
+                index_by_sig.insert(new_sig, merge_idx);
+            }
+            if changed {
+                saved_count += 1;
+            } else {
+                duplicate_count += 1;
+            }
             continue;
         }
 

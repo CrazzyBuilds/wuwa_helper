@@ -760,7 +760,7 @@
         "damage_kind": "Basic",
         "forte_tree": 3,
         "scaling_stat": "Atk",
-        "mv_lvl10": 48,
+        "mv_lvl10": 40,
         "hits": 18
       },
       {
@@ -768,7 +768,7 @@
         "damage_kind": "Skill",
         "forte_tree": 1,
         "scaling_stat": "Atk",
-        "mv_lvl10": 14.2,
+        "mv_lvl10": 11.8,
         "hits": 6
       },
       {
@@ -776,7 +776,7 @@
         "damage_kind": "Heavy",
         "forte_tree": 2,
         "scaling_stat": "Atk",
-        "mv_lvl10": 9.6,
+        "mv_lvl10": 8,
         "hits": 2
       },
       {
@@ -784,7 +784,7 @@
         "damage_kind": "Echo",
         "forte_tree": null,
         "scaling_stat": "Atk",
-        "mv_lvl10": 4.8,
+        "mv_lvl10": 4.2,
         "hits": 2
       }
     ]
@@ -882,7 +882,7 @@
         "damage_kind": "Liberation",
         "forte_tree": 3,
         "scaling_stat": "Atk",
-        "mv_lvl10": 15.221,
+        "mv_lvl10": 11.6,
         "hits": 1
       },
       {
@@ -890,7 +890,7 @@
         "damage_kind": "Basic",
         "forte_tree": 2,
         "scaling_stat": "Atk",
-        "mv_lvl10": 42.5,
+        "mv_lvl10": 32.5,
         "hits": 16
       },
       {
@@ -898,7 +898,7 @@
         "damage_kind": "Skill",
         "forte_tree": 1,
         "scaling_stat": "Atk",
-        "mv_lvl10": 14.5,
+        "mv_lvl10": 11.1,
         "hits": 4
       },
       {
@@ -906,7 +906,7 @@
         "damage_kind": "Echo",
         "forte_tree": null,
         "scaling_stat": "Atk",
-        "mv_lvl10": 6.2,
+        "mv_lvl10": 4.8,
         "hits": 3
       }
     ]
@@ -1351,7 +1351,7 @@
         "damage_kind": "Liberation",
         "forte_tree": 2,
         "scaling_stat": "Atk",
-        "mv_lvl10": 34.5,
+        "mv_lvl10": 27.6,
         "hits": 9
       },
       {
@@ -1359,7 +1359,7 @@
         "damage_kind": "Liberation",
         "forte_tree": 3,
         "scaling_stat": "Atk",
-        "mv_lvl10": 21.5,
+        "mv_lvl10": 17.2,
         "hits": 10
       },
       {
@@ -1367,7 +1367,7 @@
         "damage_kind": "Skill",
         "forte_tree": 1,
         "scaling_stat": "Atk",
-        "mv_lvl10": 13.8,
+        "mv_lvl10": 11.2,
         "hits": 6
       }
     ]
@@ -1800,12 +1800,12 @@
     },
     "stat_conversions": [],
     "outro_rule": {
-      "is_teamwide": true,
+      "is_teamwide": false,
       "target_element": null,
       "element_amp": 0,
-      "target_damage_kind": null,
-      "damage_kind_amp": 0,
-      "all_dmg_amp": 0,
+      "target_damage_kind": "Liberation",
+      "damage_kind_amp": 0.25,
+      "all_dmg_amp": 0.15,
       "extra_buffs": {
         "elemental_dmg_bonus": 0.24,
         "atk_pct": 0.15
@@ -1871,7 +1871,7 @@
         "damage_kind": "Liberation",
         "forte_tree": 3,
         "scaling_stat": "Atk",
-        "mv_lvl10": 22.79,
+        "mv_lvl10": 25.3,
         "hits": 3
       },
       {
@@ -1879,7 +1879,7 @@
         "damage_kind": "Liberation",
         "forte_tree": 2,
         "scaling_stat": "Atk",
-        "mv_lvl10": 24.08,
+        "mv_lvl10": 26.7,
         "hits": 8
       },
       {
@@ -1887,7 +1887,7 @@
         "damage_kind": "Basic",
         "forte_tree": 0,
         "scaling_stat": "Atk",
-        "mv_lvl10": 21.93,
+        "mv_lvl10": 24.2,
         "hits": 12
       },
       {
@@ -1895,7 +1895,7 @@
         "damage_kind": "Echo",
         "forte_tree": null,
         "scaling_stat": "Atk",
-        "mv_lvl10": 4.3,
+        "mv_lvl10": 4.8,
         "hits": 2
       }
     ]
@@ -2168,7 +2168,7 @@
         "damage_kind": "Liberation",
         "forte_tree": 3,
         "scaling_stat": "Atk",
-        "mv_lvl10": 14.5,
+        "mv_lvl10": 8.7,
         "hits": 2
       },
       {
@@ -2176,7 +2176,7 @@
         "damage_kind": "Skill",
         "forte_tree": 2,
         "scaling_stat": "Atk",
-        "mv_lvl10": 38.5,
+        "mv_lvl10": 23.2,
         "hits": 20
       },
       {
@@ -2184,7 +2184,7 @@
         "damage_kind": "Skill",
         "forte_tree": 1,
         "scaling_stat": "Atk",
-        "mv_lvl10": 14.2,
+        "mv_lvl10": 8.6,
         "hits": 8
       }
     ]
@@ -2301,7 +2301,7 @@
         "damage_kind": "Basic",
         "forte_tree": 2,
         "scaling_stat": "Atk",
-        "mv_lvl10": 48,
+        "mv_lvl10": 33.6,
         "hits": 18
       },
       {
@@ -2309,7 +2309,7 @@
         "damage_kind": "Liberation",
         "forte_tree": 3,
         "scaling_stat": "Atk",
-        "mv_lvl10": 12.5,
+        "mv_lvl10": 8.8,
         "hits": 2
       },
       {
@@ -2317,7 +2317,7 @@
         "damage_kind": "Skill",
         "forte_tree": 1,
         "scaling_stat": "Atk",
-        "mv_lvl10": 12.2,
+        "mv_lvl10": 8.6,
         "hits": 5
       }
     ]
@@ -2401,7 +2401,7 @@
         "damage_kind": "Liberation",
         "forte_tree": 3,
         "scaling_stat": "Atk",
-        "mv_lvl10": 16.77,
+        "mv_lvl10": 19.2,
         "hits": 2
       },
       {
@@ -2409,7 +2409,7 @@
         "damage_kind": "Heavy",
         "forte_tree": 0,
         "scaling_stat": "Atk",
-        "mv_lvl10": 32.68,
+        "mv_lvl10": 37.4,
         "hits": 14
       },
       {
@@ -2417,7 +2417,7 @@
         "damage_kind": "Heavy",
         "forte_tree": 2,
         "scaling_stat": "Atk",
-        "mv_lvl10": 16.77,
+        "mv_lvl10": 19.2,
         "hits": 4
       },
       {
@@ -2425,7 +2425,7 @@
         "damage_kind": "Skill",
         "forte_tree": 1,
         "scaling_stat": "Atk",
-        "mv_lvl10": 8.428,
+        "mv_lvl10": 9.7,
         "hits": 4
       }
     ]

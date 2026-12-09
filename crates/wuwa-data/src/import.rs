@@ -1617,6 +1617,41 @@ pub fn canonicalize_known_echo_name(raw: &str) -> Option<String> {
     canonicalize_fuzzy_name(raw, KNOWN_MAIN_SLOT_ECHO_NAMES)
 }
 
+/// Official in-game Sonata set display aliases mapped to their canonical `sonata_sets.json` name.
+const SONATA_SET_ALIASES: &[(&str, &str)] = &[("Havoc Eclipse", "Sun-sinking Eclipse")];
+
+fn resolve_sonata_alias(cleaned: &str, known_sonatas: &[&str]) -> Option<String> {
+    let alias_names: Vec<&str> = SONATA_SET_ALIASES.iter().map(|&(alias, _)| alias).collect();
+    let matched_alias = canonicalize_fuzzy_name(cleaned, &alias_names).or_else(|| {
+        if cleaned.len() <= 55 {
+            let key = normalize_stat_key(cleaned);
+            if key.len() >= 8 {
+                for &(alias, _) in SONATA_SET_ALIASES {
+                    let alias_key = normalize_stat_key(alias);
+                    if alias_key.len() >= 10 && key.contains(&alias_key) {
+                        return Some(alias.to_string());
+                    }
+                }
+            }
+        }
+        None
+    })?;
+
+    let target = SONATA_SET_ALIASES
+        .iter()
+        .find(|&&(alias, _)| alias.eq_ignore_ascii_case(&matched_alias))
+        .map(|&(_, canonical)| canonical)?;
+
+    if let Some(&existing) = known_sonatas
+        .iter()
+        .find(|&&name| name.eq_ignore_ascii_case(target))
+    {
+        Some(existing.to_string())
+    } else {
+        Some(target.to_string())
+    }
+}
+
 fn match_known_sonata_in_line(line: &str, known_sonatas: &[&str]) -> Option<String> {
     let cleaned = strip_sonata_count_suffix(line);
     if cleaned.is_empty() {
@@ -1624,6 +1659,9 @@ fn match_known_sonata_in_line(line: &str, known_sonatas: &[&str]) -> Option<Stri
     }
     if let Some(matched) = canonicalize_sonata_set_name(&cleaned, known_sonatas) {
         return Some(matched);
+    }
+    if let Some(aliased) = resolve_sonata_alias(&cleaned, known_sonatas) {
+        return Some(aliased);
     }
 
     // Space-stripped containment fallback for short Sonata lines with surrounding icon/piece noise
@@ -1650,6 +1688,70 @@ fn match_known_sonata_in_line(line: &str, known_sonatas: &[&str]) -> Option<Stri
     None
 }
 
+/// Strips trailing 1–3 character OCR punctuation/artifact tails (e.g. `"Glommoth ‘f'"` ->
+/// `"Glommoth"`, `"Ironhoof &"` -> `"Ironhoof"`, `"Mining Reindeer *"` -> `"Mining Reindeer"`,
+/// `"Glommoth A"` -> `"Glommoth"`) as a fallback candidate for Echo species matching.
+fn strip_echo_species_ocr_tail(raw: &str) -> Option<String> {
+    let trimmed = raw
+        .trim()
+        .trim_end_matches(|c: char| {
+            c.is_whitespace()
+                || matches!(
+                    c,
+                    '&' | '*'
+                        | '\''
+                        | '"'
+                        | '‘'
+                        | '’'
+                        | '`'
+                        | '~'
+                        | '|'
+                        | '•'
+                        | '·'
+                        | '—'
+                        | '–'
+                        | '-'
+                        | ','
+                        | '.'
+                        | ':'
+                        | ';'
+                        | '/'
+                        | '\\'
+                        | '✓'
+                        | '¥'
+                        | '√'
+                        | '☑'
+                )
+        })
+        .trim();
+
+    if trimmed.is_empty() {
+        return None;
+    }
+
+    // Check if the final whitespace-separated token is a 1–3 char OCR artifact tail
+    // (e.g., `‘f'`, `f'`, `A`, `&`, `*`) preceded by a substantive Echo name head (`>= 4` chars).
+    let mut candidate = trimmed.to_string();
+    if let Some((head, tail)) = trimmed.rsplit_once(char::is_whitespace) {
+        let tail_chars = tail.chars().count();
+        let head_trimmed = head.trim_end();
+        let tail_has_punct = tail.chars().any(|c| !c.is_alphanumeric());
+        let tail_is_single_letter = tail_chars == 1 && tail.chars().all(char::is_alphabetic);
+        if head_trimmed.chars().count() >= 4
+            && (1..=3).contains(&tail_chars)
+            && (tail_has_punct || tail_is_single_letter)
+        {
+            candidate = head_trimmed.to_string();
+        }
+    }
+
+    if candidate != raw.trim() {
+        Some(candidate)
+    } else {
+        None
+    }
+}
+
 fn match_echo_species_in_dataset<'a>(
     raw: &str,
     dataset: &'a StaticDataset,
@@ -1671,9 +1773,29 @@ fn match_echo_species_in_dataset<'a>(
         }
     }
 
+    // Pass 1b: exact normalized match after stripping trailing 1–3 char OCR artifact tails
+    // (e.g. `"Glommoth ‘f'"`, `"Ironhoof &"`, `"Mining Reindeer *"`, `"Glommoth A"`).
+    let stripped_tail = strip_echo_species_ocr_tail(raw);
+    if let Some(ref cleaned_head) = stripped_tail {
+        let head_key = normalize_stat_key(cleaned_head);
+        if !head_key.is_empty() {
+            for species in &dataset.echoes {
+                if normalize_stat_key(&species.name) == head_key
+                    || normalize_stat_key(&species.id) == head_key
+                {
+                    return Some(species);
+                }
+            }
+        }
+    }
+
     // Pass 2: bounded Levenshtein fuzzy match across all species names in the dataset.
     let species_names: Vec<&str> = dataset.echoes.iter().map(|s| s.name.as_str()).collect();
-    if let Some(canonical_name) = canonicalize_fuzzy_name(raw, &species_names) {
+    if let Some(canonical_name) = canonicalize_fuzzy_name(raw, &species_names).or_else(|| {
+        stripped_tail
+            .as_deref()
+            .and_then(|head| canonicalize_fuzzy_name(head, &species_names))
+    }) {
         if let Some(species) = dataset
             .echoes
             .iter()
@@ -1761,7 +1883,13 @@ pub fn refine_parsed_echoes_with_dataset(card: &mut ParsedDiscordCard, dataset: 
                     echo.cost = canonical_cost;
                 }
             }
-        } else if let Some(canonical_name) = canonicalize_known_echo_name(&echo.name) {
+        } else if let Some(canonical_name) =
+            canonicalize_known_echo_name(&echo.name).or_else(|| {
+                strip_echo_species_ocr_tail(&echo.name)
+                    .as_deref()
+                    .and_then(canonicalize_known_echo_name)
+            })
+        {
             echo.name = canonical_name;
         }
 
@@ -2834,18 +2962,35 @@ fn is_sonata_icon_noise_char(c: char) -> bool {
             | '¤'
             | '°'
             | '™'
+            | '✓'
+            | '¥'
+            | '√'
+            | '☑'
     )
+}
+
+/// Returns `true` for parenthesized set-piece counts such as `(2/2)`, `(2/5)`, `(3/3)`, `(5/5)`,
+/// as well as OCR slash-misreads like `(272)`, `(275)`, `(373)`, `(575)`, `(212)`, `(2l2)`.
+fn is_sonata_count_parenthetical(token: &str) -> bool {
+    if is_fraction_count(token) {
+        return true;
+    }
+    let compact: Vec<char> = token.chars().filter(|c| !c.is_whitespace()).collect();
+    compact.len() == 3
+        && matches!(compact[0], '0'..='5')
+        && matches!(compact[1], '7' | '1' | 'l' | 'I' | '|')
+        && matches!(compact[2], '2' | '3' | '5')
 }
 
 fn is_sonata_piece_fraction(token: &str) -> bool {
     let compact: String = token.chars().filter(|c| !c.is_whitespace()).collect();
-    let Some((left, right)) = compact.split_once('/') else {
+    if let Some((left, right)) = compact.split_once('/') {
+        if let (Ok(num), Ok(den)) = (left.parse::<u8>(), right.parse::<u8>()) {
+            return (2..=5).contains(&den) && num <= den;
+        }
         return false;
-    };
-    let (Ok(num), Ok(den)) = (left.parse::<u8>(), right.parse::<u8>()) else {
-        return false;
-    };
-    (2..=5).contains(&den) && num <= den
+    }
+    is_sonata_count_parenthetical(token)
 }
 
 fn extract_inline_sonata_with_count(text: &str) -> Option<String> {
@@ -2872,10 +3017,10 @@ fn extract_inline_sonata_with_count(text: &str) -> Option<String> {
 fn strip_sonata_count_suffix(text: &str) -> String {
     let mut current = text.trim();
 
-    // Strip trailing parenthesized count such as `(3/3)`, `(2/5)`, `(5/5)`.
+    // Strip trailing parenthesized count such as `(3/3)`, `(2/5)`, `(2/2)`, `(5/5)`, `(272)`.
     if let Some(without_close) = current.strip_suffix(')') {
         if let Some(open_idx) = without_close.rfind('(') {
-            if is_fraction_count(&without_close[open_idx + 1..]) {
+            if is_sonata_count_parenthetical(&without_close[open_idx + 1..]) {
                 current = without_close[..open_idx].trim_end();
             }
         }
@@ -2888,13 +3033,34 @@ fn strip_sonata_count_suffix(text: &str) -> String {
         }
     }
 
-    // Strip stray OCR icon glyphs (e.g., `@`, `©`, `®`, `♦`, `★`) around the Sonata set name.
+    // Strip stray OCR icon/checkbox glyphs (e.g., `@`, `©`, `✓`, `¥`, `√`, `☑`, `•`) around the Sonata name.
     let without_icons: String = current
         .chars()
         .filter(|&c| !is_sonata_icon_noise_char(c))
         .collect();
 
-    clean_header_fragment(&without_icons)
+    let mut fragment = clean_header_fragment(&without_icons);
+
+    // Strip leading single-char OCR checkbox/bullet misreads (`v `, `o `, `x `) before Sonata name.
+    loop {
+        let mut chars = fragment.chars();
+        let Some(first) = chars.next() else {
+            break;
+        };
+        if matches!(first, 'v' | 'V' | 'o' | 'O' | 'x' | 'X') {
+            let rest = chars.as_str();
+            if let Some(after_ws) = rest.strip_prefix(char::is_whitespace) {
+                let next = after_ws.trim_start();
+                if !next.is_empty() {
+                    fragment = next.to_string();
+                    continue;
+                }
+            }
+        }
+        break;
+    }
+
+    fragment
 }
 
 fn infer_cost_from_main_stat(kind: MainStatKind) -> Option<EchoCost> {
@@ -3872,6 +4038,12 @@ const ROSTER_FUZZY_STOPWORDS: &[&str] = &[
     "gauntlets",
     "gauntlet",
     "rectifier",
+    "epee",
+    "lamelarge",
+    "pistolets",
+    "gantelets",
+    "redresseur",
+    "rectificateur",
     "spectro",
     "havoc",
     "fusion",
@@ -4061,6 +4233,27 @@ struct NameMatchCandidate<'a> {
     id_key: String,
     word_count: usize,
     allow_leading_il1: bool,
+    is_weapon: bool,
+    requires_hash_or_digit: bool,
+    required_digits: String,
+}
+
+fn is_bare_weapon_class_header(text: &str) -> bool {
+    let key = normalize_stat_key(text);
+    matches!(
+        key.as_str(),
+        "broadblade"
+            | "sword"
+            | "pistols"
+            | "gauntlets"
+            | "rectifier"
+            | "epee"
+            | "lamelarge"
+            | "pistolets"
+            | "gantelets"
+            | "redresseur"
+            | "rectificateur"
+    )
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -4097,6 +4290,9 @@ fn build_resonator_candidates(dataset: &StaticDataset) -> Vec<NameMatchCandidate
                 id_key: normalize_stat_key(&r.id),
                 word_count: words.len().max(1),
                 allow_leading_il1: true,
+                is_weapon: false,
+                requires_hash_or_digit: false,
+                required_digits: String::new(),
             }
         })
         .collect()
@@ -4108,6 +4304,12 @@ fn build_weapon_candidates(dataset: &StaticDataset) -> Vec<NameMatchCandidate<'_
         .iter()
         .map(|w| {
             let words = tokenize_roster_words(&w.name);
+            let requires_hash_or_digit = w.name.contains('#');
+            let required_digits: String = if requires_hash_or_digit {
+                w.name.chars().filter(|c| c.is_ascii_digit()).collect()
+            } else {
+                String::new()
+            };
             NameMatchCandidate {
                 id: w.id.as_str(),
                 name: w.name.as_str(),
@@ -4115,6 +4317,9 @@ fn build_weapon_candidates(dataset: &StaticDataset) -> Vec<NameMatchCandidate<'_
                 id_key: normalize_stat_key(&w.id),
                 word_count: words.len().max(1),
                 allow_leading_il1: false,
+                is_weapon: true,
+                requires_hash_or_digit,
+                required_digits,
             }
         })
         .collect()
@@ -4272,12 +4477,23 @@ fn match_best_candidate<'a>(
     if line_key.is_empty() || is_roster_fuzzy_stopword(&line_key) {
         return None;
     }
+    let bare_weapon_class = is_bare_weapon_class_header(text);
+    let has_hash_or_digit = text.contains('#') || text.chars().any(|c| c.is_ascii_digit());
     let line_words = tokenize_roster_words(text);
 
     let mut best: Option<(&'a str, &'a str, MatchScore)> = None;
     let mut fuzzy_tie = false;
 
     for cand in candidates {
+        if cand.is_weapon && bare_weapon_class {
+            continue;
+        }
+        if cand.requires_hash_or_digit
+            && (!has_hash_or_digit
+                || (!cand.required_digits.is_empty() && !line_key.contains(&cand.required_digits)))
+        {
+            continue;
+        }
         let Some(score) = score_line_against_candidate(&line_key, &line_words, cand) else {
             continue;
         };
@@ -7521,7 +7737,7 @@ Equipped by Phrolova
         let echo = &parsed.echoes[0];
         assert_eq!(echo.name, "Excarat");
         assert_eq!(echo.cost, EchoCost::Cost1);
-        assert_eq!(echo.sonata_set, "Havoc Eclipse");
+        assert_eq!(echo.sonata_set, "Sun-sinking Eclipse");
         assert_eq!(echo.locked_by_resonator.as_deref(), Some("Phrolova"));
         assert_eq!(echo.main_stat_kind, MainStatKind::AtkPct);
         assert!((echo.main_stat_value - 0.18).abs() < 1e-9);
@@ -7624,7 +7840,7 @@ Equipped by Phrolova
         let echo = &parsed.echoes[0];
         assert_eq!(echo.name, "Havoc Dreadmane");
         assert_eq!(echo.cost, EchoCost::Cost3);
-        assert_eq!(echo.sonata_set, "Havoc Eclipse");
+        assert_eq!(echo.sonata_set, "Sun-sinking Eclipse");
         assert_eq!(echo.locked_by_resonator.as_deref(), Some("Phrolova"));
         assert_eq!(
             echo.main_stat_kind,
@@ -7794,7 +8010,7 @@ Equipped by Phrolova
         let echo = &parsed.echoes[0];
         assert_eq!(echo.name, "Havoc Dreadmane");
         assert_eq!(echo.cost, EchoCost::Cost3);
-        assert_eq!(echo.sonata_set, "Havoc Eclipse");
+        assert_eq!(echo.sonata_set, "Sun-sinking Eclipse");
         assert_eq!(echo.locked_by_resonator.as_deref(), Some("Phrolova"));
         assert_eq!(
             echo.main_stat_kind,
@@ -7846,7 +8062,7 @@ Equipped by Phrolova
         let echo = &parsed.echoes[0];
         assert_eq!(echo.name, "Excarat");
         assert_eq!(echo.cost, EchoCost::Cost1);
-        assert_eq!(echo.sonata_set, "Havoc Eclipse");
+        assert_eq!(echo.sonata_set, "Sun-sinking Eclipse");
         assert_eq!(echo.locked_by_resonator.as_deref(), Some("Phrolova"));
         assert_eq!(echo.main_stat_kind, MainStatKind::AtkPct);
         assert!((echo.main_stat_value - 0.18).abs() < 1e-9);
@@ -8567,5 +8783,106 @@ Increases Havoc DMG by 12%.
         )
         .expect("parse late line R4");
         assert_eq!(late_line_r4.weapon_rank, None);
+    }
+
+    #[test]
+    fn lot33b_bare_weapon_class_never_matches_hash_weapons_in_roster_parser() {
+        let dataset = real_v1_dataset();
+
+        for raw in [
+            "Rectifier\nLevel 90/90\nATK 337\nRank 1",
+            "Rectifier / #\nLevel 90/90",
+            "Sword\nLevel 90/90",
+            "Broadblade\nLevel 90/90",
+            "Pistols\nLevel 90/90",
+            "Gauntlets\nLevel 90/90",
+            "Épée\nNiveau 90/90",
+            "Lame large\nNiveau 90/90",
+            "Pistolets\nNiveau 90/90",
+            "Gantelets\nNiveau 90/90",
+            "Redresseur\nNiveau 90/90",
+            "Rectifier 90/90",
+        ] {
+            let parsed = parse_roster_screen_ocr(raw, &dataset).expect("parse bare weapon class");
+            assert_eq!(
+                parsed.weapon_id, None,
+                "bare weapon class `{raw}` must NEVER match a #XX weapon (got {:?})",
+                parsed.weapon_name
+            );
+        }
+
+        let variation = parse_roster_screen_ocr(
+            "Variation\nRectifier\nLevel 90/90\nRank 1\nEquipped by Shorekeeper",
+            &dataset,
+        )
+        .expect("parse Variation");
+        assert_eq!(variation.weapon_name.as_deref(), Some("Variation"));
+        assert_eq!(variation.resonator_id.as_deref(), Some("shorekeeper"));
+
+        let rect25 = parse_roster_screen_ocr("Rectifier#25\nRectifier\nLevel 90/90", &dataset)
+            .expect("parse Rectifier#25");
+        assert_eq!(rect25.weapon_name.as_deref(), Some("Rectifier#25"));
+    }
+
+    #[test]
+    fn lot33b_sonata_havoc_eclipse_alias_checkbox_noise_and_echo_species_tail_stripping() {
+        let dataset = real_v1_dataset();
+        let known: Vec<&str> = dataset
+            .sonata_sets
+            .iter()
+            .map(|s| s.name.as_str())
+            .collect();
+
+        for noisy_sonata in [
+            "Havoc Eclipse",
+            "✓ Havoc Eclipse (2/2)",
+            "¥ Havoc Eélipse (272)",
+            "√ Havoc Eclipse (2/5)",
+            "☑ Havoceclipse (5/5)",
+            "v Havoc Eclipse (3/3)",
+            "o Havoc Eclipse (2/2)",
+            "• Havoc Eclipse (2/5)",
+        ] {
+            assert_eq!(
+                match_known_sonata_in_line(noisy_sonata, &known).as_deref(),
+                Some("Sun-sinking Eclipse"),
+                "failed to canonicalize `{noisy_sonata}` -> Sun-sinking Eclipse"
+            );
+        }
+
+        // Echo species OCR artifact tails ("Glommoth ‘f'", "Ironhoof &", "Mining Reindeer *")
+        // + Havoc Eclipse Sonata alias in `refine_parsed_echoes_with_dataset`.
+        for (raw_name, expected_name) in [
+            ("Glommoth ‘f'", "Glommoth"),
+            ("Ironhoof &", "Ironhoof"),
+            ("Mining Reindeer *", "Mining Reindeer"),
+            ("Glommoth A", "Glommoth"),
+        ] {
+            let mut card = ParsedDiscordCard {
+                resonator_name: None,
+                resonator_level: None,
+                weapon_name: None,
+                weapon_rank: None,
+                echoes: vec![Echo {
+                    id: "e1".to_string(),
+                    name: raw_name.to_string(),
+                    cost: EchoCost::Cost1,
+                    sonata_set: "¥ Havoc Eélipse (272)".to_string(),
+                    main_stat_kind: MainStatKind::AtkPct,
+                    main_stat_value: 0.18,
+                    substats: vec![SubstatRoll {
+                        kind: SubstatKind::CritRate,
+                        value: 0.075,
+                    }],
+                    locked_by_resonator: None,
+                    quantity: 1,
+                }],
+                warnings: Vec::new(),
+                raw_ocr_text: None,
+            };
+            refine_parsed_echoes_with_dataset(&mut card, &dataset);
+            assert_eq!(card.echoes[0].name, expected_name);
+            assert_eq!(card.echoes[0].sonata_set, "Sun-sinking Eclipse");
+        }
     }
 }

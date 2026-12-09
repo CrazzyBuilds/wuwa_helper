@@ -8616,5 +8616,420 @@
         }
       }
     ]
+  },
+  {
+    "id": "training_broadblade",
+    "name": "Training Broadblade",
+    "weapon_type": "Broadblade",
+    "rarity": 1,
+    "ranks": [
+      {
+        "rank": 1,
+        "stats": {
+          "id": "training_broadblade",
+          "name": "Training Broadblade",
+          "base_atk": 243,
+          "atk_pct": 0.162,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0,
+          "crit_dmg": 0,
+          "energy_regen": 0,
+          "dmg_bonus": 0
+        }
+      },
+      {
+        "rank": 2,
+        "stats": {
+          "id": "training_broadblade",
+          "name": "Training Broadblade",
+          "base_atk": 243,
+          "atk_pct": 0.172,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0,
+          "crit_dmg": 0,
+          "energy_regen": 0,
+          "dmg_bonus": 0
+        }
+      },
+      {
+        "rank": 3,
+        "stats": {
+          "id": "training_broadblade",
+          "name": "Training Broadblade",
+          "base_atk": 243,
+          "atk_pct": 0.182,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0,
+          "crit_dmg": 0,
+          "energy_regen": 0,
+          "dmg_bonus": 0
+        }
+      },
+      {
+        "rank": 4,
+        "stats": {
+          "id": "training_broadblade",
+          "name": "Training Broadblade",
+          "base_atk": 243,
+          "atk_pct": 0.192,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0,
+          "crit_dmg": 0,
+          "energy_regen": 0,
+          "dmg_bonus": 0
+        }
+      },
+      {
+        "rank": 5,
+        "stats": {
+          "id": "training_broadblade",
+          "name": "Training Broadblade",
+          "base_atk": 243,
+          "atk_pct": 0.202,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0,
+          "crit_dmg": 0,
+          "energy_regen": 0,
+          "dmg_bonus": 0
+        }
+      }
+    ]
+  },
+  {
+    "id": "training_sword",
+    "name": "Training Sword",
+    "weapon_type": "Sword",
+    "rarity": 1,
+    "ranks": [
+      {
+        "rank": 1,
+        "stats": {
+          "id": "training_sword",
+          "name": "Training Sword",
+          "base_atk": 243,
+          "atk_pct": 0.162,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0,
+          "crit_dmg": 0,
+          "energy_regen": 0,
+          "dmg_bonus": 0
+        }
+      },
+      {
+        "rank": 2,
+        "stats": {
+          "id": "training_sword",
+          "name": "Training Sword",
+          "base_atk": 243,
+          "atk_pct": 0.172,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0,
+          "crit_dmg": 0,
+          "energy_regen": 0,
+          "dmg_bonus": 0
+        }
+      },
+      {
+        "rank": 3,
+        "stats": {
+          "id": "training_sword",
+          "name": "Training Sword",
+          "base_atk": 243,
+          "atk_pct": 0.182,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0,
+          "crit_dmg": 0,
+          "energy_regen": 0,
+          "dmg_bonus": 0
+        }
+      },
+      {
+        "rank": 4,
+        "stats": {
+          "id": "training_sword",
+          "name": "Training Sword",
+          "base_atk": 243,
+          "atk_pct": 0.192,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0,
+          "crit_dmg": 0,
+          "energy_regen": 0,
+          "dmg_bonus": 0
+        }
+      },
+      {
+        "rank": 5,
+        "stats": {
+          "id": "training_sword",
+          "name": "Training Sword",
+          "base_atk": 243,
+          "atk_pct": 0.202,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0,
+          "crit_dmg": 0,
+          "energy_regen": 0,
+          "dmg_bonus": 0
+        }
+      }
+    ]
+  },
+  {
+    "id": "training_pistols",
+    "name": "Training Pistols",
+    "weapon_type": "Pistols",
+    "rarity": 1,
+    "ranks": [
+      {
+        "rank": 1,
+        "stats": {
+          "id": "training_pistols",
+          "name": "Training Pistols",
+          "base_atk": 243,
+          "atk_pct": 0.162,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0,
+          "crit_dmg": 0,
+          "energy_regen": 0,
+          "dmg_bonus": 0
+        }
+      },
+      {
+        "rank": 2,
+        "stats": {
+          "id": "training_pistols",
+          "name": "Training Pistols",
+          "base_atk": 243,
+          "atk_pct": 0.172,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0,
+          "crit_dmg": 0,
+          "energy_regen": 0,
+          "dmg_bonus": 0
+        }
+      },
+      {
+        "rank": 3,
+        "stats": {
+          "id": "training_pistols",
+          "name": "Training Pistols",
+          "base_atk": 243,
+          "atk_pct": 0.182,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0,
+          "crit_dmg": 0,
+          "energy_regen": 0,
+          "dmg_bonus": 0
+        }
+      },
+      {
+        "rank": 4,
+        "stats": {
+          "id": "training_pistols",
+          "name": "Training Pistols",
+          "base_atk": 243,
+          "atk_pct": 0.192,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0,
+          "crit_dmg": 0,
+          "energy_regen": 0,
+          "dmg_bonus": 0
+        }
+      },
+      {
+        "rank": 5,
+        "stats": {
+          "id": "training_pistols",
+          "name": "Training Pistols",
+          "base_atk": 243,
+          "atk_pct": 0.202,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0,
+          "crit_dmg": 0,
+          "energy_regen": 0,
+          "dmg_bonus": 0
+        }
+      }
+    ]
+  },
+  {
+    "id": "training_gauntlets",
+    "name": "Training Gauntlets",
+    "weapon_type": "Gauntlets",
+    "rarity": 1,
+    "ranks": [
+      {
+        "rank": 1,
+        "stats": {
+          "id": "training_gauntlets",
+          "name": "Training Gauntlets",
+          "base_atk": 243,
+          "atk_pct": 0.162,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0,
+          "crit_dmg": 0,
+          "energy_regen": 0,
+          "dmg_bonus": 0
+        }
+      },
+      {
+        "rank": 2,
+        "stats": {
+          "id": "training_gauntlets",
+          "name": "Training Gauntlets",
+          "base_atk": 243,
+          "atk_pct": 0.172,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0,
+          "crit_dmg": 0,
+          "energy_regen": 0,
+          "dmg_bonus": 0
+        }
+      },
+      {
+        "rank": 3,
+        "stats": {
+          "id": "training_gauntlets",
+          "name": "Training Gauntlets",
+          "base_atk": 243,
+          "atk_pct": 0.182,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0,
+          "crit_dmg": 0,
+          "energy_regen": 0,
+          "dmg_bonus": 0
+        }
+      },
+      {
+        "rank": 4,
+        "stats": {
+          "id": "training_gauntlets",
+          "name": "Training Gauntlets",
+          "base_atk": 243,
+          "atk_pct": 0.192,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0,
+          "crit_dmg": 0,
+          "energy_regen": 0,
+          "dmg_bonus": 0
+        }
+      },
+      {
+        "rank": 5,
+        "stats": {
+          "id": "training_gauntlets",
+          "name": "Training Gauntlets",
+          "base_atk": 243,
+          "atk_pct": 0.202,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0,
+          "crit_dmg": 0,
+          "energy_regen": 0,
+          "dmg_bonus": 0
+        }
+      }
+    ]
+  },
+  {
+    "id": "training_rectifier",
+    "name": "Training Rectifier",
+    "weapon_type": "Rectifier",
+    "rarity": 1,
+    "ranks": [
+      {
+        "rank": 1,
+        "stats": {
+          "id": "training_rectifier",
+          "name": "Training Rectifier",
+          "base_atk": 243,
+          "atk_pct": 0.162,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0,
+          "crit_dmg": 0,
+          "energy_regen": 0,
+          "dmg_bonus": 0
+        }
+      },
+      {
+        "rank": 2,
+        "stats": {
+          "id": "training_rectifier",
+          "name": "Training Rectifier",
+          "base_atk": 243,
+          "atk_pct": 0.172,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0,
+          "crit_dmg": 0,
+          "energy_regen": 0,
+          "dmg_bonus": 0
+        }
+      },
+      {
+        "rank": 3,
+        "stats": {
+          "id": "training_rectifier",
+          "name": "Training Rectifier",
+          "base_atk": 243,
+          "atk_pct": 0.182,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0,
+          "crit_dmg": 0,
+          "energy_regen": 0,
+          "dmg_bonus": 0
+        }
+      },
+      {
+        "rank": 4,
+        "stats": {
+          "id": "training_rectifier",
+          "name": "Training Rectifier",
+          "base_atk": 243,
+          "atk_pct": 0.192,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0,
+          "crit_dmg": 0,
+          "energy_regen": 0,
+          "dmg_bonus": 0
+        }
+      },
+      {
+        "rank": 5,
+        "stats": {
+          "id": "training_rectifier",
+          "name": "Training Rectifier",
+          "base_atk": 243,
+          "atk_pct": 0.202,
+          "hp_pct": 0,
+          "def_pct": 0,
+          "crit_rate": 0,
+          "crit_dmg": 0,
+          "energy_regen": 0,
+          "dmg_bonus": 0
+        }
+      }
+    ]
   }
 ]

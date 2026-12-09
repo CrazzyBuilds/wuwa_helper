@@ -50,6 +50,15 @@ fn canonical_weapon_id(res: &ResonatorDefinition) -> &'static str {
         "mornye" => "starfield_calibrator",
         "suisui" => "firstlights_herald",
         "qiuyuan" => "emerald_sentence",
+        "aemeath" => "everbright_polestar",
+        "lynae" => "spectrum_blaster",
+        "yangyang_xuanling" => "azure_oath",
+        "chisa" => "kumokiri",
+        "augusta" => "thunderflare_dominion",
+        "iuno" => "moongazers_sigil",
+        "galbrena" => "lux_and_umbra",
+        "lupa" => "wildfire_mark",
+        "luuk_herssen" => "daybreakers_spine",
         "buling" => "variation",
         "youhu" => "marcato",
         "lucilla" => "rime_draped_sprouts",
@@ -329,7 +338,11 @@ fn build_realistic_echoes(dataset: &StaticDataset, res: &ResonatorDefinition) ->
     }
 }
 
-fn build_s0r1_member(dataset: &StaticDataset, resonator_id: &str) -> CanonicalTeamMemberInput {
+fn build_member_with_sequence(
+    dataset: &StaticDataset,
+    resonator_id: &str,
+    sequence_node: u8,
+) -> CanonicalTeamMemberInput {
     let res = dataset
         .require_resonator(resonator_id)
         .expect("resonator exists");
@@ -350,14 +363,36 @@ fn build_s0r1_member(dataset: &StaticDataset, resonator_id: &str) -> CanonicalTe
         weapon_lvl90: weapon,
         level: 90,
         weapon_level: 90,
-        sequence_node: 0,
-        sequence_buffs: res.cumulative_sequence_buffs(0),
+        sequence_node,
+        sequence_buffs: res.cumulative_sequence_buffs(sequence_node),
         forte_levels: [10; 5],
         forte_bonus_nodes_unlocked: 10,
         echoes,
         profile,
         extra_buffs: ActiveBuffs::default(),
     }
+}
+
+fn build_s0r1_member(dataset: &StaticDataset, resonator_id: &str) -> CanonicalTeamMemberInput {
+    build_member_with_sequence(dataset, resonator_id, 0)
+}
+
+fn simulate_team_with_sequences(
+    dataset: &StaticDataset,
+    specs: &[(&str, u8)],
+    style: RotationStyle,
+) -> CanonicalTeamSimulation {
+    let members = specs
+        .iter()
+        .map(|&(id, seq)| build_member_with_sequence(dataset, id, seq))
+        .collect();
+    simulate_canonical_team(&CanonicalTeamSimulationInput {
+        members,
+        rotation_style: style,
+        enemy: EnemyProfile::standard(100, 0.10),
+        apply_loadout_passives: true,
+    })
+    .expect("team simulation should succeed")
 }
 
 fn simulate_team(
@@ -382,12 +417,10 @@ fn simulate_team(
 fn all_60_resonators_simulate_cleanly_with_finite_positive_dps() {
     let dataset = load_real_dataset();
     assert_eq!(dataset.resonators.len(), 60);
+    assert_eq!(dataset.weapons.len(), 111);
+    assert_eq!(dataset.sonata_sets.len(), 30);
     assert_eq!(dataset.rotation_profiles().len(), 60);
-    assert!(
-        dataset.weapons.len() >= 95,
-        "expected >= 95 weapons after WuWa 3.8 expansion, got {}",
-        dataset.weapons.len()
-    );
+    assert_eq!(dataset.echoes.len(), 156);
 
     for res in &dataset.resonators {
         let solo = simulate_team(&dataset, &[&res.id], RotationStyle::Standard);
@@ -911,4 +944,114 @@ fn golden_monotonic_progression_and_er_deficit_penalties() {
         !sim_er_starved.er_warnings.is_empty(),
         "ER deficit must emit an ER warning"
     );
+}
+
+#[test]
+fn golden_limited_5star_teams_strictly_beat_chixia_s6_and_lingyang() {
+    let dataset = load_real_dataset();
+
+    let phrolova_cantarella = simulate_team(
+        &dataset,
+        &["phrolova", "cantarella", "shorekeeper"],
+        RotationStyle::Standard,
+    );
+    let phrolova_qiuyuan = simulate_team(
+        &dataset,
+        &["phrolova", "qiuyuan", "shorekeeper"],
+        RotationStyle::Standard,
+    );
+    let aemeath_lynae_mornye = simulate_team(
+        &dataset,
+        &["aemeath", "lynae", "mornye"],
+        RotationStyle::Standard,
+    );
+    let yangyang_xuanling_chisa = simulate_team(
+        &dataset,
+        &["yangyang_xuanling", "chisa", "shorekeeper"],
+        RotationStyle::Standard,
+    );
+    let carlotta_zhezhi = simulate_team(
+        &dataset,
+        &["carlotta", "zhezhi", "shorekeeper"],
+        RotationStyle::Standard,
+    );
+    let jinhsi_zhezhi = simulate_team(
+        &dataset,
+        &["jinhsi", "zhezhi", "shorekeeper"],
+        RotationStyle::Standard,
+    );
+
+    let chixia_s0 = simulate_team_with_sequences(
+        &dataset,
+        &[("chixia", 0), ("sanhua", 0), ("shorekeeper", 0)],
+        RotationStyle::Standard,
+    );
+    let chixia_s6 = simulate_team_with_sequences(
+        &dataset,
+        &[("chixia", 6), ("sanhua", 0), ("shorekeeper", 0)],
+        RotationStyle::Standard,
+    );
+    let lingyang_s0 = simulate_team_with_sequences(
+        &dataset,
+        &[("lingyang", 0), ("sanhua", 0), ("shorekeeper", 0)],
+        RotationStyle::Standard,
+    );
+    let rover_havoc_s6 = simulate_team_with_sequences(
+        &dataset,
+        &[("rover_havoc", 6), ("danjin", 0), ("shorekeeper", 0)],
+        RotationStyle::Standard,
+    );
+
+    // Realistic 4* / Standard 5* brackets after Lot 33A recalibration.
+    assert!(
+        (22_000.0..=35_000.0).contains(&chixia_s0.team_dps),
+        "Chixia S0 + Sanhua + SK expected in [22k, 35k], got {:.0}",
+        chixia_s0.team_dps
+    );
+    assert!(
+        (28_000.0..=42_000.0).contains(&chixia_s6.team_dps),
+        "Chixia S6 + Sanhua + SK expected in [28k, 42k], got {:.0}",
+        chixia_s6.team_dps
+    );
+    assert!(
+        chixia_s6.team_dps > chixia_s0.team_dps,
+        "Chixia S6 ({:.0}) must strictly beat Chixia S0 ({:.0})",
+        chixia_s6.team_dps,
+        chixia_s0.team_dps
+    );
+    assert!(
+        (32_000.0..=44_000.0).contains(&lingyang_s0.team_dps),
+        "Lingyang S0 + Sanhua + SK expected in [32k, 44k], got {:.0}",
+        lingyang_s0.team_dps
+    );
+
+    // Core Lot 33A invariant: Phrolova teams and modern limited 5* carries strictly beat
+    // Chixia (even S6!) and Lingyang.
+    for (label, sim) in [
+        ("Phrolova + Cantarella + SK", &phrolova_cantarella),
+        ("Phrolova + Qiuyuan + SK", &phrolova_qiuyuan),
+        ("Aemeath + Lynae + Mornye", &aemeath_lynae_mornye),
+        ("Yangyang: Xuanling + Chisa + SK", &yangyang_xuanling_chisa),
+        ("Carlotta + Zhezhi + SK", &carlotta_zhezhi),
+        ("Jinhsi + Zhezhi + SK", &jinhsi_zhezhi),
+    ] {
+        assert!(
+            sim.team_dps > chixia_s6.team_dps * 1.40,
+            "{label} ({:.0}) must decisively beat Chixia S6 + Sanhua + SK ({:.0})",
+            sim.team_dps,
+            chixia_s6.team_dps
+        );
+        assert!(
+            sim.team_dps > lingyang_s0.team_dps * 1.35,
+            "{label} ({:.0}) must decisively beat Lingyang S0 + Sanhua + SK ({:.0})",
+            sim.team_dps,
+            lingyang_s0.team_dps
+        );
+        assert!(
+            sim.team_dps > rover_havoc_s6.team_dps * 1.25,
+            "{label} ({:.0}) must clearly beat Rover (Havoc) S6 + Danjin + SK ({:.0})",
+            sim.team_dps,
+            rover_havoc_s6.team_dps
+        );
+    }
 }

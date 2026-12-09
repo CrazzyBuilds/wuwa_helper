@@ -9134,3 +9134,261 @@ fn lot32a_offline_box_import_sidebar_switch_guard_prevents_forte_corruption() {
         "Jinhsi's Forte levels must NOT be corrupted after a character switch"
     );
 }
+
+#[test]
+fn lot33b_persist_scanned_echoes_dedup_merges_backpack_unknown_and_character_menu_zero_duplicates()
+{
+    let state = test_state();
+
+    // 1. Backpack scan: Sonata "Unknown", owner None, 4 substats captured.
+    let backpack_echo = Echo {
+        id: "discord-echo-bp".to_string(),
+        name: "Havoc Dreadmane".to_string(),
+        cost: EchoCost::Cost3,
+        sonata_set: "Unknown".to_string(),
+        main_stat_kind: MainStatKind::ElementalDmg(Element::Havoc),
+        main_stat_value: 0.30,
+        substats: vec![
+            SubstatRoll {
+                kind: SubstatKind::AtkPct,
+                value: 0.086,
+            },
+            SubstatRoll {
+                kind: SubstatKind::CritDmg,
+                value: 0.198,
+            },
+            SubstatRoll {
+                kind: SubstatKind::HeavyDmgPct,
+                value: 0.101,
+            },
+            SubstatRoll {
+                kind: SubstatKind::LiberationDmgPct,
+                value: 0.086,
+            },
+        ],
+        locked_by_resonator: None,
+        quantity: 1,
+    };
+
+    let (saved_bp, dup_bp) =
+        persist_scanned_echoes_dedup(&state, std::slice::from_ref(&backpack_echo))
+            .expect("save backpack echo");
+    assert_eq!(saved_bp.len(), 1);
+    assert_eq!(dup_bp, 0);
+    let persisted_id = saved_bp[0].id.clone();
+
+    // 2. Character Menu scan of the SAME Echo: known Sonata "Sun-sinking Eclipse",
+    //    owner Some("phrolova"), all 5 substats (strict superset of the 4 Backpack substats).
+    let char_menu_echo = Echo {
+        id: "discord-echo-cm".to_string(),
+        name: "Havoc Dreadmane".to_string(),
+        cost: EchoCost::Cost3,
+        sonata_set: "Sun-sinking Eclipse".to_string(),
+        main_stat_kind: MainStatKind::ElementalDmg(Element::Havoc),
+        main_stat_value: 0.30,
+        substats: vec![
+            SubstatRoll {
+                kind: SubstatKind::AtkPct,
+                value: 0.086,
+            },
+            SubstatRoll {
+                kind: SubstatKind::CritDmg,
+                value: 0.198,
+            },
+            SubstatRoll {
+                kind: SubstatKind::HeavyDmgPct,
+                value: 0.101,
+            },
+            SubstatRoll {
+                kind: SubstatKind::LiberationDmgPct,
+                value: 0.086,
+            },
+            SubstatRoll {
+                kind: SubstatKind::CritRate,
+                value: 0.075,
+            },
+        ],
+        locked_by_resonator: Some("phrolova".to_string()),
+        quantity: 1,
+    };
+
+    let (saved_cm, dup_cm) =
+        persist_scanned_echoes_dedup(&state, std::slice::from_ref(&char_menu_echo))
+            .expect("merge character menu echo");
+    assert_eq!(saved_cm.len(), 1);
+    assert_eq!(dup_cm, 0);
+    assert_eq!(saved_cm[0].id, persisted_id);
+
+    let all_echoes = list_echoes_impl(&state).expect("list echoes after cross-screen merge");
+    assert_eq!(
+        all_echoes.len(),
+        1,
+        "Backpack + Character Menu scans of the same Echo MUST merge into 1 Echo (0 duplicates)"
+    );
+    assert_eq!(all_echoes[0].sonata_set, "Sun-sinking Eclipse");
+    assert_eq!(
+        all_echoes[0].locked_by_resonator.as_deref(),
+        Some("phrolova")
+    );
+    assert_eq!(all_echoes[0].substats.len(), 5);
+
+    // 3. Re-scanning the partial Backpack card again must be deduplicated without losing
+    //    the known Sonata, 5th substat, or owner.
+    let (saved_bp2, dup_bp2) =
+        persist_scanned_echoes_dedup(&state, std::slice::from_ref(&backpack_echo))
+            .expect("rescan backpack echo");
+    assert!(saved_bp2.is_empty());
+    assert_eq!(dup_bp2, 1);
+
+    let after_rescan = list_echoes_impl(&state).expect("list echoes after rescan");
+    assert_eq!(after_rescan.len(), 1);
+    assert_eq!(after_rescan[0].sonata_set, "Sun-sinking Eclipse");
+    assert_eq!(
+        after_rescan[0].locked_by_resonator.as_deref(),
+        Some("phrolova")
+    );
+    assert_eq!(after_rescan[0].substats.len(), 5);
+}
+
+#[test]
+fn lot33b_real_video_v4_sidebar_fingerprint_and_v1_v3_gold_equipped_strip_if_present() {
+    let v4_dir = std::path::Path::new("/tmp/vid_v2/frames/v4");
+    if v4_dir.join("f_0005.jpg").exists()
+        && v4_dir.join("f_0008.jpg").exists()
+        && v4_dir.join("f_0010.jpg").exists()
+        && v4_dir.join("f_0020.jpg").exists()
+    {
+        let load_frame = |path: &std::path::Path| -> Frame {
+            let img = image::open(path).expect("open real frame").to_rgba8();
+            let (w, h) = img.dimensions();
+            Frame::try_new(0, w, h, img.into_raw()).expect("frame")
+        };
+
+        let f5 = load_frame(&v4_dir.join("f_0005.jpg")); // Phrolova Weapon
+        let f8 = load_frame(&v4_dir.join("f_0008.jpg")); // Phrolova Forte
+        let f10 = load_frame(&v4_dir.join("f_0010.jpg")); // Phrolova Resonance Chain
+        let f20 = load_frame(&v4_dir.join("f_0020.jpg")); // Qiuyuan Overview
+
+        let fp5 = wuwa_capture::roi::compute_right_sidebar_fingerprint(&f5).expect("fp5");
+        let fp8 = wuwa_capture::roi::compute_right_sidebar_fingerprint(&f8).expect("fp8");
+        let fp10 = wuwa_capture::roi::compute_right_sidebar_fingerprint(&f10).expect("fp10");
+        let fp20 = wuwa_capture::roi::compute_right_sidebar_fingerprint(&f20).expect("fp20");
+
+        assert!(
+            !wuwa_capture::roi::sidebar_fingerprint_changed(&fp5, &fp8),
+            "Phrolova Weapon (f_0005) -> Forte (f_0008) must NOT trigger switch; rings5={:?}, rings8={:?}",
+            &fp5[54..60],
+            &fp8[54..60]
+        );
+        assert!(
+            !wuwa_capture::roi::sidebar_fingerprint_changed(&fp5, &fp10),
+            "Phrolova Weapon (f_0005) -> Chain (f_0010) must NOT trigger switch; rings5={:?}, rings10={:?}",
+            &fp5[54..60],
+            &fp10[54..60]
+        );
+        assert!(
+            !wuwa_capture::roi::sidebar_fingerprint_changed(&fp8, &fp10),
+            "Phrolova Forte (f_0008) -> Chain (f_0010) must NOT trigger switch"
+        );
+        assert!(
+            wuwa_capture::roi::sidebar_fingerprint_changed(&fp5, &fp20),
+            "Phrolova (f_0005) -> Qiuyuan (f_0020) MUST trigger switch; rings5={:?}, rings20={:?}",
+            &fp5[54..60],
+            &fp20[54..60]
+        );
+    }
+
+    let v1_f10 = std::path::Path::new("/tmp/vid_v2/frames/v1/f_0010.jpg");
+    let v3_f10 = std::path::Path::new("/tmp/vid_v2/frames/v3/f_0010.jpg");
+    if v1_f10.exists()
+        && v3_f10.exists()
+        && std::process::Command::new("tesseract")
+            .arg("--version")
+            .output()
+            .is_ok_and(|o| o.status.success())
+    {
+        use image::codecs::png::PngEncoder;
+        use image::{ExtendedColorType, ImageEncoder};
+        use std::sync::atomic::{AtomicU64, Ordering};
+        use wuwa_capture::ports::{CaptureError, OcrEngine};
+        use wuwa_capture::replay::MemoryFrameSource;
+
+        static COUNTER: AtomicU64 = AtomicU64::new(1);
+        struct RealTesseract;
+        impl OcrEngine for RealTesseract {
+            fn read_text(&self, frame: &Frame) -> Result<String, CaptureError> {
+                let mut png_bytes = Vec::new();
+                PngEncoder::new(&mut png_bytes)
+                    .write_image(
+                        frame.rgba(),
+                        frame.width(),
+                        frame.height(),
+                        ExtendedColorType::Rgba8,
+                    )
+                    .map_err(|e| CaptureError::OcrFailed(e.to_string()))?;
+                let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
+                let tmp = std::env::temp_dir()
+                    .join(format!("wuwa-lot33b-ocr-{}-{seq}.png", std::process::id()));
+                std::fs::write(&tmp, &png_bytes)
+                    .map_err(|e| CaptureError::OcrFailed(e.to_string()))?;
+                let out = std::process::Command::new("tesseract")
+                    .arg(&tmp)
+                    .arg("stdout")
+                    .arg("--psm")
+                    .arg("6")
+                    .output();
+                let _ = std::fs::remove_file(&tmp);
+                let out = out.map_err(|e| CaptureError::OcrFailed(e.to_string()))?;
+                Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+            }
+        }
+
+        let load_frame = |path: &std::path::Path| -> Frame {
+            let img = image::open(path).expect("open real frame").to_rgba8();
+            let (w, h) = img.dimensions();
+            Frame::try_new(0, w, h, img.into_raw()).expect("frame")
+        };
+
+        let state = test_state();
+        let profile = HudCalibrationProfile::default_16_9();
+        let ocr = RealTesseract;
+
+        // 1. Real v3/f_0010.jpg: 4★ purple "Variation" + gold "Equipped by Shorekeeper"
+        let weapon_frame = load_frame(v3_f10);
+        let mut w_src = MemoryFrameSource::new(vec![weapon_frame]);
+        let w_res = scan_screen_weapon_with_sources(&state, &mut w_src, &ocr, &profile, false)
+            .expect("scan real v3 Variation frame");
+        assert_eq!(
+            w_res.weapon_name.as_deref(),
+            Some("Variation"),
+            "4★ purple Variation must be read (not Rectifier#25); raw={:?}",
+            w_res.raw_ocr_text
+        );
+        assert_eq!(w_res.level, Some(90));
+        assert_eq!(w_res.rank, Some(1));
+        assert_eq!(
+            w_res.equipped_by_resonator.as_deref(),
+            Some("shorekeeper"),
+            "gold Equipped by Shorekeeper strip must be recovered; raw={:?}",
+            w_res.raw_ocr_text
+        );
+
+        // 2. Real v1/f_0010.jpg: Backpack Echo + gold "Equipped by Yangyang: Xuanling"
+        let echo_frame = load_frame(v1_f10);
+        let mut e_src = MemoryFrameSource::new(vec![echo_frame]);
+        let e_card = scan_screen_echo_with_sources_and_dataset(
+            &mut e_src,
+            &ocr,
+            &profile,
+            Some(state.dataset()),
+        )
+        .expect("scan real v1 Echo frame");
+        assert_eq!(e_card.echoes.len(), 1);
+        assert_eq!(
+            e_card.echoes[0].locked_by_resonator.as_deref(),
+            Some("yangyang_xuanling"),
+            "gold Equipped by Yangyang: Xuanling strip must be recovered; raw={:?}",
+            e_card.raw_ocr_text
+        );
+    }
+}

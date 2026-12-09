@@ -885,8 +885,9 @@ mod tests {
         assert_eq!(dataset.schema_version, "v1");
         assert_eq!(dataset.sonata_sets.len(), 30);
         assert_eq!(dataset.resonators.len(), 60);
-        assert_eq!(dataset.weapons.len(), 106);
+        assert_eq!(dataset.weapons.len(), 111);
         assert_eq!(dataset.toa_floors.len(), 12);
+        assert_eq!(dataset.echoes.len(), 156);
         assert_eq!(dataset.rotation_profiles().len(), 60);
         assert!(dataset.rotation_profile("jinhsi").is_some());
         assert!(dataset.require_rotation_profile("cartethyia").is_ok());
@@ -920,6 +921,48 @@ mod tests {
         assert!(dataset.resonator("yangyang_xuanling").is_some());
         assert!(dataset.weapon("firstlights_herald").is_some());
         assert!(dataset.weapon("azure_oath").is_some());
+        for training_id in [
+            "training_broadblade",
+            "training_sword",
+            "training_pistols",
+            "training_gauntlets",
+            "training_rectifier",
+        ] {
+            let training = dataset
+                .require_weapon(training_id)
+                .expect("training 1* starter weapon exists");
+            assert_eq!(training.rarity, 1);
+            assert_eq!(training.ranks.len(), 5);
+        }
+        let shadow_stepper = dataset
+            .require_echo_species("shadow_stepper")
+            .expect("shadow_stepper exists");
+        assert_eq!(shadow_stepper.cost, 1);
+        assert!(shadow_stepper
+            .sonata_set_ids
+            .iter()
+            .any(|id| id == "trailblazing_star"));
+        assert!(shadow_stepper
+            .sonata_set_ids
+            .iter()
+            .any(|id| id == "sun_sinking_eclipse"));
+        for echo_id in [
+            "hyvatia",
+            "reminiscence_suhsin_the_inevitable",
+            "myriad_snare_rustfire_chassis",
+            "glommoth",
+            "iceglint_dancer",
+            "ironhoof",
+            "mining_reindeer",
+            "nameless_explorer",
+            "forbidden_bastion",
+            "phantom_forbidden_bastion",
+        ] {
+            assert!(
+                dataset.echo_species(echo_id).is_some(),
+                "missing 3.x echo species '{echo_id}'"
+            );
+        }
         assert!(
             dataset.echoes.len() >= 100,
             "expected >= 100 echo species, got {}",
