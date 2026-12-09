@@ -5,8 +5,9 @@ use std::collections::{HashMap, HashSet};
 use serde::{Deserialize, Serialize};
 
 use crate::damage::{
-    calculate_direct_hit, calculate_negative_status_tick, DamageResult, DirectHitInput,
-    NegativeStatusInput, NegativeStatusKind,
+    calculate_canonical_negative_status_proc, calculate_direct_hit, calculate_negative_status_tick,
+    havoc_bane_def_reduction, DamageResult, DirectHitInput, NegativeStatusInput,
+    NegativeStatusKind,
 };
 use crate::echo::{
     default_desired_substats_for, optimize_echoes_with_desired_substats, project_echo_to_lv25_ev,
@@ -104,6 +105,45 @@ pub struct ToaClearTarget {
     pub time_limit_secs: u32,
 }
 
+/// Canonical Negative Status proc specification evaluated alongside a team rotation.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct NegativeStatusProcSpec {
+    /// Kind of Negative Status effect.
+    pub kind: NegativeStatusKind,
+    /// Level of the Resonator applying the status (`1..=120`).
+    pub applicator_level: u8,
+    /// Active stack count (`>= 1`, clamped to `kind.max_stacks()`).
+    pub stacks: u8,
+    /// Number of status ticks/detonations occurring across the rotation (`>= 1`).
+    pub ticks: u32,
+    /// Dedicated Negative Status amplification bonus as a decimal (e.g., `1.0` for +100% Frazzle Amp).
+    #[serde(default)]
+    pub status_amplification: f64,
+    /// Optional enemy base elemental resistance override for this status's element;
+    /// defaults to `TeamRotationInput.enemy.base_resistance` when `None`.
+    #[serde(default)]
+    pub enemy_resistance: Option<f64>,
+}
+
+/// Evaluated damage contribution for one [`NegativeStatusProcSpec`] in a team rotation.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct NegativeStatusBreakdownEntry {
+    /// Kind of Negative Status effect.
+    pub kind: NegativeStatusKind,
+    /// Effective clamped stack count evaluated.
+    pub stacks: u8,
+    /// Number of ticks/detonations evaluated.
+    pub ticks: u32,
+    /// Expected damage per single tick/detonation.
+    pub damage_per_tick: f64,
+    /// Total damage across all `ticks` (`damage_per_tick * ticks`).
+    pub total_damage: f64,
+    /// Expected DPS contribution (`total_damage / duration_secs`).
+    pub dps: f64,
+    /// Fractional enemy DEF reduction applied by this entry (`0.0..=0.12` for `HavocBane`, `0.0` otherwise).
+    pub def_reduction_applied: f64,
+}
+
 /// Full input specification for evaluating a multi-character team rotation.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TeamRotationInput {
@@ -123,6 +163,10 @@ pub struct TeamRotationInput {
     /// Main-Slot (Slot 1) Echo passives onto each member's rotation steps and ER check.
     #[serde(default)]
     pub apply_loadout_passives: bool,
+    /// Optional canonical Negative Status procs evaluated alongside direct hits;
+    /// `HavocBane` stacks also apply team-wide enemy DEF reduction (`-2%` per stack up to `-12%`).
+    #[serde(default)]
+    pub negative_status_procs: Vec<NegativeStatusProcSpec>,
 }
 
 /// Damage and Energy Regen summary for a single Resonator in a team rotation.
@@ -193,7 +237,7 @@ pub struct RotationSummary {
     pub rotation_name: String,
     /// Cycle duration in seconds.
     pub duration_secs: f64,
-    /// Total expected team damage across all steps.
+    /// Total expected team damage across all steps and canonical Negative Status procs.
     pub total_damage: f64,
     /// Expected team DPS (`total_damage / duration_secs`).
     pub team_dps: f64,
@@ -205,6 +249,18 @@ pub struct RotationSummary {
     pub er_alerts: Vec<ErDeficitAlert>,
     /// Optional Tower of Adversity clearability verdict.
     pub clearability: Option<ClearabilityVerdict>,
+    /// Total expected damage contributed by canonical Negative Status procs across the rotation.
+    #[serde(default)]
+    pub negative_status_total_damage: f64,
+    /// Expected DPS contributed by canonical Negative Status procs (`negative_status_total_damage / duration_secs`).
+    #[serde(default)]
+    pub negative_status_dps: f64,
+    /// Team-wide enemy DEF reduction percentage applied by active Havoc Bane stacks (`0.0..=12.0`).
+    #[serde(default)]
+    pub havoc_bane_def_reduction_pct: f64,
+    /// Per-proc damage and DEF-shred breakdown for evaluated canonical Negative Status entries.
+    #[serde(default)]
+    pub negative_status_breakdown: Vec<NegativeStatusBreakdownEntry>,
 }
 
 /// A candidate weapon option for fair A/B comparison.
@@ -496,6 +552,25 @@ pub fn evaluate_team_rotation(input: &TeamRotationInput) -> Result<RotationSumma
         member_passives.push(passive_breakdown);
     }
 
+    let max_havoc_bane_stacks = input
+        .negative_status_procs
+        .iter()
+        .filter(|proc_spec| proc_spec.kind == NegativeStatusKind::HavocBane)
+        .map(|proc_spec| {
+            proc_spec
+                .stacks
+                .min(NegativeStatusKind::HavocBane.max_stacks())
+        })
+        .max()
+        .unwrap_or(0);
+    let havoc_bane_def_red = havoc_bane_def_reduction(max_havoc_bane_stacks);
+
+    let mut effective_enemy = input.enemy;
+    if havoc_bane_def_red > 0.0 {
+        effective_enemy.def_reduction =
+            (effective_enemy.def_reduction + havoc_bane_def_red).min(0.90);
+    }
+
     let mut member_damages = vec![0.0_f64; input.members.len()];
     let mut step_breakdown = Vec::with_capacity(input.steps.len());
     let mut total_damage = 0.0_f64;
@@ -517,7 +592,7 @@ pub fn evaluate_team_rotation(input: &TeamRotationInput) -> Result<RotationSumma
             &member_totals[member_idx],
             step,
             extra_buffs,
-            &input.enemy,
+            &effective_enemy,
         )?;
 
         member_damages[member_idx] += step_result.average;
@@ -531,6 +606,56 @@ pub fn evaluate_team_rotation(input: &TeamRotationInput) -> Result<RotationSumma
             non_crit_damage: step_result.non_crit,
         });
     }
+
+    let mut negative_status_total_damage = 0.0_f64;
+    let mut negative_status_breakdown = Vec::with_capacity(input.negative_status_procs.len());
+
+    for proc_spec in &input.negative_status_procs {
+        if proc_spec.ticks == 0 || proc_spec.stacks == 0 {
+            continue;
+        }
+        let clamped_stacks = proc_spec.stacks.min(proc_spec.kind.max_stacks());
+        let mut proc_enemy = effective_enemy;
+        if let Some(res_override) = proc_spec.enemy_resistance {
+            if !res_override.is_finite() {
+                return Err(DomainError::InvalidStat {
+                    field: "enemy_resistance",
+                    value: res_override,
+                });
+            }
+            proc_enemy.base_resistance = res_override;
+        }
+
+        let per_tick = calculate_canonical_negative_status_proc(
+            proc_spec.kind,
+            proc_spec.applicator_level,
+            clamped_stacks,
+            proc_spec.status_amplification,
+            &proc_enemy,
+        )?;
+        let proc_total = per_tick.average * f64::from(proc_spec.ticks);
+        let proc_dps = proc_total / input.target_duration_secs;
+        let def_reduction_applied = if proc_spec.kind == NegativeStatusKind::HavocBane {
+            havoc_bane_def_reduction(clamped_stacks)
+        } else {
+            0.0
+        };
+
+        negative_status_total_damage += proc_total;
+        negative_status_breakdown.push(NegativeStatusBreakdownEntry {
+            kind: proc_spec.kind,
+            stacks: clamped_stacks,
+            ticks: proc_spec.ticks,
+            damage_per_tick: per_tick.average,
+            total_damage: proc_total,
+            dps: proc_dps,
+            def_reduction_applied,
+        });
+    }
+
+    total_damage += negative_status_total_damage;
+    let negative_status_dps = negative_status_total_damage / input.target_duration_secs;
+    let havoc_bane_def_reduction_pct = havoc_bane_def_red * 100.0;
 
     let team_dps = total_damage / input.target_duration_secs;
     let member_contributions = input
@@ -577,6 +702,10 @@ pub fn evaluate_team_rotation(input: &TeamRotationInput) -> Result<RotationSumma
         step_breakdown,
         er_alerts,
         clearability,
+        negative_status_total_damage,
+        negative_status_dps,
+        havoc_bane_def_reduction_pct,
+        negative_status_breakdown,
     })
 }
 
@@ -2701,6 +2830,7 @@ mod tests {
                 time_limit_secs: 120,
             }),
             apply_loadout_passives: false,
+            negative_status_procs: Vec::new(),
         };
 
         let summary = evaluate_team_rotation(&clearable_input).expect("valid team rotation");
@@ -2786,6 +2916,7 @@ mod tests {
             enemy: EnemyProfile::standard(90, 0.10),
             toa_target: None,
             apply_loadout_passives: false,
+            negative_status_procs: Vec::new(),
         };
         assert!(matches!(
             evaluate_team_rotation(&bad_dur),
@@ -2804,6 +2935,7 @@ mod tests {
             enemy: EnemyProfile::standard(90, 0.10),
             toa_target: None,
             apply_loadout_passives: false,
+            negative_status_procs: Vec::new(),
         };
         assert!(matches!(
             evaluate_team_rotation(&dup_members),
@@ -2824,6 +2956,7 @@ mod tests {
             enemy: EnemyProfile::standard(90, 0.10),
             toa_target: None,
             apply_loadout_passives: false,
+            negative_status_procs: Vec::new(),
         };
         assert!(matches!(
             evaluate_team_rotation(&bad_step_ref),
@@ -2844,6 +2977,7 @@ mod tests {
             enemy: EnemyProfile::standard(90, 0.10),
             toa_target: None,
             apply_loadout_passives: false,
+            negative_status_procs: Vec::new(),
         };
         assert!(matches!(
             evaluate_team_rotation(&bad_hits),
@@ -3239,6 +3373,7 @@ mod tests {
             enemy,
             toa_target: None,
             apply_loadout_passives: false,
+            negative_status_procs: Vec::new(),
         })
         .expect("valid");
 
@@ -3258,6 +3393,7 @@ mod tests {
                 time_limit_secs: 60,
             }),
             apply_loadout_passives: false,
+            negative_status_procs: Vec::new(),
         })
         .expect("valid empty steps");
         assert_eq!(empty.total_damage, 0.0);
@@ -3780,6 +3916,7 @@ mod tests {
             enemy: EnemyProfile::standard(100, 0.10),
             toa_target: None,
             apply_loadout_passives: false,
+            negative_status_procs: Vec::new(),
         };
 
         let without = evaluate_team_rotation(&base_input).expect("without passives");
@@ -4900,6 +5037,7 @@ mod tests {
             enemy: EnemyProfile::standard(90, 0.10),
             toa_target: None,
             apply_loadout_passives: false,
+            negative_status_procs: Vec::new(),
         };
 
         // Existing DMG% = 0.12 (weapon) + 0.30 (Cost3) = 0.42 => bracket 1.42
@@ -5405,6 +5543,161 @@ mod tests {
                 field: "current_forte_bonus_nodes",
                 ..
             })
+        ));
+    }
+
+    #[test]
+    fn team_rotation_havoc_bane_def_shred_boosts_direct_hits_and_accumulates_status_procs() {
+        let base_member = TeamMemberBuild {
+            resonator: jinhsi(),
+            weapon: weapon_crit_rate(),
+            echoes: vec![make_echo(
+                "e_c4",
+                "Jue",
+                EchoCost::Cost4,
+                "Celestial Light",
+                MainStatKind::CritDmg,
+                0.44,
+                vec![(SubstatKind::CritRate, 0.084), (SubstatKind::AtkPct, 0.094)],
+            )],
+            min_energy_regen: 1.0,
+        };
+        let step = RotationStep {
+            resonator_id: "jinhsi".to_string(),
+            label: "Illuminous Epiphany".to_string(),
+            damage_kind: DamageKind::Skill,
+            scaling_stat: ScalingStat::Atk,
+            skill_multiplier: 12.0,
+            hits: 1,
+            flat_damage_bonus: 0.0,
+            step_buffs: ActiveBuffs::default(),
+            negative_status: None,
+        };
+        let enemy = EnemyProfile::standard(100, 0.10);
+
+        let baseline_input = TeamRotationInput {
+            name: "Baseline".to_string(),
+            target_duration_secs: 25.0,
+            members: vec![base_member],
+            steps: vec![step],
+            enemy,
+            toa_target: Some(ToaClearTarget {
+                total_hp: 1_000_000.0,
+                time_limit_secs: 120,
+            }),
+            apply_loadout_passives: false,
+            negative_status_procs: Vec::new(),
+        };
+        let baseline = evaluate_team_rotation(&baseline_input).expect("baseline rotation");
+        assert_eq!(baseline.negative_status_total_damage, 0.0);
+        assert_eq!(baseline.negative_status_dps, 0.0);
+        assert_eq!(baseline.havoc_bane_def_reduction_pct, 0.0);
+        assert!(baseline.negative_status_breakdown.is_empty());
+
+        // Add Havoc Bane (6 stacks -> -12% enemy DEF) + Spectro Frazzle (10 stacks, +100% amp, 6 ticks)
+        // + Aero Erosion (6 stacks, 4 ticks, custom 40% Aero RES override).
+        let with_status_input = TeamRotationInput {
+            negative_status_procs: vec![
+                NegativeStatusProcSpec {
+                    kind: NegativeStatusKind::HavocBane,
+                    applicator_level: 90,
+                    stacks: 6,
+                    ticks: 2,
+                    status_amplification: 0.0,
+                    enemy_resistance: None,
+                },
+                NegativeStatusProcSpec {
+                    kind: NegativeStatusKind::SpectroFrazzle,
+                    applicator_level: 90,
+                    stacks: 10,
+                    ticks: 6,
+                    status_amplification: 1.0,
+                    enemy_resistance: None,
+                },
+                NegativeStatusProcSpec {
+                    kind: NegativeStatusKind::AeroErosion,
+                    applicator_level: 90,
+                    stacks: 6,
+                    ticks: 4,
+                    status_amplification: 0.0,
+                    enemy_resistance: Some(0.40),
+                },
+            ],
+            ..baseline_input
+        };
+        let with_status = evaluate_team_rotation(&with_status_input).expect("status rotation");
+
+        // Havoc Bane at 6 stacks applies -12% DEF reduction team-wide, boosting direct hit damage!
+        assert!(approx_eq(
+            with_status.havoc_bane_def_reduction_pct,
+            12.0,
+            1e-9
+        ));
+        assert!(
+            with_status.step_breakdown[0].average_damage
+                > baseline.step_breakdown[0].average_damage
+        );
+        let expected_def_ratio = (1520.0 / (1520.0 + 1592.0 * 0.88)) / (1520.0 / (1520.0 + 1592.0));
+        assert!(approx_eq(
+            with_status.step_breakdown[0].average_damage
+                / baseline.step_breakdown[0].average_damage,
+            expected_def_ratio,
+            1e-9
+        ));
+
+        // Status breakdown entries & totals accumulate cleanly into total_damage and team_dps
+        assert_eq!(with_status.negative_status_breakdown.len(), 3);
+        assert!(approx_eq(
+            with_status.negative_status_breakdown[0].def_reduction_applied,
+            0.12,
+            1e-9
+        ));
+        assert_eq!(
+            with_status.negative_status_breakdown[1].def_reduction_applied,
+            0.0
+        );
+        let sum_status: f64 = with_status
+            .negative_status_breakdown
+            .iter()
+            .map(|e| e.total_damage)
+            .sum();
+        assert!(approx_eq(
+            with_status.negative_status_total_damage,
+            sum_status,
+            1e-9
+        ));
+        assert!(approx_eq(
+            with_status.negative_status_dps,
+            sum_status / 25.0,
+            1e-9
+        ));
+        assert!(approx_eq(
+            with_status.total_damage,
+            with_status.step_breakdown[0].average_damage + sum_status,
+            1e-9
+        ));
+        assert!(approx_eq(
+            with_status.team_dps,
+            with_status.total_damage / 25.0,
+            1e-9
+        ));
+        assert!(with_status.team_dps > baseline.team_dps);
+
+        // Aero Erosion with 40% RES override deals 0.6/0.9 = 2/3 of what it would deal at 10% RES
+        let mut aero_enemy_10 = enemy;
+        aero_enemy_10.def_reduction = 0.12;
+        let expected_aero_10 = calculate_canonical_negative_status_proc(
+            NegativeStatusKind::AeroErosion,
+            90,
+            6,
+            0.0,
+            &aero_enemy_10,
+        )
+        .expect("aero 10% res");
+        assert!(approx_eq(
+            with_status.negative_status_breakdown[2].damage_per_tick,
+            expected_aero_10.average * (0.60 / 0.90),
+            1e-9
         ));
     }
 }

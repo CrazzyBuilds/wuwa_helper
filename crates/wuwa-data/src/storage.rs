@@ -873,6 +873,15 @@ impl SqliteRepository {
         )?;
         Ok(())
     }
+
+    /// Deletes an application setting by key, returning `true` if a row was removed.
+    pub fn delete_setting(&self, key: &str) -> Result<bool, DataError> {
+        validate_non_empty("app_setting", "key", key)?;
+        let affected = self
+            .conn
+            .execute("DELETE FROM app_settings WHERE key = ?1", [key])?;
+        Ok(affected > 0)
+    }
 }
 
 type RawCombatRunRow = (
@@ -1333,6 +1342,18 @@ mod tests {
             Some("1440".to_string())
         );
 
+        // Delete setting roundtrip.
+        assert!(repo
+            .delete_setting("overlay_pos_x")
+            .expect("delete existing key"));
+        assert!(!repo
+            .delete_setting("overlay_pos_x")
+            .expect("delete already-removed key"));
+        assert_eq!(
+            repo.get_setting("overlay_pos_x").expect("deleted key"),
+            None
+        );
+
         // Reject blank keys.
         assert!(matches!(
             repo.get_setting("   "),
@@ -1340,6 +1361,10 @@ mod tests {
         ));
         assert!(matches!(
             repo.set_setting("", "value"),
+            Err(DataError::Validation(_))
+        ));
+        assert!(matches!(
+            repo.delete_setting(" "),
             Err(DataError::Validation(_))
         ));
     }

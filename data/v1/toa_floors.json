@@ -91,6 +91,75 @@
     }
   },
   {
+    "id": "toa_v1_resonant_f1",
+    "cycle_id": "2026-11-toa",
+    "tower": "Resonant Tower",
+    "floor": 1,
+    "boss_name": "Havoc Dreadmane & Prism Wave",
+    "enemy_level": 70,
+    "total_hp": 520000.0,
+    "three_star_time_limit_secs": 120,
+    "resistances": {
+      "Glacio": 0.1,
+      "Fusion": 0.1,
+      "Electro": 0.1,
+      "Aero": 0.1,
+      "Spectro": 0.1,
+      "Havoc": 0.4
+    },
+    "stage_buff_note": "Glacio & Spectro DMG Bonus +30%. Basic Attack DMG +20% against enemies affected by Negative Statuses.",
+    "stage_buffs": {
+      "elemental_dmg_bonus": 0.3,
+      "basic_dmg_bonus": 0.2
+    }
+  },
+  {
+    "id": "toa_v1_resonant_f2",
+    "cycle_id": "2026-11-toa",
+    "tower": "Resonant Tower",
+    "floor": 2,
+    "boss_name": "Cyan-Feathered Heron",
+    "enemy_level": 75,
+    "total_hp": 740000.0,
+    "three_star_time_limit_secs": 120,
+    "resistances": {
+      "Glacio": 0.1,
+      "Fusion": 0.1,
+      "Electro": 0.1,
+      "Aero": 0.4,
+      "Spectro": 0.1,
+      "Havoc": 0.1
+    },
+    "stage_buff_note": "Glacio & Spectro DMG Bonus +30%. Basic Attack DMG +20% against enemies affected by Negative Statuses.",
+    "stage_buffs": {
+      "elemental_dmg_bonus": 0.3,
+      "basic_dmg_bonus": 0.2
+    }
+  },
+  {
+    "id": "toa_v1_resonant_f3",
+    "cycle_id": "2026-11-toa",
+    "tower": "Resonant Tower",
+    "floor": 3,
+    "boss_name": "Tempest Mephis",
+    "enemy_level": 85,
+    "total_hp": 1050000.0,
+    "three_star_time_limit_secs": 120,
+    "resistances": {
+      "Glacio": 0.1,
+      "Fusion": 0.1,
+      "Electro": 0.4,
+      "Aero": 0.1,
+      "Spectro": 0.1,
+      "Havoc": 0.1
+    },
+    "stage_buff_note": "Glacio & Spectro DMG Bonus +30%. Basic Attack DMG +20% against enemies affected by Negative Statuses.",
+    "stage_buffs": {
+      "elemental_dmg_bonus": 0.3,
+      "basic_dmg_bonus": 0.2
+    }
+  },
+  {
     "id": "toa_v1_resonant_f4",
     "cycle_id": "2026-11-toa",
     "tower": "Resonant Tower",
@@ -111,6 +180,75 @@
     "stage_buffs": {
       "elemental_dmg_bonus": 0.3,
       "basic_dmg_bonus": 0.2
+    }
+  },
+  {
+    "id": "toa_v1_echoing_f1",
+    "cycle_id": "2026-11-toa",
+    "tower": "Echoing Tower",
+    "floor": 1,
+    "boss_name": "Glacio Dreadmane & Prism Wave",
+    "enemy_level": 70,
+    "total_hp": 540000.0,
+    "three_star_time_limit_secs": 120,
+    "resistances": {
+      "Glacio": 0.4,
+      "Fusion": 0.1,
+      "Electro": 0.1,
+      "Aero": 0.1,
+      "Spectro": 0.1,
+      "Havoc": 0.1
+    },
+    "stage_buff_note": "Aero & Electro DMG Bonus +30%. Resonance Skill casts restore 10 Concerto Energy (once every 6s).",
+    "stage_buffs": {
+      "elemental_dmg_bonus": 0.3,
+      "energy_regen": 0.1
+    }
+  },
+  {
+    "id": "toa_v1_echoing_f2",
+    "cycle_id": "2026-11-toa",
+    "tower": "Echoing Tower",
+    "floor": 2,
+    "boss_name": "Violet-Feathered Heron",
+    "enemy_level": 75,
+    "total_hp": 780000.0,
+    "three_star_time_limit_secs": 120,
+    "resistances": {
+      "Glacio": 0.1,
+      "Fusion": 0.1,
+      "Electro": 0.4,
+      "Aero": 0.1,
+      "Spectro": 0.1,
+      "Havoc": 0.1
+    },
+    "stage_buff_note": "Aero & Electro DMG Bonus +30%. Resonance Skill casts restore 10 Concerto Energy (once every 6s).",
+    "stage_buffs": {
+      "elemental_dmg_bonus": 0.3,
+      "energy_regen": 0.1
+    }
+  },
+  {
+    "id": "toa_v1_echoing_f3",
+    "cycle_id": "2026-11-toa",
+    "tower": "Echoing Tower",
+    "floor": 3,
+    "boss_name": "Lampylumen Myriad",
+    "enemy_level": 85,
+    "total_hp": 1120000.0,
+    "three_star_time_limit_secs": 120,
+    "resistances": {
+      "Glacio": 0.4,
+      "Fusion": 0.1,
+      "Electro": 0.1,
+      "Aero": 0.1,
+      "Spectro": 0.1,
+      "Havoc": 0.1
+    },
+    "stage_buff_note": "Aero & Electro DMG Bonus +30%. Resonance Skill casts restore 10 Concerto Energy (once every 6s).",
+    "stage_buffs": {
+      "elemental_dmg_bonus": 0.3,
+      "energy_regen": 0.1
     }
   },
   {

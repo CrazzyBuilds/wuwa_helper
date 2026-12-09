@@ -6157,3 +6157,106 @@ textarea:focus-visible,
   color: var(--text-primary);
   word-break: break-all;
 }
+
+/* Lot 28B — Team Negative Status Simulator Controls & Breakdown + ToA Cycle JSON Manager */
+.negative-status-panel {
+  margin-top: 14px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: rgba(11, 17, 30, 0.72);
+  border: 1px solid var(--border-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.negative-status-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+}
+
+.negative-status-grid {
+  margin-top: 2px;
+}
+
+.negative-status-hint {
+  font-size: 0.8rem;
+  line-height: 1.4;
+}
+
+.negative-status-summary-card {
+  margin-top: 14px;
+  padding: 14px 16px;
+  border-radius: 10px;
+  background: rgba(14, 20, 32, 0.84);
+  border: 1px solid rgba(56, 189, 248, 0.35);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.negative-status-summary-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+}
+
+.negative-status-summary-header .subsection-title {
+  margin: 0;
+}
+
+.negative-status-metrics {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 10px;
+}
+
+.negative-status-metric {
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--bg-input);
+  border: 1px solid var(--border-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-variant-numeric: tabular-nums;
+}
+
+.negative-status-breakdown-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.negative-status-breakdown-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 12px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: rgba(11, 17, 30, 0.65);
+  border: 1px solid rgba(36, 48, 71, 0.8);
+  font-size: 0.84rem;
+}
+
+.negative-status-breakdown-name {
+  color: var(--text-primary);
+}
+
+.toa-cycle-manager {
+  margin-bottom: 14px;
+}
+
+.toa-cycle-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}

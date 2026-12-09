@@ -423,6 +423,7 @@ export interface StaticCatalogResponse {
   weapons: WeaponDefinition[];
   toa_floors: ToaFloorDefinition[];
   echoes?: EchoSpeciesDefinition[];
+  custom_toa_cycle_active?: boolean;
 }
 
 export type StaticCatalog = StaticCatalogResponse;
@@ -489,7 +490,32 @@ export type DamageKind =
   | "Echo"
   | "Coordinated";
 
-export type NegativeStatusKind = "SpectroFrazzle" | "AeroErosion";
+export type NegativeStatusKind =
+  | "SpectroFrazzle"
+  | "AeroErosion"
+  | "HavocBane"
+  | "GlacioChafe"
+  | "ElectroFlare"
+  | "FusionBurst";
+
+export interface NegativeStatusProcSpec {
+  kind: NegativeStatusKind;
+  applicator_level: number;
+  stacks: number;
+  ticks: number;
+  status_amplification?: number;
+  enemy_resistance?: number | null;
+}
+
+export interface NegativeStatusBreakdownEntry {
+  kind: NegativeStatusKind;
+  stacks: number;
+  ticks: number;
+  damage_per_tick: number;
+  total_damage: number;
+  dps: number;
+  def_reduction_applied: number;
+}
 
 export interface NegativeStatusStep {
   kind: NegativeStatusKind;
@@ -553,7 +579,10 @@ export interface TeamRotationInput {
   toa_target: ToaClearTarget | null;
   apply_loadout_passives?: boolean;
   member_sequences?: number[];
+  negative_status_procs?: NegativeStatusProcSpec[];
 }
+
+export type TeamRotationRequest = TeamRotationInput;
 
 export interface MemberContribution {
   resonator_id: string;
@@ -596,7 +625,13 @@ export interface RotationSummary {
   step_breakdown: StepDamageBreakdown[];
   er_alerts: ErDeficitAlert[];
   clearability: ClearabilityVerdict | null;
+  negative_status_total_damage?: number;
+  negative_status_dps?: number;
+  havoc_bane_def_reduction_pct?: number;
+  negative_status_breakdown?: NegativeStatusBreakdownEntry[];
 }
+
+export type TeamRotationReport = RotationSummary;
 
 export interface WeaponOption {
   label: string;
@@ -1386,6 +1421,21 @@ export function equipTeamEchoLoadouts(
 
 export function listToaFloors(invoker?: CommandInvoker): Promise<ToaFloorDefinition[]> {
   return invokeCommand<ToaFloorDefinition[]>("list_toa_floors", undefined, invoker);
+}
+
+export function importToaCycleJson(
+  jsonPayload: string,
+  invoker?: CommandInvoker,
+): Promise<ToaFloorDefinition[]> {
+  return invokeCommand<ToaFloorDefinition[]>(
+    "import_toa_cycle_json",
+    { json_payload: jsonPayload },
+    invoker,
+  );
+}
+
+export function resetToaCycle(invoker?: CommandInvoker): Promise<ToaFloorDefinition[]> {
+  return invokeCommand<ToaFloorDefinition[]>("reset_toa_cycle", undefined, invoker);
 }
 
 export function optimizeEchoLoadout(

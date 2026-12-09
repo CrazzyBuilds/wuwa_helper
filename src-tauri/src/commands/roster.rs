@@ -36,7 +36,10 @@ use super::{
     compute_frame_mean_brightness, encode_rgba_preview_png_data_url, DashboardCaptureExclusionGuard,
 };
 use crate::error::IpcError;
-use crate::state::{resolved_hud_profile, AppState, CaptureSettings, SavedStageBuffPreset};
+use crate::state::{
+    resolved_hud_profile, validate_custom_toa_floors, AppState, CaptureSettings,
+    SavedStageBuffPreset,
+};
 
 /// Tauri event emitted to `"dashboard"` whenever a passive or one-shot Roster scan updates a build.
 pub const SCANNER_ROSTER_DETECTED_EVENT: &str = "scanner://roster-detected";
@@ -63,8 +66,11 @@ pub struct StaticCatalogResponse {
     pub resonators: Vec<ResonatorDefinition>,
     /// All Weapon definitions across Syntonization ranks `1..=5`.
     pub weapons: Vec<WeaponDefinition>,
-    /// All Tower of Adversity floor definitions.
+    /// All Tower of Adversity floor definitions (active custom cycle when imported, else bundled).
     pub toa_floors: Vec<ToaFloorDefinition>,
+    /// `true` when a user-imported custom ToA cycle JSON override is currently active.
+    #[serde(default)]
+    pub custom_toa_cycle_active: bool,
 }
 
 /// Persisted Tower of Adversity (ToA) Vigor plan paired with its deterministic evaluation.
@@ -76,10 +82,13 @@ pub struct ToaVigorPlanResponse {
     pub evaluation: ToaVigorEvaluation,
 }
 
-/// Pure implementation for listing loaded Tower of Adversity floor definitions.
+/// Pure implementation for listing active Tower of Adversity floor definitions.
 #[must_use]
 pub fn list_toa_floors_impl(state: &AppState) -> Vec<ToaFloorDefinition> {
-    state.dataset().toa_floors.clone()
+    state
+        .active_toa_floors()
+        .map(|(floors, _)| floors)
+        .unwrap_or_else(|_| state.dataset().toa_floors.clone())
 }
 
 /// Tauri command wrapper for listing Tower of Adversity floor definitions.
@@ -88,16 +97,21 @@ pub fn list_toa_floors(state: State<'_, AppState>) -> Result<Vec<ToaFloorDefinit
     Ok(list_toa_floors_impl(state.inner()))
 }
 
-/// Pure implementation returning the full loaded static catalog (Sonata sets, Resonators, Weapons, ToA floors).
+/// Pure implementation returning the full loaded static catalog (Sonata sets, Resonators, Weapons,
+/// and active ToA floors with custom-cycle status flag).
 #[must_use]
 pub fn get_static_catalog_impl(state: &AppState) -> StaticCatalogResponse {
     let dataset = state.dataset();
+    let (toa_floors, custom_toa_cycle_active) = state
+        .active_toa_floors()
+        .unwrap_or_else(|_| (dataset.toa_floors.clone(), false));
     StaticCatalogResponse {
         schema_version: dataset.schema_version.clone(),
         sonata_sets: dataset.sonata_sets.clone(),
         resonators: dataset.resonators.clone(),
         weapons: dataset.weapons.clone(),
-        toa_floors: dataset.toa_floors.clone(),
+        toa_floors,
+        custom_toa_cycle_active,
     }
 }
 
@@ -105,6 +119,60 @@ pub fn get_static_catalog_impl(state: &AppState) -> StaticCatalogResponse {
 #[tauri::command]
 pub fn get_static_catalog(state: State<'_, AppState>) -> Result<StaticCatalogResponse, IpcError> {
     Ok(get_static_catalog_impl(state.inner()))
+}
+
+/// Pure implementation parsing, validating, and persisting a custom Tower of Adversity (ToA)
+/// cycle JSON override into SQLite `app_settings`.
+pub fn import_toa_cycle_json_impl(
+    state: &AppState,
+    json_payload: &str,
+) -> Result<Vec<ToaFloorDefinition>, IpcError> {
+    let trimmed = json_payload.trim();
+    if trimmed.is_empty() {
+        return Err(IpcError::invalid_input(
+            "custom ToA cycle JSON payload must not be empty",
+        ));
+    }
+
+    let mut floors: Vec<ToaFloorDefinition> = serde_json::from_str(trimmed).map_err(|err| {
+        IpcError::invalid_input(format!("invalid custom ToA cycle JSON payload: {err}"))
+    })?;
+
+    for floor in &mut floors {
+        floor.id = floor.id.trim().to_string();
+        floor.cycle_id = floor.cycle_id.trim().to_string();
+        floor.tower = floor.tower.trim().to_string();
+        floor.boss_name = floor.boss_name.trim().to_string();
+        if let Some(note) = floor.stage_buff_note.as_mut() {
+            *note = note.trim().to_string();
+        }
+    }
+
+    validate_custom_toa_floors(&floors)?;
+    state.save_custom_toa_cycle(&floors)?;
+    Ok(floors)
+}
+
+/// Tauri command wrapper importing and persisting a custom ToA cycle JSON override.
+#[tauri::command(rename_all = "snake_case")]
+pub fn import_toa_cycle_json(
+    state: State<'_, AppState>,
+    json_payload: String,
+) -> Result<Vec<ToaFloorDefinition>, IpcError> {
+    import_toa_cycle_json_impl(state.inner(), &json_payload)
+}
+
+/// Pure implementation clearing any persisted custom ToA cycle override and returning the bundled
+/// 12-floor static ToA catalog.
+pub fn reset_toa_cycle_impl(state: &AppState) -> Result<Vec<ToaFloorDefinition>, IpcError> {
+    state.clear_custom_toa_cycle()?;
+    Ok(state.dataset().toa_floors.clone())
+}
+
+/// Tauri command wrapper resetting the active ToA cycle back to the bundled static dataset.
+#[tauri::command(rename_all = "snake_case")]
+pub fn reset_toa_cycle(state: State<'_, AppState>) -> Result<Vec<ToaFloorDefinition>, IpcError> {
+    reset_toa_cycle_impl(state.inner())
 }
 
 /// Pure implementation for listing all saved Resonator builds from SQLite.
@@ -206,7 +274,11 @@ fn toa_floor_slot_id(tower: &str, floor: u8) -> Option<String> {
 
 fn build_toa_slot_resistances(state: &AppState) -> HashMap<String, Vec<Element>> {
     let mut map: HashMap<String, Vec<Element>> = HashMap::new();
-    for floor_def in &state.dataset().toa_floors {
+    let active_floors = state
+        .active_toa_floors()
+        .map(|(floors, _)| floors)
+        .unwrap_or_else(|_| state.dataset().toa_floors.clone());
+    for floor_def in &active_floors {
         let Some(slot_id) = toa_floor_slot_id(&floor_def.tower, floor_def.floor) else {
             continue;
         };

@@ -9,6 +9,7 @@ import {
   type EchoTuningAdviceInput,
   type EstimateRefarmRequest,
   type KeyboardLayout,
+  type NegativeStatusProcSpec,
   type OptimizeTeamEchoesRequest,
   type OverlaySettings,
   type RunAnalysisInput,
@@ -52,6 +53,7 @@ import {
   importCommunityRosterJson,
   importEchoesJson,
   importFullProfileJson,
+  importToaCycleJson,
   listCaptureTargets,
   listCombatRuns,
   listCustomStageBuffs,
@@ -60,6 +62,7 @@ import {
   optimizeEchoesDps,
   optimizeTeamEchoes,
   parseDiscordCardOcr,
+  resetToaCycle,
   runDemoTelemetrySimulation,
   saveOverlayPosition,
   saveToaVigorPlan,
@@ -880,6 +883,51 @@ describe("Phase 2 typed Tauri IPC client helpers", () => {
       { cmd: "evaluate_waveplate_priority", args: { request: wpRequest } },
       { cmd: "advise_echo_tuning", args: { input: stockAdviceInput } },
       { cmd: "start_live_telemetry", args: { request: bundleTelemetryReq } },
+    ]);
+  });
+
+  it("dispatches Lot 28B importToaCycleJson, resetToaCycle, and negative_status_procs in evaluateTeamRotation", async () => {
+    const calls: Array<{ cmd: string; args?: Record<string, unknown> }> = [];
+    const invoker: CommandInvoker = async <T>(cmd: string, args?: Record<string, unknown>) => {
+      calls.push({ cmd, args });
+      return [] as unknown as T;
+    };
+
+    const samplePayload = '[{"id":"hazard_f1","boss_name":"Crownless"}]';
+    const procs: NegativeStatusProcSpec[] = [
+      {
+        kind: "HavocBane",
+        applicator_level: 90,
+        stacks: 6,
+        ticks: 2,
+        status_amplification: 0.2,
+        enemy_resistance: 0.1,
+      },
+    ];
+    const teamInput: TeamRotationInput = {
+      name: "Havoc Bane Rotation",
+      target_duration_secs: 25,
+      members: [],
+      steps: [],
+      enemy: {
+        level: 100,
+        base_resistance: 0.1,
+        resistance_shred: 0,
+        def_ignore: 0,
+        def_reduction: 0,
+      },
+      toa_target: null,
+      negative_status_procs: procs,
+    };
+
+    await importToaCycleJson(samplePayload, invoker);
+    await resetToaCycle(invoker);
+    await evaluateTeamRotation(teamInput, invoker);
+
+    expect(calls).toEqual([
+      { cmd: "import_toa_cycle_json", args: { json_payload: samplePayload } },
+      { cmd: "reset_toa_cycle", args: undefined },
+      { cmd: "evaluate_team_rotation_cmd", args: { input: teamInput } },
     ]);
   });
 });

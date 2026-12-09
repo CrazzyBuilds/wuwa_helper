@@ -813,7 +813,26 @@ mod tests {
         assert_eq!(dataset.sonata_sets.len(), 26);
         assert_eq!(dataset.resonators.len(), 45);
         assert_eq!(dataset.weapons.len(), 67);
-        assert_eq!(dataset.toa_floors.len(), 6);
+        assert_eq!(dataset.toa_floors.len(), 12);
+        for floor_id in [
+            "toa_v1_resonant_f1",
+            "toa_v1_resonant_f2",
+            "toa_v1_resonant_f3",
+            "toa_v1_resonant_f4",
+            "toa_v1_echoing_f1",
+            "toa_v1_echoing_f2",
+            "toa_v1_echoing_f3",
+            "toa_v1_echoing_f4",
+            "toa_v1_hazard_f1",
+            "toa_v1_hazard_f2",
+            "toa_v1_hazard_f3",
+            "toa_v1_hazard_f4",
+        ] {
+            assert!(
+                dataset.toa_floor(floor_id).is_some(),
+                "missing bundled ToA floor '{floor_id}'"
+            );
+        }
         assert!(dataset.resonator("suisui").is_some());
         assert!(dataset.resonator("yangyang_xuanling").is_some());
         assert!(dataset.weapon("firstlights_herald").is_some());

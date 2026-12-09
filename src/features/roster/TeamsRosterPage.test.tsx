@@ -12,6 +12,7 @@ import type {
   TeamEchoAllocationResult,
   TeamEquipAssignment,
   TeamRotationInput,
+  ToaFloorDefinition,
   ToaVigorPlan,
   ToaVigorPlanResponse,
 } from "../../shared/ipc";
@@ -2483,5 +2484,234 @@ describe("TeamsRosterPage", () => {
       within(planner).queryByTestId("toa-slot-member-resonant_f1-cantarella"),
     ).not.toBeInTheDocument();
     expect(within(planner).getByTestId("toa-slot-member-resonant_f1-phrolova")).toBeInTheDocument();
+  });
+
+  it("enables Negative Statuses in Team Simulator, auto-detects synergies, passes floor-element RES in negative_status_procs, and renders team-negative-status-summary with Havoc Bane -12% DEF", async () => {
+    const user = userEvent.setup();
+    const catalogWithSynergies: StaticCatalogResponse = {
+      ...SAMPLE_CATALOG,
+      resonators: [
+        ...SAMPLE_CATALOG.resonators,
+        {
+          id: "phoebe",
+          name: "Phoebe",
+          element: "Spectro",
+          rarity: 5,
+          base_stats_lvl90: {
+            id: "phoebe",
+            name: "Phoebe",
+            element: "Spectro",
+            level: 90,
+            base_atk: 412,
+            base_hp: 10800,
+            base_def: 1200,
+            base_crit_rate: 0.05,
+            base_crit_dmg: 1.5,
+            base_energy_regen: 1.0,
+          },
+          skill_multipliers: { absolution_heavy: 6.5 },
+        },
+      ],
+    };
+
+    const mockSummary: RotationSummary = {
+      rotation_name: "Équipe Principale",
+      duration_secs: 25,
+      total_damage: 1_250_000,
+      team_dps: 50_000,
+      member_contributions: [
+        {
+          resonator_id: "phrolova",
+          total_damage: 1_000_000,
+          dps: 40_000,
+          share_pct: 80,
+          energy_regen: 1.25,
+          min_energy_regen: 1.2,
+        },
+      ],
+      step_breakdown: [],
+      er_alerts: [],
+      clearability: null,
+      negative_status_total_damage: 125_000,
+      negative_status_dps: 5_000,
+      havoc_bane_def_reduction_pct: 12,
+      negative_status_breakdown: [
+        {
+          kind: "HavocBane",
+          stacks: 6,
+          ticks: 2,
+          damage_per_tick: 62_500,
+          total_damage: 125_000,
+          dps: 5_000,
+          def_reduction_applied: 0.12,
+        },
+      ],
+    };
+
+    const mockEvaluate = vi
+      .fn<(input: TeamRotationInput) => Promise<RotationSummary>>()
+      .mockResolvedValue(mockSummary);
+
+    render(
+      <TeamsRosterPage
+        initialSubTab="teams"
+        catalog={catalogWithSynergies}
+        echoes={SAMPLE_ECHOES}
+        onListResonatorBuilds={vi.fn().mockResolvedValue([])}
+        onListTeams={vi.fn().mockResolvedValue([])}
+        onEvaluateTeamRotation={mockEvaluate}
+      />,
+    );
+
+    // Default team (Phrolova / Cantarella / Shorekeeper) has no negative status synergy -> unchecked
+    const toggle = screen.getByTestId("team-negative-status-toggle");
+    expect(toggle).not.toBeChecked();
+
+    // Manually enable and pick HavocBane + 25% status amplification
+    await user.click(toggle);
+    expect(toggle).toBeChecked();
+
+    await user.selectOptions(screen.getByTestId("team-negative-status-kind"), "HavocBane");
+    expect(screen.getByTestId("team-negative-status-stacks")).toHaveValue(6);
+    expect(screen.getByTestId("team-negative-status-ticks")).toHaveValue(2);
+
+    const ampInput = screen.getByTestId("team-negative-status-amp");
+    await user.clear(ampInput);
+    await user.type(ampInput, "25");
+
+    await user.click(screen.getByRole("button", { name: "Simuler DPS de l'Équipe" }));
+
+    await waitFor(() => {
+      expect(mockEvaluate).toHaveBeenCalledTimes(1);
+    });
+
+    const firstCall = mockEvaluate.mock.calls[0][0];
+    expect(firstCall.negative_status_procs).toEqual([
+      {
+        kind: "HavocBane",
+        applicator_level: 90,
+        stacks: 6,
+        ticks: 2,
+        status_amplification: 0.25,
+        enemy_resistance: 0.1,
+      },
+    ]);
+
+    const statusSummary = await screen.findByTestId("team-negative-status-summary");
+    expect(statusSummary).toHaveTextContent("Statuts Négatifs");
+    expect(statusSummary).toHaveTextContent("125,000");
+    expect(statusSummary).toHaveTextContent("5,000.0 DPS");
+    expect(statusSummary).toHaveTextContent("10.0%");
+    expect(statusSummary).toHaveTextContent("-12% DEF équipe");
+
+    // Switching Slot 2 to Phoebe auto-detects Spectro Frazzle (10 stacks / 6 ticks) and uses Hazard F4 Spectro RES (0.4)
+    await user.selectOptions(screen.getByLabelText("Slot 2 (Sub-DPS)"), "phoebe");
+    expect(screen.getByTestId("team-negative-status-toggle")).toBeChecked();
+    expect(screen.getByTestId("team-negative-status-kind")).toHaveValue("SpectroFrazzle");
+    expect(screen.getByTestId("team-negative-status-stacks")).toHaveValue(10);
+    expect(screen.getByTestId("team-negative-status-ticks")).toHaveValue(6);
+    expect(screen.getByTestId("team-negative-status-synergy")).toHaveTextContent(/Spectro Frazzle/);
+
+    await user.click(screen.getByRole("button", { name: "Simuler DPS de l'Équipe" }));
+    await waitFor(() => {
+      expect(mockEvaluate).toHaveBeenCalledTimes(2);
+    });
+
+    const secondCall = mockEvaluate.mock.calls[1][0];
+    expect(secondCall.negative_status_procs).toEqual([
+      {
+        kind: "SpectroFrazzle",
+        applicator_level: 90,
+        stacks: 10,
+        ticks: 6,
+        status_amplification: 0.25,
+        enemy_resistance: 0.4,
+      },
+    ]);
+  });
+
+  it("opens ToA Cycle Manager drawer, pastes JSON to invoke onImportToaCycleJson, updates simulator floors, and invokes onResetToaCycle", async () => {
+    const user = userEvent.setup();
+    const importedFloors: ToaFloorDefinition[] = [
+      {
+        id: "custom-hazard-1",
+        cycle_id: "2027-01",
+        tower: "Hazard Tower",
+        floor: 1,
+        boss_name: "Lorelei Custom Boss",
+        enemy_level: 100,
+        total_hp: 3_600_000,
+        three_star_time_limit_secs: 120,
+        resistances: { Havoc: 0.4, Spectro: 0.1 },
+        stage_buff_note: "Custom Cycle Buff",
+      },
+    ];
+    const customJson = JSON.stringify(importedFloors);
+
+    const mockImportToaCycle = vi
+      .fn<(jsonPayload: string) => Promise<ToaFloorDefinition[]>>()
+      .mockResolvedValue(importedFloors);
+    const mockResetToaCycle = vi
+      .fn<() => Promise<ToaFloorDefinition[]>>()
+      .mockResolvedValue(SAMPLE_CATALOG.toa_floors);
+    const mockGetToaPlan = vi.fn().mockRejectedValue({
+      code: "TAURI_UNAVAILABLE",
+      message: "offline",
+    });
+
+    render(
+      <TeamsRosterPage
+        initialSubTab="toa"
+        catalog={SAMPLE_CATALOG}
+        echoes={[]}
+        onListResonatorBuilds={vi.fn().mockResolvedValue([])}
+        onListTeams={vi.fn().mockResolvedValue([])}
+        onGetToaVigorPlan={mockGetToaPlan}
+        onImportToaCycleJson={mockImportToaCycle}
+        onResetToaCycle={mockResetToaCycle}
+      />,
+    );
+
+    const cycleManager = await screen.findByTestId("toa-cycle-manager");
+    expect(within(cycleManager).getByTestId("toa-cycle-active-badge")).toHaveTextContent(
+      "Cycle intégré · 2 étages",
+    );
+    expect(within(cycleManager).queryByTestId("reset-toa-cycle-btn")).not.toBeInTheDocument();
+
+    // Open the collapsible drawer
+    await user.click(within(cycleManager).getByText("Mettre à jour le cycle ToA (JSON)"));
+
+    const jsonInput = within(cycleManager).getByTestId("toa-cycle-json-input");
+    await user.click(jsonInput);
+    await user.paste(customJson);
+
+    await user.click(within(cycleManager).getByTestId("import-toa-cycle-btn"));
+
+    await waitFor(() => {
+      expect(mockImportToaCycle).toHaveBeenCalledWith(customJson);
+    });
+
+    expect(within(cycleManager).getByTestId("toa-cycle-active-badge")).toHaveTextContent(
+      "Cycle personnalisé actif",
+    );
+    expect(within(cycleManager).getByTestId("reset-toa-cycle-btn")).toBeInTheDocument();
+
+    // Switch to Teams Simulator tab -> ToA floor dropdown immediately reflects the imported cycle!
+    await user.click(screen.getByTestId("roster-subtab-teams"));
+    const floorSelect = screen.getByLabelText("Étage Tower of Adversity (3★)") as HTMLSelectElement;
+    expect(floorSelect.options[0]?.textContent).toContain("Lorelei Custom Boss");
+
+    // Switch back to ToA tab and click Réinitialiser (défaut)
+    await user.click(screen.getByTestId("roster-subtab-toa"));
+    const refreshedManager = await screen.findByTestId("toa-cycle-manager");
+    await user.click(within(refreshedManager).getByText("Mettre à jour le cycle ToA (JSON)"));
+    await user.click(within(refreshedManager).getByTestId("reset-toa-cycle-btn"));
+
+    await waitFor(() => {
+      expect(mockResetToaCycle).toHaveBeenCalledTimes(1);
+    });
+    expect(within(refreshedManager).getByTestId("toa-cycle-active-badge")).toHaveTextContent(
+      "Cycle intégré · 2 étages",
+    );
   });
 });

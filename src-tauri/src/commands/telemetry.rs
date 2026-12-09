@@ -456,16 +456,27 @@ fn run_demo_telemetry_simulation_with_snapshot(
     floor_id: Option<&str>,
     theoretical_team_dps: Option<f64>,
 ) -> Result<(RunDiagnosticReport, LiveOverlaySnapshot), IpcError> {
+    let (active_floors, _) = state.active_toa_floors()?;
     let floor = match floor_id {
-        Some(id) if !id.trim().is_empty() => state.dataset().require_toa_floor(id)?,
-        _ => state
-            .dataset()
-            .toa_floor("toa_v1_hazard_f1")
-            .or_else(|| state.dataset().toa_floors.first())
+        Some(id) if !id.trim().is_empty() => {
+            let trimmed = id.trim();
+            active_floors
+                .iter()
+                .find(|entry| entry.id == trimmed)
+                .cloned()
+                .ok_or_else(|| {
+                    IpcError::new("NOT_FOUND", format!("toa_floor '{trimmed}' not found"))
+                })?
+        }
+        _ => active_floors
+            .iter()
+            .find(|entry| entry.id == "toa_v1_hazard_f1")
+            .or_else(|| active_floors.first())
+            .cloned()
             .ok_or_else(|| {
                 IpcError::new(
                     "NOT_FOUND",
-                    "no Tower of Adversity floors available in static dataset",
+                    "no Tower of Adversity floors available in active dataset",
                 )
             })?,
     };
@@ -1347,7 +1358,17 @@ pub fn start_live_telemetry_with_handle(
     }
 
     let floor_def = match request.floor_id.as_deref() {
-        Some(id) if !id.trim().is_empty() => Some(state.dataset().require_toa_floor(id)?),
+        Some(id) if !id.trim().is_empty() => {
+            let trimmed = id.trim();
+            let (active_floors, _) = state.active_toa_floors()?;
+            let found = active_floors
+                .into_iter()
+                .find(|entry| entry.id == trimmed)
+                .ok_or_else(|| {
+                    IpcError::new("NOT_FOUND", format!("toa_floor '{trimmed}' not found"))
+                })?;
+            Some(found)
+        }
         _ => None,
     };
 
@@ -1361,7 +1382,11 @@ pub fn start_live_telemetry_with_handle(
     let floor_name = request
         .floor_name
         .filter(|name| !name.trim().is_empty())
-        .or_else(|| floor_def.map(|f| format!("{} Floor {} ({})", f.tower, f.floor, f.boss_name)))
+        .or_else(|| {
+            floor_def
+                .as_ref()
+                .map(|f| format!("{} Floor {} ({})", f.tower, f.floor, f.boss_name))
+        })
         .unwrap_or_else(|| match request.mode {
             EndgameMode::Toa => "Tower of Adversity".to_string(),
             EndgameMode::WhiWa => "Whimpering Wastes".to_string(),
@@ -1371,11 +1396,11 @@ pub fn start_live_telemetry_with_handle(
     } else {
         request
             .total_boss_hp
-            .or_else(|| floor_def.map(|f| f.total_hp))
+            .or_else(|| floor_def.as_ref().map(|f| f.total_hp))
     };
     let three_star_time_limit_secs = request
         .three_star_time_limit_secs
-        .or_else(|| floor_def.map(|f| f.three_star_time_limit_secs));
+        .or_else(|| floor_def.as_ref().map(|f| f.three_star_time_limit_secs));
     let member_names = request.member_names.unwrap_or_else(|| {
         [
             "Slot 1".to_string(),
@@ -1670,10 +1695,14 @@ pub fn toggle_live_telemetry_from_hotkey(app: &AppHandle) -> Result<bool, IpcErr
     }
 
     let request = state.last_telemetry_request()?.unwrap_or_else(|| {
-        let default_floor = state
-            .dataset()
-            .toa_floor("toa_v1_hazard_f1")
-            .or_else(|| state.dataset().toa_floors.first());
+        let active_floors = state
+            .active_toa_floors()
+            .map(|(floors, _)| floors)
+            .unwrap_or_else(|_| state.dataset().toa_floors.clone());
+        let default_floor = active_floors
+            .iter()
+            .find(|entry| entry.id == "toa_v1_hazard_f1")
+            .or_else(|| active_floors.first());
         StartLiveTelemetryRequest {
             mode: EndgameMode::Toa,
             floor_id: default_floor.map(|f| f.id.clone()),

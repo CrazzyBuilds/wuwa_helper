@@ -181,6 +181,8 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             commands::equip_echo_loadout,
             commands::equip_team_echo_loadouts,
             commands::list_toa_floors,
+            commands::import_toa_cycle_json,
+            commands::reset_toa_cycle,
             commands::optimize_echo_loadout,
             commands::optimize_echoes_dps,
             commands::optimize_team_echoes,

@@ -1,5 +1,6 @@
 //! Shared Tauri managed application state.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -8,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use wuwa_capture::roi::{HudCalibrationProfile, NormalizedRect};
-use wuwa_data::static_data::StaticDataset;
+use wuwa_data::static_data::{StaticDataset, ToaFloorDefinition};
 use wuwa_data::storage::SqliteRepository;
 use wuwa_domain::stats::ActiveBuffs;
 use wuwa_domain::telemetry::{
@@ -33,6 +34,10 @@ pub const OVERLAY_SETTINGS_KEY: &str = "overlay_settings_json";
 pub const CUSTOM_STAGE_BUFFS_KEY: &str = "custom_stage_buffs_json";
 /// SQLite `app_settings` key for persisted JSON Tower of Adversity (ToA) Vigor plan.
 pub const TOA_VIGOR_PLAN_KEY: &str = "toa_vigor_plan_json";
+/// SQLite `app_settings` key for persisted JSON custom Tower of Adversity (ToA) cycle override.
+pub const CUSTOM_TOA_CYCLE_KEY: &str = "custom_toa_cycle_json";
+/// Maximum number of floors allowed in an imported custom ToA cycle JSON payload.
+pub const MAX_CUSTOM_TOA_FLOORS: usize = 24;
 /// Tauri event emitted to dashboard and overlay windows whenever [`OverlaySettings`] change.
 pub const SETTINGS_OVERLAY_CHANGED_EVENT: &str = "settings://overlay-changed";
 /// Maximum lifetime for `last_scanned_resonator_id` before stale cross-screen association expires.
@@ -337,6 +342,90 @@ fn parse_persisted_toa_vigor_plan(raw: Option<String>) -> ToaVigorPlan {
         return ToaVigorPlan::default();
     };
     serde_json::from_str::<ToaVigorPlan>(&json).unwrap_or_default()
+}
+
+/// Strictly validates a user-imported custom Tower of Adversity (ToA) cycle floor list.
+pub fn validate_custom_toa_floors(floors: &[ToaFloorDefinition]) -> Result<(), IpcError> {
+    if floors.is_empty() {
+        return Err(IpcError::invalid_input(
+            "custom ToA cycle must contain at least 1 floor",
+        ));
+    }
+    if floors.len() > MAX_CUSTOM_TOA_FLOORS {
+        return Err(IpcError::invalid_input(format!(
+            "custom ToA cycle must contain at most {MAX_CUSTOM_TOA_FLOORS} floors (got {})",
+            floors.len()
+        )));
+    }
+
+    let mut seen_ids: HashSet<&str> = HashSet::with_capacity(floors.len());
+    for (idx, floor) in floors.iter().enumerate() {
+        let id = floor.id.trim();
+        if id.is_empty() {
+            return Err(IpcError::invalid_input(format!(
+                "custom ToA floor #{idx}: 'id' must not be empty"
+            )));
+        }
+        if !seen_ids.insert(id) {
+            return Err(IpcError::invalid_input(format!(
+                "custom ToA cycle contains duplicate floor id '{id}'"
+            )));
+        }
+        if floor.cycle_id.trim().is_empty() {
+            return Err(IpcError::invalid_input(format!(
+                "custom ToA floor '{id}': 'cycle_id' must not be empty"
+            )));
+        }
+        if floor.tower.trim().is_empty() {
+            return Err(IpcError::invalid_input(format!(
+                "custom ToA floor '{id}': 'tower' must not be empty"
+            )));
+        }
+        if floor.boss_name.trim().is_empty() {
+            return Err(IpcError::invalid_input(format!(
+                "custom ToA floor '{id}': 'boss_name' must not be empty"
+            )));
+        }
+        if floor.floor == 0 {
+            return Err(IpcError::invalid_input(format!(
+                "custom ToA floor '{id}': 'floor' must be >= 1"
+            )));
+        }
+        if !(1..=120).contains(&floor.enemy_level) {
+            return Err(IpcError::invalid_input(format!(
+                "custom ToA floor '{id}': 'enemy_level' must be in 1..=120 (got {})",
+                floor.enemy_level
+            )));
+        }
+        if !floor.total_hp.is_finite() || floor.total_hp <= 0.0 {
+            return Err(IpcError::invalid_input(format!(
+                "custom ToA floor '{id}': 'total_hp' must be finite and > 0.0 (got {})",
+                floor.total_hp
+            )));
+        }
+        if floor.three_star_time_limit_secs == 0 {
+            return Err(IpcError::invalid_input(format!(
+                "custom ToA floor '{id}': 'three_star_time_limit_secs' must be > 0"
+            )));
+        }
+        for (element, &res) in &floor.resistances {
+            if !res.is_finite() || !(0.0..=1.0).contains(&res) {
+                return Err(IpcError::invalid_input(format!(
+                    "custom ToA floor '{id}': resistance for {element:?} must be finite and in 0.0..=1.0 (got {res})"
+                )));
+            }
+        }
+        if let Some(ref note) = floor.stage_buff_note {
+            if note.trim().is_empty() {
+                return Err(IpcError::invalid_input(format!(
+                    "custom ToA floor '{id}': 'stage_buff_note' must not be blank when present"
+                )));
+            }
+        }
+        floor.stage_buffs.validate()?;
+    }
+
+    Ok(())
 }
 
 /// Collected telemetry payload produced when a live telemetry session stops.
@@ -681,6 +770,43 @@ impl AppState {
         })?;
         let repo = self.lock_repo()?;
         repo.set_setting(TOA_VIGOR_PLAN_KEY, &serialized)?;
+        Ok(())
+    }
+
+    /// Returns the currently active Tower of Adversity floor definitions along with a boolean
+    /// indicating whether a user-imported custom ToA cycle override is active (`true`) or the
+    /// bundled static dataset is being used (`false`).
+    pub fn active_toa_floors(&self) -> Result<(Vec<ToaFloorDefinition>, bool), IpcError> {
+        let repo = self.lock_repo()?;
+        let raw = repo.get_setting(CUSTOM_TOA_CYCLE_KEY)?;
+        if let Some(json) = raw {
+            if let Ok(parsed) = serde_json::from_str::<Vec<ToaFloorDefinition>>(&json) {
+                if validate_custom_toa_floors(&parsed).is_ok() {
+                    return Ok((parsed, true));
+                }
+            }
+        }
+        Ok((self.dataset.toa_floors.clone(), false))
+    }
+
+    /// Persists a validated custom Tower of Adversity cycle override into SQLite `app_settings`.
+    pub fn save_custom_toa_cycle(&self, floors: &[ToaFloorDefinition]) -> Result<(), IpcError> {
+        validate_custom_toa_floors(floors)?;
+        let serialized = serde_json::to_string(floors).map_err(|err| {
+            IpcError::new(
+                "SERIALIZATION_ERROR",
+                format!("failed to serialize custom ToA cycle: {err}"),
+            )
+        })?;
+        let repo = self.lock_repo()?;
+        repo.set_setting(CUSTOM_TOA_CYCLE_KEY, &serialized)?;
+        Ok(())
+    }
+
+    /// Removes any persisted custom Tower of Adversity cycle override from SQLite `app_settings`.
+    pub fn clear_custom_toa_cycle(&self) -> Result<(), IpcError> {
+        let repo = self.lock_repo()?;
+        let _ = repo.delete_setting(CUSTOM_TOA_CYCLE_KEY)?;
         Ok(())
     }
 

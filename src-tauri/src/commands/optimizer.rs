@@ -19,10 +19,10 @@ use wuwa_domain::rotation::{
     apply_build_scaling_to_rotation_steps, compare_weapon_options_extended, estimate_refarm_gains,
     evaluate_team_rotation, evaluate_waveplate_upgrade_plan, optimize_echoes_for_dps,
     optimize_team_echoes_conflict_free, DpsOptimizeEchoesInput, DpsOptimizeEchoesResult,
-    RefarmSlotEstimate, RotationStep, RotationSummary, TeamEchoAllocationInput,
-    TeamEchoAllocationMemberInput, TeamEchoAllocationResult, TeamMemberBuild, TeamRotationInput,
-    ToaClearTarget, WaveplatePriorityInput, WaveplatePriorityReport, WeaponComparisonResult,
-    WeaponOption,
+    NegativeStatusProcSpec, RefarmSlotEstimate, RotationStep, RotationSummary,
+    TeamEchoAllocationInput, TeamEchoAllocationMemberInput, TeamEchoAllocationResult,
+    TeamMemberBuild, TeamRotationInput, ToaClearTarget, WaveplatePriorityInput,
+    WaveplatePriorityReport, WeaponComparisonResult, WeaponOption,
 };
 use wuwa_domain::stats::{
     forte_bonus_nodes_buffs, forte_level_for_damage_kind, forte_skill_level_multiplier,
@@ -133,6 +133,10 @@ pub struct EvaluateTeamRotationRequest {
     /// Optional per-member Resonance Chain sequence nodes (`0..=6`, indexed by member; defaults to `0`).
     #[serde(default)]
     pub member_sequences: Vec<u8>,
+    /// Optional canonical Negative Status procs evaluated alongside direct hits
+    /// (Spectro Frazzle, Aero Erosion, Havoc Bane DEF shred, Glacio Chafe, Electro Flare, Fusion Burst).
+    #[serde(default)]
+    pub negative_status_procs: Vec<NegativeStatusProcSpec>,
 }
 
 impl From<EvaluateTeamRotationRequest> for TeamRotationInput {
@@ -145,6 +149,7 @@ impl From<EvaluateTeamRotationRequest> for TeamRotationInput {
             enemy: req.enemy,
             toa_target: req.toa_target,
             apply_loadout_passives: req.apply_loadout_passives,
+            negative_status_procs: req.negative_status_procs,
         }
     }
 }

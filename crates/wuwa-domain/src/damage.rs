@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::error::DomainError;
-use crate::model::EnemyProfile;
+use crate::model::{Element, EnemyProfile};
 
 /// Input parameters for a single direct ability hit.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -41,13 +41,110 @@ pub struct DamageResult {
     pub average: f64,
 }
 
-/// Supported Negative Status DoT / stack effects.
+/// Supported Negative Status DoT / stack / detonation effects.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum NegativeStatusKind {
-    /// Spectro Frazzle status tick.
+    /// Spectro Frazzle status tick (max 10 stacks).
     SpectroFrazzle,
-    /// Aero Erosion status tick.
+    /// Aero Erosion status tick (max 6 stacks).
     AeroErosion,
+    /// Havoc Bane status detonation & enemy DEF reduction debuff (max 6 stacks, -2% DEF per stack up to -12%).
+    HavocBane,
+    /// Glacio Chafe status tick (max 10 stacks).
+    GlacioChafe,
+    /// Electro Flare status tick (max 10 stacks).
+    ElectroFlare,
+    /// Fusion Burst status detonation (max 10 stacks).
+    FusionBurst,
+}
+
+impl NegativeStatusKind {
+    /// Returns the elemental attribute associated with this Negative Status.
+    #[must_use]
+    pub const fn element(self) -> Element {
+        match self {
+            Self::SpectroFrazzle => Element::Spectro,
+            Self::AeroErosion => Element::Aero,
+            Self::HavocBane => Element::Havoc,
+            Self::GlacioChafe => Element::Glacio,
+            Self::ElectroFlare => Element::Electro,
+            Self::FusionBurst => Element::Fusion,
+        }
+    }
+
+    /// Returns the canonical maximum stack count for this Negative Status.
+    #[must_use]
+    pub const fn max_stacks(self) -> u8 {
+        match self {
+            Self::SpectroFrazzle => 10,
+            Self::AeroErosion => 6,
+            Self::HavocBane => 6,
+            Self::GlacioChafe => 10,
+            Self::ElectroFlare => 10,
+            Self::FusionBurst => 10,
+        }
+    }
+}
+
+/// Piecewise-linear Wuthering Waves Lv.1..=90 Negative Status level scaling multiplier.
+///
+/// Anchor points: `Lv.1 -> 0.05`, `Lv.50 -> 0.355`, `Lv.60 -> 0.485`, `Lv.70 -> 0.635`,
+/// `Lv.80 -> 0.805`, `Lv.90+ -> 1.0`.
+#[must_use]
+pub fn negative_status_level_scale(level: u8) -> f64 {
+    const ANCHORS: [(u8, f64); 6] = [
+        (1, 0.05),
+        (50, 0.355),
+        (60, 0.485),
+        (70, 0.635),
+        (80, 0.805),
+        (90, 1.0),
+    ];
+
+    if level <= ANCHORS[0].0 {
+        return ANCHORS[0].1;
+    }
+    if level >= ANCHORS[ANCHORS.len() - 1].0 {
+        return ANCHORS[ANCHORS.len() - 1].1;
+    }
+
+    for pair in ANCHORS.windows(2) {
+        let (l0, v0) = pair[0];
+        let (l1, v1) = pair[1];
+        if level >= l0 && level <= l1 {
+            let t = f64::from(level - l0) / f64::from(l1 - l0);
+            return v0 + t * (v1 - v0);
+        }
+    }
+
+    1.0
+}
+
+/// Computes the canonical pre-mitigation base damage for a single Negative Status proc/tick
+/// given `kind`, `level`, and `stacks` (clamped to `1..=kind.max_stacks()`).
+#[must_use]
+pub fn negative_status_base_damage_for_stacks(
+    kind: NegativeStatusKind,
+    level: u8,
+    stacks: u8,
+) -> f64 {
+    let s = stacks.clamp(1, kind.max_stacks());
+    let lv90_base = match kind {
+        NegativeStatusKind::SpectroFrazzle => 1666.0 * (1.0 + 0.50 * f64::from(s - 1)),
+        NegativeStatusKind::AeroErosion => 2200.0 * (1.0 + 1.50 * f64::from(s - 1)),
+        NegativeStatusKind::HavocBane => 1850.0 * f64::from(s),
+        NegativeStatusKind::GlacioChafe => 1720.0 * (1.0 + 0.55 * f64::from(s - 1)),
+        NegativeStatusKind::ElectroFlare => 1800.0 * (1.0 + 0.50 * f64::from(s - 1)),
+        NegativeStatusKind::FusionBurst => 1800.0 * (1.0 + 0.55 * f64::from(s - 1)),
+    };
+    lv90_base * negative_status_level_scale(level)
+}
+
+/// Computes the fractional enemy DEF reduction granted by active Havoc Bane stacks
+/// (`-2%` DEF per stack, up to `-12%` at 6 stacks).
+#[must_use]
+pub fn havoc_bane_def_reduction(stacks: u8) -> f64 {
+    (f64::from(stacks.min(6)) * 0.02).clamp(0.0, 0.12)
 }
 
 /// Input parameters for a single Negative Status damage tick.
@@ -195,6 +292,40 @@ pub fn calculate_negative_status_tick(
         crit,
         average,
     })
+}
+
+/// Computes a canonical Wuthering Waves Negative Status proc/tick using exact level & stack scaling.
+///
+/// Per WuWa rules, canonical Negative Status damage is unaffected by ATK, Crit, or generic
+/// Elemental/Skill DMG% bonuses (`elemental_dmg_bonus = 0.0`, `can_crit = false`), and scales
+/// strictly with applicator level, active stacks, dedicated `status_amplification`, enemy DEF
+/// (`affected_by_def = true`), and enemy elemental RES.
+pub fn calculate_canonical_negative_status_proc(
+    kind: NegativeStatusKind,
+    applicator_level: u8,
+    stacks: u8,
+    status_amplification: f64,
+    enemy: &EnemyProfile,
+) -> Result<DamageResult, DomainError> {
+    if stacks == 0 {
+        return Err(DomainError::InvalidStacks(0));
+    }
+    let clamped_stacks = stacks.min(kind.max_stacks());
+    let total_base = negative_status_base_damage_for_stacks(kind, applicator_level, clamped_stacks);
+    let input = NegativeStatusInput {
+        kind,
+        applicator_level,
+        stacks: 1,
+        base_damage_per_stack: total_base,
+        elemental_dmg_bonus: 0.0,
+        status_amplification,
+        affected_by_def: true,
+        can_crit: false,
+        crit_rate: 0.0,
+        crit_dmg_multiplier: 1.0,
+        enemy: *enemy,
+    };
+    calculate_negative_status_tick(&input)
 }
 
 fn validate_level(level: u8) -> Result<(), DomainError> {
@@ -483,5 +614,120 @@ mod tests {
                 ..
             })
         ));
+    }
+
+    #[test]
+    fn canonical_negative_status_all_six_kinds_metadata_and_scaling() {
+        let all_kinds = [
+            (NegativeStatusKind::SpectroFrazzle, Element::Spectro, 10_u8),
+            (NegativeStatusKind::AeroErosion, Element::Aero, 6_u8),
+            (NegativeStatusKind::HavocBane, Element::Havoc, 6_u8),
+            (NegativeStatusKind::GlacioChafe, Element::Glacio, 10_u8),
+            (NegativeStatusKind::ElectroFlare, Element::Electro, 10_u8),
+            (NegativeStatusKind::FusionBurst, Element::Fusion, 10_u8),
+        ];
+
+        // Level curve anchor points & strict monotonicity
+        assert!(approx_eq(negative_status_level_scale(1), 0.05, 1e-12));
+        assert!(approx_eq(negative_status_level_scale(50), 0.355, 1e-12));
+        assert!(approx_eq(negative_status_level_scale(60), 0.485, 1e-12));
+        assert!(approx_eq(negative_status_level_scale(70), 0.635, 1e-12));
+        assert!(approx_eq(negative_status_level_scale(80), 0.805, 1e-12));
+        assert!(approx_eq(negative_status_level_scale(90), 1.0, 1e-12));
+        assert!(approx_eq(negative_status_level_scale(100), 1.0, 1e-12));
+        for lvl in 1..90_u8 {
+            assert!(negative_status_level_scale(lvl + 1) > negative_status_level_scale(lvl));
+        }
+
+        // Havoc Bane DEF reduction: -2% per stack up to -12% at 6 stacks
+        assert!(approx_eq(havoc_bane_def_reduction(0), 0.0, 1e-12));
+        assert!(approx_eq(havoc_bane_def_reduction(1), 0.02, 1e-12));
+        assert!(approx_eq(havoc_bane_def_reduction(3), 0.06, 1e-12));
+        assert!(approx_eq(havoc_bane_def_reduction(6), 0.12, 1e-12));
+        assert!(approx_eq(havoc_bane_def_reduction(10), 0.12, 1e-12));
+
+        let enemy_lv90 = EnemyProfile::standard(90, 0.10);
+        let enemy_high_res = EnemyProfile::standard(90, 0.40);
+        let enemy_def_shred = EnemyProfile {
+            def_reduction: 0.12,
+            ..enemy_lv90
+        };
+
+        for (kind, expected_el, expected_max) in all_kinds {
+            assert_eq!(kind.element(), expected_el);
+            assert_eq!(kind.max_stacks(), expected_max);
+
+            let proc_lv70_s1 =
+                calculate_canonical_negative_status_proc(kind, 70, 1, 0.0, &enemy_lv90)
+                    .expect("lv70 1 stack");
+            let proc_lv90_s1 =
+                calculate_canonical_negative_status_proc(kind, 90, 1, 0.0, &enemy_lv90)
+                    .expect("lv90 1 stack");
+            let proc_lv90_max =
+                calculate_canonical_negative_status_proc(kind, 90, expected_max, 0.0, &enemy_lv90)
+                    .expect("lv90 max stacks");
+            let proc_lv90_overcap = calculate_canonical_negative_status_proc(
+                kind,
+                90,
+                expected_max + 5,
+                0.0,
+                &enemy_lv90,
+            )
+            .expect("overcapped stacks clamped");
+            let proc_amp =
+                calculate_canonical_negative_status_proc(kind, 90, expected_max, 1.0, &enemy_lv90)
+                    .expect("with +100% status amp");
+            let proc_high_res = calculate_canonical_negative_status_proc(
+                kind,
+                90,
+                expected_max,
+                0.0,
+                &enemy_high_res,
+            )
+            .expect("high res");
+            let proc_def_shred = calculate_canonical_negative_status_proc(
+                kind,
+                90,
+                expected_max,
+                0.0,
+                &enemy_def_shred,
+            )
+            .expect("def shred");
+
+            // Non-crit invariant (no Crit scaling)
+            assert!(approx_eq(proc_lv90_max.non_crit, proc_lv90_max.crit, 1e-12));
+            assert!(approx_eq(
+                proc_lv90_max.non_crit,
+                proc_lv90_max.average,
+                1e-12
+            ));
+
+            // Scales with Level, Stacks (clamped at max_stacks), Status Amp, DEF, and RES
+            assert!(proc_lv90_s1.average > proc_lv70_s1.average);
+            assert!(proc_lv90_max.average > proc_lv90_s1.average);
+            assert!(approx_eq(
+                proc_lv90_overcap.average,
+                proc_lv90_max.average,
+                1e-9
+            ));
+            assert!(approx_eq(
+                proc_amp.average,
+                proc_lv90_max.average * 2.0,
+                1e-9
+            ));
+            assert!(proc_high_res.average < proc_lv90_max.average);
+            assert!(proc_def_shred.average > proc_lv90_max.average);
+
+            // Exact formula verification for Lv90 max stacks
+            let expected_base = negative_status_base_damage_for_stacks(kind, 90, expected_max);
+            let expected_dmg = expected_base * (1520.0 / 3032.0) * 0.90;
+            assert!(approx_eq(proc_lv90_max.average, expected_dmg, 1e-9));
+
+            // Zero stacks rejected
+            assert_eq!(
+                calculate_canonical_negative_status_proc(kind, 90, 0, 0.0, &enemy_lv90),
+                Err(DomainError::InvalidStacks(0))
+            );
+        }
     }
 }

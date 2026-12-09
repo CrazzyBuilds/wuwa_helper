@@ -435,6 +435,7 @@ fn evaluate_team_rotation_computes_contributions_er_alerts_and_clearability() {
             time_limit_secs: 120,
         }),
         apply_loadout_passives: false,
+        negative_status_procs: Vec::new(),
     };
 
     let summary = evaluate_team_rotation_impl(&input).expect("valid team rotation");
@@ -3342,6 +3343,7 @@ fn compare_weapons_ab_and_team_rotation_apply_resonator_sequences_s0_to_s6() {
         toa_target: None,
         apply_loadout_passives: true,
         member_sequences: vec![0, 0],
+        negative_status_procs: Vec::new(),
     };
 
     let s0_team =
@@ -6750,4 +6752,257 @@ fn debug_recording_collector_writes_bundle_and_populates_report_recording_dir() 
     assert!(meta_json["duration_secs"].as_f64().unwrap_or(0.0) > 0.0);
 
     let _ = fs::remove_dir_all(&temp_base);
+}
+
+#[test]
+fn custom_toa_cycle_import_overrides_catalog_vigor_and_resets_to_12_bundled_floors() {
+    use wuwa_domain::toa::{ToaFloorAssignment, ToaVigorPlan};
+
+    let state = test_state();
+
+    // Baseline bundled catalog has 12 ToA floors and custom_toa_cycle_active == false
+    let baseline_catalog = get_static_catalog_impl(&state);
+    assert_eq!(baseline_catalog.toa_floors.len(), 12);
+    assert!(!baseline_catalog.custom_toa_cycle_active);
+    assert_eq!(list_toa_floors_impl(&state).len(), 12);
+
+    // Import a custom monthly ToA cycle where Hazard Floor 1 has 40% Aero RES (instead of Spectro)
+    let custom_cycle_json = r#"[
+        {
+            "id": "toa_custom_2026_12_h1",
+            "cycle_id": "2026-12-toa",
+            "tower": "Hazard Tower",
+            "floor": 1,
+            "boss_name": "Feilian Beringal (Cycle Dec)",
+            "enemy_level": 100,
+            "total_hp": 2650000.0,
+            "three_star_time_limit_secs": 150,
+            "resistances": {
+                "Glacio": 0.1,
+                "Fusion": 0.1,
+                "Electro": 0.1,
+                "Aero": 0.4,
+                "Spectro": 0.1,
+                "Havoc": 0.1
+            },
+            "stage_buff_note": "Enemy Aero RES +30%. Negative Status DMG +25%.",
+            "stage_buffs": {
+                "elemental_dmg_bonus": 0.25
+            }
+        },
+        {
+            "id": "toa_custom_2026_12_h2",
+            "cycle_id": "2026-12-toa",
+            "tower": "Hazard Tower",
+            "floor": 2,
+            "boss_name": "Mourning Aix (Cycle Dec)",
+            "enemy_level": 100,
+            "total_hp": 2950000.0,
+            "three_star_time_limit_secs": 150,
+            "resistances": {
+                "Glacio": 0.1,
+                "Fusion": 0.1,
+                "Electro": 0.1,
+                "Aero": 0.1,
+                "Spectro": 0.4,
+                "Havoc": 0.1
+            },
+            "stage_buff_note": "Enemy Spectro RES +30%.",
+            "stage_buffs": {}
+        }
+    ]"#;
+
+    let imported =
+        import_toa_cycle_json_impl(&state, custom_cycle_json).expect("import valid custom cycle");
+    assert_eq!(imported.len(), 2);
+    assert_eq!(imported[0].id, "toa_custom_2026_12_h1");
+
+    // Static catalog & list_toa_floors now reflect the imported custom cycle
+    let custom_catalog = get_static_catalog_impl(&state);
+    assert!(custom_catalog.custom_toa_cycle_active);
+    assert_eq!(custom_catalog.toa_floors.len(), 2);
+    assert_eq!(custom_catalog.toa_floors[0].id, "toa_custom_2026_12_h1");
+    assert_eq!(list_toa_floors_impl(&state).len(), 2);
+
+    // ToA Vigor resistance conflicts dynamically pick up the custom cycle's Aero RES on hazard_f1
+    let vigor_resp = save_toa_vigor_plan_impl(
+        &state,
+        ToaVigorPlan {
+            include_extended_hazard: false,
+            assignments: vec![ToaFloorAssignment {
+                slot_id: "hazard_f1".to_string(),
+                team_id: None,
+                resonator_ids: vec!["cartethyia".to_string(), "jinhsi".to_string()],
+                expected_crests: 3,
+            }],
+        },
+    )
+    .expect("evaluate vigor plan against custom cycle");
+    assert!(
+        vigor_resp
+            .evaluation
+            .resistance_conflicts
+            .iter()
+            .any(|c| c.slot_id == "hazard_f1"
+                && c.resonator_id == "cartethyia"
+                && c.element == Element::Aero),
+        "Aero carry on custom Aero-resistant Hazard F1 must trigger conflict"
+    );
+    assert!(
+        !vigor_resp
+            .evaluation
+            .resistance_conflicts
+            .iter()
+            .any(|c| c.slot_id == "hazard_f1" && c.resonator_id == "jinhsi"),
+        "Spectro carry should not conflict on custom Aero-resistant Hazard F1"
+    );
+
+    // Demo telemetry simulation can resolve the imported custom floor ID directly
+    let demo_report =
+        run_demo_telemetry_simulation_impl(&state, Some("toa_custom_2026_12_h1"), None)
+            .expect("demo telemetry with custom floor id");
+    assert!(demo_report
+        .floor_name
+        .contains("Feilian Beringal (Cycle Dec)"));
+
+    // Validation rejects malformed JSON, empty list, negative HP, and out-of-range RES
+    assert_eq!(
+        import_toa_cycle_json_impl(&state, "{not valid json")
+            .expect_err("bad json")
+            .code,
+        "INVALID_INPUT"
+    );
+    assert_eq!(
+        import_toa_cycle_json_impl(&state, "[]")
+            .expect_err("empty list")
+            .code,
+        "INVALID_INPUT"
+    );
+    let bad_hp = custom_cycle_json.replace("2650000.0", "-500.0");
+    assert_eq!(
+        import_toa_cycle_json_impl(&state, &bad_hp)
+            .expect_err("negative hp")
+            .code,
+        "INVALID_INPUT"
+    );
+    let bad_res_high = custom_cycle_json.replace("\"Aero\": 0.4", "\"Aero\": 1.25");
+    assert_eq!(
+        import_toa_cycle_json_impl(&state, &bad_res_high)
+            .expect_err("res > 1.0")
+            .code,
+        "INVALID_INPUT"
+    );
+    let bad_res_neg = custom_cycle_json.replace("\"Aero\": 0.4", "\"Aero\": -0.1");
+    assert_eq!(
+        import_toa_cycle_json_impl(&state, &bad_res_neg)
+            .expect_err("res < 0.0")
+            .code,
+        "INVALID_INPUT"
+    );
+
+    // Resetting restores all 12 bundled static ToA floors and flips custom_toa_cycle_active back to false
+    let restored = reset_toa_cycle_impl(&state).expect("reset toa cycle");
+    assert_eq!(restored.len(), 12);
+    let restored_catalog = get_static_catalog_impl(&state);
+    assert!(!restored_catalog.custom_toa_cycle_active);
+    assert_eq!(restored_catalog.toa_floors.len(), 12);
+    let restored_vigor = get_toa_vigor_plan_impl(&state).expect("vigor plan after reset");
+    assert!(
+        restored_vigor
+            .evaluation
+            .resistance_conflicts
+            .iter()
+            .any(|c| c.slot_id == "hazard_f1"
+                && c.resonator_id == "jinhsi"
+                && c.element == Element::Spectro),
+        "Bundled Hazard F1 Spectro RES conflict must be restored after reset"
+    );
+}
+
+#[test]
+fn evaluate_team_rotation_request_forwards_negative_status_procs_and_havoc_bane_def_shred() {
+    use wuwa_domain::damage::NegativeStatusKind;
+    use wuwa_domain::model::{DamageKind, ScalingStat};
+    use wuwa_domain::rotation::NegativeStatusProcSpec;
+
+    let state = test_state();
+    let dataset = state.dataset();
+    let jinhsi = dataset
+        .require_resonator("jinhsi")
+        .expect("jinhsi")
+        .base_stats_lvl90
+        .clone();
+    let ages = dataset
+        .require_weapon("ages_of_harvest")
+        .expect("ages")
+        .stats_for_rank(1)
+        .expect("r1")
+        .clone();
+
+    let base_req = EvaluateTeamRotationRequest {
+        name: "Spectro Frazzle + Havoc Bane Test".to_string(),
+        target_duration_secs: 25.0,
+        members: vec![TeamMemberBuild {
+            resonator: jinhsi.clone(),
+            weapon: ages,
+            echoes: vec![sample_echo(
+                "e_ns_1",
+                "Jue",
+                EchoCost::Cost4,
+                "Celestial Light",
+                0.093,
+                0.186,
+            )],
+            min_energy_regen: 1.0,
+        }],
+        steps: vec![RotationStep {
+            resonator_id: jinhsi.id.clone(),
+            label: "Illuminous Epiphany".to_string(),
+            damage_kind: DamageKind::Skill,
+            scaling_stat: ScalingStat::Atk,
+            skill_multiplier: 18.0,
+            hits: 1,
+            flat_damage_bonus: 0.0,
+            step_buffs: ActiveBuffs::default(),
+            negative_status: None,
+        }],
+        enemy: EnemyProfile::standard(100, 0.10),
+        toa_target: None,
+        apply_loadout_passives: true,
+        member_sequences: vec![0],
+        negative_status_procs: Vec::new(),
+    };
+
+    let baseline = evaluate_team_rotation_request_impl(&state, &base_req).expect("baseline");
+    assert_eq!(baseline.negative_status_total_damage, 0.0);
+    assert_eq!(baseline.havoc_bane_def_reduction_pct, 0.0);
+
+    let mut with_procs_req = base_req;
+    with_procs_req.negative_status_procs = vec![
+        NegativeStatusProcSpec {
+            kind: NegativeStatusKind::HavocBane,
+            applicator_level: 90,
+            stacks: 6,
+            ticks: 2,
+            status_amplification: 0.0,
+            enemy_resistance: None,
+        },
+        NegativeStatusProcSpec {
+            kind: NegativeStatusKind::SpectroFrazzle,
+            applicator_level: 90,
+            stacks: 10,
+            ticks: 5,
+            status_amplification: 1.0,
+            enemy_resistance: None,
+        },
+    ];
+
+    let boosted =
+        evaluate_team_rotation_request_impl(&state, &with_procs_req).expect("with status procs");
+    assert!((boosted.havoc_bane_def_reduction_pct - 12.0).abs() < 1e-9);
+    assert!(boosted.negative_status_total_damage > 0.0);
+    assert!(boosted.negative_status_dps > 0.0);
+    assert_eq!(boosted.negative_status_breakdown.len(), 2);
+    assert!(boosted.step_breakdown[0].average_damage > baseline.step_breakdown[0].average_damage);
+    assert!(boosted.team_dps > baseline.team_dps + boosted.negative_status_dps);
 }

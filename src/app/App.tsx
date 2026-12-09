@@ -71,6 +71,7 @@ import {
   type TeamEchoAllocationResult,
   type TeamEquipAssignment,
   type TeamRotationInput,
+  type ToaFloorDefinition,
   type WaveplatePriorityReport,
   type WaveplatePriorityRequest,
   type WeaponComparisonResult,
@@ -94,6 +95,7 @@ import {
   getStaticCatalog,
   importEchoesJson,
   importFullProfileJson,
+  importToaCycleJson,
   isTauriRuntime,
   listCaptureTargets,
   listCombatRuns,
@@ -105,6 +107,7 @@ import {
   optimizeTeamEchoes,
   parseDiscordCardOcr,
   parseIpcError,
+  resetToaCycle,
   runDemoTelemetrySimulation,
   scanImageBase64DiscordCard,
   scanScreenEchoOnce,
@@ -190,6 +193,8 @@ export interface AppProps {
   onExportInventoryJson?: () => Promise<string>;
   onExportFullProfileJson?: () => Promise<string>;
   onImportFullProfileJson?: (jsonPayload: string) => Promise<FullProfileImportSummary>;
+  onImportToaCycleJson?: (jsonPayload: string) => Promise<ToaFloorDefinition[]>;
+  onResetToaCycle?: () => Promise<ToaFloorDefinition[]>;
   onParseDiscordCardOcr?: (rawText: string) => Promise<ParsedDiscordCard>;
   onScanImageBase64DiscordCard?: (imageBase64: string) => Promise<ParsedDiscordCard>;
   onScanScreenEchoOnce?: () => Promise<ParsedDiscordCard>;
@@ -245,6 +250,8 @@ export function App({
   onExportInventoryJson = exportInventoryJson,
   onExportFullProfileJson = exportFullProfileJson,
   onImportFullProfileJson = importFullProfileJson,
+  onImportToaCycleJson = importToaCycleJson,
+  onResetToaCycle = resetToaCycle,
   onParseDiscordCardOcr = parseDiscordCardOcr,
   onScanImageBase64DiscordCard = scanImageBase64DiscordCard,
   onScanScreenEchoOnce = scanScreenEchoOnce,
@@ -339,6 +346,37 @@ export function App({
   const handleRunsChanged = useCallback((runs: CombatRunRecord[]) => {
     setSavedRunsCount(runs.length);
   }, []);
+
+  const handleImportToaCycleJson = useCallback(
+    async (jsonPayload: string): Promise<ToaFloorDefinition[]> => {
+      const updatedFloors = await onImportToaCycleJson(jsonPayload);
+      setCatalog((prev) =>
+        prev
+          ? {
+              ...prev,
+              toa_floors: updatedFloors,
+              custom_toa_cycle_active: true,
+            }
+          : prev,
+      );
+      return updatedFloors;
+    },
+    [onImportToaCycleJson],
+  );
+
+  const handleResetToaCycle = useCallback(async (): Promise<ToaFloorDefinition[]> => {
+    const restoredFloors = await onResetToaCycle();
+    setCatalog((prev) =>
+      prev
+        ? {
+            ...prev,
+            toa_floors: restoredFloors,
+            custom_toa_cycle_active: false,
+          }
+        : prev,
+    );
+    return restoredFloors;
+  }, [onResetToaCycle]);
 
   const { toasts, pushToast, pushScanToast, dismissToast } = useDashboardToasts(initialScanToast);
   const prevInitialScanToastRef = useRef<EchoScanToastPayload | null>(initialScanToast);
@@ -927,6 +965,8 @@ export function App({
               onEvaluateTeamRotation={onEvaluateTeamRotation}
               onOptimizeTeamEchoes={onOptimizeTeamEchoes}
               onEquipTeamEchoLoadouts={onEquipTeamEchoLoadouts}
+              onImportToaCycleJson={handleImportToaCycleJson}
+              onResetToaCycle={handleResetToaCycle}
               onEchoesChanged={setSharedEchoes}
               onBuildsChanged={handleBuildsChanged}
               onSendTeamToTelemetry={handleSendTeamToTelemetry}

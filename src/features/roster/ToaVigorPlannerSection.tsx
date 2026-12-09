@@ -12,7 +12,9 @@ import {
   type ToaVigorPlan,
   type ToaVigorPlanResponse,
   type ToaWing,
+  importToaCycleJson,
   parseIpcError,
+  resetToaCycle,
 } from "../../shared/ipc";
 
 const MAX_RESONATOR_VIGOR = 10;
@@ -172,23 +174,35 @@ function evaluateToaPlanLocally(
 export interface ToaVigorPlannerSectionProps {
   teams: ReadonlyArray<SavedTeam>;
   toaFloors: ReadonlyArray<ToaFloorDefinition>;
+  customToaCycleActive?: boolean;
   resonatorById: Map<string, ResonatorDefinition>;
   onGetToaVigorPlan: () => Promise<ToaVigorPlanResponse>;
   onSaveToaVigorPlan: (plan: ToaVigorPlan) => Promise<ToaVigorPlanResponse>;
+  onImportToaCycleJson?: (jsonPayload: string) => Promise<ToaFloorDefinition[]>;
+  onResetToaCycle?: () => Promise<ToaFloorDefinition[]>;
 }
 
 export function ToaVigorPlannerSection({
   teams,
   toaFloors,
+  customToaCycleActive = false,
   resonatorById,
   onGetToaVigorPlan,
   onSaveToaVigorPlan,
+  onImportToaCycleJson = importToaCycleJson,
+  onResetToaCycle = resetToaCycle,
 }: ToaVigorPlannerSectionProps) {
   const [toaPlan, setToaPlan] = useState<ToaVigorPlan>(EMPTY_TOA_PLAN);
   const [toaEvaluation, setToaEvaluation] = useState<ToaVigorEvaluation | null>(null);
   const [isSavingToaPlan, setIsSavingToaPlan] = useState<boolean>(false);
   const [toaPlanStatus, setToaPlanStatus] = useState<string | null>(null);
   const [toaPlanError, setToaPlanError] = useState<IpcError | null>(null);
+
+  // Lot 28B — 1-Click ToA Cycle JSON Importer / Exporter / Reset
+  const [toaCycleJsonInput, setToaCycleJsonInput] = useState<string>("");
+  const [isUpdatingToaCycle, setIsUpdatingToaCycle] = useState<boolean>(false);
+  const [toaCycleStatus, setToaCycleStatus] = useState<string | null>(null);
+  const [toaCycleError, setToaCycleError] = useState<IpcError | null>(null);
 
   const refreshToaVigorPlan = useCallback(async () => {
     try {
@@ -197,7 +211,9 @@ export function ToaVigorPlannerSection({
       setToaEvaluation(response.evaluation);
     } catch (err) {
       const parsed = parseIpcError(err);
-      if (parsed.code !== "TAURI_UNAVAILABLE") {
+      if (parsed.code === "TAURI_UNAVAILABLE") {
+        setToaEvaluation(null);
+      } else {
         setToaPlanError(parsed);
       }
     }
@@ -353,6 +369,69 @@ export function ToaVigorPlannerSection({
     void persistToaPlan(nextPlan, "Plan ToA réinitialisé.");
   };
 
+  const handleCopyToaCycleTemplate = async () => {
+    setToaCycleError(null);
+    const serialized = JSON.stringify(toaFloors, null, 2);
+    if (!toaCycleJsonInput.trim()) {
+      setToaCycleJsonInput(serialized);
+    }
+    try {
+      if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(serialized);
+        setToaCycleStatus(
+          `Modèle JSON copié dans le presse-papiers (${toaFloors.length} étage(s)).`,
+        );
+      } else {
+        setToaCycleJsonInput(serialized);
+        setToaCycleStatus(`Modèle JSON chargé dans l'éditeur (${toaFloors.length} étage(s)).`);
+      }
+    } catch {
+      setToaCycleJsonInput(serialized);
+      setToaCycleStatus(`Modèle JSON chargé dans l'éditeur (${toaFloors.length} étage(s)).`);
+    }
+  };
+
+  const handleImportToaCycle = async () => {
+    setToaCycleError(null);
+    setToaCycleStatus(null);
+    const trimmed = toaCycleJsonInput.trim();
+    if (!trimmed) {
+      setToaCycleError({
+        code: "INVALID_INPUT",
+        message: "Collez un JSON de cycle ToA valide avant d'importer.",
+      });
+      return;
+    }
+
+    setIsUpdatingToaCycle(true);
+    try {
+      const updatedFloors = await onImportToaCycleJson(trimmed);
+      setToaCycleStatus(
+        `Cycle ToA personnalisé importé (${updatedFloors.length} étage(s) mis à jour).`,
+      );
+      await refreshToaVigorPlan();
+    } catch (err) {
+      setToaCycleError(parseIpcError(err));
+    } finally {
+      setIsUpdatingToaCycle(false);
+    }
+  };
+
+  const handleResetToaCycleClick = async () => {
+    setToaCycleError(null);
+    setToaCycleStatus(null);
+    setIsUpdatingToaCycle(true);
+    try {
+      const restoredFloors = await onResetToaCycle();
+      setToaCycleStatus(`Cycle ToA intégré restauré (${restoredFloors.length} étage(s)).`);
+      await refreshToaVigorPlan();
+    } catch (err) {
+      setToaCycleError(parseIpcError(err));
+    } finally {
+      setIsUpdatingToaCycle(false);
+    }
+  };
+
   return (
     <section
       className="card card-wide"
@@ -445,6 +524,87 @@ export function ToaVigorPlannerSection({
               <span>{toaPlanError.message}</span>
             </div>
           )}
+
+          {/* Lot 28B — 1-Click ToA Cycle JSON Importer / Exporter / Reset */}
+          <details className="expert-drawer toa-cycle-manager" data-testid="toa-cycle-manager">
+            <summary className="expert-drawer-summary">
+              <span className="expert-drawer-title">Mettre à jour le cycle ToA (JSON)</span>
+              <span
+                className={customToaCycleActive ? "badge-zero-touch" : "badge-sonata"}
+                data-testid="toa-cycle-active-badge"
+              >
+                {customToaCycleActive
+                  ? "Cycle personnalisé actif"
+                  : `Cycle intégré · ${toaFloors.length} étages`}
+              </span>
+            </summary>
+            <div className="expert-drawer-body">
+              <p className="text-muted">
+                Copiez le modèle JSON du cycle courant pour modifier boss, PV, résistances et buffs
+                d'étage, puis importez-le en 1 clic : le Planificateur ToA et le Simulateur d'Équipe
+                se mettent immédiatement à jour.
+              </p>
+
+              <div className="toa-cycle-actions">
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  data-testid="copy-toa-cycle-json-btn"
+                  onClick={() => void handleCopyToaCycleTemplate()}
+                  disabled={isUpdatingToaCycle}
+                >
+                  Copier le modèle JSON
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-sm btn-primary"
+                  data-testid="import-toa-cycle-btn"
+                  onClick={() => void handleImportToaCycle()}
+                  disabled={isUpdatingToaCycle}
+                >
+                  {isUpdatingToaCycle ? "Importation..." : "Importer le cycle ToA"}
+                </button>
+                {customToaCycleActive && (
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-danger"
+                    data-testid="reset-toa-cycle-btn"
+                    onClick={() => void handleResetToaCycleClick()}
+                    disabled={isUpdatingToaCycle}
+                  >
+                    Réinitialiser (défaut)
+                  </button>
+                )}
+              </div>
+
+              <div className="field field-spaced">
+                <label htmlFor="toa-cycle-json-input">JSON du cycle ToA</label>
+                <textarea
+                  id="toa-cycle-json-input"
+                  data-testid="toa-cycle-json-input"
+                  className="json-textarea"
+                  rows={6}
+                  placeholder='[{"id": "hazard_f1", "cycle_id": "2026-12", "tower": "Hazard Tower", ...}]'
+                  value={toaCycleJsonInput}
+                  onChange={(e) => setToaCycleJsonInput(e.target.value)}
+                  disabled={isUpdatingToaCycle}
+                />
+              </div>
+
+              {toaCycleStatus && (
+                <div className="success-banner" aria-live="polite" data-testid="toa-cycle-status">
+                  {toaCycleStatus}
+                </div>
+              )}
+
+              {toaCycleError && (
+                <div className="error-banner" role="alert" data-testid="toa-cycle-error">
+                  <span className="error-code">{toaCycleError.code}</span>
+                  <span>{toaCycleError.message}</span>
+                </div>
+              )}
+            </div>
+          </details>
 
           <div className="toa-wings-grid" data-testid="toa-wings-grid">
             {TOA_WINGS_META.map(({ wing, title, subtitle }) => {

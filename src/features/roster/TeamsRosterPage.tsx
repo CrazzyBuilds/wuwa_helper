@@ -9,6 +9,8 @@ import {
   type EnemyProfile,
   type ImportCommunityRosterSummary,
   type IpcError,
+  type NegativeStatusKind,
+  type NegativeStatusProcSpec,
   type OptimizeTeamEchoesRequest,
   type ResonatorDefinition,
   type RosterCaptureDiagnosticsResult,
@@ -38,6 +40,7 @@ import {
   getRuntimeStatus,
   getToaVigorPlan,
   importCommunityRosterJson,
+  importToaCycleJson,
   isTauriRuntime,
   listCustomStageBuffs,
   listEchoes,
@@ -45,6 +48,7 @@ import {
   listTeams,
   optimizeTeamEchoes,
   parseIpcError,
+  resetToaCycle,
   saveToaVigorPlan,
   scanScreenRosterOnce,
   startWatchAndScanRoster,
@@ -94,6 +98,8 @@ export interface TeamsRosterPageProps {
   onDeleteCustomStageBuff?: (presetId: string) => Promise<boolean>;
   onGetToaVigorPlan?: () => Promise<ToaVigorPlanResponse>;
   onSaveToaVigorPlan?: (plan: ToaVigorPlan) => Promise<ToaVigorPlanResponse>;
+  onImportToaCycleJson?: (jsonPayload: string) => Promise<ToaFloorDefinition[]>;
+  onResetToaCycle?: () => Promise<ToaFloorDefinition[]>;
   onListEchoes?: () => Promise<Echo[]>;
   onEvaluateTeamRotation?: (input: TeamRotationInput) => Promise<RotationSummary>;
   onOptimizeTeamEchoes?: (request: OptimizeTeamEchoesRequest) => Promise<TeamEchoAllocationResult>;
@@ -118,6 +124,128 @@ const FORTE_SKILL_LABELS = ["Normal", "Compétence", "Forte", "Libération", "In
 const FORTE_SKILL_LEVELS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10] as const;
 const FORTE_BONUS_NODE_COUNTS = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10] as const;
 const DEFAULT_FORTE_LEVELS: [number, number, number, number, number] = [1, 1, 1, 1, 1];
+
+interface NegativeStatusOptionMeta {
+  kind: NegativeStatusKind;
+  label: string;
+  element: Element;
+  defaultStacks: number;
+  maxStacks: number;
+  defaultTicks: number;
+  hint: string;
+}
+
+const NEGATIVE_STATUS_OPTIONS: ReadonlyArray<NegativeStatusOptionMeta> = [
+  {
+    kind: "SpectroFrazzle",
+    label: "Spectro Frazzle",
+    element: "Spectro",
+    defaultStacks: 10,
+    maxStacks: 10,
+    defaultTicks: 6,
+    hint: "DoT Spectro (Phoebe / Zani / Rover Spectro)",
+  },
+  {
+    kind: "AeroErosion",
+    label: "Aero Erosion",
+    element: "Aero",
+    defaultStacks: 6,
+    maxStacks: 6,
+    defaultTicks: 6,
+    hint: "DoT Aero (Cartethyia / Ciaccona / Rover Aero)",
+  },
+  {
+    kind: "HavocBane",
+    label: "Havoc Bane",
+    element: "Havoc",
+    defaultStacks: 6,
+    maxStacks: 6,
+    defaultTicks: 2,
+    hint: "DoT Havoc + -2% DEF/stack (max -12% DEF équipe)",
+  },
+  {
+    kind: "GlacioChafe",
+    label: "Glacio Chafe",
+    element: "Glacio",
+    defaultStacks: 6,
+    maxStacks: 10,
+    defaultTicks: 4,
+    hint: "DoT Glacio (SuiSui)",
+  },
+  {
+    kind: "ElectroFlare",
+    label: "Electro Flare",
+    element: "Electro",
+    defaultStacks: 6,
+    maxStacks: 10,
+    defaultTicks: 4,
+    hint: "DoT Electro périodique",
+  },
+  {
+    kind: "FusionBurst",
+    label: "Fusion Burst",
+    element: "Fusion",
+    defaultStacks: 6,
+    maxStacks: 10,
+    defaultTicks: 3,
+    hint: "Explosion Fusion périodique",
+  },
+];
+
+const NEGATIVE_STATUS_META_BY_KIND = new Map<NegativeStatusKind, NegativeStatusOptionMeta>(
+  NEGATIVE_STATUS_OPTIONS.map((item) => [item.kind, item]),
+);
+
+interface RecommendedNegativeStatus {
+  kind: NegativeStatusKind;
+  stacks: number;
+  ticks: number;
+  label: string;
+}
+
+function detectRecommendedNegativeStatus(
+  memberIds: ReadonlyArray<string>,
+): RecommendedNegativeStatus | null {
+  const normalized = new Set(memberIds.map((id) => id.trim().toLowerCase()).filter(Boolean));
+  if (normalized.has("phoebe") || normalized.has("zani") || normalized.has("rover_spectro")) {
+    return {
+      kind: "SpectroFrazzle",
+      stacks: 10,
+      ticks: 6,
+      label: "Synergie Spectro Frazzle (10 stacks · 6 ticks)",
+    };
+  }
+  if (normalized.has("cartethyia") || normalized.has("ciaccona") || normalized.has("rover_aero")) {
+    return {
+      kind: "AeroErosion",
+      stacks: 6,
+      ticks: 6,
+      label: "Synergie Aero Erosion (6 stacks · 6 ticks)",
+    };
+  }
+  if (normalized.has("yangyang_xuanling") || normalized.has("chisa")) {
+    return {
+      kind: "HavocBane",
+      stacks: 6,
+      ticks: 2,
+      label: "Synergie Havoc Bane (6 stacks · 2 ticks · -12% DEF)",
+    };
+  }
+  if (normalized.has("suisui")) {
+    return {
+      kind: "GlacioChafe",
+      stacks: 6,
+      ticks: 4,
+      label: "Synergie Glacio Chafe (6 stacks · 4 ticks)",
+    };
+  }
+  return null;
+}
+
+function formatDefReductionPct(rawValue: number): string {
+  const pctValue = rawValue > 0 && rawValue <= 1 ? rawValue * 100 : rawValue;
+  return Number.isInteger(pctValue) ? String(pctValue) : pctValue.toFixed(1);
+}
 
 interface MetaTeamTemplate {
   id: string;
@@ -342,6 +470,8 @@ export function TeamsRosterPage({
   onDeleteCustomStageBuff = deleteCustomStageBuff,
   onGetToaVigorPlan = getToaVigorPlan,
   onSaveToaVigorPlan = saveToaVigorPlan,
+  onImportToaCycleJson = importToaCycleJson,
+  onResetToaCycle = resetToaCycle,
   onListEchoes = listEchoes,
   onEvaluateTeamRotation = evaluateTeamRotation,
   onOptimizeTeamEchoes = optimizeTeamEchoes,
@@ -362,7 +492,24 @@ export function TeamsRosterPage({
   const resonators = catalog?.resonators ?? [];
   const weapons = catalog?.weapons ?? [];
   const sonataSets = catalog?.sonata_sets ?? [];
-  const toaFloors = catalog?.toa_floors ?? [];
+  const [localToaCycleOverride, setLocalToaCycleOverride] = useState<{
+    sourceFloors: ToaFloorDefinition[] | undefined;
+    sourceCustomActive: boolean | undefined;
+    floors: ToaFloorDefinition[];
+    customActive: boolean;
+  } | null>(null);
+
+  const isLocalToaOverrideFresh =
+    localToaCycleOverride !== null &&
+    localToaCycleOverride.sourceFloors === catalog?.toa_floors &&
+    localToaCycleOverride.sourceCustomActive === catalog?.custom_toa_cycle_active;
+
+  const toaFloors = isLocalToaOverrideFresh
+    ? localToaCycleOverride.floors
+    : (catalog?.toa_floors ?? []);
+  const customToaCycleActive = isLocalToaOverrideFresh
+    ? localToaCycleOverride.customActive
+    : Boolean(catalog?.custom_toa_cycle_active);
 
   // Sub-tab navigation
   const [activeSubTab, setActiveSubTab] = useState<RosterSubTabId>(
@@ -436,6 +583,23 @@ export function TeamsRosterPage({
   );
   const [buffResShredPct, setBuffResShredPct] = useState<string>(String(initialBuffs.resShredPct));
 
+  // Lot 28B — Negative Status Simulator Controls (Frazzle / Erosion / Havoc Bane / Glacio Chafe)
+  const initialRecommendedStatus = detectRecommendedNegativeStatus([slot1Id, slot2Id, slot3Id]);
+  const [negativeStatusEnabled, setNegativeStatusEnabled] = useState<boolean>(
+    Boolean(initialRecommendedStatus),
+  );
+  const [negativeStatusKind, setNegativeStatusKind] = useState<NegativeStatusKind>(
+    initialRecommendedStatus?.kind ?? "SpectroFrazzle",
+  );
+  const [negativeStatusStacks, setNegativeStatusStacks] = useState<string>(
+    String(initialRecommendedStatus?.stacks ?? 10),
+  );
+  const [negativeStatusTicks, setNegativeStatusTicks] = useState<string>(
+    String(initialRecommendedStatus?.ticks ?? 6),
+  );
+  const [negativeStatusAmpPct, setNegativeStatusAmpPct] = useState<string>("0");
+  const prevTeamSlotsKeyRef = useRef<string>([slot1Id, slot2Id, slot3Id].join("|"));
+
   // Custom Patch Stage / WhiWa Token Buff Presets
   const [stagePresets, setStagePresets] = useState<SavedStageBuffPreset[]>([]);
   const [selectedPresetId, setSelectedPresetId] = useState<string>("");
@@ -480,6 +644,39 @@ export function TeamsRosterPage({
     () => toaFloors.find((floor) => floor.id === selectedFloorId) ?? null,
     [selectedFloorId, toaFloors],
   );
+  const recommendedNegativeStatus = useMemo(
+    () => detectRecommendedNegativeStatus([slot1Id, slot2Id, slot3Id]),
+    [slot1Id, slot2Id, slot3Id],
+  );
+  const selectedNegativeStatusMeta = useMemo(
+    () => NEGATIVE_STATUS_META_BY_KIND.get(negativeStatusKind) ?? NEGATIVE_STATUS_OPTIONS[0],
+    [negativeStatusKind],
+  );
+
+  useEffect(() => {
+    const teamSlotsKey = [slot1Id, slot2Id, slot3Id].join("|");
+    if (prevTeamSlotsKeyRef.current === teamSlotsKey) {
+      return;
+    }
+    prevTeamSlotsKeyRef.current = teamSlotsKey;
+    if (recommendedNegativeStatus) {
+      setNegativeStatusEnabled(true);
+      setNegativeStatusKind(recommendedNegativeStatus.kind);
+      setNegativeStatusStacks(String(recommendedNegativeStatus.stacks));
+      setNegativeStatusTicks(String(recommendedNegativeStatus.ticks));
+    } else {
+      setNegativeStatusEnabled(false);
+    }
+  }, [recommendedNegativeStatus, slot1Id, slot2Id, slot3Id]);
+
+  const handleNegativeStatusKindChange = (nextKind: NegativeStatusKind) => {
+    setNegativeStatusKind(nextKind);
+    const meta = NEGATIVE_STATUS_META_BY_KIND.get(nextKind);
+    if (meta) {
+      setNegativeStatusStacks(String(meta.defaultStacks));
+      setNegativeStatusTicks(String(meta.defaultTicks));
+    }
+  };
   const teammateOutros = useMemo(() => {
     const seen = new Set<string>();
     const detected: Array<{
@@ -775,7 +972,10 @@ export function TeamsRosterPage({
   }, [buildWeaponId, compatibleBuildWeapons, selectedBuildResonator?.weapon_type]);
 
   useEffect(() => {
-    if (!selectedFloorId && toaFloors.length > 0) {
+    if (
+      toaFloors.length > 0 &&
+      (!selectedFloorId || !toaFloors.some((floor) => floor.id === selectedFloorId))
+    ) {
       setSelectedFloorId(toaFloors[0].id);
     }
   }, [selectedFloorId, toaFloors]);
@@ -1190,6 +1390,51 @@ export function TeamsRosterPage({
       memberSequencesMap[res.id] = memberSequencesList[idx];
     });
 
+    const overrideRecommendedStatus = override
+      ? detectRecommendedNegativeStatus(override.slotIds)
+      : null;
+    const effectiveStatusEnabled = override
+      ? Boolean(overrideRecommendedStatus)
+      : negativeStatusEnabled;
+    const effectiveStatusKind: NegativeStatusKind =
+      override && overrideRecommendedStatus ? overrideRecommendedStatus.kind : negativeStatusKind;
+    const effectiveStatusStacksRaw =
+      override && overrideRecommendedStatus
+        ? overrideRecommendedStatus.stacks
+        : Number(negativeStatusStacks);
+    const effectiveStatusTicksRaw =
+      override && overrideRecommendedStatus
+        ? overrideRecommendedStatus.ticks
+        : Number(negativeStatusTicks);
+
+    let negativeStatusProcs: NegativeStatusProcSpec[] | undefined;
+    if (effectiveStatusEnabled) {
+      const clampedStacks = Number.isFinite(effectiveStatusStacksRaw)
+        ? Math.max(1, Math.min(10, Math.round(effectiveStatusStacksRaw)))
+        : 1;
+      const clampedTicks = Number.isFinite(effectiveStatusTicksRaw)
+        ? Math.max(1, Math.round(effectiveStatusTicksRaw))
+        : 1;
+      const statusMeta = NEGATIVE_STATUS_META_BY_KIND.get(effectiveStatusKind);
+      const statusElement = statusMeta?.element ?? leadElement;
+      const statusEnemyResistance = selectedFloor
+        ? (selectedFloor.resistances[statusElement] ?? 0.1)
+        : 0.1;
+      const matchingMember = members.find((m) => m.resonator.element === statusElement);
+      const applicatorLevel = matchingMember?.resonator.level ?? members[0]?.resonator.level ?? 90;
+
+      negativeStatusProcs = [
+        {
+          kind: effectiveStatusKind,
+          applicator_level: applicatorLevel,
+          stacks: clampedStacks,
+          ticks: clampedTicks,
+          status_amplification: parseBuff(negativeStatusAmpPct),
+          enemy_resistance: statusEnemyResistance,
+        },
+      ];
+    }
+
     const input: TeamRotationInput = {
       name: activeTeamName,
       target_duration_secs: parsedRotation,
@@ -1204,6 +1449,7 @@ export function TeamsRosterPage({
         : null,
       apply_loadout_passives: applyLoadoutPassives,
       member_sequences: memberSequencesList,
+      ...(negativeStatusProcs ? { negative_status_procs: negativeStatusProcs } : {}),
     };
 
     const memberNames: [string, string, string] = [
@@ -1276,6 +1522,65 @@ export function TeamsRosterPage({
     },
     [onEquipTeamEchoLoadouts, onNotify],
   );
+
+  const handleImportToaCycleJson = useCallback(
+    async (jsonPayload: string): Promise<ToaFloorDefinition[]> => {
+      const updatedFloors = await onImportToaCycleJson(jsonPayload);
+      setLocalToaCycleOverride({
+        sourceFloors: catalog?.toa_floors,
+        sourceCustomActive: catalog?.custom_toa_cycle_active,
+        floors: updatedFloors,
+        customActive: true,
+      });
+      if (
+        updatedFloors.length > 0 &&
+        !updatedFloors.some((floor) => floor.id === selectedFloorId)
+      ) {
+        setSelectedFloorId(updatedFloors[0].id);
+      }
+      onNotify?.({
+        tone: "success",
+        title: "Cycle ToA importé",
+        detail: `${updatedFloors.length} étage(s) chargé(s)`,
+      });
+      return updatedFloors;
+    },
+    [
+      catalog?.custom_toa_cycle_active,
+      catalog?.toa_floors,
+      onImportToaCycleJson,
+      onNotify,
+      selectedFloorId,
+    ],
+  );
+
+  const handleResetToaCycle = useCallback(async (): Promise<ToaFloorDefinition[]> => {
+    const restoredFloors = await onResetToaCycle();
+    setLocalToaCycleOverride({
+      sourceFloors: catalog?.toa_floors,
+      sourceCustomActive: catalog?.custom_toa_cycle_active,
+      floors: restoredFloors,
+      customActive: false,
+    });
+    if (
+      restoredFloors.length > 0 &&
+      !restoredFloors.some((floor) => floor.id === selectedFloorId)
+    ) {
+      setSelectedFloorId(restoredFloors[0].id);
+    }
+    onNotify?.({
+      tone: "info",
+      title: "Cycle ToA réinitialisé",
+      detail: `${restoredFloors.length} étage(s) intégré(s)`,
+    });
+    return restoredFloors;
+  }, [
+    catalog?.custom_toa_cycle_active,
+    catalog?.toa_floors,
+    onNotify,
+    onResetToaCycle,
+    selectedFloorId,
+  ]);
 
   const selectedMetaTemplate = useMemo(
     () =>
@@ -2327,6 +2632,108 @@ export function TeamsRosterPage({
                 </div>
               )}
 
+              {/* Lot 28B — Negative Status Simulator Controls */}
+              <div className="negative-status-panel" data-testid="team-negative-status-panel">
+                <div className="negative-status-header">
+                  <label className="telemetry-checkbox-label" htmlFor="team-negative-status-toggle">
+                    <input
+                      id="team-negative-status-toggle"
+                      data-testid="team-negative-status-toggle"
+                      type="checkbox"
+                      checked={negativeStatusEnabled}
+                      onChange={(e) => setNegativeStatusEnabled(e.target.checked)}
+                    />
+                    <span>Statuts Négatifs (Frazzle / Erosion / Havoc Bane / Glacio Chafe)</span>
+                  </label>
+                  {recommendedNegativeStatus && (
+                    <span className="badge-zero-touch" data-testid="team-negative-status-synergy">
+                      {recommendedNegativeStatus.label}
+                    </span>
+                  )}
+                </div>
+
+                {negativeStatusEnabled && (
+                  <>
+                    <div className="form-grid negative-status-grid">
+                      <div className="field">
+                        <label htmlFor="team-negative-status-kind">Statut Négatif</label>
+                        <select
+                          id="team-negative-status-kind"
+                          data-testid="team-negative-status-kind"
+                          value={negativeStatusKind}
+                          onChange={(e) =>
+                            handleNegativeStatusKindChange(e.target.value as NegativeStatusKind)
+                          }
+                        >
+                          {NEGATIVE_STATUS_OPTIONS.map((option) => (
+                            <option key={option.kind} value={option.kind}>
+                              {option.label} ({option.element})
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+
+                      <div className="field">
+                        <label htmlFor="team-negative-status-stacks">Stacks</label>
+                        <input
+                          id="team-negative-status-stacks"
+                          data-testid="team-negative-status-stacks"
+                          type="number"
+                          min="1"
+                          max={selectedNegativeStatusMeta.maxStacks}
+                          step="1"
+                          value={negativeStatusStacks}
+                          onChange={(e) => setNegativeStatusStacks(e.target.value)}
+                        />
+                      </div>
+
+                      <div className="field">
+                        <label htmlFor="team-negative-status-ticks">Ticks / rotation</label>
+                        <input
+                          id="team-negative-status-ticks"
+                          data-testid="team-negative-status-ticks"
+                          type="number"
+                          min="1"
+                          max="30"
+                          step="1"
+                          value={negativeStatusTicks}
+                          onChange={(e) => setNegativeStatusTicks(e.target.value)}
+                        />
+                      </div>
+
+                      <div className="field">
+                        <label htmlFor="team-negative-status-amp">Amp Statut (%)</label>
+                        <input
+                          id="team-negative-status-amp"
+                          data-testid="team-negative-status-amp"
+                          type="number"
+                          min="0"
+                          step="5"
+                          value={negativeStatusAmpPct}
+                          onChange={(e) => setNegativeStatusAmpPct(e.target.value)}
+                        />
+                      </div>
+                    </div>
+
+                    <div className="negative-status-hint text-muted">
+                      <span>{selectedNegativeStatusMeta.hint}</span>
+                      <span>
+                        {" · "}RES cible ({selectedNegativeStatusMeta.element}) :{" "}
+                        <strong>
+                          {formatPercentFromDecimal(
+                            selectedFloor
+                              ? (selectedFloor.resistances[selectedNegativeStatusMeta.element] ??
+                                  0.1)
+                              : 0.1,
+                            0,
+                          )}
+                        </strong>
+                      </span>
+                    </div>
+                  </>
+                )}
+              </div>
+
               {simulationError && (
                 <div className="error-banner" role="alert">
                   <span className="error-code">{simulationError.code}</span>
@@ -2478,6 +2885,75 @@ export function TeamsRosterPage({
                 </div>
               </div>
 
+              {((simulationSummary.negative_status_total_damage ?? 0) > 0 ||
+                (simulationSummary.havoc_bane_def_reduction_pct ?? 0) > 0) && (
+                <div
+                  className="telemetry-section-block negative-status-summary-card"
+                  data-testid="team-negative-status-summary"
+                >
+                  <div className="negative-status-summary-header">
+                    <h3 className="subsection-title">Statuts Négatifs</h3>
+                    {(simulationSummary.havoc_bane_def_reduction_pct ?? 0) > 0 && (
+                      <span
+                        className="badge-zero-touch"
+                        data-testid="team-negative-status-def-shred"
+                      >
+                        -
+                        {formatDefReductionPct(simulationSummary.havoc_bane_def_reduction_pct ?? 0)}
+                        % DEF équipe
+                      </span>
+                    )}
+                  </div>
+
+                  <div className="negative-status-metrics">
+                    <div className="negative-status-metric">
+                      <span className="kv-label">Dégâts Statuts</span>
+                      <strong>
+                        {formatNumber(simulationSummary.negative_status_total_damage ?? 0, 0)}
+                      </strong>
+                    </div>
+                    <div className="negative-status-metric">
+                      <span className="kv-label">DPS Statuts</span>
+                      <strong>
+                        {formatNumber(simulationSummary.negative_status_dps ?? 0, 1)} DPS
+                      </strong>
+                    </div>
+                    <div className="negative-status-metric">
+                      <span className="kv-label">Part du DPS d'équipe</span>
+                      <strong>
+                        {simulationSummary.team_dps > 0
+                          ? `${(((simulationSummary.negative_status_dps ?? 0) / simulationSummary.team_dps) * 100).toFixed(1)}%`
+                          : "0.0%"}
+                      </strong>
+                    </div>
+                  </div>
+
+                  {(simulationSummary.negative_status_breakdown?.length ?? 0) > 0 && (
+                    <div className="negative-status-breakdown-list">
+                      {simulationSummary.negative_status_breakdown?.map((entry, idx) => {
+                        const meta = NEGATIVE_STATUS_META_BY_KIND.get(entry.kind);
+                        return (
+                          <div
+                            key={`${entry.kind}-${idx}`}
+                            className="negative-status-breakdown-row"
+                          >
+                            <span className="negative-status-breakdown-name">
+                              <strong>{meta?.label ?? entry.kind}</strong> · {entry.stacks} stacks ×{" "}
+                              {entry.ticks} ticks
+                            </span>
+                            <span className="text-muted">
+                              {formatNumber(entry.damage_per_tick, 0)} / tick ·{" "}
+                              <strong>{formatNumber(entry.total_damage, 0)}</strong> (
+                              {formatNumber(entry.dps, 1)} DPS)
+                            </span>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              )}
+
               {onSendTeamToTelemetry && (
                 <div className="form-footer">
                   <button
@@ -2505,9 +2981,12 @@ export function TeamsRosterPage({
           <ToaVigorPlannerSection
             teams={teams}
             toaFloors={toaFloors}
+            customToaCycleActive={customToaCycleActive}
             resonatorById={resonatorById}
             onGetToaVigorPlan={onGetToaVigorPlan}
             onSaveToaVigorPlan={onSaveToaVigorPlan}
+            onImportToaCycleJson={handleImportToaCycleJson}
+            onResetToaCycle={handleResetToaCycle}
           />
         </div>
       )}
