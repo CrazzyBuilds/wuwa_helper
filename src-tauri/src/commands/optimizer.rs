@@ -1100,6 +1100,11 @@ pub struct AccountTeamRecommendationRequest {
     pub excluded_elements: Vec<Element>,
     /// If non-empty, prioritize/require pinned Resonators in recommendations.
     pub pinned_resonator_ids: Vec<String>,
+    /// Optional Tower of Adversity floor ID preset (e.g., `"toa_v1_hazard_f4"`).
+    /// When set, overrides `enemy_level`, injects the floor's `stage_buffs` and per-element
+    /// enemy resistances, and populates `active_toa_floor_name` on the response.
+    #[serde(default)]
+    pub toa_floor_id: Option<String>,
 }
 
 impl Default for AccountTeamRecommendationRequest {
@@ -1115,6 +1120,7 @@ impl Default for AccountTeamRecommendationRequest {
             required_elements: Vec::new(),
             excluded_elements: Vec::new(),
             pinned_resonator_ids: Vec::new(),
+            toa_floor_id: None,
         }
     }
 }
@@ -1436,8 +1442,37 @@ pub fn recommend_account_teams_impl(
     state: &AppState,
     request: AccountTeamRecommendationRequest,
 ) -> Result<AccountTeamRecommendations, IpcError> {
-    let enemy = EnemyProfile::try_new(request.enemy_level, request.enemy_resistance)
-        .map_err(IpcError::from)?;
+    let (enemy, stage_buffs, enemy_resistances_by_element, active_toa_floor_name) =
+        if let Some(raw_floor_id) = request
+            .toa_floor_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+        {
+            let (active_floors, _) = state.active_toa_floors()?;
+            let floor = active_floors
+                .iter()
+                .find(|entry| entry.id == raw_floor_id)
+                .ok_or_else(|| {
+                    IpcError::new("NOT_FOUND", format!("toa_floor '{raw_floor_id}' not found"))
+                })?;
+            let floor_enemy =
+                EnemyProfile::try_new(floor.enemy_level, 0.10).map_err(IpcError::from)?;
+            let floor_name = format!(
+                "{} Floor {} ({})",
+                floor.tower, floor.floor, floor.boss_name
+            );
+            (
+                floor_enemy,
+                floor.stage_buffs.clone(),
+                floor.resistances.clone(),
+                Some(floor_name),
+            )
+        } else {
+            let enemy = EnemyProfile::try_new(request.enemy_level, request.enemy_resistance)
+                .map_err(IpcError::from)?;
+            (enemy, ActiveBuffs::default(), HashMap::new(), None)
+        };
     let (data, _) = load_account_solver_data(state)?;
 
     let solver_input = AccountSolverInput {
@@ -1455,11 +1490,15 @@ pub fn recommend_account_teams_impl(
             required_elements: request.required_elements,
             excluded_elements: request.excluded_elements,
             pinned_resonator_ids: request.pinned_resonator_ids,
+            stage_buffs,
+            enemy_resistances_by_element,
         },
         initial_warnings: data.initial_warnings,
     };
 
-    solve_account_teams(&solver_input).map_err(IpcError::from)
+    let mut result = solve_account_teams(&solver_input).map_err(IpcError::from)?;
+    result.active_toa_floor_name = active_toa_floor_name;
+    Ok(result)
 }
 
 /// Tauri command wrapper for account-wide team recommendation and disjoint multi-team solving.

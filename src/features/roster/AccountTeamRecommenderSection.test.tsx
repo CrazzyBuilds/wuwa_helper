@@ -785,4 +785,82 @@ describe("AccountTeamRecommenderSection", () => {
     await screen.findByTestId("recommender-best-team");
     expect(screen.queryByTestId("best-team-incomplete-build-callout")).not.toBeInTheDocument();
   });
+
+  it("selects a ToA floor preset, dispatches toa_floor_id, and displays active_toa_floor_name badge", async () => {
+    const user = userEvent.setup();
+    const catalogWithToa: StaticCatalogResponse = {
+      ...SAMPLE_CATALOG,
+      toa_floors: [
+        {
+          id: "toa_v1_hazard_f1",
+          cycle_id: "cycle_v1",
+          tower: "Hazard",
+          floor: 1,
+          boss_name: "Crownless",
+          enemy_level: 100,
+          total_hp: 2_150_000,
+          three_star_time_limit_secs: 150,
+          resistances: { Havoc: 0.4, Spectro: 0.1 },
+        },
+        {
+          id: "toa_v1_hazard_f2",
+          cycle_id: "cycle_v1",
+          tower: "Hazard",
+          floor: 2,
+          boss_name: "Fallacy of No Return",
+          enemy_level: 100,
+          total_hp: 2_450_000,
+          three_star_time_limit_secs: 150,
+          resistances: { Spectro: 0.4, Havoc: 0.1 },
+        },
+      ],
+    };
+
+    const mockRecommend = vi
+      .fn<(request: AccountTeamRecommendationRequest) => Promise<AccountTeamRecommendations>>()
+      .mockImplementation(async (req) => ({
+        ...SAMPLE_RECOMMENDATIONS,
+        active_toa_floor_name: req.toa_floor_id === "toa_v1_hazard_f1" ? "Hazard F1" : null,
+      }));
+
+    render(
+      <AccountTeamRecommenderSection
+        catalog={catalogWithToa}
+        builds={SAMPLE_BUILDS}
+        onRecommendAccountTeams={mockRecommend}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(mockRecommend).toHaveBeenCalledTimes(1);
+    });
+    expect(screen.queryByTestId("recommender-active-toa-floor-badge")).not.toBeInTheDocument();
+
+    const floorSelect = screen.getByTestId("recommender-toa-floor-select") as HTMLSelectElement;
+    expect(floorSelect.options[0]?.textContent).toBe("Boss standard (Lv.100 · 10% RES)");
+    expect(floorSelect.options[1]?.textContent).toContain("Hazard F1 — Crownless (Lv.100)");
+
+    await user.selectOptions(floorSelect, "toa_v1_hazard_f1");
+
+    await waitFor(() => {
+      expect(mockRecommend).toHaveBeenCalledTimes(2);
+    });
+    expect(mockRecommend).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        toa_floor_id: "toa_v1_hazard_f1",
+      }),
+    );
+
+    expect(await screen.findByTestId("recommender-active-toa-floor-badge")).toHaveTextContent(
+      "Étage ToA simulé : Hazard F1",
+    );
+
+    // Resetting back to standard boss omits toa_floor_id and removes the badge
+    await user.selectOptions(floorSelect, "");
+    await waitFor(() => {
+      expect(mockRecommend).toHaveBeenCalledTimes(3);
+    });
+    expect(mockRecommend.mock.calls[2][0].toa_floor_id).toBeUndefined();
+    expect(screen.queryByTestId("recommender-active-toa-floor-badge")).not.toBeInTheDocument();
+  });
 });

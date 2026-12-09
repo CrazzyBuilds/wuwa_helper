@@ -3,6 +3,8 @@ import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import type {
   AccountResources,
+  OfflineBoxImportReport,
+  OfflineBoxImportRequest,
   OwnedWeapon,
   StaticCatalogResponse,
   WeaponScanResult,
@@ -516,5 +518,138 @@ describe("AccountInventorySection", () => {
     expect(watchBtn).toHaveTextContent("Watch & Scan Armes (Auto)");
     expect(watchBtn).toHaveAttribute("aria-pressed", "false");
     expect(screen.queryByTestId("weapon-watch-active-badge")).not.toBeInTheDocument();
+  });
+
+  it("submits offline video/folder batch import in dry-run and save modes, renders report, and refreshes account data on save", async () => {
+    const user = userEvent.setup();
+    const dryRunReport: OfflineBoxImportReport = {
+      source_path: "C:\\Videos\\wuwa_box.mp4",
+      source_kind: "video",
+      total_frames_scanned: 120,
+      stable_frames_analyzed: 28,
+      echoes_saved: 14,
+      echoes_duplicates: 3,
+      resonators_updated: 4,
+      forte_screens_parsed: 3,
+      chains_parsed: 2,
+      weapons_saved: 5,
+      weapons_duplicates: 1,
+      skipped_frames: 92,
+      imported_resonator_names: ["Jinhsi", "Phrolova"],
+      imported_weapon_names: ["Ages of Harvest", "Lethean Elegy"],
+      warnings: ["1 frame floue ignorée"],
+    };
+    const saveReport: OfflineBoxImportReport = {
+      ...dryRunReport,
+      source_path: "C:\\Captures\\box_frames",
+      source_kind: "frames_dir",
+      echoes_saved: 18,
+      weapons_saved: 6,
+    };
+
+    const mockListWeapons = vi.fn().mockResolvedValue([]);
+    const mockOfflineImport = vi
+      .fn<(request: OfflineBoxImportRequest) => Promise<OfflineBoxImportReport>>()
+      .mockResolvedValueOnce(dryRunReport)
+      .mockResolvedValueOnce(saveReport);
+    const mockRefreshAccountData = vi.fn<() => Promise<void>>().mockResolvedValue();
+    const mockNotify = vi.fn();
+
+    render(
+      <AccountInventorySection
+        catalog={SAMPLE_CATALOG}
+        echoCount={10}
+        resonatorBuildCount={2}
+        onListOwnedWeapons={mockListWeapons}
+        onGetAccountResources={vi.fn().mockResolvedValue(EMPTY_RESOURCES)}
+        onImportAccountFromVideoOrFolder={mockOfflineImport}
+        onRefreshAccountData={mockRefreshAccountData}
+        onNotify={mockNotify}
+      />,
+    );
+
+    const section = screen.getByTestId("offline-box-import-section");
+    const pathInput = within(section).getByTestId("offline-import-path-input");
+    const fpsSelect = within(section).getByTestId("offline-import-fps-select");
+    const dryRunCheckbox = within(section).getByTestId("offline-import-dry-run");
+    const submitBtn = within(section).getByTestId("offline-import-submit-btn");
+
+    expect(fpsSelect).toHaveValue("2");
+    expect(submitBtn).toBeDisabled();
+
+    // 1. Dry-run mode (Aperçu seul -> save_to_db: false)
+    await user.type(pathInput, "C:\\Videos\\wuwa_box.mp4");
+    await user.selectOptions(fpsSelect, "3");
+    await user.click(dryRunCheckbox);
+    expect(submitBtn).toBeEnabled();
+
+    await user.click(submitBtn);
+
+    await waitFor(() => {
+      expect(mockOfflineImport).toHaveBeenCalledWith({
+        source_path: "C:\\Videos\\wuwa_box.mp4",
+        fps: 3,
+        save_to_db: false,
+      });
+    });
+
+    const reportBox = await within(section).findByTestId("offline-import-report");
+    expect(reportBox).toHaveTextContent("Vidéo");
+    expect(within(reportBox).getByTestId("offline-import-mode-badge")).toHaveTextContent(
+      "Aperçu seul",
+    );
+    expect(reportBox).toHaveTextContent("28 / 120 frames stables analysées");
+    expect(within(reportBox).getByTestId("offline-import-metrics")).toHaveTextContent("+14 Échos");
+    expect(within(reportBox).getByTestId("offline-import-metrics")).toHaveTextContent("+4 Persos");
+    expect(within(reportBox).getByTestId("offline-import-metrics")).toHaveTextContent("Forte : 3");
+    expect(within(reportBox).getByTestId("offline-import-metrics")).toHaveTextContent("S0–S6 : 2");
+    expect(within(reportBox).getByTestId("offline-import-metrics")).toHaveTextContent("+5 Armes");
+    expect(within(reportBox).getByTestId("offline-import-metrics")).toHaveTextContent(
+      "Doublons ignorés : 4",
+    );
+    expect(within(reportBox).getByTestId("offline-import-resonators")).toHaveTextContent("Jinhsi");
+    expect(within(reportBox).getByTestId("offline-import-weapons")).toHaveTextContent(
+      "Ages of Harvest",
+    );
+    expect(within(reportBox).getByTestId("offline-import-warnings")).toHaveTextContent(
+      "1 frame floue ignorée",
+    );
+    expect(mockRefreshAccountData).not.toHaveBeenCalled();
+    expect(mockNotify).not.toHaveBeenCalled();
+
+    // 2. Save mode (uncheck Aperçu seul -> save_to_db: true)
+    const weaponCallsBeforeSave = mockListWeapons.mock.calls.length;
+    await user.clear(pathInput);
+    await user.type(pathInput, "C:\\Captures\\box_frames");
+    await user.selectOptions(fpsSelect, "1");
+    await user.click(dryRunCheckbox);
+    await user.click(submitBtn);
+
+    await waitFor(() => {
+      expect(mockOfflineImport).toHaveBeenLastCalledWith({
+        source_path: "C:\\Captures\\box_frames",
+        fps: 1,
+        save_to_db: true,
+      });
+    });
+
+    await waitFor(() => {
+      expect(mockRefreshAccountData).toHaveBeenCalledTimes(1);
+    });
+    expect(mockListWeapons.mock.calls.length).toBeGreaterThan(weaponCallsBeforeSave);
+    expect(within(section).getByTestId("offline-import-mode-badge")).toHaveTextContent(
+      "Enregistré en base",
+    );
+    expect(within(section).getByTestId("offline-import-report")).toHaveTextContent(
+      "Dossier de captures",
+    );
+    expect(within(section).getByTestId("offline-import-metrics")).toHaveTextContent("+18 Échos");
+    expect(within(section).getByTestId("offline-import-metrics")).toHaveTextContent("+6 Armes");
+    expect(mockNotify).toHaveBeenCalledWith(
+      expect.objectContaining({
+        tone: "success",
+        title: "Import offline terminé",
+      }),
+    );
   });
 });

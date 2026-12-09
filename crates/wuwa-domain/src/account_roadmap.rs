@@ -823,6 +823,7 @@ fn select_target_teams(
                         required_elements: Vec::new(),
                         excluded_elements: Vec::new(),
                         pinned_resonator_ids: Vec::new(),
+                        ..AccountTeamSolverConstraints::default()
                     },
                     initial_warnings: Vec::new(),
                 };
@@ -875,6 +876,7 @@ fn build_full_solver_input(
             required_elements: Vec::new(),
             excluded_elements: Vec::new(),
             pinned_resonator_ids: Vec::new(),
+            ..AccountTeamSolverConstraints::default()
         },
         initial_warnings: Vec::new(),
     }

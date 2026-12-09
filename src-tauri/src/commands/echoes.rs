@@ -1,10 +1,13 @@
 //! Echo inventory CRUD, JSON import/export, Discord card OCR, and screen/passive Echo scanning commands.
 
-use std::collections::{HashMap, HashSet};
-use std::sync::atomic::Ordering;
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, State};
@@ -13,13 +16,16 @@ use wuwa_capture::ports::{CaptureError, Frame, FrameSource, OcrEngine};
 use wuwa_capture::roi::{
     classify_backpack_sonata_icon, compose_temporal_min_frame, compute_right_sidebar_fingerprint,
     crop_roi_rgba, detect_forte_bonus_nodes, detect_frame_change, detect_resonance_chain_sequence,
-    echo_backpack_title_roi, preprocess_dark_panel_for_ocr, HudCalibrationProfile, NormalizedRect,
+    echo_backpack_title_roi, preprocess_dark_panel_for_ocr, sidebar_fingerprint_changed,
+    HudCalibrationProfile, NormalizedRect,
 };
 use wuwa_data::import::{
     export_inventory_snapshot, import_echoes_from_json, parse_discord_card_ocr,
-    refine_parsed_echoes_with_dataset, ImportItemIssue, ParsedDiscordCard,
+    refine_parsed_echoes_with_dataset, resonator_weapon_type_compatible, ImportItemIssue,
+    ParsedDiscordCard,
 };
 use wuwa_data::static_data::StaticDataset;
+use wuwa_data::storage::OwnedWeapon;
 use wuwa_domain::echo::{
     normalize_species_key, triage_echo_inventory as evaluate_echo_triage, Echo,
     EchoResonatorProfile, EchoTriageSummary,
@@ -31,10 +37,11 @@ use super::roster::{
     merge_scanned_roster_into_build_with_sidebar, persist_roster_weapon_as_owned,
     scan_frame_for_roster_with_mask, scan_frame_for_weapon_with_dedup, RosterScanResult,
     WeaponScanResult, SCANNER_ROSTER_DETECTED_EVENT, SCANNER_WEAPON_DETECTED_EVENT,
+    SIDEBAR_SWITCH_WARNING_FR,
 };
 use super::{
-    compute_frame_mean_brightness, decode_base64_image_bytes, encode_rgba_preview_png_data_url,
-    DashboardCaptureExclusionGuard, MAX_IMAGE_BYTES,
+    compute_frame_mean_brightness, decode_base64_image_bytes, default_true,
+    encode_rgba_preview_png_data_url, DashboardCaptureExclusionGuard, MAX_IMAGE_BYTES,
 };
 use crate::error::IpcError;
 use crate::state::{resolved_hud_profile, AppState, CaptureSettings};
@@ -1891,4 +1898,962 @@ pub fn stop_watch_and_scan_echoes(
         emit_scanner_status_changed(&app, false, "idle");
     }
     Ok(stopped)
+}
+
+// ============================================================================
+// Lot 32A — Offline Video / Frames Folder Batch Account Importer
+// ============================================================================
+
+const OFFLINE_IMPORT_MAX_EXTRACTED_FRAMES: usize = 1800;
+const OFFLINE_IMPORT_CENTER_ROI: NormalizedRect = NormalizedRect {
+    x: 0.20,
+    y: 0.50,
+    w: 0.60,
+    h: 0.40,
+};
+
+fn default_import_fps() -> f64 {
+    2.0
+}
+
+/// Request payload for offline batch account importing from a video recording or frames directory.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct OfflineBoxImportRequest {
+    /// Path to a video file (`.mp4`/`.mkv`/`.mov`/`.webm`/`.avi`) or a directory containing
+    /// `.png`/`.jpg`/`.jpeg`/`.webp` frames.
+    pub source_path: String,
+    /// Video frame extraction rate in FPS (default `2.0`, clamped to `0.5..=5.0`).
+    #[serde(default = "default_import_fps")]
+    pub fps: f64,
+    /// When `true` (default), persists detected Echoes, Resonators, and Weapons to SQLite.
+    /// When `false`, runs an in-memory dry-run preview without mutating SQLite.
+    #[serde(default = "default_true")]
+    pub save_to_db: bool,
+}
+
+/// Aggregated summary returned by [`import_account_from_video_or_folder`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OfflineBoxImportReport {
+    /// Normalized source path provided by the caller.
+    pub source_path: String,
+    /// Resolved source kind (`"video"` or `"frames_dir"`).
+    pub source_kind: String,
+    /// Total frames enumerated from the directory or extracted by `ffmpeg`.
+    pub total_frames_scanned: usize,
+    /// Distinct non-black frames actually analyzed through the unified CV/OCR pipeline.
+    pub stable_frames_analyzed: usize,
+    /// Number of newly saved (or upgraded) Echoes (or would-be saved in dry-run mode).
+    pub echoes_saved: usize,
+    /// Number of duplicate Echoes ignored.
+    pub echoes_duplicates: usize,
+    /// Number of unique Resonators created or updated.
+    pub resonators_updated: usize,
+    /// Number of Forte skill tree screens parsed.
+    pub forte_screens_parsed: usize,
+    /// Number of Resonance Chain (`S0–S6`) screens parsed.
+    pub chains_parsed: usize,
+    /// Number of newly saved (or updated) owned Weapons.
+    pub weapons_saved: usize,
+    /// Number of duplicate Weapons ignored.
+    pub weapons_duplicates: usize,
+    /// Number of frames skipped (near-black, unreadable, or visually identical plateau frames).
+    pub skipped_frames: usize,
+    /// Deduplicated, sorted display names of Resonators updated in this batch.
+    pub imported_resonator_names: Vec<String>,
+    /// Deduplicated, sorted display names of Weapons saved in this batch.
+    pub imported_weapon_names: Vec<String>,
+    /// Non-fatal warnings encountered during extraction or frame analysis.
+    pub warnings: Vec<String>,
+}
+
+/// RAII temporary directory guard that deletes its directory tree on drop.
+struct TempDirGuard {
+    path: PathBuf,
+}
+
+impl TempDirGuard {
+    fn new(prefix: &str) -> Result<Self, IpcError> {
+        static TEMP_DIR_COUNTER: AtomicU64 = AtomicU64::new(1);
+        let seq = TEMP_DIR_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let path =
+            std::env::temp_dir().join(format!("{prefix}-{}-{seq}-{nanos}", std::process::id()));
+        fs::create_dir_all(&path).map_err(|err| {
+            IpcError::new(
+                "TEMP_DIR_FAILED",
+                format!(
+                    "Impossible de créer le dossier temporaire '{}': {err}",
+                    path.display()
+                ),
+            )
+        })?;
+        Ok(Self { path })
+    }
+
+    fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl Drop for TempDirGuard {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.path);
+    }
+}
+
+fn is_supported_image_extension(path: &Path) -> bool {
+    path.is_file()
+        && path
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .map(|ext| ext.to_ascii_lowercase())
+            .is_some_and(|ext| matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "webp"))
+}
+
+fn is_supported_video_extension(path: &Path) -> bool {
+    path.is_file()
+        && path
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .map(|ext| ext.to_ascii_lowercase())
+            .is_some_and(|ext| matches!(ext.as_str(), "mp4" | "mkv" | "mov" | "webm" | "avi"))
+}
+
+fn collect_sorted_image_paths(dir: &Path) -> Result<Vec<PathBuf>, IpcError> {
+    let entries = fs::read_dir(dir).map_err(|err| {
+        IpcError::invalid_input(format!(
+            "Impossible de lire le dossier '{}': {err}",
+            dir.display()
+        ))
+    })?;
+    let mut paths = Vec::new();
+    for entry in entries {
+        let entry = entry.map_err(|err| {
+            IpcError::invalid_input(format!("Impossible d'énumérer '{}': {err}", dir.display()))
+        })?;
+        let path = entry.path();
+        if is_supported_image_extension(&path) {
+            paths.push(path);
+        }
+    }
+    paths.sort_by(|a, b| a.file_name().cmp(&b.file_name()));
+    Ok(paths)
+}
+
+struct ResolvedOfflineImportSource {
+    source_kind: String,
+    frame_paths: Vec<PathBuf>,
+    _temp_dir_guard: Option<TempDirGuard>,
+    warnings: Vec<String>,
+}
+
+fn resolve_offline_import_frames(
+    source_path: &str,
+    clamped_fps: f64,
+) -> Result<ResolvedOfflineImportSource, IpcError> {
+    let trimmed = source_path.trim();
+    if trimmed.is_empty() {
+        return Err(IpcError::invalid_input(
+            "Chemin introuvable : aucun fichier vidéo ni dossier d'images spécifié.",
+        ));
+    }
+
+    let path = PathBuf::from(trimmed);
+    if !path.exists() {
+        return Err(IpcError::invalid_input(format!(
+            "Chemin introuvable : '{}'",
+            path.display()
+        )));
+    }
+
+    let mut warnings = Vec::new();
+
+    if path.is_dir() {
+        let frames = collect_sorted_image_paths(&path)?;
+        if frames.is_empty() {
+            return Err(IpcError::invalid_input(format!(
+                "Aucune capture PNG/JPG/WebP trouvée dans '{}'.",
+                path.display()
+            )));
+        }
+        return Ok(ResolvedOfflineImportSource {
+            source_kind: "frames_dir".to_string(),
+            frame_paths: frames,
+            _temp_dir_guard: None,
+            warnings,
+        });
+    }
+
+    if is_supported_video_extension(&path) {
+        let tmp_guard = TempDirGuard::new("wuwa-box-import")?;
+        let output_pattern = tmp_guard.path().join("frame_%06d.jpg");
+        let vf_filter = format!("fps={clamped_fps:.2}");
+        let max_frames_arg = OFFLINE_IMPORT_MAX_EXTRACTED_FRAMES.to_string();
+
+        let output = Command::new("ffmpeg")
+            .arg("-hide_banner")
+            .arg("-loglevel")
+            .arg("error")
+            .arg("-i")
+            .arg(&path)
+            .arg("-vf")
+            .arg(&vf_filter)
+            .arg("-frames:v")
+            .arg(&max_frames_arg)
+            .arg("-q:v")
+            .arg("3")
+            .arg(&output_pattern)
+            .output();
+
+        let out = match output {
+            Ok(out) => out,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                return Err(IpcError::new(
+                    "FFMPEG_NOT_FOUND",
+                    "ffmpeg introuvable dans le PATH. Installez ffmpeg (ex: winget install Gyan.FFmpeg) ou fournissez directement un dossier de captures PNG/JPG.",
+                ));
+            }
+            Err(err) => {
+                return Err(IpcError::new(
+                    "FFMPEG_FAILED",
+                    format!("Impossible de lancer ffmpeg : {err}"),
+                ));
+            }
+        };
+
+        if !out.status.success() {
+            let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+            return Err(IpcError::new(
+                "FFMPEG_FAILED",
+                format!("ffmpeg a échoué ({}): {stderr}", out.status),
+            ));
+        }
+
+        let frames = collect_sorted_image_paths(tmp_guard.path())?;
+        if frames.is_empty() {
+            return Err(IpcError::invalid_input(format!(
+                "ffmpeg n'a extrait aucune image exploitable depuis '{}'.",
+                path.display()
+            )));
+        }
+        if frames.len() >= OFFLINE_IMPORT_MAX_EXTRACTED_FRAMES {
+            warnings.push(format!(
+                "Extraction limitée à {OFFLINE_IMPORT_MAX_EXTRACTED_FRAMES} images pour protéger l'espace disque."
+            ));
+        }
+        return Ok(ResolvedOfflineImportSource {
+            source_kind: "video".to_string(),
+            frame_paths: frames,
+            _temp_dir_guard: Some(tmp_guard),
+            warnings,
+        });
+    }
+
+    Err(IpcError::invalid_input(format!(
+        "Format non pris en charge pour '{}'. Fournissez une vidéo (.mp4, .mkv, .mov, .webm, .avi) ou un dossier de captures PNG/JPG/WebP.",
+        path.display()
+    )))
+}
+
+fn compute_import_frame_max_change(
+    prev: &Frame,
+    curr: &Frame,
+    profile: &HudCalibrationProfile,
+) -> f64 {
+    if prev.width() != curr.width() || prev.height() != curr.height() {
+        return 1.0;
+    }
+    let left = detect_frame_change(prev, curr, profile.resonator_panel).unwrap_or(1.0);
+    let right = detect_frame_change(prev, curr, profile.echo_details_panel).unwrap_or(1.0);
+    let center = detect_frame_change(prev, curr, OFFLINE_IMPORT_CENTER_ROI).unwrap_or(1.0);
+    left.max(right).max(center)
+}
+
+fn push_unique_warning(warnings: &mut Vec<String>, msg: impl Into<String>) {
+    let text = msg.into();
+    if !warnings.iter().any(|existing| existing == &text) {
+        warnings.push(text);
+    }
+}
+
+fn canonical_resonator_name(dataset: &StaticDataset, resonator_id: &str) -> String {
+    dataset
+        .resonator(resonator_id)
+        .map(|r| r.name.clone())
+        .unwrap_or_else(|| resonator_id.to_string())
+}
+
+fn canonical_weapon_name(dataset: &StaticDataset, weapon_id: &str) -> String {
+    dataset
+        .weapon(weapon_id)
+        .map(|w| w.name.clone())
+        .unwrap_or_else(|| weapon_id.to_string())
+}
+
+/// In-memory Echo deduplication mirror of [`persist_scanned_echoes_dedup`] for dry-run previews.
+///
+/// Returns `(saved_or_upgraded_count, duplicate_count)`.
+fn dedup_echoes_in_memory(
+    existing: &mut Vec<Echo>,
+    index_by_sig: &mut HashMap<String, usize>,
+    echoes: &[Echo],
+) -> (usize, usize) {
+    let mut saved_count = 0usize;
+    let mut duplicate_count = 0usize;
+
+    for echo in echoes {
+        let sig = echo_dedup_signature(echo);
+        if let Some(&existing_idx) = index_by_sig.get(&sig) {
+            let prev = &mut existing[existing_idx];
+            let mut changed = false;
+            if echo.locked_by_resonator.is_some()
+                && prev.locked_by_resonator != echo.locked_by_resonator
+            {
+                prev.locked_by_resonator = echo.locked_by_resonator.clone();
+                changed = true;
+            }
+            if prev.quantity != echo.quantity {
+                prev.quantity = echo.quantity;
+                changed = true;
+            }
+            if changed {
+                saved_count += 1;
+            } else {
+                duplicate_count += 1;
+            }
+            continue;
+        }
+
+        let base_key = echo_base_identity_key(echo);
+        if let Some((upgrade_idx, _)) = existing.iter().enumerate().find(|(_, prev)| {
+            echo_base_identity_key(prev) == base_key && substats_is_strict_superset(prev, echo)
+        }) {
+            let old_sig = echo_dedup_signature(&existing[upgrade_idx]);
+            index_by_sig.remove(&old_sig);
+            let prev = &mut existing[upgrade_idx];
+            prev.substats = echo.substats.clone();
+            prev.quantity = echo.quantity;
+            if echo.locked_by_resonator.is_some() {
+                prev.locked_by_resonator = echo.locked_by_resonator.clone();
+            }
+            index_by_sig.insert(sig, upgrade_idx);
+            saved_count += 1;
+            continue;
+        }
+
+        let new_idx = existing.len();
+        existing.push(echo.clone());
+        index_by_sig.insert(sig, new_idx);
+        saved_count += 1;
+    }
+
+    (saved_count, duplicate_count)
+}
+
+/// In-memory Weapon deduplication mirror of `persist_scanned_weapon_dedup`.
+///
+/// Returns `true` when an identical owned weapon row already existed (`is_duplicate`),
+/// or `false` when the weapon was newly added or updated in-place.
+fn dedup_weapon_in_memory(
+    existing_weapons: &mut Vec<OwnedWeapon>,
+    weapon_id: &str,
+    level: Option<u8>,
+    rank: Option<u8>,
+    equipped_by_resonator: Option<&str>,
+) -> bool {
+    let wid = weapon_id.trim().to_ascii_lowercase();
+    let eq_res = equipped_by_resonator
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty());
+    let target_level = level.unwrap_or(1).clamp(1, 90);
+    let target_rank = rank.unwrap_or(1).clamp(1, 5);
+
+    let matched_idx = if let Some(ref eq) = eq_res {
+        existing_weapons.iter().position(|item| {
+            item.weapon_id.eq_ignore_ascii_case(&wid)
+                && item
+                    .equipped_by_resonator
+                    .as_deref()
+                    .is_some_and(|existing_eq| existing_eq.eq_ignore_ascii_case(eq))
+        })
+    } else {
+        existing_weapons.iter().position(|item| {
+            item.weapon_id.eq_ignore_ascii_case(&wid)
+                && item.equipped_by_resonator.is_none()
+                && item.level == target_level
+                && item.rank == target_rank
+        })
+    };
+
+    if let Some(idx) = matched_idx {
+        let prev = &mut existing_weapons[idx];
+        let resolved_level = level.unwrap_or(prev.level).clamp(1, 90);
+        let resolved_rank = rank.unwrap_or(prev.rank).clamp(1, 5);
+        if prev.level == resolved_level && prev.rank == resolved_rank {
+            return true;
+        }
+        prev.level = resolved_level;
+        prev.rank = resolved_rank;
+        return false;
+    }
+
+    existing_weapons.push(OwnedWeapon {
+        id: String::new(),
+        weapon_id: wid,
+        level: target_level,
+        rank: target_rank,
+        equipped_by_resonator: eq_res,
+        locked: false,
+        updated_at: String::new(),
+    });
+    false
+}
+
+/// Core testable batch offline importer scanning an ordered slice of image paths through the
+/// unified 0-Touch CV/OCR pipeline (Forte/Chain CV → Echo details → Roster Overview/Weapon →
+/// Backpack Weapon fallback), honoring `rover_nickname`, the right-sidebar character-switch guard,
+/// plateau frame deduplication, and `save_to_db` dry-run mode.
+#[allow(clippy::too_many_arguments)]
+pub fn import_account_from_frames_with_ocr(
+    state: &AppState,
+    frame_paths: &[PathBuf],
+    source_path: &str,
+    source_kind: &str,
+    fps: f64,
+    save_to_db: bool,
+    profile: &HudCalibrationProfile,
+    ocr: &dyn OcrEngine,
+) -> Result<OfflineBoxImportReport, IpcError> {
+    let dataset = state.dataset();
+    let clamped_fps = if fps.is_finite() {
+        fps.clamp(0.5, 5.0)
+    } else {
+        default_import_fps()
+    };
+    let step_ms = ((1_000.0 / clamped_fps).round() as u64).max(1);
+    let rover_nickname = state
+        .load_capture_settings()
+        .ok()
+        .and_then(|s| s.rover_nickname);
+
+    // Pre-seed read-only caches from SQLite so dry-run previews and auto-synced weapon counts
+    // mirror real DB deduplication accurately without mutating SQLite when `save_to_db == false`.
+    let (mut dry_echoes, mut dry_echo_index, mut tracked_weapons) = {
+        let repo = state.lock_repo()?;
+        let existing_echoes = if save_to_db {
+            Vec::new()
+        } else {
+            repo.list_echoes()?
+        };
+        let echo_index: HashMap<String, usize> = existing_echoes
+            .iter()
+            .enumerate()
+            .map(|(idx, e)| (echo_dedup_signature(e), idx))
+            .collect();
+        let existing_weapons = repo.list_owned_weapons()?;
+        (existing_echoes, echo_index, existing_weapons)
+    };
+
+    let mut last_analyzed_frame: Option<Frame> = None;
+    let mut tracked_resonator_id: Option<String> = None;
+    let mut tracked_sidebar_fp: Option<[u8; 64]> = None;
+
+    let mut stable_frames_analyzed = 0usize;
+    let mut echoes_saved = 0usize;
+    let mut echoes_duplicates = 0usize;
+    let mut forte_screens_parsed = 0usize;
+    let mut chains_parsed = 0usize;
+    let mut weapons_saved = 0usize;
+    let mut weapons_duplicates = 0usize;
+    let mut skipped_frames = 0usize;
+
+    let mut updated_resonator_ids: HashSet<String> = HashSet::new();
+    let mut imported_resonator_names: BTreeSet<String> = BTreeSet::new();
+    let mut imported_weapon_names: BTreeSet<String> = BTreeSet::new();
+    let mut warnings: Vec<String> = Vec::new();
+
+    for (idx, frame_path) in frame_paths.iter().enumerate() {
+        let ts_ms = (idx as u64).saturating_mul(step_ms);
+        let decoded = match image::open(frame_path) {
+            Ok(img) => img.to_rgba8(),
+            Err(err) => {
+                skipped_frames += 1;
+                let file_label = frame_path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("frame");
+                push_unique_warning(
+                    &mut warnings,
+                    format!("Image ignorée ({file_label}) : {err}"),
+                );
+                continue;
+            }
+        };
+        let (width, height) = decoded.dimensions();
+        let frame = match Frame::try_new(ts_ms, width, height, decoded.into_raw()) {
+            Ok(frame) => frame,
+            Err(err) => {
+                skipped_frames += 1;
+                push_unique_warning(&mut warnings, format!("Image invalide ignorée : {err}"));
+                continue;
+            }
+        };
+
+        if compute_frame_mean_brightness(&frame) < 3.0 {
+            skipped_frames += 1;
+            continue;
+        }
+
+        if let Some(ref prev) = last_analyzed_frame {
+            let max_change = compute_import_frame_max_change(prev, &frame, profile);
+            if max_change <= WATCH_SCAN_CHANGE_THRESHOLD {
+                skipped_frames += 1;
+                continue;
+            }
+        }
+
+        stable_frames_analyzed += 1;
+        let sidebar_fp = compute_right_sidebar_fingerprint(&frame);
+
+        // Step 1: Fast (<1ms) sidebar CV detectors for Resonance Chain S0–S6 and Forte screens.
+        let is_chain_screen = detect_resonance_chain_sequence(&frame).is_some();
+        let is_forte_screen = !is_chain_screen && detect_forte_bonus_nodes(&frame).is_some();
+        if is_chain_screen || is_forte_screen {
+            if let Ok((mut scanned, forte_mask)) = scan_frame_for_roster_with_mask(
+                &frame,
+                profile,
+                ocr,
+                dataset,
+                rover_nickname.as_deref(),
+            ) {
+                if is_chain_screen && scanned.sequence.is_some() {
+                    chains_parsed += 1;
+                } else if is_forte_screen
+                    && (scanned.forte_levels.is_some()
+                        || scanned.forte_bonus_nodes_unlocked.is_some())
+                {
+                    forte_screens_parsed += 1;
+                }
+
+                let switched = match (tracked_sidebar_fp.as_ref(), sidebar_fp.as_ref()) {
+                    (Some(prev_fp), Some(curr_fp)) => sidebar_fingerprint_changed(prev_fp, curr_fp),
+                    _ => false,
+                };
+
+                if switched {
+                    tracked_resonator_id = None;
+                    tracked_sidebar_fp = None;
+                    if save_to_db {
+                        let _ = state.set_last_scanned_resonator_with_sidebar(None, None);
+                    }
+                    push_unique_warning(&mut warnings, SIDEBAR_SWITCH_WARNING_FR);
+                } else if let Some(ref active_res_id) = tracked_resonator_id {
+                    if save_to_db {
+                        let _ = state.set_last_scanned_resonator_with_sidebar(
+                            Some(active_res_id.clone()),
+                            tracked_sidebar_fp,
+                        );
+                        let (saved_build, invalidated) =
+                            merge_scanned_roster_into_build_with_sidebar(
+                                state,
+                                &mut scanned,
+                                Some(active_res_id.as_str()),
+                                forte_mask,
+                                sidebar_fp,
+                            )?;
+                        if invalidated {
+                            tracked_resonator_id = None;
+                            tracked_sidebar_fp = None;
+                            push_unique_warning(&mut warnings, SIDEBAR_SWITCH_WARNING_FR);
+                        } else if let Some(build) = saved_build {
+                            updated_resonator_ids.insert(build.resonator_id.clone());
+                            imported_resonator_names
+                                .insert(canonical_resonator_name(dataset, &build.resonator_id));
+                        }
+                    } else {
+                        updated_resonator_ids.insert(active_res_id.clone());
+                        imported_resonator_names
+                            .insert(canonical_resonator_name(dataset, active_res_id));
+                    }
+                } else if is_forte_screen {
+                    push_unique_warning(
+                        &mut warnings,
+                        "Écran Forte détecté sans Résonateur actif (passez d'abord sur l'Aperçu du Résonateur).",
+                    );
+                } else {
+                    push_unique_warning(
+                        &mut warnings,
+                        "Chaîne de résonance détectée sans Résonateur actif (passez d'abord sur l'Aperçu du Résonateur).",
+                    );
+                }
+            }
+            last_analyzed_frame = Some(frame);
+            continue;
+        }
+
+        // Step 2: Echo details panel (dual-pass substat merging + dataset refinement + Sonata icon recovery).
+        if let Ok(mut card) = scan_echo_panel_from_frames(
+            std::slice::from_ref(&frame),
+            profile.echo_details_panel,
+            ocr,
+            Some(dataset),
+        ) {
+            refine_parsed_echoes_with_dataset(&mut card, dataset);
+            recover_unknown_echo_sonatas_from_frame(&frame, &mut card, dataset);
+            if !card.echoes.is_empty() {
+                if save_to_db {
+                    let (saved, dup_count) = persist_scanned_echoes_dedup(state, &card.echoes)?;
+                    echoes_saved += saved.len();
+                    echoes_duplicates += dup_count;
+                } else {
+                    let (saved_count, dup_count) =
+                        dedup_echoes_in_memory(&mut dry_echoes, &mut dry_echo_index, &card.echoes);
+                    echoes_saved += saved_count;
+                    echoes_duplicates += dup_count;
+                }
+                last_analyzed_frame = Some(frame);
+                continue;
+            }
+        }
+
+        // Step 3: Roster Overview / Character Weapon / Backpack Weapon via unified Roster parser.
+        if let Ok((mut scanned, forte_mask)) = scan_frame_for_roster_with_mask(
+            &frame,
+            profile,
+            ocr,
+            dataset,
+            rover_nickname.as_deref(),
+        ) {
+            if scanned.resonator_id.is_some()
+                || scanned.weapon_id.is_some()
+                || scanned.sequence.is_some()
+                || scanned.forte_levels.is_some()
+                || scanned.forte_bonus_nodes_unlocked.is_some()
+            {
+                let direct_resonator_id = scanned
+                    .resonator_id
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|id| !id.is_empty() && dataset.resonator(id).is_some())
+                    .map(str::to_string);
+                let valid_weapon_id = scanned
+                    .weapon_id
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|wid| !wid.is_empty() && dataset.weapon(wid).is_some())
+                    .map(str::to_string);
+
+                let mut invalidated_by_switch = false;
+                if let Some(ref direct_id) = direct_resonator_id {
+                    tracked_resonator_id = Some(direct_id.clone());
+                    tracked_sidebar_fp = (scanned.source_screen == "resonator_overview")
+                        .then_some(sidebar_fp)
+                        .flatten();
+                } else if scanned.source_screen != "backpack_weapon" {
+                    let switched = match (tracked_sidebar_fp.as_ref(), sidebar_fp.as_ref()) {
+                        (Some(prev_fp), Some(curr_fp)) => {
+                            sidebar_fingerprint_changed(prev_fp, curr_fp)
+                        }
+                        _ => false,
+                    };
+                    if switched {
+                        tracked_resonator_id = None;
+                        tracked_sidebar_fp = None;
+                        invalidated_by_switch = true;
+                        push_unique_warning(&mut warnings, SIDEBAR_SWITCH_WARNING_FR);
+                    }
+                }
+
+                if save_to_db {
+                    if invalidated_by_switch {
+                        let _ = state.set_last_scanned_resonator_with_sidebar(None, None);
+                    } else if direct_resonator_id.is_none() {
+                        let _ = state.set_last_scanned_resonator_with_sidebar(
+                            tracked_resonator_id.clone(),
+                            tracked_sidebar_fp,
+                        );
+                    }
+
+                    let fallback_res = (!invalidated_by_switch)
+                        .then_some(tracked_resonator_id.as_deref())
+                        .flatten();
+                    let (saved_build, merge_invalidated) =
+                        merge_scanned_roster_into_build_with_sidebar(
+                            state,
+                            &mut scanned,
+                            fallback_res,
+                            forte_mask,
+                            sidebar_fp,
+                        )?;
+                    if merge_invalidated {
+                        tracked_resonator_id = None;
+                        tracked_sidebar_fp = None;
+                        push_unique_warning(&mut warnings, SIDEBAR_SWITCH_WARNING_FR);
+                    }
+
+                    if let Some(ref build) = saved_build {
+                        updated_resonator_ids.insert(build.resonator_id.clone());
+                        imported_resonator_names
+                            .insert(canonical_resonator_name(dataset, &build.resonator_id));
+                        if scanned.source_screen == "resonator_chain" && scanned.sequence.is_some()
+                        {
+                            chains_parsed += 1;
+                        }
+                        let weapon_compatible = valid_weapon_id.as_deref().is_none_or(|wid| {
+                            resonator_weapon_type_compatible(&build.resonator_id, wid, dataset)
+                        });
+                        if weapon_compatible
+                            && (scanned.weapon_id.is_some()
+                                || scanned.weapon_level.is_some()
+                                || scanned.weapon_rank.is_some())
+                        {
+                            if let Some(ref wid) = build.weapon_id {
+                                let is_dup = dedup_weapon_in_memory(
+                                    &mut tracked_weapons,
+                                    wid,
+                                    Some(build.weapon_level),
+                                    Some(build.weapon_rank),
+                                    Some(&build.resonator_id),
+                                );
+                                if is_dup {
+                                    weapons_duplicates += 1;
+                                } else {
+                                    weapons_saved += 1;
+                                    imported_weapon_names
+                                        .insert(canonical_weapon_name(dataset, wid));
+                                }
+                            }
+                        }
+                    } else if !invalidated_by_switch
+                        && !merge_invalidated
+                        && scanned.weapon_id.is_some()
+                    {
+                        if let Some((weapon_result, is_dup)) =
+                            persist_roster_weapon_as_owned(state, &scanned)?
+                        {
+                            if let Some(ref wid) = weapon_result.weapon_id {
+                                let _ = dedup_weapon_in_memory(
+                                    &mut tracked_weapons,
+                                    wid,
+                                    weapon_result.level,
+                                    weapon_result.rank,
+                                    weapon_result.equipped_by_resonator.as_deref(),
+                                );
+                                if is_dup {
+                                    weapons_duplicates += 1;
+                                } else {
+                                    weapons_saved += 1;
+                                    imported_weapon_names
+                                        .insert(canonical_weapon_name(dataset, wid));
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    // Dry-run preview: mirror Roster build resolution & owned weapon dedup in memory.
+                    let has_resonator_fields = scanned.resonator_level.is_some()
+                        || scanned.sequence.is_some()
+                        || scanned.forte_levels.is_some()
+                        || scanned.forte_bonus_nodes_unlocked.is_some();
+                    let mut effective_weapon_id = valid_weapon_id.as_deref();
+                    let mut rejected_incompatible = false;
+                    if let (Some(ref direct_id), Some(wid)) =
+                        (&direct_resonator_id, valid_weapon_id.as_deref())
+                    {
+                        if !resonator_weapon_type_compatible(direct_id, wid, dataset) {
+                            rejected_incompatible = true;
+                            effective_weapon_id = None;
+                        }
+                    }
+
+                    let target_resonator_id = if let Some(ref direct_id) = direct_resonator_id {
+                        if rejected_incompatible && !has_resonator_fields {
+                            None
+                        } else {
+                            Some(direct_id.clone())
+                        }
+                    } else if scanned.source_screen == "backpack_weapon" || invalidated_by_switch {
+                        None
+                    } else if let Some(wid) = effective_weapon_id {
+                        tracked_resonator_id
+                            .clone()
+                            .filter(|cand| resonator_weapon_type_compatible(cand, wid, dataset))
+                    } else {
+                        tracked_resonator_id.clone()
+                    };
+
+                    if let Some(ref target_id) = target_resonator_id {
+                        if let Some(wid) = effective_weapon_id {
+                            if !resonator_weapon_type_compatible(target_id, wid, dataset) {
+                                effective_weapon_id = None;
+                            }
+                        }
+                        updated_resonator_ids.insert(target_id.clone());
+                        imported_resonator_names
+                            .insert(canonical_resonator_name(dataset, target_id));
+                        if scanned.source_screen == "resonator_chain" && scanned.sequence.is_some()
+                        {
+                            chains_parsed += 1;
+                        }
+                        if let Some(wid) = effective_weapon_id {
+                            let w_level = scanned.weapon_level.or(Some(90));
+                            let w_rank = scanned.weapon_rank.or(Some(1));
+                            let is_dup = dedup_weapon_in_memory(
+                                &mut tracked_weapons,
+                                wid,
+                                w_level,
+                                w_rank,
+                                Some(target_id),
+                            );
+                            if is_dup {
+                                weapons_duplicates += 1;
+                            } else {
+                                weapons_saved += 1;
+                                imported_weapon_names.insert(canonical_weapon_name(dataset, wid));
+                            }
+                        }
+                    } else if !invalidated_by_switch {
+                        if let Some(wid) = valid_weapon_id.as_deref() {
+                            let is_dup = dedup_weapon_in_memory(
+                                &mut tracked_weapons,
+                                wid,
+                                scanned.weapon_level,
+                                scanned.weapon_rank,
+                                None,
+                            );
+                            if is_dup {
+                                weapons_duplicates += 1;
+                            } else {
+                                weapons_saved += 1;
+                                imported_weapon_names.insert(canonical_weapon_name(dataset, wid));
+                            }
+                        }
+                    }
+                }
+
+                last_analyzed_frame = Some(frame);
+                continue;
+            }
+        }
+
+        // Step 4: Fallback dedicated Backpack Weapon parser.
+        if let Ok((weapon_result, db_is_dup)) =
+            scan_frame_for_weapon_with_dedup(state, &frame, profile, ocr, save_to_db)
+        {
+            if let Some(ref wid) = weapon_result.weapon_id {
+                let mem_is_dup = dedup_weapon_in_memory(
+                    &mut tracked_weapons,
+                    wid,
+                    weapon_result.level,
+                    weapon_result.rank,
+                    weapon_result.equipped_by_resonator.as_deref(),
+                );
+                let is_dup = if save_to_db { db_is_dup } else { mem_is_dup };
+                if is_dup {
+                    weapons_duplicates += 1;
+                } else {
+                    weapons_saved += 1;
+                    imported_weapon_names.insert(canonical_weapon_name(dataset, wid));
+                }
+            }
+        }
+
+        last_analyzed_frame = Some(frame);
+    }
+
+    Ok(OfflineBoxImportReport {
+        source_path: source_path.to_string(),
+        source_kind: source_kind.to_string(),
+        total_frames_scanned: frame_paths.len(),
+        stable_frames_analyzed,
+        echoes_saved,
+        echoes_duplicates,
+        resonators_updated: updated_resonator_ids.len(),
+        forte_screens_parsed,
+        chains_parsed,
+        weapons_saved,
+        weapons_duplicates,
+        skipped_frames,
+        imported_resonator_names: imported_resonator_names.into_iter().collect(),
+        imported_weapon_names: imported_weapon_names.into_iter().collect(),
+        warnings,
+    })
+}
+
+/// Testable entry point resolving `request.source_path` (video via `ffmpeg` or frames directory)
+/// and running [`import_account_from_frames_with_ocr`] with an injected [`OcrEngine`].
+pub fn import_account_from_video_or_folder_with_ocr(
+    state: &AppState,
+    request: &OfflineBoxImportRequest,
+    ocr: &dyn OcrEngine,
+) -> Result<OfflineBoxImportReport, IpcError> {
+    let clamped_fps = if request.fps.is_finite() {
+        request.fps.clamp(0.5, 5.0)
+    } else {
+        default_import_fps()
+    };
+    let trimmed_source = request.source_path.trim().to_string();
+    let mut resolved = resolve_offline_import_frames(&trimmed_source, clamped_fps)?;
+
+    let settings = state.load_capture_settings().unwrap_or_default();
+    let profile = resolved_hud_profile(&settings);
+    let mut report = import_account_from_frames_with_ocr(
+        state,
+        &resolved.frame_paths,
+        &trimmed_source,
+        &resolved.source_kind,
+        clamped_fps,
+        request.save_to_db,
+        &profile,
+        ocr,
+    )?;
+    for warning in resolved.warnings.drain(..) {
+        push_unique_warning(&mut report.warnings, warning);
+    }
+    Ok(report)
+}
+
+/// Production implementation resolving a local video file (via `ffmpeg`) or screenshot directory
+/// and batch-importing Echoes, Resonators, Forte, Chains, and Weapons using the platform OCR engine.
+pub fn import_account_from_video_or_folder_impl(
+    state: &AppState,
+    request: &OfflineBoxImportRequest,
+) -> Result<OfflineBoxImportReport, IpcError> {
+    let clamped_fps = if request.fps.is_finite() {
+        request.fps.clamp(0.5, 5.0)
+    } else {
+        default_import_fps()
+    };
+    let trimmed_source = request.source_path.trim().to_string();
+    let mut resolved = resolve_offline_import_frames(&trimmed_source, clamped_fps)?;
+
+    let ocr = default_ocr_engine()?;
+    let settings = state.load_capture_settings().unwrap_or_default();
+    let profile = resolved_hud_profile(&settings);
+    let mut report = import_account_from_frames_with_ocr(
+        state,
+        &resolved.frame_paths,
+        &trimmed_source,
+        &resolved.source_kind,
+        clamped_fps,
+        request.save_to_db,
+        &profile,
+        ocr.as_ref(),
+    )?;
+    for warning in resolved.warnings.drain(..) {
+        push_unique_warning(&mut report.warnings, warning);
+    }
+    Ok(report)
+}
+
+/// Tauri command wrapper batch-importing an account from an offline video recording or frames folder.
+#[tauri::command(rename_all = "snake_case")]
+pub fn import_account_from_video_or_folder(
+    state: State<'_, AppState>,
+    request: OfflineBoxImportRequest,
+) -> Result<OfflineBoxImportReport, IpcError> {
+    import_account_from_video_or_folder_impl(state.inner(), &request)
 }

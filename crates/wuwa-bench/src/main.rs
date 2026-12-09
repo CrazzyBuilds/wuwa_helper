@@ -6,9 +6,9 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use wuwa_bench::{
-    endgame_mode_from_str, evaluate_case, hud_profile_from_str, inspect_frame,
-    load_default_dataset, load_frame_from_path, replay_frames_dir_with_inputs, BenchCaseReport,
-    BenchSuite, TesseractCliOcrEngine,
+    endgame_mode_from_str, evaluate_case, hud_profile_from_str, import_box_frames_dir,
+    inspect_frame, load_default_dataset, load_frame_from_path, replay_frames_dir_with_inputs,
+    BenchCaseReport, BenchSuite, TesseractCliOcrEngine,
 };
 use wuwa_capture::platform::default_ocr_engine;
 use wuwa_capture::ports::OcrEngine;
@@ -35,6 +35,11 @@ enum CliCommand {
         use_tesseract: bool,
         profile_override: Option<String>,
     },
+    ImportBox {
+        frames_dir: PathBuf,
+        use_tesseract: bool,
+        profile_override: Option<String>,
+    },
 }
 
 fn print_usage() {
@@ -45,7 +50,8 @@ wuwa-bench — Offline CV/OCR regression & video-frame replay CLI
 USAGE:
     wuwa-bench <fixtures_dir> [--tesseract] [--profile 16:9|21:9]
     wuwa-bench --inspect <image_path> [--tesseract] [--profile 16:9|21:9] [--mode toa|whiwa]
-    wuwa-bench --replay-dir <frames_dir> [--inputs <inputs.json>] [--mode toa|whiwa] [--fps 2] [--tesseract] [--profile 16:9|21:9]"
+    wuwa-bench --replay-dir <frames_dir> [--inputs <inputs.json>] [--mode toa|whiwa] [--fps 2] [--tesseract] [--profile 16:9|21:9]
+    wuwa-bench --import-box <frames_dir> [--tesseract] [--profile 16:9|21:9]"
     );
 }
 
@@ -56,6 +62,7 @@ fn parse_args(args: &[String]) -> Result<CliCommand, String> {
 
     let mut inspect_path: Option<PathBuf> = None;
     let mut replay_dir: Option<PathBuf> = None;
+    let mut import_box_dir: Option<PathBuf> = None;
     let mut inputs_path: Option<PathBuf> = None;
     let mut fixtures_dir: Option<PathBuf> = None;
     let mut use_tesseract = false;
@@ -112,6 +119,13 @@ fn parse_args(args: &[String]) -> Result<CliCommand, String> {
                 replay_dir = Some(PathBuf::from(value));
                 i += 2;
             }
+            "--import-box" => {
+                let value = args
+                    .get(i + 1)
+                    .ok_or_else(|| "--import-box requires a frames directory path".to_string())?;
+                import_box_dir = Some(PathBuf::from(value));
+                i += 2;
+            }
             "--inputs" => {
                 let value = args
                     .get(i + 1)
@@ -152,6 +166,14 @@ fn parse_args(args: &[String]) -> Result<CliCommand, String> {
         });
     }
 
+    if let Some(frames_dir) = import_box_dir {
+        return Ok(CliCommand::ImportBox {
+            frames_dir,
+            use_tesseract,
+            profile_override,
+        });
+    }
+
     if let Some(fixtures_dir) = fixtures_dir {
         return Ok(CliCommand::RunSuite {
             fixtures_dir,
@@ -160,7 +182,10 @@ fn parse_args(args: &[String]) -> Result<CliCommand, String> {
         });
     }
 
-    Err("specify <fixtures_dir>, --inspect <image_path>, or --replay-dir <frames_dir>".to_string())
+    Err(
+        "specify <fixtures_dir>, --inspect <image_path>, --replay-dir <frames_dir>, or --import-box <frames_dir>"
+            .to_string(),
+    )
 }
 
 fn resolve_ocr_engine(use_tesseract: bool) -> Result<(Option<Box<dyn OcrEngine>>, bool), String> {
@@ -416,6 +441,22 @@ fn run_replay(
     Ok(ExitCode::SUCCESS)
 }
 
+fn run_import_box(
+    frames_dir: &Path,
+    use_tesseract: bool,
+    profile_override: Option<&str>,
+) -> Result<ExitCode, String> {
+    let profile = hud_profile_from_str(profile_override)?;
+    let dataset = load_default_dataset()?;
+    let (ocr_engine, _ocr_available) = resolve_ocr_engine(use_tesseract)?;
+
+    let summary = import_box_frames_dir(frames_dir, &profile, ocr_engine.as_deref(), &dataset)?;
+    let json = serde_json::to_string_pretty(&summary)
+        .map_err(|err| format!("failed to serialize box import summary: {err}"))?;
+    println!("{json}");
+    Ok(ExitCode::SUCCESS)
+}
+
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let command = match parse_args(&args) {
@@ -463,6 +504,11 @@ fn main() -> ExitCode {
             use_tesseract,
             profile_override.as_deref(),
         ),
+        CliCommand::ImportBox {
+            frames_dir,
+            use_tesseract,
+            profile_override,
+        } => run_import_box(&frames_dir, use_tesseract, profile_override.as_deref()),
     };
 
     match outcome {

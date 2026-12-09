@@ -3262,4 +3262,124 @@ describe("TeamsRosterPage", () => {
       );
     });
   });
+
+  it("switches to Tableau Édition Rapide, edits Forte/sequence/weapon inline, highlights dirty row, and saves via onUpsertResonatorBuild", async () => {
+    const user = userEvent.setup();
+    let storedBuilds: SavedResonatorBuild[] = [
+      {
+        id: "build-phrolova",
+        resonator_id: "phrolova",
+        level: 80,
+        sequence_node: 0,
+        weapon_id: "lethean_elegy",
+        weapon_rank: 1,
+        weapon_level: 80,
+        forte_levels: [6, 6, 8, 6, 1],
+        forte_bonus_nodes_unlocked: 4,
+        updated_at: "2026-12-09T19:00:00Z",
+      },
+      {
+        id: "build-cantarella",
+        resonator_id: "cantarella",
+        level: 70,
+        sequence_node: 1,
+        weapon_id: null,
+        weapon_rank: 1,
+        weapon_level: 90,
+        forte_levels: [1, 1, 1, 1, 1],
+        forte_bonus_nodes_unlocked: 0,
+        updated_at: "2026-12-09T19:00:00Z",
+      },
+    ];
+
+    const mockListBuilds = vi
+      .fn<() => Promise<SavedResonatorBuild[]>>()
+      .mockImplementation(async () => [...storedBuilds]);
+    const mockUpsertBuild = vi
+      .fn<(build: SavedResonatorBuild) => Promise<void>>()
+      .mockImplementation(async (build) => {
+        storedBuilds = storedBuilds.map((item) => (item.id === build.id ? build : item));
+      });
+
+    render(
+      <TeamsRosterPage
+        catalog={SAMPLE_CATALOG}
+        echoes={SAMPLE_ECHOES}
+        onListResonatorBuilds={mockListBuilds}
+        onUpsertResonatorBuild={mockUpsertBuild}
+        onListTeams={vi.fn().mockResolvedValue([])}
+      />,
+    );
+
+    // Default view is Vue Cartes
+    await screen.findByTestId("saved-builds-list");
+    expect(screen.getByTestId("roster-view-cards")).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByTestId("roster-view-table")).toHaveAttribute("aria-pressed", "false");
+
+    // Switch to Tableau Édition Rapide
+    await user.click(screen.getByTestId("roster-view-table"));
+    expect(screen.getByTestId("roster-view-table")).toHaveAttribute("aria-pressed", "true");
+    expect(screen.queryByTestId("saved-builds-list")).not.toBeInTheDocument();
+
+    const table = await screen.findByTestId("roster-quick-edit-table");
+    const phroRow = within(table).getByTestId("quick-edit-row-phrolova");
+    const cantaRow = within(table).getByTestId("quick-edit-row-cantarella");
+
+    // Cantarella has no weapon -> weapon Lv and Rank are disabled
+    expect(within(cantaRow).getByTestId("quick-edit-weapon-level-cantarella")).toBeDisabled();
+    expect(within(cantaRow).getByTestId("quick-edit-weapon-rank-cantarella")).toBeDisabled();
+
+    // Edit Phrolova row inline: Lv 90, S2, Weapon Lv 90 R3, Forte Skill -> 10, Forte -> 10, Nœuds -> 10
+    expect(phroRow.className).not.toContain("quick-edit-row--dirty");
+
+    const levelInput = within(phroRow).getByTestId("quick-edit-level-phrolova");
+    await user.clear(levelInput);
+    await user.type(levelInput, "90");
+
+    await user.selectOptions(within(phroRow).getByTestId("quick-edit-seq-phrolova"), "2");
+
+    const weaponLvInput = within(phroRow).getByTestId("quick-edit-weapon-level-phrolova");
+    await user.clear(weaponLvInput);
+    await user.type(weaponLvInput, "90");
+    await user.selectOptions(within(phroRow).getByTestId("quick-edit-weapon-rank-phrolova"), "3");
+
+    const forteSkillInput = within(phroRow).getByTestId("quick-edit-forte-1-phrolova");
+    await user.clear(forteSkillInput);
+    await user.type(forteSkillInput, "10");
+
+    const forteCircuitInput = within(phroRow).getByTestId("quick-edit-forte-2-phrolova");
+    await user.clear(forteCircuitInput);
+    await user.type(forteCircuitInput, "10");
+
+    const nodesInput = within(phroRow).getByTestId("quick-edit-nodes-phrolova");
+    await user.clear(nodesInput);
+    await user.type(nodesInput, "10");
+
+    // Row is highlighted as dirty
+    expect(phroRow.className).toContain("quick-edit-row--dirty");
+
+    // Click Enregistrer on Phrolova row
+    await user.click(within(phroRow).getByTestId("quick-edit-save-phrolova"));
+
+    await waitFor(() => {
+      expect(mockUpsertBuild).toHaveBeenCalledWith(
+        expect.objectContaining({
+          id: "build-phrolova",
+          resonator_id: "phrolova",
+          level: 90,
+          sequence_node: 2,
+          weapon_id: "lethean_elegy",
+          weapon_level: 90,
+          weapon_rank: 3,
+          forte_levels: [6, 10, 10, 6, 1],
+          forte_bonus_nodes_unlocked: 10,
+        }),
+      );
+    });
+
+    expect(await within(phroRow).findByTestId("quick-edit-saved-phrolova")).toHaveTextContent(
+      "Enregistré ✓",
+    );
+    expect(phroRow.className).not.toContain("quick-edit-row--dirty");
+  });
 });

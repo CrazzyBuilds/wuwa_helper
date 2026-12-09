@@ -7232,3 +7232,179 @@ textarea:focus-visible,
 .recommender-incomplete-cta:hover {
   background: rgba(245, 158, 11, 0.28);
 }
+
+/* Lot 32C — Offline Batch Importer, Roster Quick-Edit Table & Roadmap Markdown Export */
+.offline-import-form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.offline-import-grid {
+  display: grid;
+  grid-template-columns: minmax(260px, 1fr) 180px;
+  gap: 10px;
+  align-items: end;
+}
+
+.offline-import-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.offline-import-report {
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: rgba(11, 17, 30, 0.78);
+  border: 1px solid rgba(56, 189, 248, 0.28);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.offline-import-metrics {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.offline-import-lists {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.roster-header-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+.roster-view-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px;
+  border-radius: 9px;
+  background: var(--bg-input);
+  border: 1px solid var(--border-subtle);
+  margin: 0;
+}
+
+.quick-edit-container {
+  margin-top: 12px;
+}
+
+.quick-edit-table-wrap {
+  width: 100%;
+  overflow-x: auto;
+  border-radius: 10px;
+  border: 1px solid var(--border-subtle);
+}
+
+.quick-edit-table th,
+.quick-edit-table td {
+  vertical-align: middle;
+  padding: 8px 9px;
+}
+
+.quick-edit-row--dirty {
+  background: rgba(56, 189, 248, 0.08);
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+
+.quick-edit-name-cell {
+  min-width: 140px;
+}
+
+.quick-edit-identity {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.quick-edit-input,
+.quick-edit-select {
+  padding: 4px 6px;
+  border-radius: 6px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-input);
+  color: var(--text-primary);
+  font-size: 0.8rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.quick-edit-input:disabled,
+.quick-edit-select:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.quick-edit-input-sm {
+  width: 58px;
+  text-align: center;
+}
+
+.quick-edit-input-xs {
+  width: 46px;
+  text-align: center;
+}
+
+.quick-edit-select-xs {
+  width: 60px;
+}
+
+.quick-edit-weapon-group {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 265px;
+}
+
+.quick-edit-weapon-select {
+  min-width: 140px;
+  max-width: 190px;
+  flex: 1 1 auto;
+}
+
+.quick-edit-forte-group {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.quick-edit-action-cell {
+  white-space: nowrap;
+}
+
+.quick-edit-action-stack {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+}
+
+.quick-edit-saved-pill {
+  font-size: 0.72rem;
+  font-weight: 600;
+  color: #6ee7b7;
+}
+
+.roadmap-header-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+@media (max-width: 720px) {
+  .offline-import-grid {
+    grid-template-columns: 1fr;
+  }
+}

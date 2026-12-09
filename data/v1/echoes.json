@@ -167,7 +167,7 @@
     "id": "reminiscence_fleurdelys",
     "name": "Reminiscence: Fleurdelys",
     "cost": 4,
-    "sonata_set_ids": ["gusts_of_welkin", "windward_pilgrimage"]
+    "sonata_set_ids": ["gusts_of_welkin", "windward_pilgrimage", "sound_of_true_name"]
   },
   {
     "id": "kelpie",
@@ -179,7 +179,12 @@
     "id": "nightmare_kelpie",
     "name": "Nightmare: Kelpie",
     "cost": 4,
-    "sonata_set_ids": ["gusts_of_welkin", "windward_pilgrimage"]
+    "sonata_set_ids": [
+      "gusts_of_welkin",
+      "windward_pilgrimage",
+      "sound_of_true_name",
+      "wishes_of_quiet_snowfall"
+    ]
   },
   {
     "id": "lioness_of_glory",
@@ -215,25 +220,43 @@
     "id": "hyvatia",
     "name": "Hyvatia",
     "cost": 4,
-    "sonata_set_ids": ["pact_of_neonlight_leap", "halo_of_starry_radiance"]
+    "sonata_set_ids": [
+      "pact_of_neonlight_leap",
+      "halo_of_starry_radiance",
+      "reel_of_spliced_memories"
+    ]
   },
   {
     "id": "reactor_husk",
     "name": "Reactor Husk",
     "cost": 4,
-    "sonata_set_ids": ["halo_of_starry_radiance", "rite_of_gilded_revelation"]
+    "sonata_set_ids": [
+      "halo_of_starry_radiance",
+      "rite_of_gilded_revelation",
+      "trailblazing_star",
+      "reel_of_spliced_memories"
+    ]
   },
   {
     "id": "twin_nova_collapsar_blade",
     "name": "Twin Nova: Collapsar Blade",
     "cost": 4,
-    "sonata_set_ids": ["rite_of_gilded_revelation", "pact_of_neonlight_leap"]
+    "sonata_set_ids": [
+      "rite_of_gilded_revelation",
+      "pact_of_neonlight_leap",
+      "trailblazing_star",
+      "wishes_of_quiet_snowfall"
+    ]
   },
   {
     "id": "twin_nova_nebulous_cannon",
     "name": "Twin Nova: Nebulous Cannon",
     "cost": 4,
-    "sonata_set_ids": ["rite_of_gilded_revelation", "halo_of_starry_radiance"]
+    "sonata_set_ids": [
+      "rite_of_gilded_revelation",
+      "halo_of_starry_radiance",
+      "reel_of_spliced_memories"
+    ]
   },
   {
     "id": "tambourinist",
@@ -359,13 +382,13 @@
     "id": "cuddle_wuddle",
     "name": "Cuddle Wuddle",
     "cost": 3,
-    "sonata_set_ids": ["frosty_resolve", "midnight_veil"]
+    "sonata_set_ids": ["frosty_resolve", "midnight_veil", "wishes_of_quiet_snowfall"]
   },
   {
     "id": "diurnus_knight",
     "name": "Diurnus Knight",
     "cost": 3,
-    "sonata_set_ids": ["eternal_radiance", "tidebreaking_courage"]
+    "sonata_set_ids": ["eternal_radiance", "tidebreaking_courage", "reel_of_spliced_memories"]
   },
   {
     "id": "nocturnus_knight",
@@ -389,13 +412,13 @@
     "id": "abyssal_patricius",
     "name": "Abyssal Patricius",
     "cost": 3,
-    "sonata_set_ids": ["frosty_resolve", "empyrean_anthem"]
+    "sonata_set_ids": ["frosty_resolve", "empyrean_anthem", "wishes_of_quiet_snowfall"]
   },
   {
     "id": "abyssal_mercator",
     "name": "Abyssal Mercator",
     "cost": 3,
-    "sonata_set_ids": ["frosty_resolve", "eternal_radiance"]
+    "sonata_set_ids": ["frosty_resolve", "eternal_radiance", "wishes_of_quiet_snowfall"]
   },
   {
     "id": "abyssal_gladius",
@@ -407,31 +430,41 @@
     "id": "capitaneus",
     "name": "Capitaneus",
     "cost": 3,
-    "sonata_set_ids": ["eternal_radiance", "gusts_of_welkin", "windward_pilgrimage"]
+    "sonata_set_ids": [
+      "eternal_radiance",
+      "gusts_of_welkin",
+      "windward_pilgrimage",
+      "sound_of_true_name"
+    ]
   },
   {
     "id": "corrosaurus",
     "name": "Corrosaurus",
     "cost": 3,
-    "sonata_set_ids": ["flaming_clawprint", "flamewings_shadow"]
+    "sonata_set_ids": ["flaming_clawprint", "flamewings_shadow", "trailblazing_star"]
   },
   {
     "id": "kerasaur",
     "name": "Kerasaur",
     "cost": 3,
-    "sonata_set_ids": ["windward_pilgrimage", "flaming_clawprint"]
+    "sonata_set_ids": [
+      "windward_pilgrimage",
+      "flaming_clawprint",
+      "sound_of_true_name",
+      "trailblazing_star"
+    ]
   },
   {
     "id": "pilgrims_shell",
     "name": "Pilgrim's Shell",
     "cost": 3,
-    "sonata_set_ids": ["windward_pilgrimage", "flaming_clawprint"]
+    "sonata_set_ids": ["windward_pilgrimage", "flaming_clawprint", "trailblazing_star"]
   },
   {
     "id": "hurriclaw",
     "name": "Hurriclaw",
     "cost": 3,
-    "sonata_set_ids": ["gusts_of_welkin", "tidebreaking_courage"]
+    "sonata_set_ids": ["gusts_of_welkin", "tidebreaking_courage", "sound_of_true_name"]
   },
   {
     "id": "nightmare_viridblaze_saurian",
@@ -467,7 +500,12 @@
     "id": "sagittario",
     "name": "Sagittario",
     "cost": 3,
-    "sonata_set_ids": ["pact_of_neonlight_leap", "rite_of_gilded_revelation"]
+    "sonata_set_ids": [
+      "pact_of_neonlight_leap",
+      "rite_of_gilded_revelation",
+      "trailblazing_star",
+      "reel_of_spliced_memories"
+    ]
   },
   {
     "id": "excarat",
@@ -707,7 +745,7 @@
     "id": "frostscourge_stalker",
     "name": "Frostscourge Stalker",
     "cost": 1,
-    "sonata_set_ids": ["frosty_resolve", "eternal_radiance"]
+    "sonata_set_ids": ["frosty_resolve", "eternal_radiance", "wishes_of_quiet_snowfall"]
   },
   {
     "id": "hocus_pocus",
@@ -725,7 +763,7 @@
     "id": "golden_junrock",
     "name": "Golden Junrock",
     "cost": 1,
-    "sonata_set_ids": ["eternal_radiance", "frosty_resolve"]
+    "sonata_set_ids": ["eternal_radiance", "frosty_resolve", "wishes_of_quiet_snowfall"]
   },
   {
     "id": "chop_chop_headless",
@@ -749,25 +787,35 @@
     "id": "aero_drake",
     "name": "Aero Drake",
     "cost": 1,
-    "sonata_set_ids": ["windward_pilgrimage", "gusts_of_welkin"]
+    "sonata_set_ids": ["windward_pilgrimage", "gusts_of_welkin", "sound_of_true_name"]
   },
   {
     "id": "electro_drake",
     "name": "Electro Drake",
     "cost": 1,
-    "sonata_set_ids": ["flaming_clawprint", "windward_pilgrimage"]
+    "sonata_set_ids": [
+      "flaming_clawprint",
+      "windward_pilgrimage",
+      "sound_of_true_name",
+      "trailblazing_star"
+    ]
   },
   {
     "id": "fusion_drake",
     "name": "Fusion Drake",
     "cost": 1,
-    "sonata_set_ids": ["flaming_clawprint", "flamewings_shadow"]
+    "sonata_set_ids": ["flaming_clawprint", "flamewings_shadow", "trailblazing_star"]
   },
   {
     "id": "glacio_drake",
     "name": "Glacio Drake",
     "cost": 1,
-    "sonata_set_ids": ["windward_pilgrimage", "gusts_of_welkin"]
+    "sonata_set_ids": [
+      "windward_pilgrimage",
+      "gusts_of_welkin",
+      "sound_of_true_name",
+      "wishes_of_quiet_snowfall"
+    ]
   },
   {
     "id": "havoc_drake",
@@ -845,13 +893,22 @@
     "id": "chronosorter",
     "name": "Chronosorter",
     "cost": 1,
-    "sonata_set_ids": ["pact_of_neonlight_leap", "halo_of_starry_radiance"]
+    "sonata_set_ids": [
+      "pact_of_neonlight_leap",
+      "halo_of_starry_radiance",
+      "reel_of_spliced_memories"
+    ]
   },
   {
     "id": "geospider_s4",
     "name": "Geospider S4",
     "cost": 1,
-    "sonata_set_ids": ["halo_of_starry_radiance", "rite_of_gilded_revelation"]
+    "sonata_set_ids": [
+      "halo_of_starry_radiance",
+      "rite_of_gilded_revelation",
+      "trailblazing_star",
+      "reel_of_spliced_memories"
+    ]
   },
   {
     "id": "thousand_puppet_pavilion",

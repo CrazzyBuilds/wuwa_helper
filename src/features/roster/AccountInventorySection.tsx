@@ -5,6 +5,8 @@ import {
   type AccountResources,
   type FullProfileImportSummary,
   type IpcError,
+  type OfflineBoxImportReport,
+  type OfflineBoxImportRequest,
   type OwnedWeapon,
   type ResourceInventoryMode,
   type RuntimeStatus,
@@ -18,6 +20,7 @@ import {
   exportFullProfileJson,
   getAccountResources,
   getRuntimeStatus,
+  importAccountFromVideoOrFolder,
   importFullProfileJson,
   isTauriRuntime,
   listOwnedWeapons,
@@ -46,6 +49,10 @@ export interface AccountInventorySectionProps {
   onSaveAccountResources?: (resources: AccountResources) => Promise<AccountResources>;
   onExportFullProfileJson?: () => Promise<string>;
   onImportFullProfileJson?: (jsonPayload: string) => Promise<FullProfileImportSummary>;
+  onImportAccountFromVideoOrFolder?: (
+    request: OfflineBoxImportRequest,
+  ) => Promise<OfflineBoxImportReport>;
+  onRefreshAccountData?: () => Promise<void>;
   onOpenTeamRecommender?: () => void;
   onOpenAccountRoadmap?: () => void;
   onProfileRestored?: () => void;
@@ -360,6 +367,8 @@ export function AccountInventorySection({
   onSaveAccountResources = saveAccountResources,
   onExportFullProfileJson = exportFullProfileJson,
   onImportFullProfileJson = importFullProfileJson,
+  onImportAccountFromVideoOrFolder = importAccountFromVideoOrFolder,
+  onRefreshAccountData,
   onOpenTeamRecommender,
   onOpenAccountRoadmap,
   onProfileRestored,
@@ -412,6 +421,18 @@ export function AccountInventorySection({
   const [profileImportText, setProfileImportText] = useState("");
   const [profileStatus, setProfileStatus] = useState<string | null>(null);
   const [profileError, setProfileError] = useState<IpcError | null>(null);
+
+  // Offline Video / Frames Folder Batch Importer state
+  const [offlineSourcePath, setOfflineSourcePath] = useState("");
+  const [offlineFps, setOfflineFps] = useState<number>(2);
+  const [offlineDryRun, setOfflineDryRun] = useState<boolean>(false);
+  const [isRunningOfflineImport, setIsRunningOfflineImport] = useState(false);
+  const [offlineImportReport, setOfflineImportReport] = useState<OfflineBoxImportReport | null>(
+    null,
+  );
+  const [offlineImportSavedMode, setOfflineImportSavedMode] = useState<boolean>(false);
+  const [offlineImportStatus, setOfflineImportStatus] = useState<string | null>(null);
+  const [offlineImportError, setOfflineImportError] = useState<IpcError | null>(null);
 
   useEffect(() => {
     if (!formWeaponId && catalogWeapons.length > 0) {
@@ -887,6 +908,53 @@ export function AccountInventorySection({
     }
   };
 
+  const handleRunOfflineImport = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    setOfflineImportError(null);
+    setOfflineImportStatus(null);
+
+    const trimmedPath = offlineSourcePath.trim();
+    if (!trimmedPath) {
+      setOfflineImportError({
+        code: "INVALID_INPUT",
+        message: "Indiquez le chemin d'une vidéo ou d'un dossier de captures avant de lancer.",
+      });
+      return;
+    }
+
+    const saveToDb = !offlineDryRun;
+    setIsRunningOfflineImport(true);
+    try {
+      const report = await onImportAccountFromVideoOrFolder({
+        source_path: trimmedPath,
+        fps: offlineFps,
+        save_to_db: saveToDb,
+      });
+      setOfflineImportReport(report);
+      setOfflineImportSavedMode(saveToDb);
+
+      const summaryDetail = `+${report.echoes_saved} Écho(s), +${report.resonators_updated} Perso(s), +${report.weapons_saved} Arme(s)`;
+      if (saveToDb) {
+        await refreshOwnedWeapons();
+        await onRefreshAccountData?.();
+        setOfflineImportStatus(`Import offline enregistré : ${summaryDetail}.`);
+        onNotify?.({
+          tone: "success",
+          title: "Import offline terminé",
+          detail: summaryDetail,
+        });
+      } else {
+        setOfflineImportStatus(
+          `Aperçu seul terminé (rien enregistré en base) : ${report.stable_frames_analyzed} frame(s) stable(s) analysée(s).`,
+        );
+      }
+    } catch (err) {
+      setOfflineImportError(parseIpcError(err));
+    } finally {
+      setIsRunningOfflineImport(false);
+    }
+  };
+
   const resourceModeLabel = resources.mode === "detailed" ? "Détaillé" : "Rapide";
 
   return (
@@ -1052,6 +1120,177 @@ export function AccountInventorySection({
             </div>
           </form>
         </details>
+      </section>
+
+      {/* Section 0 — Import Batch Vidéo / Dossier (Offline 100 % 0-Touch) */}
+      <section
+        className="card card-wide"
+        aria-labelledby="offline-box-import-heading"
+        data-testid="offline-box-import-section"
+      >
+        <div className="section-header-row">
+          <div>
+            <h2 id="offline-box-import-heading" className="card-title">
+              Import Batch Vidéo / Dossier (Offline 100 % 0-Touch)
+            </h2>
+            <p className="card-description">
+              Filmez votre box (Échos, Persos, Armes, Forte, S0–S6) avec OBS/ShadowPlay, fermez le
+              jeu, puis indiquez le chemin de la vidéo ou d'un dossier de captures.
+            </p>
+          </div>
+          <span className="badge-zero-touch">100 % Offline · 0-Touch</span>
+        </div>
+
+        <form
+          className="offline-import-form field-spaced"
+          onSubmit={(e) => void handleRunOfflineImport(e)}
+          data-testid="offline-import-form"
+        >
+          <div className="offline-import-grid">
+            <div className="field offline-import-path-field">
+              <label htmlFor="offline-import-source-path">
+                Chemin de la vidéo ou du dossier de captures
+              </label>
+              <input
+                id="offline-import-source-path"
+                data-testid="offline-import-path-input"
+                type="text"
+                placeholder="C:\Videos\ma_box_wuwa.mp4 ou dossier de screenshots"
+                value={offlineSourcePath}
+                onChange={(e) => setOfflineSourcePath(e.target.value)}
+              />
+            </div>
+
+            <div className="field offline-import-fps-field">
+              <label htmlFor="offline-import-fps">Cadence (FPS)</label>
+              <select
+                id="offline-import-fps"
+                data-testid="offline-import-fps-select"
+                value={offlineFps}
+                onChange={(e) => setOfflineFps(Number(e.target.value))}
+              >
+                <option value={1}>1 fps</option>
+                <option value={2}>2 fps (Recommandé)</option>
+                <option value={3}>3 fps</option>
+              </select>
+            </div>
+          </div>
+
+          <div className="offline-import-actions">
+            <label className="telemetry-checkbox-label" htmlFor="offline-import-dry-run">
+              <input
+                id="offline-import-dry-run"
+                data-testid="offline-import-dry-run"
+                type="checkbox"
+                checked={offlineDryRun}
+                onChange={(e) => setOfflineDryRun(e.target.checked)}
+              />
+              <span>Aperçu seul (ne rien enregistrer)</span>
+            </label>
+
+            <button
+              type="submit"
+              className="btn btn-primary btn-sm"
+              data-testid="offline-import-submit-btn"
+              disabled={isRunningOfflineImport || !offlineSourcePath.trim()}
+            >
+              {isRunningOfflineImport ? "Analyse offline en cours..." : "Lancer l'import offline"}
+            </button>
+          </div>
+        </form>
+
+        {offlineImportStatus && (
+          <output className="hint-banner field-spaced" data-testid="offline-import-status">
+            {offlineImportStatus}
+          </output>
+        )}
+
+        {offlineImportError && (
+          <div
+            className="error-banner field-spaced"
+            role="alert"
+            data-testid="offline-import-error"
+          >
+            <span className="error-code">{offlineImportError.code}</span>
+            <span>{offlineImportError.message}</span>
+          </div>
+        )}
+
+        {offlineImportReport && (
+          <div className="offline-import-report field-spaced" data-testid="offline-import-report">
+            <div className="section-header-row">
+              <div className="badge-row">
+                <span className="badge-cost">
+                  {offlineImportReport.source_kind === "video" ? "Vidéo" : "Dossier de captures"}
+                </span>
+                <span
+                  className={offlineImportSavedMode ? "badge-zero-touch" : "badge-sonata"}
+                  data-testid="offline-import-mode-badge"
+                >
+                  {offlineImportSavedMode ? "Enregistré en base" : "Aperçu seul"}
+                </span>
+                <span className="text-muted">
+                  <strong>{offlineImportReport.stable_frames_analyzed}</strong> /{" "}
+                  {offlineImportReport.total_frames_scanned} frames stables analysées (
+                  {offlineImportReport.skipped_frames} ignorée
+                  {offlineImportReport.skipped_frames > 1 ? "s" : ""})
+                </span>
+              </div>
+            </div>
+
+            <div className="offline-import-metrics" data-testid="offline-import-metrics">
+              <span className="badge-zero-touch">+{offlineImportReport.echoes_saved} Échos</span>
+              <span className="badge-zero-touch">
+                +{offlineImportReport.resonators_updated} Persos
+              </span>
+              <span className="badge-sonata">
+                Forte : {offlineImportReport.forte_screens_parsed}
+              </span>
+              <span className="badge-sonata">S0–S6 : {offlineImportReport.chains_parsed}</span>
+              <span className="badge-zero-touch">+{offlineImportReport.weapons_saved} Armes</span>
+              <span className="badge-cost">
+                Doublons ignorés :{" "}
+                {offlineImportReport.echoes_duplicates + offlineImportReport.weapons_duplicates}
+              </span>
+            </div>
+
+            {offlineImportReport.imported_resonator_names.length > 0 && (
+              <div className="offline-import-lists" data-testid="offline-import-resonators">
+                <span className="kv-label">Persos détectés :</span>
+                <div className="badge-row">
+                  {offlineImportReport.imported_resonator_names.map((name) => (
+                    <span key={name} className="badge-sonata">
+                      {name}
+                    </span>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {offlineImportReport.imported_weapon_names.length > 0 && (
+              <div className="offline-import-lists" data-testid="offline-import-weapons">
+                <span className="kv-label">Armes détectées :</span>
+                <div className="badge-row">
+                  {offlineImportReport.imported_weapon_names.map((name) => (
+                    <span key={name} className="badge-cost">
+                      {name}
+                    </span>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {offlineImportReport.warnings.length > 0 && (
+              <ul className="compact-list" data-testid="offline-import-warnings">
+                {offlineImportReport.warnings.map((warning, idx) => (
+                  <li key={`${idx}-${warning}`} className="text-warn">
+                    ⚠ {warning}
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        )}
       </section>
 
       {/* Section 1 — Inventaire d'Armes Possédées */}

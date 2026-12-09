@@ -758,6 +758,7 @@ export interface AccountTeamRecommendationRequest {
   max_disjoint_teams?: number | null;
   enemy_level?: number;
   enemy_resistance?: number;
+  toa_floor_id?: string | null;
   required_elements?: Element[];
   excluded_elements?: Element[];
   pinned_resonator_ids?: string[];
@@ -815,6 +816,31 @@ export interface AccountTeamRecommendations {
   disjoint_total_current_dps: number;
   disjoint_total_potential_dps: number;
   unused_owned_resonator_ids: string[];
+  warnings: string[];
+  active_toa_floor_name?: string | null;
+}
+
+export interface OfflineBoxImportRequest {
+  source_path: string;
+  fps?: number;
+  save_to_db?: boolean;
+}
+
+export interface OfflineBoxImportReport {
+  source_path: string;
+  source_kind: "video" | "frames_dir";
+  total_frames_scanned: number;
+  stable_frames_analyzed: number;
+  echoes_saved: number;
+  echoes_duplicates: number;
+  resonators_updated: number;
+  forte_screens_parsed: number;
+  chains_parsed: number;
+  weapons_saved: number;
+  weapons_duplicates: number;
+  skipped_frames: number;
+  imported_resonator_names: string[];
+  imported_weapon_names: string[];
   warnings: string[];
 }
 
@@ -2088,6 +2114,17 @@ export function importCommunityRosterJson(
   return invokeCommand<ImportCommunityRosterSummary>(
     "import_community_roster_json_cmd",
     { raw_json: rawJson },
+    invoker,
+  );
+}
+
+export function importAccountFromVideoOrFolder(
+  request: OfflineBoxImportRequest,
+  invoker?: CommandInvoker,
+): Promise<OfflineBoxImportReport> {
+  return invokeCommand<OfflineBoxImportReport>(
+    "import_account_from_video_or_folder",
+    { request },
     invoker,
   );
 }

@@ -1431,7 +1431,7 @@ pub fn levenshtein_distance(a: &str, b: &str) -> usize {
     prev[b_len]
 }
 
-/// Built-in canonical list of all 26 official Wuthering Waves (1.0–3.x) Echo Sonata set names.
+/// Built-in canonical list of all 30 official Wuthering Waves (1.0–3.8) Echo Sonata set names.
 pub const KNOWN_SONATA_SET_NAMES: &[&str] = &[
     "Celestial Light",
     "Freezing Frost",
@@ -1459,6 +1459,10 @@ pub const KNOWN_SONATA_SET_NAMES: &[&str] = &[
     "Halo of Starry Radiance",
     "Rite of Gilded Revelation",
     "Song of Feathered Trace",
+    "Sound of True Name",
+    "Trailblazing Star",
+    "Wishes of Quiet Snowfall",
+    "Reel of Spliced Memories",
 ];
 
 /// Canonical display names of known 4-cost / 3-cost Main-Slot and commonly scanned WuWa Echoes.

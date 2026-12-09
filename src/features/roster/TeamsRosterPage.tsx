@@ -15,6 +15,8 @@ import {
   type IpcError,
   type NegativeStatusKind,
   type NegativeStatusProcSpec,
+  type OfflineBoxImportReport,
+  type OfflineBoxImportRequest,
   type OptimizeTeamEchoesRequest,
   type OwnedWeapon,
   type RecommendedTeamSummary,
@@ -49,6 +51,7 @@ import {
   getCaptureSettings,
   getRuntimeStatus,
   getToaVigorPlan,
+  importAccountFromVideoOrFolder,
   importCommunityRosterJson,
   importFullProfileJson,
   importToaCycleJson,
@@ -94,6 +97,7 @@ import {
 } from "../../shared/wuwaHelpers";
 import { AccountInventorySection } from "./AccountInventorySection";
 import { AccountTeamRecommenderSection } from "./AccountTeamRecommenderSection";
+import { RosterQuickEditTable } from "./RosterQuickEditTable";
 import { RosterScannerSection } from "./RosterScannerSection";
 import { TeamEchoAllocatorSection, renderMemberActivePassives } from "./TeamEchoAllocatorSection";
 import { ToaVigorPlannerSection } from "./ToaVigorPlannerSection";
@@ -144,6 +148,9 @@ export interface TeamsRosterPageProps {
   onSaveAccountResources?: (resources: AccountResources) => Promise<AccountResources>;
   onExportFullProfileJson?: () => Promise<string>;
   onImportFullProfileJson?: (jsonPayload: string) => Promise<FullProfileImportSummary>;
+  onImportAccountFromVideoOrFolder?: (
+    request: OfflineBoxImportRequest,
+  ) => Promise<OfflineBoxImportReport>;
   onRecommendAccountTeams?: (
     request: AccountTeamRecommendationRequest,
   ) => Promise<AccountTeamRecommendations>;
@@ -532,6 +539,7 @@ export function TeamsRosterPage({
   onSaveAccountResources = saveAccountResources,
   onExportFullProfileJson = exportFullProfileJson,
   onImportFullProfileJson = importFullProfileJson,
+  onImportAccountFromVideoOrFolder = importAccountFromVideoOrFolder,
   onRecommendAccountTeams = recommendAccountTeams,
   onOpenAccountRoadmap,
   onProfileRestored,
@@ -566,6 +574,7 @@ export function TeamsRosterPage({
   const [activeSubTab, setActiveSubTab] = useState<RosterSubTabId>(
     requestedSubTab ?? initialSubTab,
   );
+  const [rosterViewMode, setRosterViewMode] = useState<"cards" | "table">("cards");
   const [isBuildFormOpen, setIsBuildFormOpen] = useState<boolean>(true);
 
   useEffect(() => {
@@ -1180,6 +1189,20 @@ export function TeamsRosterPage({
     }
   };
 
+  const handleQuickSaveBuild = useCallback(
+    async (build: SavedResonatorBuild) => {
+      await onUpsertResonatorBuild(build);
+      await refreshBuilds();
+      const resName = resonatorById.get(build.resonator_id)?.name ?? build.resonator_id;
+      onNotify?.({
+        tone: "success",
+        title: "Build mis à jour",
+        detail: `${resName} (Lv.${build.level} · S${build.sequence_node})`,
+      });
+    },
+    [onNotify, onUpsertResonatorBuild, refreshBuilds, resonatorById],
+  );
+
   const handleSaveTeam = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     setTeamError(null);
@@ -1773,13 +1796,45 @@ export function TeamsRosterPage({
                   Niveau, Séquence (S0–S6), arme (R1–R5) et Échos verrouillés par personnage.
                 </p>
               </div>
-              <span className="badge-sonata">{builds.length} build(s)</span>
+              <div className="roster-header-controls">
+                <fieldset
+                  className="roster-view-toggle"
+                  aria-label="Mode d'affichage des builds"
+                  data-testid="roster-view-toggle"
+                >
+                  <button
+                    type="button"
+                    className={`btn btn-sm ${rosterViewMode === "cards" ? "btn-primary" : ""}`}
+                    aria-pressed={rosterViewMode === "cards"}
+                    data-testid="roster-view-cards"
+                    onClick={() => setRosterViewMode("cards")}
+                  >
+                    Vue Cartes
+                  </button>
+                  <button
+                    type="button"
+                    className={`btn btn-sm ${rosterViewMode === "table" ? "btn-primary" : ""}`}
+                    aria-pressed={rosterViewMode === "table"}
+                    data-testid="roster-view-table"
+                    onClick={() => setRosterViewMode("table")}
+                  >
+                    Tableau Édition Rapide
+                  </button>
+                </fieldset>
+                <span className="badge-sonata">{builds.length} build(s)</span>
+              </div>
             </div>
 
             {builds.length === 0 ? (
               <p className="empty-state">
                 Aucun build sauvegardé — ajoutez un personnage ci-dessous ou lancez un Scan 0-Touch.
               </p>
+            ) : rosterViewMode === "table" ? (
+              <RosterQuickEditTable
+                builds={builds}
+                catalog={catalog}
+                onSaveBuild={handleQuickSaveBuild}
+              />
             ) : (
               <div className="roster-cards-grid" data-testid="saved-builds-list">
                 {builds.map((build) => {
@@ -3117,6 +3172,15 @@ export function TeamsRosterPage({
             onSaveAccountResources={onSaveAccountResources}
             onExportFullProfileJson={onExportFullProfileJson}
             onImportFullProfileJson={onImportFullProfileJson}
+            onImportAccountFromVideoOrFolder={onImportAccountFromVideoOrFolder}
+            onRefreshAccountData={async () => {
+              await Promise.all([
+                refreshBuilds(),
+                refreshTeams(),
+                handleRefreshEchoesAfterTeamEquip(),
+              ]);
+              onProfileRestored?.();
+            }}
             onOpenTeamRecommender={() => setActiveSubTab("recommender")}
             onOpenAccountRoadmap={onOpenAccountRoadmap ? () => onOpenAccountRoadmap() : undefined}
             onProfileRestored={() => {
@@ -3138,7 +3202,15 @@ export function TeamsRosterPage({
           className="page-stack"
         >
           <AccountTeamRecommenderSection
-            catalog={catalog}
+            catalog={
+              catalog && isLocalToaOverrideFresh
+                ? {
+                    ...catalog,
+                    toa_floors: toaFloors,
+                    custom_toa_cycle_active: customToaCycleActive,
+                  }
+                : catalog
+            }
             builds={builds}
             onRecommendAccountTeams={onRecommendAccountTeams}
             onSaveRecommendedTeam={handleSaveRecommendedTeam}

@@ -8,7 +8,7 @@ import type {
   SavedTeam,
   StaticCatalogResponse,
 } from "../../shared/ipc";
-import { AccountRoadmapSection } from "./AccountRoadmapSection";
+import { AccountRoadmapSection, formatAccountRoadmapMarkdown } from "./AccountRoadmapSection";
 import { OptimizerHubPage } from "./OptimizerHubPage";
 
 const SAMPLE_CATALOG: StaticCatalogResponse = {
@@ -603,5 +603,90 @@ describe("AccountRoadmapSection", () => {
       });
     });
     expect(focusSelect.selectedOptions[0]?.textContent).toContain("Cartethyia Aero Erosion");
+  });
+
+  it("formats AccountRoadmapReport as structured French Markdown and copies it to clipboard on button click", async () => {
+    const user = userEvent.setup();
+    const markdown = formatAccountRoadmapMarkdown(SAMPLE_REPORT);
+
+    // Header & metadata
+    expect(markdown).toContain("# Roadmap Compte — Wuthering Waves");
+    expect(markdown).toContain("ToA Multi-Teams");
+    expect(markdown).toContain("Classique (Standard)");
+    expect(markdown).toContain("< 0.50% DPS / 1000 WP");
+
+    // Team Readiness table
+    expect(markdown).toContain("| Team | DPS Actuel | Seuil | Statut | Prochain Focus |");
+    expect(markdown).toContain("Jinhsi · Zhezhi · Shorekeeper");
+    expect(markdown).toContain("Prête ✓");
+    expect(markdown).toContain("Camellya · Sanhua · Verina");
+    expect(markdown).toContain("À monter (79%)");
+
+    // Net Shopping List
+    expect(markdown).toContain("840 WP nettes");
+    expect(markdown).toContain("brut 1,020 WP");
+    expect(markdown).toContain("~3.5 jours");
+    expect(markdown).toContain("Shell Credits");
+    expect(markdown).toContain("Forgery (Or · Sword)");
+
+    // Top Ranked Actions
+    expect(markdown).toContain("[#1 · Arme]");
+    expect(markdown).toContain("Monter Red Spring 80→90");
+    expect(markdown).toContain("+7.90% DPS");
+    expect(markdown).toContain("240 WP nettes");
+    expect(markdown).toContain("+3.29% / 100 WP");
+
+    // Echo Stopping Diagnostics
+    expect(markdown).toContain("Suffisant ✓");
+    expect(markdown).toContain("Tuner +0 (×4)");
+    expect(markdown).toContain("Re-farmer");
+    expect(markdown).toContain("Jue");
+    expect(markdown).toContain("Tambourinist");
+    expect(markdown).toContain("Whiff Whaff");
+
+    // Warnings
+    expect(markdown).toContain("Stock de Crystal Solvents non consommé automatiquement.");
+
+    // Button interaction -> writes exact Markdown to navigator.clipboard
+    const writeTextMock = vi.fn<(text: string) => Promise<void>>().mockResolvedValue();
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText: writeTextMock },
+      configurable: true,
+    });
+
+    const mockGenerate = vi
+      .fn<(request: AccountRoadmapRequest) => Promise<AccountRoadmapReport>>()
+      .mockResolvedValue(SAMPLE_REPORT);
+    const mockNotify = vi.fn();
+
+    render(
+      <AccountRoadmapSection
+        catalog={SAMPLE_CATALOG}
+        savedBuilds={SAMPLE_SAVED_BUILDS}
+        savedTeams={SAMPLE_SAVED_TEAMS}
+        onGenerateAccountRoadmap={mockGenerate}
+        onNotify={mockNotify}
+      />,
+    );
+
+    const copyBtn = await screen.findByTestId("roadmap-copy-markdown-btn");
+    await waitFor(() => {
+      expect(copyBtn).toBeEnabled();
+    });
+
+    await user.click(copyBtn);
+
+    await waitFor(() => {
+      expect(writeTextMock).toHaveBeenCalledWith(markdown);
+    });
+    expect(await screen.findByTestId("roadmap-copy-status")).toHaveTextContent(
+      "Roadmap copiée en Markdown ✓",
+    );
+    expect(mockNotify).toHaveBeenCalledWith(
+      expect.objectContaining({
+        tone: "success",
+        title: "Roadmap copiée (Markdown)",
+      }),
+    );
   });
 });

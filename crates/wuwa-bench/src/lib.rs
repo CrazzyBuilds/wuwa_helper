@@ -4,6 +4,7 @@
 //! Runs the exact production `wuwa-capture`, `wuwa-data`, and `wuwa-domain` pipelines against
 //! static PNG/JPEG/WebP screenshots or ordered frame directories without requiring the live game.
 
+use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -14,16 +15,19 @@ use image::{ExtendedColorType, ImageEncoder};
 use serde::{Deserialize, Deserializer, Serialize};
 use wuwa_capture::ports::{CaptureError, Frame, OcrEngine};
 use wuwa_capture::roi::{
-    classify_backpack_sonata_icon, crop_roi_rgba, detect_forte_bonus_nodes, detect_pause_modal,
+    classify_backpack_sonata_icon, compute_right_sidebar_fingerprint, crop_roi_rgba,
+    detect_forte_bonus_nodes, detect_frame_change, detect_pause_modal,
     detect_resonance_chain_sequence, echo_backpack_title_roi, extract_forte_screen_with_ocr,
     extract_telemetry_sample_for_mode, extract_whiwa_score_for_mode, measure_concerto_pct,
-    preprocess_dark_panel_for_ocr, ForteScreenDetection, HudCalibrationProfile, NormalizedRect,
+    parse_weapon_bag_ocr_text, preprocess_dark_panel_for_ocr, sidebar_fingerprint_changed,
+    ForteScreenDetection, HudCalibrationProfile, NormalizedRect, ParsedWeaponBagCard,
 };
 use wuwa_data::import::{
     parse_discord_card_ocr, parse_roster_screen_ocr, refine_parsed_echoes_with_dataset,
     ParsedDiscordCard, ScannedRosterItem,
 };
 use wuwa_data::static_data::StaticDataset;
+use wuwa_domain::echo::{EchoCost, MainStatKind, SubstatRoll};
 use wuwa_domain::telemetry::{
     analyze_combat_run, AutoRunController, AutoRunPhase, AutoRunTransition, EndgameMode,
     FrameTelemetrySample, InputEvent, RunAnalysisInput, RunDiagnosticReport,
@@ -1186,6 +1190,567 @@ pub fn replay_frames_dir_with_inputs(
     analyze_combat_run(&input).map_err(|err| format!("combat run analysis failed: {err}"))
 }
 
+// ============================================================================
+// Lot 32A — Offline Box Import Inspector (`wuwa-bench --import-box`)
+// ============================================================================
+
+const BOX_IMPORT_CHANGE_THRESHOLD: f64 = 0.015;
+const BOX_IMPORT_CENTER_ROI: NormalizedRect = NormalizedRect {
+    x: 0.20,
+    y: 0.50,
+    w: 0.60,
+    h: 0.40,
+};
+
+/// Echo entry extracted during `wuwa-bench --import-box`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BoxImportEchoEntry {
+    /// Source frame filename within the scanned directory.
+    pub frame: String,
+    /// Echo species name.
+    pub name: String,
+    /// Echo cost class (`Cost4`, `Cost3`, or `Cost1`).
+    pub cost: EchoCost,
+    /// Resolved Sonata set name.
+    pub sonata_set: String,
+    /// Parsed main stat kind.
+    pub main_stat_kind: MainStatKind,
+    /// Parsed main stat value.
+    pub main_stat_value: f64,
+    /// Parsed substat rolls.
+    pub substats: Vec<SubstatRoll>,
+    /// Stack quantity (`Owned: N`, default `1`).
+    pub quantity: u32,
+    /// Equipping Resonator ID if detected.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub locked_by_resonator: Option<String>,
+}
+
+/// Roster Overview / Weapon screen entry extracted during `wuwa-bench --import-box`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BoxImportRosterEntry {
+    /// Source frame filename within the scanned directory.
+    pub frame: String,
+    /// Detected Character Menu screen kind.
+    pub source_screen: String,
+    /// Matched canonical Resonator ID, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resonator_id: Option<String>,
+    /// Matched canonical Resonator display name, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resonator_name: Option<String>,
+    /// Extracted Resonator level (`1..=90`), if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resonator_level: Option<u8>,
+    /// Extracted Resonance Chain sequence (`0..=6`), if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sequence: Option<u8>,
+    /// Matched canonical Weapon ID, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub weapon_id: Option<String>,
+    /// Matched canonical Weapon display name, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub weapon_name: Option<String>,
+    /// Extracted Weapon level (`1..=90`), if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub weapon_level: Option<u8>,
+    /// Extracted Weapon Syntonization rank (`1..=5`), if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub weapon_rank: Option<u8>,
+}
+
+/// Weapon card entry extracted during `wuwa-bench --import-box`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BoxImportWeaponEntry {
+    /// Source frame filename within the scanned directory.
+    pub frame: String,
+    /// Matched canonical Weapon ID.
+    pub weapon_id: String,
+    /// Matched canonical Weapon display name.
+    pub weapon_name: String,
+    /// Extracted Weapon level (`1..=90`), if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub level: Option<u8>,
+    /// Extracted Weapon Syntonization rank (`1..=5`), if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rank: Option<u8>,
+    /// Equipping Resonator ID, if detected or tracked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub equipped_by_resonator: Option<String>,
+}
+
+/// Forte skill tree detection recorded during `wuwa-bench --import-box`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BoxImportForteEntry {
+    /// Source frame filename within the scanned directory.
+    pub frame: String,
+    /// Active tracked Resonator ID, if known and sidebar did not switch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resonator_id: Option<String>,
+    /// Number of unlocked upper Forte bonus nodes (`0..=10`).
+    pub bonus_nodes_unlocked: u8,
+    /// Parsed 5 Forte skill levels (`[Normal, Skill, Forte, Liberation, Intro]`), when OCR succeeded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skill_levels: Option<[u8; 5]>,
+    /// Per-slot OCR confidence mask for `skill_levels`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parsed_skill_mask: Option<[bool; 5]>,
+}
+
+/// Resonance Chain (`S0–S6`) detection recorded during `wuwa-bench --import-box`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BoxImportChainEntry {
+    /// Source frame filename within the scanned directory.
+    pub frame: String,
+    /// Active tracked Resonator ID, if known and sidebar did not switch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resonator_id: Option<String>,
+    /// Detected unlocked sequence node count (`0..=6`).
+    pub sequence: u8,
+}
+
+/// Clean JSON summary emitted by `wuwa-bench --import-box <frames_dir>`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BoxImportSummary {
+    /// Total image frames discovered in the directory.
+    pub total_frames: usize,
+    /// Non-black, non-duplicate stable frames actually analyzed.
+    pub stable_frames: usize,
+    /// Deduplicated Echoes parsed across all stable frames.
+    pub echoes: Vec<BoxImportEchoEntry>,
+    /// Roster Overview / Weapon items parsed across all stable frames.
+    pub roster_items: Vec<BoxImportRosterEntry>,
+    /// Deduplicated Weapons parsed across Roster Weapon tabs and Backpack Weapon cards.
+    pub weapons: Vec<BoxImportWeaponEntry>,
+    /// Forte screens detected via CV (and optional OCR skill levels).
+    pub forte_detections: Vec<BoxImportForteEntry>,
+    /// Resonance Chain (`S0–S6`) screens detected via CV.
+    pub chain_detections: Vec<BoxImportChainEntry>,
+}
+
+fn compute_frame_mean_brightness(frame: &Frame) -> f64 {
+    let pixel_count = u64::from(frame.width()) * u64::from(frame.height());
+    if pixel_count == 0 {
+        return 0.0;
+    }
+    let mut sum = 0.0f64;
+    for px in frame.rgba().as_chunks::<4>().0 {
+        sum += 0.2126 * f64::from(px[0]) + 0.7152 * f64::from(px[1]) + 0.0722 * f64::from(px[2]);
+    }
+    (sum / pixel_count as f64).clamp(0.0, 255.0)
+}
+
+fn compute_box_frame_max_change(
+    prev: &Frame,
+    curr: &Frame,
+    profile: &HudCalibrationProfile,
+) -> f64 {
+    if prev.width() != curr.width() || prev.height() != curr.height() {
+        return 1.0;
+    }
+    let left = detect_frame_change(prev, curr, profile.resonator_panel).unwrap_or(1.0);
+    let right = detect_frame_change(prev, curr, profile.echo_details_panel).unwrap_or(1.0);
+    let center = detect_frame_change(prev, curr, BOX_IMPORT_CENTER_ROI).unwrap_or(1.0);
+    left.max(right).max(center)
+}
+
+fn score_weapon_bag_card(card: &ParsedWeaponBagCard) -> isize {
+    let mut score: isize = 0;
+    if card.weapon_name.is_some() {
+        score += 100;
+    }
+    if card.level.is_some() {
+        score += 30;
+    }
+    if card.rank.is_some() {
+        score += 25;
+    }
+    if card.equipped_by_resonator.is_some() {
+        score += 20;
+    }
+    score.saturating_sub(isize::try_from(card.warnings.len().saturating_mul(2)).unwrap_or(0))
+}
+
+fn scan_weapon_bag_roi_dual_pass(
+    frame: &Frame,
+    roi: NormalizedRect,
+    ocr: &dyn OcrEngine,
+    known_weapon_names: &[&str],
+    known_resonator_names: &[&str],
+) -> Option<ParsedWeaponBagCard> {
+    let (w, h, rgba) = crop_roi_rgba(frame, roi).ok()?;
+    let preprocessed = preprocess_dark_panel_for_ocr(w, h, &rgba, 16, frame.timestamp_ms).ok()?;
+    let pass1 = ocr
+        .read_text(&preprocessed)
+        .ok()
+        .map(|text| parse_weapon_bag_ocr_text(&text, known_weapon_names, known_resonator_names));
+
+    if let Some(ref p1) = pass1 {
+        if p1.weapon_name.is_some()
+            && p1.level.is_some()
+            && p1.rank.is_some()
+            && p1.warnings.is_empty()
+        {
+            return Some(p1.clone());
+        }
+    }
+
+    let pass2 = Frame::try_new(frame.timestamp_ms, w, h, rgba)
+        .ok()
+        .and_then(|raw| ocr.read_text(&raw).ok())
+        .map(|text| parse_weapon_bag_ocr_text(&text, known_weapon_names, known_resonator_names));
+
+    match (pass1, pass2) {
+        (Some(p1), Some(p2)) => {
+            if score_weapon_bag_card(&p1) >= score_weapon_bag_card(&p2) {
+                Some(p1)
+            } else {
+                Some(p2)
+            }
+        }
+        (Some(p), None) | (None, Some(p)) => Some(p),
+        (None, None) => None,
+    }
+}
+
+fn bench_echo_sig(echo: &wuwa_domain::echo::Echo) -> String {
+    let main_scaled = (echo.main_stat_value * 10_000.0).round() as i64;
+    let mut substats_sig: Vec<(String, i64)> = echo
+        .substats
+        .iter()
+        .map(|s| (format!("{:?}", s.kind), (s.value * 10_000.0).round() as i64))
+        .collect();
+    substats_sig.sort();
+    format!(
+        "{}|{:?}|{}|{:?}|{}|{:?}|{}",
+        echo.name.trim().to_ascii_lowercase(),
+        echo.cost,
+        echo.sonata_set.trim().to_ascii_lowercase(),
+        echo.main_stat_kind,
+        main_scaled,
+        substats_sig,
+        echo.quantity
+    )
+}
+
+/// Scans an ordered directory of `.png`/`.jpg`/`.jpeg`/`.webp` account-recording frames using
+/// stable-frame filtering (near-black rejection + consecutive plateau deduplication) and the
+/// unified CV/OCR extractors, returning a clean JSON-serializable [`BoxImportSummary`].
+pub fn import_box_frames_dir(
+    frames_dir: &Path,
+    profile: &HudCalibrationProfile,
+    ocr: Option<&dyn OcrEngine>,
+    dataset: &StaticDataset,
+) -> Result<BoxImportSummary, String> {
+    let entries = fs::read_dir(frames_dir).map_err(|err| {
+        format!(
+            "failed to read frames directory '{}': {err}",
+            frames_dir.display()
+        )
+    })?;
+
+    let mut image_paths = Vec::new();
+    for entry in entries {
+        let entry = entry.map_err(|err| {
+            format!(
+                "failed to enumerate entry in '{}': {err}",
+                frames_dir.display()
+            )
+        })?;
+        let path = entry.path();
+        if is_supported_image_path(&path) {
+            image_paths.push(path);
+        }
+    }
+
+    image_paths.sort_by(|a, b| a.file_name().cmp(&b.file_name()));
+
+    if image_paths.is_empty() {
+        return Err(format!(
+            "no .png/.jpg/.jpeg/.webp frames found in '{}'",
+            frames_dir.display()
+        ));
+    }
+
+    let known_weapon_names: Vec<&str> = dataset.weapons.iter().map(|w| w.name.as_str()).collect();
+    let known_resonator_names: Vec<&str> =
+        dataset.resonators.iter().map(|r| r.name.as_str()).collect();
+
+    let total_frames = image_paths.len();
+    let mut stable_frames = 0usize;
+    let mut last_analyzed_frame: Option<Frame> = None;
+    let mut tracked_resonator_id: Option<String> = None;
+    let mut tracked_sidebar_fp: Option<[u8; 64]> = None;
+
+    let mut seen_echo_sigs: HashSet<String> = HashSet::new();
+    let mut seen_weapon_sigs: HashSet<String> = HashSet::new();
+
+    let mut echoes: Vec<BoxImportEchoEntry> = Vec::new();
+    let mut roster_items: Vec<BoxImportRosterEntry> = Vec::new();
+    let mut weapons: Vec<BoxImportWeaponEntry> = Vec::new();
+    let mut forte_detections: Vec<BoxImportForteEntry> = Vec::new();
+    let mut chain_detections: Vec<BoxImportChainEntry> = Vec::new();
+
+    for (idx, path) in image_paths.iter().enumerate() {
+        let ts_ms = (idx as u64).saturating_mul(500);
+        let frame = load_frame_from_path(path, ts_ms)?;
+
+        if compute_frame_mean_brightness(&frame) < 3.0 {
+            continue;
+        }
+
+        if let Some(ref prev) = last_analyzed_frame {
+            if compute_box_frame_max_change(prev, &frame, profile) <= BOX_IMPORT_CHANGE_THRESHOLD {
+                continue;
+            }
+        }
+
+        stable_frames += 1;
+        let frame_label = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("frame")
+            .to_string();
+        let sidebar_fp = compute_right_sidebar_fingerprint(&frame);
+
+        // Step 1: Fast sidebar CV detectors for Resonance Chain S0–S6 and Forte screens.
+        if let Some(sequence) = detect_resonance_chain_sequence(&frame) {
+            if let (Some(prev_fp), Some(curr_fp)) =
+                (tracked_sidebar_fp.as_ref(), sidebar_fp.as_ref())
+            {
+                if sidebar_fingerprint_changed(prev_fp, curr_fp) {
+                    tracked_resonator_id = None;
+                    tracked_sidebar_fp = None;
+                }
+            }
+            chain_detections.push(BoxImportChainEntry {
+                frame: frame_label,
+                resonator_id: tracked_resonator_id.clone(),
+                sequence,
+            });
+            last_analyzed_frame = Some(frame);
+            continue;
+        }
+
+        if let Some((bonus_nodes_unlocked, _)) = detect_forte_bonus_nodes(&frame) {
+            if let (Some(prev_fp), Some(curr_fp)) =
+                (tracked_sidebar_fp.as_ref(), sidebar_fp.as_ref())
+            {
+                if sidebar_fingerprint_changed(prev_fp, curr_fp) {
+                    tracked_resonator_id = None;
+                    tracked_sidebar_fp = None;
+                }
+            }
+            let (skill_levels, parsed_skill_mask) = match ocr {
+                Some(engine) => match extract_forte_screen_with_ocr(&frame, engine) {
+                    Some(forte) if forte.parsed_skill_mask.iter().any(|&ok| ok) => {
+                        (Some(forte.skill_levels), Some(forte.parsed_skill_mask))
+                    }
+                    _ => (None, None),
+                },
+                None => (None, None),
+            };
+            forte_detections.push(BoxImportForteEntry {
+                frame: frame_label,
+                resonator_id: tracked_resonator_id.clone(),
+                bonus_nodes_unlocked,
+                skill_levels,
+                parsed_skill_mask,
+            });
+            last_analyzed_frame = Some(frame);
+            continue;
+        }
+
+        let Some(engine) = ocr else {
+            last_analyzed_frame = Some(frame);
+            continue;
+        };
+
+        // Step 2: Echo details panel.
+        if let Some(card) =
+            scan_echo_panel_dual_pass(&frame, profile.echo_details_panel, engine, dataset)
+        {
+            if !card.echoes.is_empty() {
+                for echo in card.echoes {
+                    let sig = bench_echo_sig(&echo);
+                    if seen_echo_sigs.insert(sig) {
+                        echoes.push(BoxImportEchoEntry {
+                            frame: frame_label.clone(),
+                            name: echo.name,
+                            cost: echo.cost,
+                            sonata_set: echo.sonata_set,
+                            main_stat_kind: echo.main_stat_kind,
+                            main_stat_value: echo.main_stat_value,
+                            substats: echo.substats,
+                            quantity: echo.quantity,
+                            locked_by_resonator: echo.locked_by_resonator,
+                        });
+                    }
+                }
+                last_analyzed_frame = Some(frame);
+                continue;
+            }
+        }
+
+        // Step 3: Roster Overview / Character Weapon / Backpack Weapon.
+        let left_roster =
+            scan_roster_roi_dual_pass(&frame, profile.resonator_panel, engine, dataset);
+        let roster_item = match left_roster {
+            Some(ref item) if item.resonator_id.is_some() || item.weapon_id.is_some() => {
+                left_roster
+            }
+            _ => scan_roster_roi_dual_pass(&frame, profile.echo_details_panel, engine, dataset)
+                .map(|mut right_item| {
+                    if right_item.weapon_id.is_some()
+                        && right_item.source_screen == "resonator_weapon"
+                    {
+                        right_item.source_screen = "backpack_weapon".to_string();
+                    }
+                    right_item
+                })
+                .filter(|item| item.resonator_id.is_some() || item.weapon_id.is_some())
+                .or(left_roster),
+        };
+
+        if let Some(item) = roster_item {
+            if item.resonator_id.is_some() || item.weapon_id.is_some() || item.sequence.is_some() {
+                if let Some(ref res_id) = item.resonator_id {
+                    tracked_resonator_id = Some(res_id.clone());
+                    tracked_sidebar_fp = (item.source_screen == "resonator_overview")
+                        .then_some(sidebar_fp)
+                        .flatten();
+                } else if item.source_screen != "backpack_weapon" {
+                    if let (Some(prev_fp), Some(curr_fp)) =
+                        (tracked_sidebar_fp.as_ref(), sidebar_fp.as_ref())
+                    {
+                        if sidebar_fingerprint_changed(prev_fp, curr_fp) {
+                            tracked_resonator_id = None;
+                            tracked_sidebar_fp = None;
+                        }
+                    }
+                }
+
+                let effective_res = item.resonator_id.clone().or_else(|| {
+                    (item.source_screen != "backpack_weapon")
+                        .then(|| tracked_resonator_id.clone())
+                        .flatten()
+                });
+
+                if let Some(ref wid) = item.weapon_id {
+                    let weapon_name = dataset
+                        .weapon(wid)
+                        .map(|w| w.name.clone())
+                        .or_else(|| item.weapon_name.clone())
+                        .unwrap_or_else(|| wid.clone());
+                    let sig = format!(
+                        "{}|{}|{}|{}",
+                        wid.to_ascii_lowercase(),
+                        item.weapon_level.unwrap_or(0),
+                        item.weapon_rank.unwrap_or(0),
+                        effective_res.as_deref().unwrap_or("")
+                    );
+                    if seen_weapon_sigs.insert(sig) {
+                        weapons.push(BoxImportWeaponEntry {
+                            frame: frame_label.clone(),
+                            weapon_id: wid.clone(),
+                            weapon_name,
+                            level: item.weapon_level,
+                            rank: item.weapon_rank,
+                            equipped_by_resonator: effective_res.clone(),
+                        });
+                    }
+                }
+
+                if item.source_screen != "backpack_weapon" || item.resonator_id.is_some() {
+                    roster_items.push(BoxImportRosterEntry {
+                        frame: frame_label,
+                        source_screen: item.source_screen,
+                        resonator_id: item.resonator_id,
+                        resonator_name: item.resonator_name,
+                        resonator_level: item.resonator_level,
+                        sequence: item.sequence,
+                        weapon_id: item.weapon_id,
+                        weapon_name: item.weapon_name,
+                        weapon_level: item.weapon_level,
+                        weapon_rank: item.weapon_rank,
+                    });
+                }
+
+                last_analyzed_frame = Some(frame);
+                continue;
+            }
+        }
+
+        // Step 4: Fallback Backpack Weapon parser.
+        let right_weapon = scan_weapon_bag_roi_dual_pass(
+            &frame,
+            profile.echo_details_panel,
+            engine,
+            &known_weapon_names,
+            &known_resonator_names,
+        );
+        let weapon_card = match right_weapon {
+            Some(ref card) if card.weapon_name.is_some() => right_weapon,
+            _ => scan_weapon_bag_roi_dual_pass(
+                &frame,
+                profile.resonator_panel,
+                engine,
+                &known_weapon_names,
+                &known_resonator_names,
+            )
+            .filter(|card| card.weapon_name.is_some())
+            .or(right_weapon),
+        };
+
+        if let Some(card) = weapon_card {
+            if let Some(ref matched_name) = card.weapon_name {
+                if let Some(weapon_def) = dataset
+                    .weapons
+                    .iter()
+                    .find(|w| w.name.eq_ignore_ascii_case(matched_name))
+                {
+                    let equipped_by = card.equipped_by_resonator.as_deref().and_then(|name| {
+                        dataset
+                            .resonators
+                            .iter()
+                            .find(|r| r.name.eq_ignore_ascii_case(name))
+                            .map(|r| r.id.clone())
+                    });
+                    let sig = format!(
+                        "{}|{}|{}|{}",
+                        weapon_def.id.to_ascii_lowercase(),
+                        card.level.unwrap_or(0),
+                        card.rank.unwrap_or(0),
+                        equipped_by.as_deref().unwrap_or("")
+                    );
+                    if seen_weapon_sigs.insert(sig) {
+                        weapons.push(BoxImportWeaponEntry {
+                            frame: frame_label,
+                            weapon_id: weapon_def.id.clone(),
+                            weapon_name: weapon_def.name.clone(),
+                            level: card.level,
+                            rank: card.rank,
+                            equipped_by_resonator: equipped_by,
+                        });
+                    }
+                }
+            }
+        }
+
+        last_analyzed_frame = Some(frame);
+    }
+
+    Ok(BoxImportSummary {
+        total_frames,
+        stable_frames,
+        echoes,
+        roster_items,
+        weapons,
+        forte_detections,
+        chain_detections,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1693,5 +2258,161 @@ mod tests {
             classify_backpack_sonata_icon(&equip_fenrico, &fenrico_allowed),
             None
         );
+    }
+
+    #[test]
+    fn import_box_frames_dir_filters_duplicates_and_extracts_all_entities() {
+        let profile = HudCalibrationProfile::default_16_9();
+        let dataset = load_default_dataset().expect("load default static dataset");
+        let tmp_dir =
+            std::env::temp_dir().join(format!("wuwa-bench-import-box-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp_dir);
+        fs::create_dir_all(&tmp_dir).expect("create temp import-box dir");
+
+        let write_png = |name: &str, frame: &Frame| {
+            let mut png_bytes = Vec::new();
+            PngEncoder::new(&mut png_bytes)
+                .write_image(
+                    frame.rgba(),
+                    frame.width(),
+                    frame.height(),
+                    ExtendedColorType::Rgba8,
+                )
+                .expect("encode png");
+            fs::write(tmp_dir.join(name), &png_bytes).expect("write png");
+        };
+
+        // Frame 0 (ts=0): near-black frame -> skipped
+        let black = SyntheticHudBuilder::new(640, 360, profile.clone())
+            .background([0, 0, 0, 255])
+            .build()
+            .expect("black frame");
+        write_png("00_black.png", &black);
+
+        // Frame 1 (ts=500): Resonator Overview (Jinhsi)
+        let overview = SyntheticHudBuilder::new(640, 360, profile.clone())
+            .background([24, 28, 36, 255])
+            .fill_rect(profile.resonator_panel, [60, 70, 95, 255])
+            .build()
+            .expect("overview frame");
+        write_png("01_overview.png", &overview);
+
+        // Frame 2 (ts=1000): Identical duplicate of Frame 1 -> skipped by plateau filter!
+        write_png("02_overview_dup.png", &overview);
+
+        // Frame 3 (ts=1500): Forte screen (same right sidebar as Overview -> attaches to Jinhsi!)
+        let forte = SyntheticHudBuilder::new(640, 360, profile.clone())
+            .background([24, 28, 36, 255])
+            .fill_rect(
+                NormalizedRect {
+                    x: 0.024,
+                    y: 0.535,
+                    w: 0.030,
+                    h: 0.060,
+                },
+                [235, 205, 115, 255],
+            )
+            .fill_rect(BOX_IMPORT_CENTER_ROI, [85, 65, 95, 255])
+            .build()
+            .expect("forte frame");
+        write_png("03_forte.png", &forte);
+
+        // Frame 4 (ts=2000): Echo details panel (Havoc Dreadmane)
+        let echo_frame = SyntheticHudBuilder::new(640, 360, profile.clone())
+            .background([24, 28, 36, 255])
+            .fill_rect(profile.echo_details_panel, [45, 90, 75, 255])
+            .build()
+            .expect("echo frame");
+        write_png("04_echo.png", &echo_frame);
+
+        // Frame 5 (ts=2500): Backpack Weapon (Stringmaster)
+        let weapon_frame = SyntheticHudBuilder::new(640, 360, profile.clone())
+            .background([24, 28, 36, 255])
+            .fill_rect(profile.echo_details_panel, [120, 65, 55, 255])
+            .build()
+            .expect("weapon frame");
+        write_png("05_weapon.png", &weapon_frame);
+
+        // Stub OCR keyed by frame timestamp_ms (`idx * 500`) and ROI side (left `resonator_panel`
+        // vs right `echo_details_panel`, matching real in-game screen layouts).
+        let (lw, lh, lrgba) =
+            crop_roi_rgba(&overview, profile.resonator_panel).expect("crop left roi");
+        let lpre_w = preprocess_dark_panel_for_ocr(lw, lh, &lrgba, 16, 0)
+            .expect("pre left roi")
+            .width();
+        let (rw, rh, rrgba) =
+            crop_roi_rgba(&echo_frame, profile.echo_details_panel).expect("crop right roi");
+        let rpre_w = preprocess_dark_panel_for_ocr(rw, rh, &rrgba, 16, 0)
+            .expect("pre right roi")
+            .width();
+
+        let stub_ocr = StubOcrEngine::with_fn(move |f| {
+            let is_left_panel = f.width() == lw || f.width() == lpre_w;
+            let is_right_panel = f.width() == rw || f.width() == rpre_w;
+            match f.timestamp_ms {
+                500 if is_left_panel => {
+                    Ok("Jinhsi\nLv. 90/90\nHP 14800\nATK 2340\nDEF 1180".to_string())
+                }
+                1500 => Ok("Lv.10/10\nLv.10/10\nLv.10/10\nLv.10/10\nLv.6/10".to_string()),
+                2000 if is_right_panel => Ok("\
+Havoc Dreadmane
+Cost 3
++25
+Sonata Effect: Sun-sinking Eclipse
+Havoc DMG Bonus 30.0%
+ATK 100
+Crit. Rate 8.1%
+Crit. DMG 16.2%
+ATK 8.6%
+Energy Regen 10.0%
+Resonance Skill DMG Bonus 9.4%"
+                    .to_string()),
+                2500 if is_right_panel => {
+                    Ok("Stringmaster\nLv. 90/90\nSyntonize Rank 1\nATK 500".to_string())
+                }
+                _ => Ok(String::new()),
+            }
+        });
+
+        let summary = import_box_frames_dir(&tmp_dir, &profile, Some(&stub_ocr), &dataset)
+            .expect("import_box_frames_dir succeeds");
+        let _ = fs::remove_dir_all(&tmp_dir);
+
+        assert_eq!(summary.total_frames, 6);
+        assert_eq!(
+            summary.stable_frames, 4,
+            "black frame + duplicate overview frame must be skipped"
+        );
+        assert_eq!(summary.roster_items.len(), 1);
+        assert_eq!(
+            summary.roster_items[0].resonator_id.as_deref(),
+            Some("jinhsi")
+        );
+        assert_eq!(summary.forte_detections.len(), 1);
+        assert_eq!(
+            summary.forte_detections[0].resonator_id.as_deref(),
+            Some("jinhsi")
+        );
+        assert_eq!(summary.echoes.len(), 1);
+        assert_eq!(summary.echoes[0].name, "Havoc Dreadmane");
+        assert_eq!(summary.echoes[0].sonata_set, "Sun-sinking Eclipse");
+        assert_eq!(summary.weapons.len(), 1);
+        assert_eq!(summary.weapons[0].weapon_id, "stringmaster");
+        assert_eq!(summary.weapons[0].level, Some(90));
+        assert_eq!(summary.weapons[0].rank, Some(1));
+
+        // Verify clean JSON serialization contains all required top-level keys.
+        let json_val = serde_json::to_value(&summary).expect("serialize BoxImportSummary");
+        for key in [
+            "total_frames",
+            "stable_frames",
+            "echoes",
+            "roster_items",
+            "weapons",
+            "forte_detections",
+            "chain_detections",
+        ] {
+            assert!(json_val.get(key).is_some(), "missing JSON key '{key}'");
+        }
     }
 }

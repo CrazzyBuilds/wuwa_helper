@@ -180,5 +180,33 @@
     "two_piece_effect": "Energy Regen +10%.",
     "five_piece_effect": "Upon inflicting Havoc Bane, gain Crit. Rate and Heavy Attack DMG Bonus increase. Upon inflicting Glacio Chafe, grant ATK increase for Resonators in the team.",
     "element_bonus": null
+  },
+  {
+    "id": "sound_of_true_name",
+    "name": "Sound of True Name",
+    "two_piece_effect": "Aero DMG +10%.",
+    "five_piece_effect": "Dealing Echo Skill DMG increases the Resonator's Echo Skill Crit. Rate by 20% and Aero DMG by 15% for 5s.",
+    "element_bonus": "Aero"
+  },
+  {
+    "id": "trailblazing_star",
+    "name": "Trailblazing Star",
+    "two_piece_effect": "Fusion DMG +10%.",
+    "five_piece_effect": "Inflicting Fusion Burst or Tune Rupture - Shifting increases Crit. Rate by 20% and Fusion DMG by 20% for 8s.",
+    "element_bonus": "Fusion"
+  },
+  {
+    "id": "wishes_of_quiet_snowfall",
+    "name": "Wishes of Quiet Snowfall",
+    "two_piece_effect": "Glacio DMG +10%.",
+    "five_piece_effect": "Inflicting Glacio Chafe increases Glacio DMG by 10% for 15s and grants Snowfall: Liberation DMG grants +25% Crit. Rate, or Outro grants +25% Glacio DMG to the incoming Resonator.",
+    "element_bonus": "Glacio"
+  },
+  {
+    "id": "reel_of_spliced_memories",
+    "name": "Reel of Spliced Memories",
+    "two_piece_effect": "ATK +10%.",
+    "five_piece_effect": "Triggering Tune Rupture - Shifting or Tune Strain - Shifting increases team Tune Break Boost by 20 for 30s.",
+    "element_bonus": null
   }
 ]

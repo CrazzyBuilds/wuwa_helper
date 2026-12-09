@@ -1056,6 +1056,90 @@ fn evaluate_single_sonata_set(
                 return None;
             }
         }
+        "sound_of_true_name" => {
+            if pieces >= 5 {
+                if element == Element::Aero {
+                    buffs.elemental_dmg_bonus = 0.25;
+                }
+                buffs.crit_rate = 0.20;
+                (
+                    "Sound of True Name",
+                    5,
+                    "5p: +25% Aero DMG (+10% 2p + 15% Echo Skill), +20% Crit Rate (Echo Skill)"
+                        .to_string(),
+                )
+            } else if pieces >= 2 {
+                if element == Element::Aero {
+                    buffs.elemental_dmg_bonus = 0.10;
+                }
+                ("Sound of True Name", 2, "2p: +10% Aero DMG".to_string())
+            } else {
+                return None;
+            }
+        }
+        "trailblazing_star" => {
+            if pieces >= 5 {
+                if element == Element::Fusion {
+                    buffs.elemental_dmg_bonus = 0.30;
+                }
+                buffs.crit_rate = 0.20;
+                (
+                    "Trailblazing Star",
+                    5,
+                    "5p: +30% Fusion DMG (+10% 2p + 20% Fusion Burst/Tune Rupture), +20% Crit Rate"
+                        .to_string(),
+                )
+            } else if pieces >= 2 {
+                if element == Element::Fusion {
+                    buffs.elemental_dmg_bonus = 0.10;
+                }
+                ("Trailblazing Star", 2, "2p: +10% Fusion DMG".to_string())
+            } else {
+                return None;
+            }
+        }
+        "wishes_of_quiet_snowfall" => {
+            if pieces >= 5 {
+                if element == Element::Glacio {
+                    buffs.elemental_dmg_bonus = 0.20;
+                }
+                buffs.crit_rate = 0.25;
+                (
+                    "Wishes of Quiet Snowfall",
+                    5,
+                    "5p: +20% Glacio DMG (+10% 2p + 10% Glacio Chafe), +25% Crit Rate (Liberation; Outro: +25% Glacio DMG entrant)"
+                        .to_string(),
+                )
+            } else if pieces >= 2 {
+                if element == Element::Glacio {
+                    buffs.elemental_dmg_bonus = 0.10;
+                }
+                (
+                    "Wishes of Quiet Snowfall",
+                    2,
+                    "2p: +10% Glacio DMG".to_string(),
+                )
+            } else {
+                return None;
+            }
+        }
+        "reel_of_spliced_memories" => {
+            if pieces >= 5 {
+                buffs.atk_pct = 0.10;
+                buffs.elemental_dmg_bonus = 0.20;
+                (
+                    "Reel of Spliced Memories",
+                    5,
+                    "5p: +10% ATK, +20% Tune Break Boost équipe (Tune Rupture/Strain, 30s)"
+                        .to_string(),
+                )
+            } else if pieces >= 2 {
+                buffs.atk_pct = 0.10;
+                ("Reel of Spliced Memories", 2, "2p: +10% ATK".to_string())
+            } else {
+                return None;
+            }
+        }
         _ => return None,
     };
 
@@ -2849,5 +2933,145 @@ mod tests {
         assert!(approx_eq(buffs_5p.heavy_dmg_bonus, 0.15, 1e-9));
         assert!(summaries_5p[0].description.contains("Havoc Bane"));
         assert!(summaries_5p[0].description.contains("Glacio Chafe"));
+    }
+
+    #[test]
+    fn sonata_3_2_to_3_8_four_new_sets_2p_and_5p_buffs() {
+        let mk_five = |set_name: &str| -> Vec<Echo> {
+            ["Alpha", "Beta", "Gamma", "Delta", "Epsilon"]
+                .into_iter()
+                .enumerate()
+                .map(|(idx, species)| {
+                    test_echo(
+                        &format!("new_{set_name}_{idx}"),
+                        species,
+                        if idx == 0 {
+                            EchoCost::Cost4
+                        } else if idx <= 2 {
+                            EchoCost::Cost3
+                        } else {
+                            EchoCost::Cost1
+                        },
+                        set_name,
+                    )
+                })
+                .collect()
+        };
+
+        // 1. Sound of True Name (Aero): 2p +10% Aero DMG; 5p +25% Aero DMG, +20% Crit Rate
+        let stn = mk_five("Sound of True Name");
+        let stn_2p = evaluate_echo_loadout_passives(&[&stn[0], &stn[1]], Element::Aero, 1.0, None);
+        assert_eq!(stn_2p.sonata_bonuses[0].set_name, "Sound of True Name");
+        assert_eq!(stn_2p.sonata_bonuses[0].tier_activated, 2);
+        assert!(approx_eq(
+            stn_2p.combined_buffs.elemental_dmg_bonus,
+            0.10,
+            1e-9
+        ));
+        assert!(approx_eq(stn_2p.combined_buffs.crit_rate, 0.0, 1e-9));
+
+        let stn_refs: Vec<&Echo> = stn.iter().collect();
+        let stn_5p = evaluate_echo_loadout_passives(&stn_refs, Element::Aero, 1.0, None);
+        assert_eq!(stn_5p.sonata_bonuses[0].tier_activated, 5);
+        assert!(approx_eq(
+            stn_5p.combined_buffs.elemental_dmg_bonus,
+            0.25,
+            1e-9
+        ));
+        assert!(approx_eq(stn_5p.combined_buffs.crit_rate, 0.20, 1e-9));
+        let stn_off = evaluate_echo_loadout_passives(&stn_refs, Element::Havoc, 1.0, None);
+        assert!(approx_eq(
+            stn_off.combined_buffs.elemental_dmg_bonus,
+            0.0,
+            1e-9
+        ));
+        assert!(approx_eq(stn_off.combined_buffs.crit_rate, 0.20, 1e-9));
+
+        // 2. Trailblazing Star (Fusion): 2p +10% Fusion DMG; 5p +30% Fusion DMG, +20% Crit Rate
+        let ts = mk_five("Trailblazing Star");
+        let ts_2p = evaluate_echo_loadout_passives(&[&ts[0], &ts[1]], Element::Fusion, 1.0, None);
+        assert_eq!(ts_2p.sonata_bonuses[0].set_name, "Trailblazing Star");
+        assert_eq!(ts_2p.sonata_bonuses[0].tier_activated, 2);
+        assert!(approx_eq(
+            ts_2p.combined_buffs.elemental_dmg_bonus,
+            0.10,
+            1e-9
+        ));
+        assert!(approx_eq(ts_2p.combined_buffs.crit_rate, 0.0, 1e-9));
+
+        let ts_refs: Vec<&Echo> = ts.iter().collect();
+        let ts_5p = evaluate_echo_loadout_passives(&ts_refs, Element::Fusion, 1.0, None);
+        assert_eq!(ts_5p.sonata_bonuses[0].tier_activated, 5);
+        assert!(approx_eq(
+            ts_5p.combined_buffs.elemental_dmg_bonus,
+            0.30,
+            1e-9
+        ));
+        assert!(approx_eq(ts_5p.combined_buffs.crit_rate, 0.20, 1e-9));
+        let ts_off = evaluate_echo_loadout_passives(&ts_refs, Element::Spectro, 1.0, None);
+        assert!(approx_eq(
+            ts_off.combined_buffs.elemental_dmg_bonus,
+            0.0,
+            1e-9
+        ));
+        assert!(approx_eq(ts_off.combined_buffs.crit_rate, 0.20, 1e-9));
+
+        // 3. Wishes of Quiet Snowfall (Glacio): 2p +10% Glacio DMG; 5p +20% Glacio DMG, +25% Crit Rate
+        let wqs = mk_five("Wishes of Quiet Snowfall");
+        let wqs_2p =
+            evaluate_echo_loadout_passives(&[&wqs[0], &wqs[1]], Element::Glacio, 1.0, None);
+        assert_eq!(
+            wqs_2p.sonata_bonuses[0].set_name,
+            "Wishes of Quiet Snowfall"
+        );
+        assert_eq!(wqs_2p.sonata_bonuses[0].tier_activated, 2);
+        assert!(approx_eq(
+            wqs_2p.combined_buffs.elemental_dmg_bonus,
+            0.10,
+            1e-9
+        ));
+        assert!(approx_eq(wqs_2p.combined_buffs.crit_rate, 0.0, 1e-9));
+
+        let wqs_refs: Vec<&Echo> = wqs.iter().collect();
+        let wqs_5p = evaluate_echo_loadout_passives(&wqs_refs, Element::Glacio, 1.0, None);
+        assert_eq!(wqs_5p.sonata_bonuses[0].tier_activated, 5);
+        assert!(approx_eq(
+            wqs_5p.combined_buffs.elemental_dmg_bonus,
+            0.20,
+            1e-9
+        ));
+        assert!(approx_eq(wqs_5p.combined_buffs.crit_rate, 0.25, 1e-9));
+        let wqs_off = evaluate_echo_loadout_passives(&wqs_refs, Element::Electro, 1.0, None);
+        assert!(approx_eq(
+            wqs_off.combined_buffs.elemental_dmg_bonus,
+            0.0,
+            1e-9
+        ));
+        assert!(approx_eq(wqs_off.combined_buffs.crit_rate, 0.25, 1e-9));
+
+        // 4. Reel of Spliced Memories (universal): 2p +10% ATK; 5p +10% ATK, +20% Tune Break Boost DMG
+        let rsm = mk_five("Reel of Spliced Memories");
+        let rsm_2p = evaluate_echo_loadout_passives(&[&rsm[0], &rsm[1]], Element::Aero, 1.0, None);
+        assert_eq!(
+            rsm_2p.sonata_bonuses[0].set_name,
+            "Reel of Spliced Memories"
+        );
+        assert_eq!(rsm_2p.sonata_bonuses[0].tier_activated, 2);
+        assert!(approx_eq(rsm_2p.combined_buffs.atk_pct, 0.10, 1e-9));
+        assert!(approx_eq(
+            rsm_2p.combined_buffs.elemental_dmg_bonus,
+            0.0,
+            1e-9
+        ));
+
+        let rsm_refs: Vec<&Echo> = rsm.iter().collect();
+        let rsm_5p = evaluate_echo_loadout_passives(&rsm_refs, Element::Aero, 1.0, None);
+        assert_eq!(rsm_5p.sonata_bonuses[0].tier_activated, 5);
+        assert!(approx_eq(rsm_5p.combined_buffs.atk_pct, 0.10, 1e-9));
+        assert!(approx_eq(
+            rsm_5p.combined_buffs.elemental_dmg_bonus,
+            0.20,
+            1e-9
+        ));
     }
 }

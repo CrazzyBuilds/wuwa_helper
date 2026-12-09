@@ -13,6 +13,7 @@ import {
   type EstimateRefarmRequest,
   type KeyboardLayout,
   type NegativeStatusProcSpec,
+  type OfflineBoxImportRequest,
   type OptimizeTeamEchoesRequest,
   type OverlaySettings,
   type OwnedWeapon,
@@ -58,6 +59,7 @@ import {
   getRuntimeStatus,
   getStaticCatalog,
   getToaVigorPlan,
+  importAccountFromVideoOrFolder,
   importCommunityRosterJson,
   importEchoesJson,
   importFullProfileJson,
@@ -1072,6 +1074,36 @@ describe("Phase 2 typed Tauri IPC client helpers", () => {
     expect(calls).toEqual([
       { cmd: "start_watch_and_scan_weapons", args: undefined },
       { cmd: "stop_watch_and_scan_weapons", args: undefined },
+    ]);
+  });
+
+  it("dispatches Lot 32C importAccountFromVideoOrFolder and toa_floor_id on recommendAccountTeams", async () => {
+    const calls: Array<{ cmd: string; args?: Record<string, unknown> }> = [];
+    const invoker: CommandInvoker = async <T>(cmd: string, args?: Record<string, unknown>) => {
+      calls.push({ cmd, args });
+      return {} as T;
+    };
+
+    const offlineReq: OfflineBoxImportRequest = {
+      source_path: "C:\\Videos\\ma_box_wuwa.mp4",
+      fps: 2,
+      save_to_db: true,
+    };
+
+    const teamReqWithFloor: AccountTeamRecommendationRequest = {
+      rotation_style: "standard",
+      gear_sharing_policy: "toa_swap_between_teams",
+      sort_by: "current_dps",
+      top_n: 5,
+      toa_floor_id: "toa_v1_hazard_f1",
+    };
+
+    await importAccountFromVideoOrFolder(offlineReq, invoker);
+    await recommendAccountTeams(teamReqWithFloor, invoker);
+
+    expect(calls).toEqual([
+      { cmd: "import_account_from_video_or_folder", args: { request: offlineReq } },
+      { cmd: "recommend_account_teams", args: { request: teamReqWithFloor } },
     ]);
   });
 });

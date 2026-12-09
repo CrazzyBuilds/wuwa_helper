@@ -151,6 +151,7 @@ export function AccountTeamRecommenderSection({
     useState<GearSharingPolicy>("toa_swap_between_teams");
   const [sortBy, setSortBy] = useState<AccountTeamSortMetric>("current_dps");
   const [maxDisjointTeams, setMaxDisjointTeams] = useState<number | null>(null);
+  const [selectedToaFloorId, setSelectedToaFloorId] = useState<string>("");
   const [enemyResistance, setEnemyResistance] = useState<number>(0.1);
   const [requiredElements, setRequiredElements] = useState<Element[]>([]);
   const [excludedElements, setExcludedElements] = useState<Element[]>([]);
@@ -173,6 +174,7 @@ export function AccountTeamRecommenderSection({
     () => new Map((catalog?.resonators ?? []).map((res) => [res.id, res])),
     [catalog?.resonators],
   );
+  const toaFloors = catalog?.toa_floors ?? [];
 
   const activeRequest = useMemo<AccountTeamRecommendationRequest>(
     () => ({
@@ -183,6 +185,7 @@ export function AccountTeamRecommenderSection({
       max_disjoint_teams: maxDisjointTeams,
       enemy_level: 100,
       enemy_resistance: enemyResistance,
+      ...(selectedToaFloorId ? { toa_floor_id: selectedToaFloorId } : {}),
       required_elements: requiredElements,
       excluded_elements: excludedElements,
     }),
@@ -193,6 +196,7 @@ export function AccountTeamRecommenderSection({
       maxDisjointTeams,
       requiredElements,
       rotationStyle,
+      selectedToaFloorId,
       sortBy,
     ],
   );
@@ -451,6 +455,24 @@ export function AccountTeamRecommenderSection({
               ))}
             </select>
           </div>
+
+          {/* Simuler sur un étage ToA */}
+          <div className="field recommender-select-field">
+            <label htmlFor="recommender-toa-floor-select">Simuler sur un étage ToA</label>
+            <select
+              id="recommender-toa-floor-select"
+              data-testid="recommender-toa-floor-select"
+              value={selectedToaFloorId}
+              onChange={(e) => setSelectedToaFloorId(e.target.value)}
+            >
+              <option value="">Boss standard (Lv.100 · 10% RES)</option>
+              {toaFloors.map((floor) => (
+                <option key={floor.id} value={floor.id}>
+                  {floor.tower} F{floor.floor} — {floor.boss_name} (Lv.{floor.enemy_level})
+                </option>
+              ))}
+            </select>
+          </div>
         </div>
 
         {/* Filtres avancés repliables */}
@@ -544,6 +566,11 @@ export function AccountTeamRecommenderSection({
               <strong>{recommendations.owned_echo_count}</strong> Échos ·{" "}
               <strong>{recommendations.evaluated_candidates}</strong> combinaisons évaluées
             </span>
+            {recommendations.active_toa_floor_name && (
+              <span className="badge-zero-touch" data-testid="recommender-active-toa-floor-badge">
+                Étage ToA simulé : {recommendations.active_toa_floor_name}
+              </span>
+            )}
           </div>
         )}
 

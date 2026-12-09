@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { NotifyToastFn } from "../../shared/DashboardToastStack";
 import {
   type AccountRoadmapMode,
   type AccountRoadmapReport,
@@ -32,6 +33,7 @@ export interface AccountRoadmapSectionProps {
   onListResonatorBuilds?: () => Promise<SavedResonatorBuild[]>;
   onListTeams?: () => Promise<SavedTeam[]>;
   onGenerateAccountRoadmap?: (request: AccountRoadmapRequest) => Promise<AccountRoadmapReport>;
+  onNotify?: NotifyToastFn;
 }
 
 const CUSTOM_FOCUS_TEAM_VALUE = "__custom_focus_team__";
@@ -71,6 +73,144 @@ const ACTION_KIND_TONE_CLASSES: Record<RoadmapActionKind, string> = {
 function formatSignedPct(value: number, decimals = 2): string {
   const safe = Number.isFinite(value) ? value : 0;
   return `${safe >= 0 ? "+" : ""}${safe.toFixed(decimals)}%`;
+}
+
+function escapeMarkdownCell(value: string): string {
+  return value.replace(/\|/g, "\\|").replace(/\r?\n/g, " ");
+}
+
+function formatRoadmapModeLabel(mode: AccountRoadmapMode): string {
+  return ROADMAP_MODES.find((opt) => opt.value === mode)?.label ?? mode;
+}
+
+function formatStoppingProfileLabel(profile: EchoStoppingProfile): string {
+  return STOPPING_PROFILES.find((opt) => opt.value === profile)?.label ?? profile;
+}
+
+function formatEchoVerdictMarkdown(diag: EchoSlotDiagnostic): string {
+  if (diag.verdict === "sufficient_stop") {
+    return "Suffisant ✓";
+  }
+  if (diag.verdict === "tune_owned_stock") {
+    return `Tuner +0 (×${diag.matching_plus0_stock_count})`;
+  }
+  return "Re-farmer";
+}
+
+export function formatAccountRoadmapMarkdown(report: AccountRoadmapReport): string {
+  const lines: string[] = [];
+  const styleLabel = report.rotation_style === "quickswap" ? "Quickswap" : "Classique (Standard)";
+  const policyLabel =
+    report.gear_sharing_policy === "strict_no_share"
+      ? "Strict (Zéro partage)"
+      : "ToA (Swap entre teams)";
+  const invModeLabel =
+    report.resource_inventory_mode === "detailed" ? "Mode Détaillé" : "Mode Rapide";
+
+  lines.push("# Roadmap Compte — Wuthering Waves");
+  lines.push("");
+  lines.push(
+    `- **Mode** : ${formatRoadmapModeLabel(report.mode)} · **Style** : ${styleLabel} · **Partage** : ${policyLabel}`,
+  );
+  lines.push(
+    `- **Seuil d'arrêt Échos** : ${formatStoppingProfileLabel(report.stopping_profile)} (< ${report.stopping_threshold_pct_per_1000_wp.toFixed(2)}% DPS / 1000 WP)`,
+  );
+  lines.push(
+    `- **Seuil équipe prête** : ${formatNumber(report.target_ready_dps, 0)} DPS · **Stock déduit** : ${invModeLabel}`,
+  );
+
+  lines.push("");
+  lines.push("## Maturité des Équipes");
+  lines.push("");
+  if (report.teams.length === 0) {
+    lines.push("_Aucune équipe retenue._");
+  } else {
+    lines.push("| Team | DPS Actuel | Seuil | Statut | Prochain Focus |");
+    lines.push("| --- | ---: | ---: | --- | --- |");
+    for (const team of report.teams) {
+      const status = team.is_ready ? "Prête ✓" : `À monter (${team.readiness_pct.toFixed(0)}%)`;
+      lines.push(
+        `| ${escapeMarkdownCell(team.team_name)} | ${formatNumber(team.current_dps, 0)} DPS | ${formatNumber(team.target_ready_dps, 0)} DPS | ${status} | ${escapeMarkdownCell(team.recommended_next_focus)} |`,
+      );
+    }
+  }
+
+  lines.push("");
+  lines.push("## Liste de Courses Nette");
+  lines.push("");
+  const savedWp =
+    report.total_gross_waveplates > report.total_net_waveplates
+      ? report.total_gross_waveplates - report.total_net_waveplates
+      : 0;
+  const wpSummary =
+    savedWp > 0
+      ? `**${formatNumber(report.total_net_waveplates, 0)} WP nettes** (brut ${formatNumber(report.total_gross_waveplates, 0)} WP · -${formatNumber(savedWp, 0)} WP stock)`
+      : `**${formatNumber(report.total_net_waveplates, 0)} WP nettes** (brut ${formatNumber(report.total_gross_waveplates, 0)} WP)`;
+  lines.push(
+    `- **Waveplates** : ${wpSummary} · **Durée estimée** : ~${report.total_estimated_days.toFixed(1)} jours`,
+  );
+
+  const mat = report.shopping_list;
+  const forgeryLabel = mat.forgery_weapon_type
+    ? `Forgery (Or · ${mat.forgery_weapon_type})`
+    : "Forgery (Or)";
+  const materialEntries: Array<[string, number]> = [
+    ["Shell Credits", mat.shell_credits],
+    ["EXP Perso", mat.resonator_exp],
+    ["EXP Arme", mat.weapon_exp],
+    ["EXP Écho", mat.echo_exp],
+    [forgeryLabel, mat.forgery_gold],
+    ["Boss Hebdo", mat.weekly_boss_mats],
+    ["Premium Tuners", mat.premium_tuners],
+    ["Runs Tacet Field", mat.tacet_field_runs],
+  ];
+  for (const [label, amount] of materialEntries) {
+    if (amount > 0) {
+      lines.push(`- **${label}** : ${formatNumber(amount, 0)}`);
+    }
+  }
+
+  lines.push("");
+  lines.push("## Plan d'Action Prioritaire");
+  lines.push("");
+  if (report.actions.length === 0) {
+    lines.push("_Aucune action prioritaire restante._");
+  } else {
+    for (const action of report.actions) {
+      const kindLabel = ACTION_KIND_LABELS[action.kind] ?? action.kind;
+      lines.push(
+        `${action.rank}. **[#${action.rank} · ${kindLabel}] ${action.resonator_name} (${action.team_name})** — ${action.title} (${action.current_state} → ${action.target_state}) : **${formatSignedPct(action.team_dps_gain_pct)} DPS** (+${formatNumber(action.team_dps_gain, 0)} DPS), **${formatNumber(action.net_waveplates, 0)} WP nettes** (~${action.estimated_days.toFixed(1)} j), ROI **${formatSignedPct(action.roi_pct_per_100_wp)} / 100 WP**`,
+      );
+    }
+  }
+
+  lines.push("");
+  lines.push("## Diagnostic Échos & Seuils d'Arrêt");
+  lines.push("");
+  lines.push(
+    `- **Suffisant ✓** : ${report.stopped_echo_count} · **Tuner +0** : ${report.tune_stock_echo_count} · **Re-farmer** : ${report.refarm_echo_count}`,
+  );
+  if (report.echo_diagnostics.length > 0) {
+    lines.push("");
+    lines.push("| Perso | Slot | Écho | RV% | Gain / 1000 WP | Verdict |");
+    lines.push("| --- | --- | --- | ---: | ---: | --- |");
+    for (const diag of report.echo_diagnostics) {
+      lines.push(
+        `| ${escapeMarkdownCell(diag.resonator_name)} | #${diag.slot_index + 1} | ${escapeMarkdownCell(diag.echo_name)} (C${diag.cost} · ${escapeMarkdownCell(diag.sonata_set)}) | ${diag.roll_value_pct.toFixed(1)}% | ${formatSignedPct(diag.marginal_team_dps_gain_pct_per_1000_wp)} | ${formatEchoVerdictMarkdown(diag)} |`,
+      );
+    }
+  }
+
+  if (report.warnings.length > 0) {
+    lines.push("");
+    lines.push("## Avertissements");
+    lines.push("");
+    for (const warning of report.warnings) {
+      lines.push(`- ⚠ ${warning}`);
+    }
+  }
+
+  return lines.join("\n");
 }
 
 function buildMissingMaterialsPills(mat: RoadmapMaterialRequirement): string[] {
@@ -144,6 +284,7 @@ export function AccountRoadmapSection({
   onListResonatorBuilds = listResonatorBuilds,
   onListTeams = listTeams,
   onGenerateAccountRoadmap = generateAccountRoadmap,
+  onNotify,
 }: AccountRoadmapSectionProps) {
   const hasInitialCustomFocus =
     requestedFocusKey > 0 &&
@@ -181,6 +322,7 @@ export function AccountRoadmapSection({
   const [report, setReport] = useState<AccountRoadmapReport | null>(null);
   const [isLoading, setIsLoading] = useState<boolean>(false);
   const [error, setError] = useState<IpcError | null>(null);
+  const [copyStatus, setCopyStatus] = useState<string | null>(null);
 
   const hasRequestedOnceRef = useRef<boolean>(hasInitialCustomFocus);
   const lastAppliedFocusKeyRef = useRef<number>(requestedFocusKey);
@@ -327,6 +469,33 @@ export function AccountRoadmapSection({
       ? report.total_gross_waveplates - report.total_net_waveplates
       : 0;
 
+  const handleCopyMarkdown = async () => {
+    if (!report) {
+      return;
+    }
+    const markdown = formatAccountRoadmapMarkdown(report);
+    try {
+      if (typeof navigator === "undefined" || !navigator.clipboard?.writeText) {
+        throw new Error("Presse-papiers indisponible dans cet environnement.");
+      }
+      await navigator.clipboard.writeText(markdown);
+      setCopyStatus("Roadmap copiée en Markdown ✓");
+      onNotify?.({
+        tone: "success",
+        title: "Roadmap copiée (Markdown)",
+        detail: `${report.actions.length} action(s) · ${formatNumber(report.total_net_waveplates, 0)} WP nettes`,
+      });
+    } catch (err) {
+      const parsed = parseIpcError(err);
+      setCopyStatus(`Erreur copie : ${parsed.message}`);
+      onNotify?.({
+        tone: "error",
+        title: "Échec de la copie Markdown",
+        detail: parsed.message,
+      });
+    }
+  };
+
   return (
     <div className="page-stack" data-testid="account-roadmap-section">
       {/* Barre de contrôles */}
@@ -342,16 +511,33 @@ export function AccountRoadmapSection({
               farmer un Écho (« Suffisant ✓ »).
             </p>
           </div>
-          <button
-            type="button"
-            className="btn btn-primary"
-            data-testid="roadmap-generate-btn"
-            onClick={() => void runGenerate(activeRequest)}
-            disabled={isLoading}
-          >
-            {isLoading ? "Génération..." : "Générer la Roadmap"}
-          </button>
+          <div className="roadmap-header-actions">
+            <button
+              type="button"
+              className="btn btn-sm"
+              data-testid="roadmap-copy-markdown-btn"
+              onClick={() => void handleCopyMarkdown()}
+              disabled={!report}
+            >
+              Copier la Roadmap (Markdown)
+            </button>
+            <button
+              type="button"
+              className="btn btn-primary"
+              data-testid="roadmap-generate-btn"
+              onClick={() => void runGenerate(activeRequest)}
+              disabled={isLoading}
+            >
+              {isLoading ? "Génération..." : "Générer la Roadmap"}
+            </button>
+          </div>
         </div>
+
+        {copyStatus && (
+          <output className="hint-banner field-spaced" data-testid="roadmap-copy-status">
+            {copyStatus}
+          </output>
+        )}
 
         <div className="recommender-controls-grid" data-testid="roadmap-controls">
           {/* Mode de Roadmap */}

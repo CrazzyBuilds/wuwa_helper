@@ -8713,3 +8713,424 @@ fn lot31b_rover_nickname_setting_validates_and_drives_live_overview_scan() {
     assert_eq!(build.weapon_level, 1);
     assert_eq!(build.weapon_rank, 0);
 }
+
+#[test]
+fn lot32a_offline_box_import_dry_run_save_dedup_and_plateau_skipping() {
+    use image::codecs::png::PngEncoder;
+    use image::{ExtendedColorType, ImageEncoder};
+
+    let state = test_state();
+    let profile = HudCalibrationProfile::default_16_9();
+    let tmp_dir = std::env::temp_dir().join(format!(
+        "wuwa-helper-lot32a-box-import-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+    std::fs::create_dir_all(&tmp_dir).expect("create temp frames dir");
+
+    let write_png = |name: &str, frame: &Frame| {
+        let mut png_bytes = Vec::new();
+        PngEncoder::new(&mut png_bytes)
+            .write_image(
+                frame.rgba(),
+                frame.width(),
+                frame.height(),
+                ExtendedColorType::Rgba8,
+            )
+            .expect("encode png");
+        std::fs::write(tmp_dir.join(name), &png_bytes).expect("write png");
+    };
+
+    // Frame 0 (ts=0): near-black frame -> skipped
+    let black = SyntheticHudBuilder::new(640, 360, profile.clone())
+        .background([0, 0, 0, 255])
+        .build()
+        .expect("black frame");
+    write_png("00_black.png", &black);
+
+    // Frame 1 (ts=500): Jinhsi Overview
+    let overview = SyntheticHudBuilder::new(640, 360, profile.clone())
+        .background([24, 28, 36, 255])
+        .fill_rect(profile.resonator_panel, [60, 72, 96, 255])
+        .build()
+        .expect("overview frame");
+    write_png("01_overview_jinhsi.png", &overview);
+
+    // Frame 2 (ts=1000): Identical duplicate of Frame 1 -> skipped by plateau filter
+    write_png("02_overview_jinhsi_dup.png", &overview);
+
+    // Frame 3 (ts=1500): Jinhsi Weapon tab (Ages of Harvest Lv.90 R1)
+    let weapon_tab = SyntheticHudBuilder::new(640, 360, profile.clone())
+        .background([24, 28, 36, 255])
+        .fill_rect(profile.resonator_panel, [110, 82, 56, 255])
+        .build()
+        .expect("weapon tab frame");
+    write_png("03_weapon_jinhsi.png", &weapon_tab);
+
+    // Frame 4 (ts=2000): Forte screen (same right sidebar as Overview -> attaches to Jinhsi)
+    let forte = SyntheticHudBuilder::new(640, 360, profile.clone())
+        .background([24, 28, 36, 255])
+        .fill_rect(
+            NormalizedRect {
+                x: 0.024,
+                y: 0.535,
+                w: 0.030,
+                h: 0.060,
+            },
+            [235, 205, 115, 255],
+        )
+        .fill_rect(
+            NormalizedRect {
+                x: 0.20,
+                y: 0.50,
+                w: 0.60,
+                h: 0.40,
+            },
+            [70, 58, 92, 255],
+        )
+        .build()
+        .expect("forte frame");
+    write_png("04_forte_jinhsi.png", &forte);
+
+    // Frame 5 (ts=2500): Resonance Chain screen (5th left-sidebar star tab highlighted gold)
+    let chain = SyntheticHudBuilder::new(640, 360, profile.clone())
+        .background([24, 28, 36, 255])
+        .fill_rect(
+            NormalizedRect {
+                x: 0.030,
+                y: 0.655,
+                w: 0.018,
+                h: 0.035,
+            },
+            [235, 205, 115, 255],
+        )
+        .fill_rect(
+            NormalizedRect {
+                x: 0.20,
+                y: 0.50,
+                w: 0.60,
+                h: 0.40,
+            },
+            [52, 84, 108, 255],
+        )
+        .build()
+        .expect("chain frame");
+    write_png("05_chain_jinhsi.png", &chain);
+
+    // Frame 6 (ts=3000): Echo details panel (Havoc Dreadmane +25, 5 substats)
+    let echo_frame = SyntheticHudBuilder::new(640, 360, profile.clone())
+        .background([24, 28, 36, 255])
+        .fill_rect(profile.echo_details_panel, [48, 96, 80, 255])
+        .build()
+        .expect("echo frame");
+    write_png("06_echo_dreadmane.png", &echo_frame);
+
+    // Frame 7 (ts=3500): Unequipped Backpack Weapon (Stringmaster Lv.80 R1)
+    let bag_weapon = SyntheticHudBuilder::new(640, 360, profile.clone())
+        .background([24, 28, 36, 255])
+        .fill_rect(profile.echo_details_panel, [128, 66, 58, 255])
+        .build()
+        .expect("backpack weapon frame");
+    write_png("07_backpack_weapon.png", &bag_weapon);
+
+    // Stub OCR keyed by frame timestamp_ms (`idx * 500` at 2.0 FPS) and ROI side (left
+    // `resonator_panel` vs right `echo_details_panel`, matching real in-game screen layouts).
+    let (lw, lh, lrgba) = wuwa_capture::roi::crop_roi_rgba(&overview, profile.resonator_panel)
+        .expect("crop left roi");
+    let lpre_w = wuwa_capture::roi::preprocess_dark_panel_for_ocr(lw, lh, &lrgba, 16, 0)
+        .expect("pre left roi")
+        .width();
+    let (rw, rh, rrgba) = wuwa_capture::roi::crop_roi_rgba(&echo_frame, profile.echo_details_panel)
+        .expect("crop right roi");
+    let rpre_w = wuwa_capture::roi::preprocess_dark_panel_for_ocr(rw, rh, &rrgba, 16, 0)
+        .expect("pre right roi")
+        .width();
+
+    let make_stub_ocr = move || {
+        StubOcrEngine::with_fn(move |f| {
+            let is_left_panel = f.width() == lw || f.width() == lpre_w;
+            let is_right_panel = f.width() == rw || f.width() == rpre_w;
+            match f.timestamp_ms {
+                500 if is_left_panel => {
+                    Ok("Jinhsi\nLv. 90/90\nHP 14800\nATK 2340\nDEF 1180".to_string())
+                }
+                1500 if is_left_panel => {
+                    Ok("Ages of Harvest\nLv. 90/90\nSyntonize Rank 1\nATK 587".to_string())
+                }
+                2000 => Ok("Lv.10/10\nLv.10/10\nLv.10/10\nLv.10/10\nLv.6/10".to_string()),
+                3000 if is_right_panel => Ok("\
+Havoc Dreadmane
+Cost 3
++25
+Sonata Effect: Sun-sinking Eclipse
+Havoc DMG Bonus 30.0%
+ATK 100
+Crit. Rate 8.1%
+Crit. DMG 16.2%
+ATK 8.6%
+Energy Regen 10.0%
+Resonance Skill DMG Bonus 9.4%"
+                    .to_string()),
+                3500 if is_right_panel => {
+                    Ok("Stringmaster\nLv. 80/80\nSyntonize Rank 1\nATK 450".to_string())
+                }
+                _ => Ok(String::new()),
+            }
+        })
+    };
+
+    // 1. Dry-run preview (`save_to_db: false`) must report counts accurately WITHOUT writing SQLite.
+    let dry_req = OfflineBoxImportRequest {
+        source_path: tmp_dir.display().to_string(),
+        fps: 2.0,
+        save_to_db: false,
+    };
+    let dry_report =
+        import_account_from_video_or_folder_with_ocr(&state, &dry_req, &make_stub_ocr())
+            .expect("dry-run import succeeds");
+    assert_eq!(dry_report.source_kind, "frames_dir");
+    assert_eq!(dry_report.total_frames_scanned, 8);
+    assert_eq!(dry_report.skipped_frames, 2);
+    assert_eq!(dry_report.stable_frames_analyzed, 6);
+    assert_eq!(dry_report.echoes_saved, 1);
+    assert_eq!(dry_report.echoes_duplicates, 0);
+    assert_eq!(dry_report.resonators_updated, 1);
+    assert_eq!(dry_report.forte_screens_parsed, 1);
+    assert_eq!(dry_report.chains_parsed, 1);
+    assert_eq!(dry_report.weapons_saved, 2);
+    assert_eq!(dry_report.weapons_duplicates, 0);
+    assert_eq!(dry_report.imported_resonator_names, vec!["Jinhsi"]);
+    assert_eq!(
+        dry_report.imported_weapon_names,
+        vec!["Ages of Harvest", "Stringmaster"]
+    );
+
+    assert!(
+        list_echoes_impl(&state).expect("list echoes").is_empty(),
+        "dry-run must NOT write Echoes to SQLite"
+    );
+    assert!(
+        list_resonator_builds_impl(&state)
+            .expect("list builds")
+            .is_empty(),
+        "dry-run must NOT write Resonator builds to SQLite"
+    );
+    assert!(
+        list_owned_weapons_impl(&state)
+            .expect("list weapons")
+            .is_empty(),
+        "dry-run must NOT write OwnedWeapons to SQLite"
+    );
+
+    // 2. Real persistence (`save_to_db: true`) must commit all entities cleanly to SQLite.
+    let save_req = OfflineBoxImportRequest {
+        source_path: tmp_dir.display().to_string(),
+        fps: 2.0,
+        save_to_db: true,
+    };
+    let save_report =
+        import_account_from_video_or_folder_with_ocr(&state, &save_req, &make_stub_ocr())
+            .expect("real import succeeds");
+    assert_eq!(save_report.echoes_saved, 1);
+    assert_eq!(save_report.echoes_duplicates, 0);
+    assert_eq!(save_report.resonators_updated, 1);
+    assert_eq!(save_report.forte_screens_parsed, 1);
+    assert_eq!(save_report.chains_parsed, 1);
+    assert_eq!(save_report.weapons_saved, 2);
+    assert_eq!(save_report.weapons_duplicates, 0);
+    assert_eq!(save_report.imported_resonator_names, vec!["Jinhsi"]);
+    assert_eq!(
+        save_report.imported_weapon_names,
+        vec!["Ages of Harvest", "Stringmaster"]
+    );
+
+    let saved_echoes = list_echoes_impl(&state).expect("list echoes after save");
+    assert_eq!(saved_echoes.len(), 1);
+    assert_eq!(saved_echoes[0].name, "Havoc Dreadmane");
+    assert_eq!(saved_echoes[0].substats.len(), 5);
+
+    let saved_builds = list_resonator_builds_impl(&state).expect("list builds after save");
+    assert_eq!(saved_builds.len(), 1);
+    assert_eq!(saved_builds[0].resonator_id, "jinhsi");
+    assert_eq!(saved_builds[0].level, 90);
+    assert_eq!(
+        saved_builds[0].weapon_id.as_deref(),
+        Some("ages_of_harvest")
+    );
+    assert_eq!(saved_builds[0].weapon_level, 90);
+    assert_eq!(saved_builds[0].weapon_rank, 1);
+
+    let saved_weapons = list_owned_weapons_impl(&state).expect("list weapons after save");
+    assert_eq!(saved_weapons.len(), 2);
+    assert!(saved_weapons.iter().any(|w| {
+        w.weapon_id == "ages_of_harvest" && w.equipped_by_resonator.as_deref() == Some("jinhsi")
+    }));
+    assert!(saved_weapons.iter().any(|w| {
+        w.weapon_id == "stringmaster" && w.level == 80 && w.equipped_by_resonator.is_none()
+    }));
+
+    // 3. Re-importing the exact same folder must count Echo & Weapons as duplicates (zero new writes).
+    let second_report =
+        import_account_from_video_or_folder_with_ocr(&state, &save_req, &make_stub_ocr())
+            .expect("second import succeeds");
+    assert_eq!(second_report.echoes_saved, 0);
+    assert_eq!(second_report.echoes_duplicates, 1);
+    assert_eq!(second_report.weapons_saved, 0);
+    assert_eq!(second_report.weapons_duplicates, 2);
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+#[test]
+fn lot32a_offline_box_import_missing_path_empty_dir_and_request_defaults() {
+    let state = test_state();
+
+    // Verify serde defaults match the shared IPC contract (`fps = 2.0`, `save_to_db = true`).
+    let parsed: OfflineBoxImportRequest =
+        serde_json::from_str(r#"{"source_path": "/tmp/box"}"#).expect("deserialize defaults");
+    assert!((parsed.fps - 2.0).abs() < 1e-9);
+    assert!(parsed.save_to_db);
+
+    // Missing path returns INVALID_INPUT with clear French message.
+    let missing_err = import_account_from_video_or_folder_impl(
+        &state,
+        &OfflineBoxImportRequest {
+            source_path: "/nonexistent/path/to/wuwa_box_recording_xyz.mp4".to_string(),
+            fps: 2.0,
+            save_to_db: true,
+        },
+    )
+    .expect_err("missing path must fail");
+    assert_eq!(missing_err.code, "INVALID_INPUT");
+    assert!(
+        missing_err.message.contains("Chemin introuvable"),
+        "expected French missing path error, got: {}",
+        missing_err.message
+    );
+
+    // Empty directory returns INVALID_INPUT.
+    let empty_dir = std::env::temp_dir().join(format!(
+        "wuwa-helper-lot32a-empty-dir-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&empty_dir);
+    std::fs::create_dir_all(&empty_dir).expect("create empty dir");
+    let empty_err = import_account_from_video_or_folder_impl(
+        &state,
+        &OfflineBoxImportRequest {
+            source_path: empty_dir.display().to_string(),
+            fps: 2.0,
+            save_to_db: true,
+        },
+    )
+    .expect_err("empty dir must fail");
+    assert_eq!(empty_err.code, "INVALID_INPUT");
+
+    // Unsupported file extension returns INVALID_INPUT.
+    let txt_path = empty_dir.join("notes.txt");
+    std::fs::write(&txt_path, "not a video").expect("write txt");
+    let bad_ext_err = import_account_from_video_or_folder_impl(
+        &state,
+        &OfflineBoxImportRequest {
+            source_path: txt_path.display().to_string(),
+            fps: 2.0,
+            save_to_db: true,
+        },
+    )
+    .expect_err("unsupported extension must fail");
+    assert_eq!(bad_ext_err.code, "INVALID_INPUT");
+
+    let _ = std::fs::remove_dir_all(&empty_dir);
+}
+
+#[test]
+fn lot32a_offline_box_import_sidebar_switch_guard_prevents_forte_corruption() {
+    use image::codecs::png::PngEncoder;
+    use image::{ExtendedColorType, ImageEncoder};
+    use wuwa_capture::roi::RIGHT_SIDEBAR_PORTRAIT_ROI;
+
+    let state = test_state();
+    let profile = HudCalibrationProfile::default_16_9();
+    let tmp_dir = std::env::temp_dir().join(format!(
+        "wuwa-helper-lot32a-sidebar-guard-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+    std::fs::create_dir_all(&tmp_dir).expect("create sidebar guard dir");
+
+    let write_png = |name: &str, frame: &Frame| {
+        let mut png_bytes = Vec::new();
+        PngEncoder::new(&mut png_bytes)
+            .write_image(
+                frame.rgba(),
+                frame.width(),
+                frame.height(),
+                ExtendedColorType::Rgba8,
+            )
+            .expect("encode png");
+        std::fs::write(tmp_dir.join(name), &png_bytes).expect("write png");
+    };
+
+    // Frame 0 (ts=0): Jinhsi Overview with bright right portrait sidebar.
+    let overview = SyntheticHudBuilder::new(640, 360, profile.clone())
+        .background([24, 28, 36, 255])
+        .fill_rect(profile.resonator_panel, [60, 72, 96, 255])
+        .fill_rect(RIGHT_SIDEBAR_PORTRAIT_ROI, [210, 210, 210, 255])
+        .build()
+        .expect("overview frame");
+    write_png("00_overview.png", &overview);
+
+    // Frame 1 (ts=500): Forte screen after switching character on the right sidebar (dark sidebar).
+    let forte_switched = SyntheticHudBuilder::new(640, 360, profile.clone())
+        .background([24, 28, 36, 255])
+        .fill_rect(
+            NormalizedRect {
+                x: 0.024,
+                y: 0.535,
+                w: 0.030,
+                h: 0.060,
+            },
+            [235, 205, 115, 255],
+        )
+        .fill_rect(RIGHT_SIDEBAR_PORTRAIT_ROI, [20, 20, 20, 255])
+        .build()
+        .expect("forte switched frame");
+    write_png("01_forte_switched.png", &forte_switched);
+
+    let stub_ocr = StubOcrEngine::with_fn(|f| match f.timestamp_ms {
+        0 => Ok("Jinhsi\nLv. 90/90\nHP 14800\nATK 2340\nDEF 1180".to_string()),
+        500 => Ok("Lv.10/10\nLv.10/10\nLv.10/10\nLv.10/10\nLv.10/10".to_string()),
+        _ => Ok(String::new()),
+    });
+
+    let report = import_account_from_video_or_folder_with_ocr(
+        &state,
+        &OfflineBoxImportRequest {
+            source_path: tmp_dir.display().to_string(),
+            fps: 2.0,
+            save_to_db: true,
+        },
+        &stub_ocr,
+    )
+    .expect("import with sidebar switch succeeds");
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+
+    assert_eq!(report.forte_screens_parsed, 1);
+    assert!(
+        report
+            .warnings
+            .iter()
+            .any(|w| w.contains("Changement de perso détecté hors Aperçu")),
+        "expected sidebar switch warning, got: {:?}",
+        report.warnings
+    );
+
+    let builds = list_resonator_builds_impl(&state).expect("list builds");
+    assert_eq!(builds.len(), 1);
+    assert_eq!(
+        builds[0].forte_levels,
+        [1, 1, 1, 1, 1],
+        "Jinhsi's Forte levels must NOT be corrupted after a character switch"
+    );
+}

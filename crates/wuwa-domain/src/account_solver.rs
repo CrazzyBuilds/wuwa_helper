@@ -15,6 +15,7 @@ use std::collections::{HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 
+use crate::damage::resistance_multiplier;
 use crate::echo::{Echo, EchoCost, MainStatKind, SubstatKind, SubstatRoll};
 use crate::error::DomainError;
 use crate::model::{DamageKind, Element, EnemyProfile, ResonatorStats, ScalingStat, WeaponStats};
@@ -169,6 +170,13 @@ pub struct AccountTeamSolverConstraints {
     /// If non-empty, prioritize/require pinned Resonators in top teams and disjoint solutions.
     #[serde(default)]
     pub pinned_resonator_ids: Vec<String>,
+    /// Teamwide combat stage buffs applied to every member during simulation (e.g., ToA floor buffs).
+    #[serde(default)]
+    pub stage_buffs: ActiveBuffs,
+    /// Optional per-element enemy resistance overrides as decimals (e.g., `Havoc => 0.40`).
+    /// Unlisted elements inherit `enemy.base_resistance`.
+    #[serde(default)]
+    pub enemy_resistances_by_element: HashMap<Element, f64>,
 }
 
 impl Default for AccountTeamSolverConstraints {
@@ -183,6 +191,8 @@ impl Default for AccountTeamSolverConstraints {
             required_elements: Vec::new(),
             excluded_elements: Vec::new(),
             pinned_resonator_ids: Vec::new(),
+            stage_buffs: ActiveBuffs::default(),
+            enemy_resistances_by_element: HashMap::new(),
         }
     }
 }
@@ -312,6 +322,9 @@ pub struct AccountTeamRecommendations {
     pub unused_owned_resonator_ids: Vec<String>,
     /// Non-fatal informational warnings in French.
     pub warnings: Vec<String>,
+    /// Active Tower of Adversity floor display name when solved against a ToA floor preset.
+    #[serde(default)]
+    pub active_toa_floor_name: Option<String>,
 }
 
 /// Precomputed lightweight metadata for an inventory Echo to keep per-member picking blazingly fast.
@@ -360,6 +373,15 @@ pub fn solve_account_teams(
     input: &AccountSolverInput,
 ) -> Result<AccountTeamRecommendations, DomainError> {
     input.constraints.enemy.validate()?;
+    input.constraints.stage_buffs.validate()?;
+    for &res in input.constraints.enemy_resistances_by_element.values() {
+        if !res.is_finite() {
+            return Err(DomainError::InvalidStat {
+                field: "enemy_resistances_by_element",
+                value: res,
+            });
+        }
+    }
 
     let constraints = &input.constraints;
     let top_n = constraints.top_n.clamp(1, 20);
@@ -468,7 +490,7 @@ pub fn solve_account_teams(
             let identity_slot = *identity_slot_by_key
                 .entry(vigor_identity)
                 .or_insert(next_slot);
-            prepare_resonator(entry, constraints.sort_by, identity_slot)
+            prepare_resonator(entry, constraints, identity_slot)
         })
         .collect();
     let distinct_identity_count = identity_slot_by_key.len();
@@ -570,6 +592,7 @@ pub fn solve_account_teams(
             disjoint_total_potential_dps,
             unused_owned_resonator_ids: unused,
             warnings,
+            active_toa_floor_name: None,
         });
     }
 
@@ -704,6 +727,7 @@ pub fn solve_account_teams(
         disjoint_total_potential_dps,
         unused_owned_resonator_ids,
         warnings,
+        active_toa_floor_name: None,
     })
 }
 
@@ -730,6 +754,7 @@ fn empty_recommendations(
         disjoint_total_potential_dps: 0.0,
         unused_owned_resonator_ids,
         warnings,
+        active_toa_floor_name: None,
     }
 }
 
@@ -861,7 +886,7 @@ fn index_echo(echo: &Echo) -> IndexedEcho<'_> {
 
 fn prepare_resonator<'a>(
     entry: &'a AccountResonatorEntry,
-    sort_by: AccountTeamSortMetric,
+    constraints: &AccountTeamSolverConstraints,
     identity_slot: usize,
 ) -> PreparedResonator<'a> {
     let profile = &entry.profile;
@@ -881,7 +906,7 @@ fn prepare_resonator<'a>(
     let field_time = profile.base_field_time_secs.max(2.0);
     let mut solo_score = (mv_sum / field_time) * 10.0;
 
-    if sort_by == AccountTeamSortMetric::CurrentDps {
+    if constraints.sort_by == AccountTeamSortMetric::CurrentDps {
         let level_ratio = (f64::from(entry.level.clamp(1, 90)) / 90.0).powf(1.2);
         let avg_forte = entry
             .forte_levels
@@ -891,6 +916,22 @@ fn prepare_resonator<'a>(
             / 5.0;
         let forte_ratio = 0.55 + 0.45 * (avg_forte / 10.0);
         solo_score *= level_ratio * forte_ratio;
+    }
+
+    // Scale damage pre-screening proxy by per-element resistance overrides when active so
+    // non-resisted carries surface reliably even on large rosters.
+    if !is_pure_support {
+        if let Some(&el_res) = constraints
+            .enemy_resistances_by_element
+            .get(&entry.resonator_lvl90.element)
+        {
+            let base_mult = resistance_multiplier(constraints.enemy.effective_resistance());
+            if base_mult > EPSILON {
+                let effective_el_res = el_res - constraints.enemy.resistance_shred;
+                let el_mult = resistance_multiplier(effective_el_res);
+                solo_score *= (el_mult / base_mult).clamp(0.15, 2.0);
+            }
+        }
     }
 
     // Add value for team-wide supports so they remain strongly represented during screening.
@@ -1358,6 +1399,17 @@ fn evaluate_candidate_team(
             seq_buffs.energy_regen = 0.0;
         }
 
+        // Combine teamwide stage buffs with any per-element enemy resistance override:
+        // adjusting `res_shred` by `(base_resistance - element_res)` produces exact effective
+        // resistance `element_res - total_shred` across all 3 WuWa RES brackets.
+        let mut member_extra_buffs = constraints.stage_buffs.clone();
+        if let Some(&element_res) = constraints
+            .enemy_resistances_by_element
+            .get(&entry.resonator_lvl90.element)
+        {
+            member_extra_buffs.res_shred += constraints.enemy.base_resistance - element_res;
+        }
+
         current_members.push(CanonicalTeamMemberInput {
             resonator_lvl90: res_lvl90.clone(),
             weapon_lvl90: weapon.stats_lvl90.clone(),
@@ -1369,7 +1421,7 @@ fn evaluate_candidate_team(
             forte_bonus_nodes_unlocked: entry.forte_bonus_nodes_unlocked.min(10),
             echoes: echoes.clone(),
             profile: entry.profile.clone(),
-            extra_buffs: ActiveBuffs::default(),
+            extra_buffs: member_extra_buffs.clone(),
         });
 
         let pot_echoes = pad_potential_echoes(&prepared[idx], weapon, echoes);
@@ -1384,7 +1436,7 @@ fn evaluate_candidate_team(
             forte_bonus_nodes_unlocked: 10,
             echoes: pot_echoes,
             profile: entry.profile.clone(),
-            extra_buffs: ActiveBuffs::default(),
+            extra_buffs: member_extra_buffs,
         });
     }
 
@@ -1811,11 +1863,18 @@ fn pick_best_echoes_for_member(
 fn sonata_fits_member(set_key: &str, member: &PreparedResonator<'_>) -> bool {
     let el = member.entry.resonator_lvl90.element;
     match set_key {
-        "celestial_light" | "eternal_radiance" | "pact_of_neonlight_leap" => el == Element::Spectro,
-        "freezing_frost" | "frosty_resolve" => el == Element::Glacio,
-        "molten_rift" | "flaming_clawprint" | "flamewings_shadow" => el == Element::Fusion,
+        "celestial_light"
+        | "eternal_radiance"
+        | "pact_of_neonlight_leap"
+        | "rite_of_gilded_revelation" => el == Element::Spectro,
+        "freezing_frost" | "frosty_resolve" | "wishes_of_quiet_snowfall" => el == Element::Glacio,
+        "molten_rift" | "flaming_clawprint" | "flamewings_shadow" | "trailblazing_star" => {
+            el == Element::Fusion
+        }
         "void_thunder" | "crown_of_valor" => el == Element::Electro,
-        "sierra_gale" | "windward_pilgrimage" | "gusts_of_welkin" => el == Element::Aero,
+        "sierra_gale" | "windward_pilgrimage" | "gusts_of_welkin" | "sound_of_true_name" => {
+            el == Element::Aero
+        }
         "sun_sinking_eclipse"
         | "midnight_veil"
         | "dream_of_the_lost"
@@ -1828,7 +1887,7 @@ fn sonata_fits_member(set_key: &str, member: &PreparedResonator<'_>) -> bool {
         "moonlit_clouds" | "empyrean_anthem" | "law_of_harmony" => {
             member.is_pure_support || member.entry.profile.has_tag(ArchetypeTag::SubDps)
         }
-        "lingering_tunes" | "tidebreaking_courage" => true,
+        "lingering_tunes" | "tidebreaking_courage" | "reel_of_spliced_memories" => true,
         _ => true,
     }
 }
@@ -4704,6 +4763,196 @@ mod tests {
         assert!(
             sparse_res.warnings.iter().any(|w| w == expected_warning),
             "incomplete Echoes (< 4) in best_team should trigger underbuilt warning"
+        );
+    }
+
+    #[test]
+    fn toa_stage_buffs_and_per_element_resistances_shift_dps_and_team_rankings() {
+        // Two symmetric carries (Havoc vs Glacio) sharing the same universal sub-DPS and healer:
+        // Havoc carry has slightly higher base MV (42.0 vs 38.0), so on a neutral 10% RES enemy
+        // the Havoc team ranks #1.
+        let havoc_carry = make_resonator(
+            "havoc_carry",
+            "Havoc Carry",
+            Element::Havoc,
+            "Main DPS",
+            "Sword",
+            "sun_sinking_eclipse",
+            90,
+            10,
+            vec![ArchetypeTag::MainDps],
+            DamageKind::Skill,
+            42.0,
+            10.0,
+            10.0,
+            1.0,
+            false,
+            TargetedOutroRule::default(),
+        );
+        let glacio_carry = make_resonator(
+            "glacio_carry",
+            "Glacio Carry",
+            Element::Glacio,
+            "Main DPS",
+            "Sword",
+            "wishes_of_quiet_snowfall",
+            90,
+            10,
+            vec![ArchetypeTag::MainDps],
+            DamageKind::Liberation,
+            38.0,
+            10.0,
+            10.0,
+            1.0,
+            false,
+            TargetedOutroRule::default(),
+        );
+        let sub_buffer = make_resonator(
+            "sub_buffer",
+            "Sub Buffer",
+            Element::Electro,
+            "Sub-DPS",
+            "Pistols",
+            "moonlit_clouds",
+            90,
+            10,
+            vec![ArchetypeTag::SubDps],
+            DamageKind::Basic,
+            10.0,
+            5.0,
+            5.0,
+            1.0,
+            false,
+            TargetedOutroRule {
+                is_teamwide: false,
+                all_dmg_amp: 0.20,
+                ..TargetedOutroRule::default()
+            },
+        );
+        let healer = make_resonator(
+            "healer",
+            "Healer",
+            Element::Spectro,
+            "Support",
+            "Rectifier",
+            "rejuvenating_glow",
+            90,
+            10,
+            vec![ArchetypeTag::Support, ArchetypeTag::Healer],
+            DamageKind::Intro,
+            3.0,
+            4.0,
+            4.0,
+            1.0,
+            false,
+            TargetedOutroRule {
+                is_teamwide: true,
+                all_dmg_amp: 0.15,
+                ..TargetedOutroRule::default()
+            },
+        );
+
+        let roster = vec![havoc_carry, glacio_carry, sub_buffer, healer];
+
+        // 1. Baseline neutral floor (10% RES all, no stage buffs): Havoc Carry wins #1.
+        let baseline = solve_account_teams(&AccountSolverInput {
+            resonators: roster.clone(),
+            owned_weapons: Vec::new(),
+            reported_owned_weapon_count: None,
+            echoes: Vec::new(),
+            constraints: AccountTeamSolverConstraints {
+                top_n: 5,
+                enemy: EnemyProfile::standard(100, 0.10),
+                ..AccountTeamSolverConstraints::default()
+            },
+            initial_warnings: Vec::new(),
+        })
+        .expect("baseline solve");
+        let base_best = baseline.best_team.expect("baseline best team");
+        assert!(
+            base_best
+                .members
+                .iter()
+                .any(|m| m.resonator_id == "havoc_carry"),
+            "baseline #1 should feature havoc_carry, got {}",
+            base_best.suggested_name
+        );
+
+        // 2. Stage buffs (+30% ATK, +40% Liberation DMG) strictly boost team DPS.
+        let buffed = solve_account_teams(&AccountSolverInput {
+            resonators: roster.clone(),
+            owned_weapons: Vec::new(),
+            reported_owned_weapon_count: None,
+            echoes: Vec::new(),
+            constraints: AccountTeamSolverConstraints {
+                top_n: 5,
+                enemy: EnemyProfile::standard(100, 0.10),
+                stage_buffs: ActiveBuffs {
+                    atk_pct: 0.30,
+                    liberation_dmg_bonus: 0.40,
+                    ..ActiveBuffs::default()
+                },
+                ..AccountTeamSolverConstraints::default()
+            },
+            initial_warnings: Vec::new(),
+        })
+        .expect("buffed solve");
+        let buffed_best = buffed.best_team.expect("buffed best team");
+        assert!(
+            buffed_best.current_dps > base_best.current_dps * 1.10,
+            "stage_buffs must meaningfully boost DPS (base={:.1}, buffed={:.1})",
+            base_best.current_dps,
+            buffed_best.current_dps
+        );
+
+        // 3. Per-element enemy resistance override (Havoc RES 40%, Glacio RES 10%):
+        //    Havoc Carry loses 1/3 direct damage (0.60 / 0.90), flipping #1 to Glacio Carry!
+        let mut resistances = HashMap::new();
+        resistances.insert(Element::Havoc, 0.40);
+        resistances.insert(Element::Glacio, 0.10);
+        let resisted = solve_account_teams(&AccountSolverInput {
+            resonators: roster,
+            owned_weapons: Vec::new(),
+            reported_owned_weapon_count: None,
+            echoes: Vec::new(),
+            constraints: AccountTeamSolverConstraints {
+                top_n: 5,
+                enemy: EnemyProfile::standard(100, 0.10),
+                enemy_resistances_by_element: resistances,
+                ..AccountTeamSolverConstraints::default()
+            },
+            initial_warnings: Vec::new(),
+        })
+        .expect("resisted solve");
+        let resisted_best = resisted.best_team.expect("resisted best team");
+        assert!(
+            resisted_best
+                .members
+                .iter()
+                .any(|m| m.resonator_id == "glacio_carry"),
+            "40% Havoc RES should flip #1 to glacio_carry, got {}",
+            resisted_best.suggested_name
+        );
+
+        let havoc_team_under_res = resisted
+            .top_teams
+            .iter()
+            .find(|t| t.team_key == base_best.team_key)
+            .expect("havoc team still present in top_teams");
+        let havoc_member_base = base_best
+            .members
+            .iter()
+            .find(|m| m.resonator_id == "havoc_carry")
+            .expect("havoc member base");
+        let havoc_member_res = havoc_team_under_res
+            .members
+            .iter()
+            .find(|m| m.resonator_id == "havoc_carry")
+            .expect("havoc member under 40% RES");
+        let ratio = havoc_member_res.current_dps / havoc_member_base.current_dps;
+        assert!(
+            (ratio - (0.60 / 0.90)).abs() < 1e-6,
+            "40% Havoc RES must scale Havoc member DPS by exact 0.60/0.90 bracket ratio (got {ratio:.6})"
         );
     }
 }

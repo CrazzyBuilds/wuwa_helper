@@ -883,7 +883,7 @@ mod tests {
             StaticDataset::load_from_dir(&real_v1_dir()).expect("real data/v1 should load cleanly");
 
         assert_eq!(dataset.schema_version, "v1");
-        assert_eq!(dataset.sonata_sets.len(), 26);
+        assert_eq!(dataset.sonata_sets.len(), 30);
         assert_eq!(dataset.resonators.len(), 60);
         assert_eq!(dataset.weapons.len(), 106);
         assert_eq!(dataset.toa_floors.len(), 12);
@@ -967,6 +967,39 @@ mod tests {
         assert!(dataset.sonata_set("flaming_clawprint").is_some());
         assert!(dataset.sonata_set("flamewings_shadow").is_some());
         assert!(dataset.sonata_set("rite_of_gilded_revelation").is_some());
+        assert!(dataset.sonata_set("sound_of_true_name").is_some());
+        assert!(dataset.sonata_set("trailblazing_star").is_some());
+        assert!(dataset.sonata_set("wishes_of_quiet_snowfall").is_some());
+        assert!(dataset.sonata_set("reel_of_spliced_memories").is_some());
+        for new_sonata_id in [
+            "sound_of_true_name",
+            "trailblazing_star",
+            "wishes_of_quiet_snowfall",
+            "reel_of_spliced_memories",
+        ] {
+            for cost in [4_u8, 3_u8, 1_u8] {
+                assert!(
+                    dataset.echoes.iter().any(|e| e.cost == cost
+                        && e.sonata_set_ids.iter().any(|id| id == new_sonata_id)),
+                    "new sonata '{new_sonata_id}' must have at least one Cost {cost} Echo in echoes.json"
+                );
+            }
+        }
+        for (res_id, expected_sonata) in [
+            ("sigrika", "sound_of_true_name"),
+            ("aemeath", "trailblazing_star"),
+            ("jingran", "trailblazing_star"),
+            ("hiyuki", "wishes_of_quiet_snowfall"),
+            ("lucilla", "wishes_of_quiet_snowfall"),
+            ("qingxiao", "reel_of_spliced_memories"),
+        ] {
+            let res = dataset.require_resonator(res_id).expect("resonator exists");
+            assert_eq!(
+                res.recommended_sonata_id.as_deref(),
+                Some(expected_sonata),
+                "unexpected recommended_sonata_id for '{res_id}'"
+            );
+        }
 
         let mornye = dataset.resonator("mornye").expect("mornye exists");
         assert_eq!(mornye.element, Element::Fusion);
