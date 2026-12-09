@@ -1,9 +1,7 @@
 [
   {
     "resonator_id": "jinhsi",
-    "archetype_tags": [
-      "main_dps"
-    ],
+    "archetype_tags": ["main_dps"],
     "base_field_time_secs": 12.5,
     "quickswap_field_time_secs": 11.5,
     "quickswap_mv_multiplier": 1.0,
@@ -81,9 +79,7 @@
   },
   {
     "resonator_id": "camellya",
-    "archetype_tags": [
-      "main_dps"
-    ],
+    "archetype_tags": ["main_dps"],
     "base_field_time_secs": 14.0,
     "quickswap_field_time_secs": 13.6,
     "quickswap_mv_multiplier": 1.0,
@@ -150,10 +146,7 @@
   },
   {
     "resonator_id": "shorekeeper",
-    "archetype_tags": [
-      "support",
-      "healer"
-    ],
+    "archetype_tags": ["support", "healer"],
     "base_field_time_secs": 5.5,
     "quickswap_field_time_secs": 5.0,
     "quickswap_mv_multiplier": 1.0,
@@ -211,10 +204,7 @@
   },
   {
     "resonator_id": "sanhua",
-    "archetype_tags": [
-      "sub_dps",
-      "quickswap_friendly"
-    ],
+    "archetype_tags": ["sub_dps", "quickswap_friendly"],
     "base_field_time_secs": 4.2,
     "quickswap_field_time_secs": 3.6,
     "quickswap_mv_multiplier": 1.02,
@@ -269,10 +259,7 @@
   },
   {
     "resonator_id": "carlotta",
-    "archetype_tags": [
-      "main_dps",
-      "quickswap_friendly"
-    ],
+    "archetype_tags": ["main_dps", "quickswap_friendly"],
     "base_field_time_secs": 12.0,
     "quickswap_field_time_secs": 10.2,
     "quickswap_mv_multiplier": 1.05,
@@ -342,10 +329,7 @@
   },
   {
     "resonator_id": "changli",
-    "archetype_tags": [
-      "sub_dps",
-      "quickswap_friendly"
-    ],
+    "archetype_tags": ["sub_dps", "quickswap_friendly"],
     "base_field_time_secs": 9.0,
     "quickswap_field_time_secs": 7.0,
     "quickswap_mv_multiplier": 1.08,
@@ -404,9 +388,7 @@
   },
   {
     "resonator_id": "jiyan",
-    "archetype_tags": [
-      "main_dps"
-    ],
+    "archetype_tags": ["main_dps"],
     "base_field_time_secs": 14.0,
     "quickswap_field_time_secs": 13.5,
     "quickswap_mv_multiplier": 1.0,
@@ -454,10 +436,7 @@
   },
   {
     "resonator_id": "xiangli_yao",
-    "archetype_tags": [
-      "main_dps",
-      "quickswap_friendly"
-    ],
+    "archetype_tags": ["main_dps", "quickswap_friendly"],
     "base_field_time_secs": 12.0,
     "quickswap_field_time_secs": 10.0,
     "quickswap_mv_multiplier": 1.05,
@@ -512,11 +491,7 @@
   },
   {
     "resonator_id": "yinlin",
-    "archetype_tags": [
-      "sub_dps",
-      "coordinated_attacker",
-      "quickswap_friendly"
-    ],
+    "archetype_tags": ["sub_dps", "coordinated_attacker", "quickswap_friendly"],
     "base_field_time_secs": 6.5,
     "quickswap_field_time_secs": 5.2,
     "quickswap_mv_multiplier": 1.03,
@@ -572,11 +547,7 @@
   },
   {
     "resonator_id": "zhezhi",
-    "archetype_tags": [
-      "sub_dps",
-      "coordinated_attacker",
-      "battery"
-    ],
+    "archetype_tags": ["sub_dps", "coordinated_attacker", "battery"],
     "base_field_time_secs": 6.0,
     "quickswap_field_time_secs": 5.4,
     "quickswap_mv_multiplier": 1.0,
@@ -623,11 +594,7 @@
   },
   {
     "resonator_id": "verina",
-    "archetype_tags": [
-      "support",
-      "healer",
-      "coordinated_attacker"
-    ],
+    "archetype_tags": ["support", "healer", "coordinated_attacker"],
     "base_field_time_secs": 4.2,
     "quickswap_field_time_secs": 3.8,
     "quickswap_mv_multiplier": 1.0,
@@ -667,10 +634,7 @@
   },
   {
     "resonator_id": "mortefi",
-    "archetype_tags": [
-      "sub_dps",
-      "coordinated_attacker"
-    ],
+    "archetype_tags": ["sub_dps", "coordinated_attacker"],
     "base_field_time_secs": 5.0,
     "quickswap_field_time_secs": 4.6,
     "quickswap_mv_multiplier": 1.0,
@@ -717,11 +681,7 @@
   },
   {
     "resonator_id": "phoebe",
-    "archetype_tags": [
-      "sub_dps",
-      "spectro_frazzle_applier",
-      "spectro_frazzle_detonator"
-    ],
+    "archetype_tags": ["sub_dps", "spectro_frazzle_applier", "spectro_frazzle_detonator"],
     "base_field_time_secs": 7.0,
     "quickswap_field_time_secs": 6.4,
     "quickswap_mv_multiplier": 1.0,
@@ -776,10 +736,7 @@
   },
   {
     "resonator_id": "encore",
-    "archetype_tags": [
-      "main_dps",
-      "quickswap_friendly"
-    ],
+    "archetype_tags": ["main_dps", "quickswap_friendly"],
     "base_field_time_secs": 12.5,
     "quickswap_field_time_secs": 10.6,
     "quickswap_mv_multiplier": 1.05,
@@ -834,10 +791,7 @@
   },
   {
     "resonator_id": "phrolova",
-    "archetype_tags": [
-      "main_dps",
-      "echo_skill_dps"
-    ],
+    "archetype_tags": ["main_dps", "echo_skill_dps"],
     "base_field_time_secs": 11.5,
     "quickswap_field_time_secs": 10.8,
     "quickswap_mv_multiplier": 1.0,
@@ -904,10 +858,7 @@
   },
   {
     "resonator_id": "rover_havoc",
-    "archetype_tags": [
-      "main_dps",
-      "quickswap_friendly"
-    ],
+    "archetype_tags": ["main_dps", "quickswap_friendly"],
     "base_field_time_secs": 11.5,
     "quickswap_field_time_secs": 9.5,
     "quickswap_mv_multiplier": 1.03,
@@ -962,11 +913,7 @@
   },
   {
     "resonator_id": "rover_spectro",
-    "archetype_tags": [
-      "sub_dps",
-      "spectro_frazzle_applier",
-      "quickswap_friendly"
-    ],
+    "archetype_tags": ["sub_dps", "spectro_frazzle_applier", "quickswap_friendly"],
     "base_field_time_secs": 6.5,
     "quickswap_field_time_secs": 5.5,
     "quickswap_mv_multiplier": 1.02,
@@ -1021,11 +968,7 @@
   },
   {
     "resonator_id": "brant",
-    "archetype_tags": [
-      "sub_dps",
-      "healer",
-      "quickswap_friendly"
-    ],
+    "archetype_tags": ["sub_dps", "healer", "quickswap_friendly"],
     "base_field_time_secs": 8.0,
     "quickswap_field_time_secs": 6.2,
     "quickswap_mv_multiplier": 1.05,
@@ -1088,12 +1031,7 @@
   },
   {
     "resonator_id": "cantarella",
-    "archetype_tags": [
-      "sub_dps",
-      "healer",
-      "coordinated_attacker",
-      "echo_skill_dps"
-    ],
+    "archetype_tags": ["sub_dps", "healer", "coordinated_attacker", "echo_skill_dps"],
     "base_field_time_secs": 6.8,
     "quickswap_field_time_secs": 6.0,
     "quickswap_mv_multiplier": 1.0,
@@ -1148,10 +1086,7 @@
   },
   {
     "resonator_id": "roccia",
-    "archetype_tags": [
-      "sub_dps",
-      "echo_skill_dps"
-    ],
+    "archetype_tags": ["sub_dps", "echo_skill_dps"],
     "base_field_time_secs": 6.0,
     "quickswap_field_time_secs": 5.5,
     "quickswap_mv_multiplier": 1.0,
@@ -1201,10 +1136,7 @@
   },
   {
     "resonator_id": "zani",
-    "archetype_tags": [
-      "main_dps",
-      "spectro_frazzle_detonator"
-    ],
+    "archetype_tags": ["main_dps", "spectro_frazzle_detonator"],
     "base_field_time_secs": 12.5,
     "quickswap_field_time_secs": 12.0,
     "quickswap_mv_multiplier": 1.0,
@@ -1268,10 +1200,7 @@
   },
   {
     "resonator_id": "ciaccona",
-    "archetype_tags": [
-      "sub_dps",
-      "aero_erosion_applier"
-    ],
+    "archetype_tags": ["sub_dps", "aero_erosion_applier"],
     "base_field_time_secs": 6.5,
     "quickswap_field_time_secs": 5.8,
     "quickswap_mv_multiplier": 1.0,
@@ -1326,11 +1255,7 @@
   },
   {
     "resonator_id": "cartethyia",
-    "archetype_tags": [
-      "main_dps",
-      "aero_erosion_applier",
-      "aero_erosion_detonator"
-    ],
+    "archetype_tags": ["main_dps", "aero_erosion_applier", "aero_erosion_detonator"],
     "base_field_time_secs": 12.5,
     "quickswap_field_time_secs": 12.0,
     "quickswap_mv_multiplier": 1.0,
@@ -1402,10 +1327,7 @@
   },
   {
     "resonator_id": "calcharo",
-    "archetype_tags": [
-      "main_dps",
-      "quickswap_friendly"
-    ],
+    "archetype_tags": ["main_dps", "quickswap_friendly"],
     "base_field_time_secs": 12.5,
     "quickswap_field_time_secs": 10.5,
     "quickswap_mv_multiplier": 1.07,
@@ -1452,10 +1374,7 @@
   },
   {
     "resonator_id": "lupa",
-    "archetype_tags": [
-      "sub_dps",
-      "quickswap_friendly"
-    ],
+    "archetype_tags": ["sub_dps", "quickswap_friendly"],
     "base_field_time_secs": 7.0,
     "quickswap_field_time_secs": 5.5,
     "quickswap_mv_multiplier": 1.05,
@@ -1506,9 +1425,7 @@
   },
   {
     "resonator_id": "augusta",
-    "archetype_tags": [
-      "main_dps"
-    ],
+    "archetype_tags": ["main_dps"],
     "base_field_time_secs": 12.5,
     "quickswap_field_time_secs": 11.8,
     "quickswap_mv_multiplier": 1.0,
@@ -1564,10 +1481,7 @@
   },
   {
     "resonator_id": "iuno",
-    "archetype_tags": [
-      "sub_dps",
-      "healer"
-    ],
+    "archetype_tags": ["sub_dps", "healer"],
     "base_field_time_secs": 6.8,
     "quickswap_field_time_secs": 6.2,
     "quickswap_mv_multiplier": 1.0,
@@ -1614,10 +1528,7 @@
   },
   {
     "resonator_id": "galbrena",
-    "archetype_tags": [
-      "main_dps",
-      "echo_skill_dps"
-    ],
+    "archetype_tags": ["main_dps", "echo_skill_dps"],
     "base_field_time_secs": 12.0,
     "quickswap_field_time_secs": 11.2,
     "quickswap_mv_multiplier": 1.02,
@@ -1673,11 +1584,7 @@
   },
   {
     "resonator_id": "qiuyuan",
-    "archetype_tags": [
-      "sub_dps",
-      "echo_skill_dps",
-      "quickswap_friendly"
-    ],
+    "archetype_tags": ["sub_dps", "echo_skill_dps", "quickswap_friendly"],
     "base_field_time_secs": 6.5,
     "quickswap_field_time_secs": 5.5,
     "quickswap_mv_multiplier": 1.03,
@@ -1728,10 +1635,7 @@
   },
   {
     "resonator_id": "chisa",
-    "archetype_tags": [
-      "sub_dps",
-      "havoc_bane_applier"
-    ],
+    "archetype_tags": ["sub_dps", "havoc_bane_applier"],
     "base_field_time_secs": 6.8,
     "quickswap_field_time_secs": 6.0,
     "quickswap_mv_multiplier": 1.02,
@@ -1786,11 +1690,7 @@
   },
   {
     "resonator_id": "rover_aero",
-    "archetype_tags": [
-      "support",
-      "healer",
-      "aero_erosion_applier"
-    ],
+    "archetype_tags": ["support", "healer", "aero_erosion_applier"],
     "base_field_time_secs": 5.5,
     "quickswap_field_time_secs": 5.0,
     "quickswap_mv_multiplier": 1.0,
@@ -1845,10 +1745,7 @@
   },
   {
     "resonator_id": "mornye",
-    "archetype_tags": [
-      "support",
-      "healer"
-    ],
+    "archetype_tags": ["support", "healer"],
     "base_field_time_secs": 5.8,
     "quickswap_field_time_secs": 5.2,
     "quickswap_mv_multiplier": 1.0,
@@ -1894,10 +1791,7 @@
   },
   {
     "resonator_id": "lynae",
-    "archetype_tags": [
-      "sub_dps",
-      "quickswap_friendly"
-    ],
+    "archetype_tags": ["sub_dps", "quickswap_friendly"],
     "base_field_time_secs": 6.5,
     "quickswap_field_time_secs": 5.4,
     "quickswap_mv_multiplier": 1.04,
@@ -1948,10 +1842,7 @@
   },
   {
     "resonator_id": "aemeath",
-    "archetype_tags": [
-      "main_dps",
-      "fusion_burst_applier"
-    ],
+    "archetype_tags": ["main_dps", "fusion_burst_applier"],
     "base_field_time_secs": 12.0,
     "quickswap_field_time_secs": 11.2,
     "quickswap_mv_multiplier": 1.02,
@@ -2012,9 +1903,7 @@
   },
   {
     "resonator_id": "luuk_herssen",
-    "archetype_tags": [
-      "main_dps"
-    ],
+    "archetype_tags": ["main_dps"],
     "base_field_time_secs": 12.5,
     "quickswap_field_time_secs": 11.8,
     "quickswap_mv_multiplier": 1.0,
@@ -2070,10 +1959,7 @@
   },
   {
     "resonator_id": "danjin",
-    "archetype_tags": [
-      "sub_dps",
-      "quickswap_friendly"
-    ],
+    "archetype_tags": ["sub_dps", "quickswap_friendly"],
     "base_field_time_secs": 8.0,
     "quickswap_field_time_secs": 6.2,
     "quickswap_mv_multiplier": 1.04,
@@ -2121,11 +2007,7 @@
   },
   {
     "resonator_id": "baizhi",
-    "archetype_tags": [
-      "support",
-      "healer",
-      "coordinated_attacker"
-    ],
+    "archetype_tags": ["support", "healer", "coordinated_attacker"],
     "base_field_time_secs": 5.5,
     "quickswap_field_time_secs": 5.2,
     "quickswap_mv_multiplier": 1.0,
@@ -2165,11 +2047,7 @@
   },
   {
     "resonator_id": "jianxin",
-    "archetype_tags": [
-      "sub_dps",
-      "support",
-      "healer"
-    ],
+    "archetype_tags": ["sub_dps", "support", "healer"],
     "base_field_time_secs": 7.5,
     "quickswap_field_time_secs": 6.8,
     "quickswap_mv_multiplier": 1.0,
@@ -2216,11 +2094,7 @@
   },
   {
     "resonator_id": "yangyang",
-    "archetype_tags": [
-      "sub_dps",
-      "battery",
-      "quickswap_friendly"
-    ],
+    "archetype_tags": ["sub_dps", "battery", "quickswap_friendly"],
     "base_field_time_secs": 5.5,
     "quickswap_field_time_secs": 4.5,
     "quickswap_mv_multiplier": 1.02,
@@ -2270,10 +2144,7 @@
   },
   {
     "resonator_id": "chixia",
-    "archetype_tags": [
-      "main_dps",
-      "quickswap_friendly"
-    ],
+    "archetype_tags": ["main_dps", "quickswap_friendly"],
     "base_field_time_secs": 11.5,
     "quickswap_field_time_secs": 9.8,
     "quickswap_mv_multiplier": 1.03,
@@ -2321,9 +2192,7 @@
   },
   {
     "resonator_id": "taoqi",
-    "archetype_tags": [
-      "support"
-    ],
+    "archetype_tags": ["support"],
     "base_field_time_secs": 6.5,
     "quickswap_field_time_secs": 6.0,
     "quickswap_mv_multiplier": 1.0,
@@ -2370,10 +2239,7 @@
   },
   {
     "resonator_id": "yuanwu",
-    "archetype_tags": [
-      "sub_dps",
-      "coordinated_attacker"
-    ],
+    "archetype_tags": ["sub_dps", "coordinated_attacker"],
     "base_field_time_secs": 3.2,
     "quickswap_field_time_secs": 2.8,
     "quickswap_mv_multiplier": 1.0,
@@ -2412,9 +2278,7 @@
   },
   {
     "resonator_id": "lingyang",
-    "archetype_tags": [
-      "main_dps"
-    ],
+    "archetype_tags": ["main_dps"],
     "base_field_time_secs": 12.5,
     "quickswap_field_time_secs": 12.0,
     "quickswap_mv_multiplier": 1.0,
@@ -2461,11 +2325,7 @@
   },
   {
     "resonator_id": "suisui",
-    "archetype_tags": [
-      "support",
-      "healer",
-      "glacio_chafe_applier"
-    ],
+    "archetype_tags": ["support", "healer", "glacio_chafe_applier"],
     "base_field_time_secs": 5.2,
     "quickswap_field_time_secs": 4.8,
     "quickswap_mv_multiplier": 1.0,
@@ -2512,11 +2372,7 @@
   },
   {
     "resonator_id": "yangyang_xuanling",
-    "archetype_tags": [
-      "main_dps",
-      "havoc_bane_applier",
-      "quickswap_friendly"
-    ],
+    "archetype_tags": ["main_dps", "havoc_bane_applier", "quickswap_friendly"],
     "base_field_time_secs": 12.0,
     "quickswap_field_time_secs": 9.8,
     "quickswap_mv_multiplier": 1.04,

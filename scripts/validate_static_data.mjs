@@ -383,6 +383,7 @@ function validateResonators(resonators, sonataSetIds) {
       }
     }
   }
+  return seenIds;
 }
 
 function validateWeapons(weapons) {
@@ -559,17 +560,125 @@ function validateEchoes(echoes, sonataSetIds) {
   }
 }
 
+function validateRotations(rotations, resonatorIds) {
+  const file = "rotations.json";
+  const seenIds = new Set();
+
+  for (const [index, profile] of rotations.entries()) {
+    if (!isPlainObject(profile)) {
+      addError(file, `entry #${index} must be an object`);
+      continue;
+    }
+
+    const rawId = profile.resonator_id;
+    let id = `#${index}`;
+    if (!isNonEmptyString(rawId)) {
+      addError(file, `entry #${index}: 'resonator_id' must be a non-empty string`);
+    } else {
+      id = rawId;
+      if (seenIds.has(rawId)) {
+        addError(file, `entry #${index}: duplicate resonator_id '${rawId}'`);
+      } else {
+        seenIds.add(rawId);
+      }
+      if (!resonatorIds.has(rawId)) {
+        addError(file, `${id}: unknown resonator_id not present in resonators.json`);
+      }
+    }
+
+    if (!isFiniteNumber(profile.base_field_time_secs) || profile.base_field_time_secs <= 0) {
+      addError(
+        file,
+        `${id}: 'base_field_time_secs' must be finite and > 0 (got ${profile.base_field_time_secs})`,
+      );
+    }
+    if (
+      !isFiniteNumber(profile.quickswap_field_time_secs) ||
+      profile.quickswap_field_time_secs <= 0
+    ) {
+      addError(
+        file,
+        `${id}: 'quickswap_field_time_secs' must be finite and > 0 (got ${profile.quickswap_field_time_secs})`,
+      );
+    }
+    if (
+      profile.quickswap_mv_multiplier !== undefined &&
+      (!isFiniteNumber(profile.quickswap_mv_multiplier) || profile.quickswap_mv_multiplier <= 0)
+    ) {
+      addError(
+        file,
+        `${id}: 'quickswap_mv_multiplier' must be finite and > 0 (got ${profile.quickswap_mv_multiplier})`,
+      );
+    }
+    if (
+      profile.er_requirement_base_pct !== undefined &&
+      (!isFiniteNumber(profile.er_requirement_base_pct) || profile.er_requirement_base_pct < 100.0)
+    ) {
+      addError(
+        file,
+        `${id}: 'er_requirement_base_pct' must be finite and >= 100.0 (got ${profile.er_requirement_base_pct})`,
+      );
+    }
+    validateOptionalActiveBuffs(file, id, "self_passives", profile.self_passives);
+
+    if (!Array.isArray(profile.actions) || profile.actions.length === 0) {
+      addError(file, `${id}: 'actions' must be a non-empty array`);
+    } else {
+      for (const [actionIdx, action] of profile.actions.entries()) {
+        const prefix = `${id}.actions[${actionIdx}]`;
+        if (!isPlainObject(action)) {
+          addError(file, `${prefix} must be an object`);
+          continue;
+        }
+        if (!isNonEmptyString(action.label)) {
+          addError(file, `${prefix}: 'label' must be a non-empty string`);
+        }
+        if (!VALID_DAMAGE_KINDS.has(action.damage_kind)) {
+          addError(file, `${prefix}: invalid 'damage_kind' ${JSON.stringify(action.damage_kind)}`);
+        }
+        if (!VALID_SCALING_STATS.has(action.scaling_stat)) {
+          addError(
+            file,
+            `${prefix}: invalid 'scaling_stat' ${JSON.stringify(action.scaling_stat)}`,
+          );
+        }
+        if (!isFiniteNumber(action.mv_lvl10) || action.mv_lvl10 < 0) {
+          addError(file, `${prefix}: 'mv_lvl10' must be finite and >= 0 (got ${action.mv_lvl10})`);
+        }
+        if (action.forte_tree !== null && !isIntInRange(action.forte_tree, 0, 4)) {
+          addError(
+            file,
+            `${prefix}: 'forte_tree' must be null or an integer in 0..=4 (got ${JSON.stringify(action.forte_tree)})`,
+          );
+        }
+        if (action.hits !== undefined && (!Number.isInteger(action.hits) || action.hits < 1)) {
+          addError(file, `${prefix}: 'hits' must be an integer >= 1 (got ${action.hits})`);
+        }
+        validateOptionalActiveBuffs(file, prefix, "self_buffs", action.self_buffs);
+      }
+    }
+  }
+
+  for (const resonatorId of resonatorIds) {
+    if (!seenIds.has(resonatorId)) {
+      addError(file, `missing canonical rotation profile for resonator '${resonatorId}'`);
+    }
+  }
+}
+
 const sonataSets = readJsonArray("sonata_sets.json");
 const resonators = readJsonArray("resonators.json");
 const weapons = readJsonArray("weapons.json");
 const toaFloors = readJsonArray("toa_floors.json");
 const echoes = readJsonArray("echoes.json");
+const rotations = readJsonArray("rotations.json");
 
 const sonataSetIds = sonataSets ? validateSonataSets(sonataSets) : new Set();
-if (resonators) validateResonators(resonators, sonataSetIds);
+const resonatorIds = resonators ? validateResonators(resonators, sonataSetIds) : new Set();
 if (weapons) validateWeapons(weapons);
 if (toaFloors) validateToaFloors(toaFloors);
 if (echoes) validateEchoes(echoes, sonataSetIds);
+if (rotations) validateRotations(rotations, resonatorIds);
 
 if (errors.length > 0) {
   console.error(`Static data validation FAILED (${errors.length} error(s)) in ${dataDir}:`);
@@ -580,5 +689,5 @@ if (errors.length > 0) {
 }
 
 console.log(
-  `Static data OK (${dataDir}): ${sonataSets.length} sonata sets, ${resonators.length} resonators, ${weapons.length} weapons, ${toaFloors.length} ToA floors, ${echoes.length} echoes.`,
+  `Static data OK (${dataDir}): ${sonataSets.length} sonata sets, ${resonators.length} resonators, ${weapons.length} weapons, ${toaFloors.length} ToA floors, ${echoes.length} echoes, ${rotations.length} rotation profiles.`,
 );

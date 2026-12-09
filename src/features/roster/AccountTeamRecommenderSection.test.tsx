@@ -7,6 +7,7 @@ import type {
   RecommendedTeamSummary,
   SavedResonatorBuild,
   StaticCatalogResponse,
+  TeamEquipAssignment,
 } from "../../shared/ipc";
 import { AccountTeamRecommenderSection } from "./AccountTeamRecommenderSection";
 
@@ -589,5 +590,98 @@ describe("AccountTeamRecommenderSection", () => {
       "verina",
     ]);
     expect(savedDisjoint.rotation_secs).toBe(21.8);
+  });
+
+  it("bridges 1-click Roadmap Focus and Equip Echoes on Best, Top 5, and Disjoint cards", async () => {
+    const user = userEvent.setup();
+    const teamWithEmptyMemberEchoes: RecommendedTeamSummary = {
+      ...TEAM_CAMELLYA,
+      members: TEAM_CAMELLYA.members.map((member, idx) =>
+        idx === 1 ? { ...member, assigned_echo_ids: [] } : member,
+      ),
+    };
+    const teamNoEchoes: RecommendedTeamSummary = {
+      ...TEAM_JINHSI,
+      team_key: "empty-echoes-team",
+      suggested_name: "Équipe Sans Échos",
+      members: TEAM_JINHSI.members.map((member) => ({ ...member, assigned_echo_ids: [] })),
+    };
+
+    const customRecommendations: AccountTeamRecommendations = {
+      ...SAMPLE_RECOMMENDATIONS,
+      best_team: TEAM_JINHSI,
+      top_teams: [TEAM_JINHSI, teamNoEchoes],
+      disjoint_teams: [TEAM_JINHSI, teamWithEmptyMemberEchoes],
+    };
+
+    const mockRecommend = vi.fn().mockResolvedValue(customRecommendations);
+    const mockOpenRoadmap = vi.fn<(memberIds: string[], teamName: string) => void>();
+    const mockEquipTeam = vi
+      .fn<(assignments: TeamEquipAssignment[]) => Promise<number>>()
+      .mockResolvedValue(15);
+    const mockRefreshEchoes = vi.fn<() => Promise<void>>().mockResolvedValue();
+    const mockNotify = vi.fn();
+
+    render(
+      <AccountTeamRecommenderSection
+        catalog={SAMPLE_CATALOG}
+        builds={SAMPLE_BUILDS}
+        onRecommendAccountTeams={mockRecommend}
+        onOpenTeamRoadmap={mockOpenRoadmap}
+        onEquipTeamEchoLoadouts={mockEquipTeam}
+        onRefreshEchoes={mockRefreshEchoes}
+        onNotify={mockNotify}
+      />,
+    );
+
+    // 1. Roadmap Focus on Best Team
+    const roadmapBestBtn = await screen.findByTestId("roadmap-focus-best-team-btn");
+    await user.click(roadmapBestBtn);
+    expect(mockOpenRoadmap).toHaveBeenCalledWith(
+      ["jinhsi", "zhezhi", "shorekeeper"],
+      "Jinhsi · Zhezhi · Shorekeeper",
+    );
+
+    // 2. Roadmap Focus on Top #2 & Disjoint #2
+    await user.click(screen.getByTestId("roadmap-focus-top-team-2"));
+    expect(mockOpenRoadmap).toHaveBeenLastCalledWith(
+      ["jinhsi", "zhezhi", "shorekeeper"],
+      "Équipe Sans Échos",
+    );
+
+    await user.click(screen.getByTestId("roadmap-focus-disjoint-team-2"));
+    expect(mockOpenRoadmap).toHaveBeenLastCalledWith(
+      ["camellya", "sanhua", "verina"],
+      "Camellya · Sanhua · Verina",
+    );
+
+    // 3. Equip button disabled when no member has assigned echoes
+    expect(screen.getByTestId("equip-top-team-2")).toBeDisabled();
+
+    // 4. Equip echoes on Best Team -> passes all 3 members with non-empty assigned_echo_ids
+    await user.click(screen.getByTestId("equip-best-team-btn"));
+    await waitFor(() => {
+      expect(mockEquipTeam).toHaveBeenCalledWith([
+        { resonator_id: "jinhsi", echo_ids: ["e1", "e2", "e3", "e4", "e5"] },
+        { resonator_id: "zhezhi", echo_ids: ["e6", "e7", "e8", "e9", "e10"] },
+        { resonator_id: "shorekeeper", echo_ids: ["e11", "e12", "e13", "e14", "e15"] },
+      ]);
+    });
+    expect(mockRefreshEchoes).toHaveBeenCalledTimes(1);
+    expect(mockNotify).toHaveBeenCalledWith(
+      expect.objectContaining({
+        tone: "success",
+        title: "Échos de l'équipe équipés",
+      }),
+    );
+
+    // 5. Equip echoes on Disjoint #2 -> omits member with empty assigned_echo_ids
+    await user.click(screen.getByTestId("equip-disjoint-team-2"));
+    await waitFor(() => {
+      expect(mockEquipTeam).toHaveBeenLastCalledWith([
+        { resonator_id: "camellya", echo_ids: ["e16", "e17", "e18", "e19", "e20"] },
+        { resonator_id: "verina", echo_ids: ["e26", "e27", "e28", "e29", "e30"] },
+      ]);
+    });
   });
 });

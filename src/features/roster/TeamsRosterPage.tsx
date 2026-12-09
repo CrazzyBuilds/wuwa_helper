@@ -67,7 +67,9 @@ import {
   scanScreenRosterOnce,
   scanScreenWeaponOnce,
   startWatchAndScanRoster,
+  startWatchAndScanWeapons,
   stopWatchAndScanRoster,
+  stopWatchAndScanWeapons,
   syncOwnedWeaponsFromBuilds,
   testRosterCaptureDiagnostics,
   updateCaptureSettings,
@@ -136,6 +138,8 @@ export interface TeamsRosterPageProps {
   onDeleteOwnedWeapon?: (id: string) => Promise<boolean>;
   onSyncOwnedWeaponsFromBuilds?: () => Promise<OwnedWeapon[]>;
   onScanScreenWeaponOnce?: (saveToInventory?: boolean) => Promise<WeaponScanResult>;
+  onStartWatchAndScanWeapons?: () => Promise<boolean>;
+  onStopWatchAndScanWeapons?: () => Promise<boolean>;
   onGetAccountResources?: () => Promise<AccountResources>;
   onSaveAccountResources?: (resources: AccountResources) => Promise<AccountResources>;
   onExportFullProfileJson?: () => Promise<string>;
@@ -143,6 +147,7 @@ export interface TeamsRosterPageProps {
   onRecommendAccountTeams?: (
     request: AccountTeamRecommendationRequest,
   ) => Promise<AccountTeamRecommendations>;
+  onOpenAccountRoadmap?: (focusMemberIds?: string[], focusTeamName?: string) => void;
   onProfileRestored?: () => void;
   onEchoesChanged?: (echoes: Echo[]) => void;
   onBuildsChanged?: (builds: SavedResonatorBuild[]) => void;
@@ -521,11 +526,14 @@ export function TeamsRosterPage({
   onDeleteOwnedWeapon = deleteOwnedWeapon,
   onSyncOwnedWeaponsFromBuilds = syncOwnedWeaponsFromBuilds,
   onScanScreenWeaponOnce = scanScreenWeaponOnce,
+  onStartWatchAndScanWeapons = startWatchAndScanWeapons,
+  onStopWatchAndScanWeapons = stopWatchAndScanWeapons,
   onGetAccountResources = getAccountResources,
   onSaveAccountResources = saveAccountResources,
   onExportFullProfileJson = exportFullProfileJson,
   onImportFullProfileJson = importFullProfileJson,
   onRecommendAccountTeams = recommendAccountTeams,
+  onOpenAccountRoadmap,
   onProfileRestored,
   onEchoesChanged,
   onBuildsChanged,
@@ -3083,10 +3091,15 @@ export function TeamsRosterPage({
             onDeleteOwnedWeapon={onDeleteOwnedWeapon}
             onSyncOwnedWeaponsFromBuilds={onSyncOwnedWeaponsFromBuilds}
             onScanScreenWeaponOnce={onScanScreenWeaponOnce}
+            onStartWatchAndScanWeapons={onStartWatchAndScanWeapons}
+            onStopWatchAndScanWeapons={onStopWatchAndScanWeapons}
+            onGetRuntimeStatus={onGetRuntimeStatus}
             onGetAccountResources={onGetAccountResources}
             onSaveAccountResources={onSaveAccountResources}
             onExportFullProfileJson={onExportFullProfileJson}
             onImportFullProfileJson={onImportFullProfileJson}
+            onOpenTeamRecommender={() => setActiveSubTab("recommender")}
+            onOpenAccountRoadmap={onOpenAccountRoadmap ? () => onOpenAccountRoadmap() : undefined}
             onProfileRestored={() => {
               void refreshBuilds();
               void refreshTeams();
@@ -3110,6 +3123,14 @@ export function TeamsRosterPage({
             builds={builds}
             onRecommendAccountTeams={onRecommendAccountTeams}
             onSaveRecommendedTeam={handleSaveRecommendedTeam}
+            onOpenTeamRoadmap={
+              onOpenAccountRoadmap
+                ? (memberIds, name) => onOpenAccountRoadmap(memberIds, name)
+                : undefined
+            }
+            onEquipTeamEchoLoadouts={onEquipTeamEchoLoadouts}
+            onRefreshEchoes={handleRefreshEchoesAfterTeamEquip}
+            onEchoesChanged={onEchoesChanged}
             onNotify={onNotify}
           />
         </div>

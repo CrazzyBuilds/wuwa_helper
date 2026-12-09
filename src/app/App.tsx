@@ -32,6 +32,8 @@ const TelemetryPage = lazy(() =>
   })),
 );
 import {
+  type AccountRoadmapReport,
+  type AccountRoadmapRequest,
   type CaptureSettings,
   type CaptureTargetInfo,
   type CombatRunRecord,
@@ -87,6 +89,7 @@ import {
   evaluateWaveplatePriority,
   exportFullProfileJson,
   exportInventoryJson,
+  generateAccountRoadmap,
   getCaptureCapabilities,
   getCaptureSettings,
   getKeyboardLayout,
@@ -209,6 +212,7 @@ export interface AppProps {
   onEvaluateWaveplatePriority?: (
     request: WaveplatePriorityRequest,
   ) => Promise<WaveplatePriorityReport>;
+  onGenerateAccountRoadmap?: (request: AccountRoadmapRequest) => Promise<AccountRoadmapReport>;
   onGetCaptureCapabilities?: () => Promise<PlatformCapabilities>;
   onListCaptureTargets?: () => Promise<CaptureTargetInfo[]>;
   onGetCaptureSettings?: () => Promise<CaptureSettings>;
@@ -264,6 +268,7 @@ export function App({
   onCompareWeaponsAb = compareWeaponsAb,
   onEvaluateTeamRotation = evaluateTeamRotation,
   onEvaluateWaveplatePriority = evaluateWaveplatePriority,
+  onGenerateAccountRoadmap = generateAccountRoadmap,
   onGetCaptureCapabilities = getCaptureCapabilities,
   onListCaptureTargets = listCaptureTargets,
   onGetCaptureSettings = getCaptureSettings,
@@ -305,6 +310,15 @@ export function App({
     key: number;
     expandScanner?: boolean;
   }>({ key: 0 });
+  const [optimizerSubTabRequest, setOptimizerSubTabRequest] = useState<{
+    subTab?: OptimizerSubTabId;
+    key: number;
+  }>({ key: 0 });
+  const [roadmapFocusRequest, setRoadmapFocusRequest] = useState<{
+    memberIds?: string[];
+    teamName?: string;
+    key: number;
+  }>({ key: 0 });
   const [telemetryTeamPreset, setTelemetryTeamPreset] = useState<TelemetryTeamPreset | null>(null);
 
   const selectTab = useCallback((tabId: DashboardTabId) => {
@@ -314,8 +328,26 @@ export function App({
     setRosterSubTabRequest((prev) =>
       prev.subTab !== undefined ? { subTab: undefined, key: prev.key } : prev,
     );
+    setOptimizerSubTabRequest((prev) =>
+      prev.subTab !== undefined ? { subTab: undefined, key: prev.key } : prev,
+    );
     setActiveTab(tabId);
   }, []);
+
+  const handleOpenAccountRoadmap = useCallback(
+    (focusMemberIds?: string[], focusTeamName?: string) => {
+      setOptimizerSubTabRequest((prev) => ({ subTab: "roadmap", key: prev.key + 1 }));
+      if (focusMemberIds && focusMemberIds.length > 0) {
+        setRoadmapFocusRequest((prev) => ({
+          memberIds: focusMemberIds,
+          teamName: focusTeamName,
+          key: prev.key + 1,
+        }));
+      }
+      setActiveTab("optimizer");
+    },
+    [],
+  );
 
   const handleOpenEchoScan = useCallback(() => {
     setInventorySubTabRequest((prev) => ({ subTab: "scan", key: prev.key + 1 }));
@@ -969,6 +1001,7 @@ export function App({
               onResetToaCycle={handleResetToaCycle}
               onExportFullProfileJson={onExportFullProfileJson}
               onImportFullProfileJson={onImportFullProfileJson}
+              onOpenAccountRoadmap={handleOpenAccountRoadmap}
               onProfileRestored={handleProfileRestored}
               onEchoesChanged={setSharedEchoes}
               onBuildsChanged={handleBuildsChanged}
@@ -983,6 +1016,11 @@ export function App({
               savedBuilds={sharedBuilds}
               echoes={sharedEchoes}
               initialSubTab={optimizerInitialSubTab}
+              requestedSubTab={optimizerSubTabRequest.subTab}
+              requestedSubTabKey={optimizerSubTabRequest.key}
+              requestedRoadmapFocusMemberIds={roadmapFocusRequest.memberIds}
+              requestedRoadmapFocusTeamName={roadmapFocusRequest.teamName}
+              requestedRoadmapFocusKey={roadmapFocusRequest.key}
               onListEchoes={onListEchoes}
               onListResonatorBuilds={onListResonatorBuilds}
               onListTeams={onListTeams}
@@ -994,6 +1032,7 @@ export function App({
               onEvaluateTeamRotation={onEvaluateTeamRotation}
               onComputeDirectDamage={onComputeDirectDamage}
               onEvaluateWaveplatePriority={onEvaluateWaveplatePriority}
+              onGenerateAccountRoadmap={onGenerateAccountRoadmap}
               onEchoesChanged={setSharedEchoes}
               onNotify={handleNotify}
             />

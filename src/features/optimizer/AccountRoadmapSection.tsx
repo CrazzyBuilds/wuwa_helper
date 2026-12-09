@@ -25,10 +25,16 @@ export interface AccountRoadmapSectionProps {
   catalog?: StaticCatalogResponse | null;
   savedBuilds?: SavedResonatorBuild[];
   savedTeams?: SavedTeam[];
+  requestedMode?: AccountRoadmapMode;
+  requestedFocusMemberIds?: string[];
+  requestedFocusTeamName?: string;
+  requestedFocusKey?: number;
   onListResonatorBuilds?: () => Promise<SavedResonatorBuild[]>;
   onListTeams?: () => Promise<SavedTeam[]>;
   onGenerateAccountRoadmap?: (request: AccountRoadmapRequest) => Promise<AccountRoadmapReport>;
 }
+
+const CUSTOM_FOCUS_TEAM_VALUE = "__custom_focus_team__";
 
 type VerdictFilter = "all" | EchoSlotVerdict;
 
@@ -131,17 +137,41 @@ function renderVerdictBadge(diag: EchoSlotDiagnostic) {
 export function AccountRoadmapSection({
   savedBuilds: externalSavedBuilds,
   savedTeams: externalSavedTeams,
+  requestedMode,
+  requestedFocusMemberIds,
+  requestedFocusTeamName,
+  requestedFocusKey = 0,
   onListResonatorBuilds = listResonatorBuilds,
   onListTeams = listTeams,
   onGenerateAccountRoadmap = generateAccountRoadmap,
 }: AccountRoadmapSectionProps) {
+  const hasInitialCustomFocus =
+    requestedFocusKey > 0 &&
+    Array.isArray(requestedFocusMemberIds) &&
+    requestedFocusMemberIds.length > 0;
+
   const [loadedBuilds, setLoadedBuilds] = useState<SavedResonatorBuild[]>(
     externalSavedBuilds ?? [],
   );
   const [loadedTeams, setLoadedTeams] = useState<SavedTeam[]>(externalSavedTeams ?? []);
 
-  const [mode, setMode] = useState<AccountRoadmapMode>("toa_multi_team");
-  const [selectedFocusTeamId, setSelectedFocusTeamId] = useState<string>("");
+  const [mode, setMode] = useState<AccountRoadmapMode>(() =>
+    hasInitialCustomFocus ? "focus_team" : (requestedMode ?? "toa_multi_team"),
+  );
+  const [customFocusTeam, setCustomFocusTeam] = useState<{
+    memberIds: string[];
+    name: string;
+  } | null>(() =>
+    hasInitialCustomFocus && requestedFocusMemberIds
+      ? {
+          memberIds: [...requestedFocusMemberIds],
+          name: requestedFocusTeamName?.trim() || requestedFocusMemberIds.join(" · "),
+        }
+      : null,
+  );
+  const [selectedFocusTeamId, setSelectedFocusTeamId] = useState<string>(() =>
+    hasInitialCustomFocus ? CUSTOM_FOCUS_TEAM_VALUE : "",
+  );
   const [rotationStyle, setRotationStyle] = useState<RotationStyle>("standard");
   const [gearSharingPolicy, setGearSharingPolicy] =
     useState<GearSharingPolicy>("toa_swap_between_teams");
@@ -152,10 +182,29 @@ export function AccountRoadmapSection({
   const [isLoading, setIsLoading] = useState<boolean>(false);
   const [error, setError] = useState<IpcError | null>(null);
 
-  const hasRequestedOnceRef = useRef<boolean>(false);
+  const hasRequestedOnceRef = useRef<boolean>(hasInitialCustomFocus);
+  const lastAppliedFocusKeyRef = useRef<number>(requestedFocusKey);
   const requestSeqRef = useRef<number>(0);
   const generateFnRef = useRef(onGenerateAccountRoadmap);
   generateFnRef.current = onGenerateAccountRoadmap;
+
+  useEffect(() => {
+    if (requestedFocusKey <= 0 || requestedFocusKey === lastAppliedFocusKeyRef.current) {
+      return;
+    }
+    lastAppliedFocusKeyRef.current = requestedFocusKey;
+    if (requestedFocusMemberIds && requestedFocusMemberIds.length > 0) {
+      hasRequestedOnceRef.current = true;
+      setMode("focus_team");
+      setCustomFocusTeam({
+        memberIds: [...requestedFocusMemberIds],
+        name: requestedFocusTeamName?.trim() || requestedFocusMemberIds.join(" · "),
+      });
+      setSelectedFocusTeamId(CUSTOM_FOCUS_TEAM_VALUE);
+    } else if (requestedMode) {
+      setMode(requestedMode);
+    }
+  }, [requestedFocusKey, requestedFocusMemberIds, requestedFocusTeamName, requestedMode]);
 
   useEffect(() => {
     if (externalSavedBuilds !== undefined) {
@@ -209,11 +258,27 @@ export function AccountRoadmapSection({
       gear_sharing_policy: gearSharingPolicy,
       stopping_profile: stoppingProfile,
     };
-    if (mode === "focus_team" && selectedFocusTeam && selectedFocusTeam.member_ids.length > 0) {
-      req.focus_member_ids = selectedFocusTeam.member_ids;
+    if (mode === "focus_team") {
+      if (
+        selectedFocusTeamId === CUSTOM_FOCUS_TEAM_VALUE &&
+        customFocusTeam &&
+        customFocusTeam.memberIds.length > 0
+      ) {
+        req.focus_member_ids = customFocusTeam.memberIds;
+      } else if (selectedFocusTeam && selectedFocusTeam.member_ids.length > 0) {
+        req.focus_member_ids = selectedFocusTeam.member_ids;
+      }
     }
     return req;
-  }, [gearSharingPolicy, mode, rotationStyle, selectedFocusTeam, stoppingProfile]);
+  }, [
+    customFocusTeam,
+    gearSharingPolicy,
+    mode,
+    rotationStyle,
+    selectedFocusTeam,
+    selectedFocusTeamId,
+    stoppingProfile,
+  ]);
 
   const runGenerate = useCallback(async (request: AccountRoadmapRequest) => {
     const seq = requestSeqRef.current + 1;
@@ -319,6 +384,9 @@ export function AccountRoadmapSection({
                 onChange={(e) => setSelectedFocusTeamId(e.target.value)}
               >
                 <option value="">Meilleure team auto</option>
+                {customFocusTeam && (
+                  <option value={CUSTOM_FOCUS_TEAM_VALUE}>Focus : {customFocusTeam.name}</option>
+                )}
                 {loadedTeams.map((team) => (
                   <option key={team.id} value={team.id}>
                     {team.name}

@@ -2972,4 +2972,174 @@ describe("TeamsRosterPage", () => {
       expect(screen.getByTestId("roster-subtab-teams")).toHaveTextContent("(1)");
     });
   });
+
+  it("wires Account checklist CTAs and Recommender 1-click Roadmap Focus & Equip Echoes bridges", async () => {
+    const user = userEvent.setup();
+    const mockOpenRoadmap = vi.fn<(focusMemberIds?: string[], focusTeamName?: string) => void>();
+    const mockEquipTeam = vi
+      .fn<(assignments: TeamEquipAssignment[]) => Promise<number>>()
+      .mockResolvedValue(3);
+    const mockRecommend = vi.fn().mockResolvedValue({
+      rotation_style: "standard",
+      gear_sharing_policy: "toa_swap_between_teams",
+      sort_by: "current_dps",
+      owned_resonator_count: 3,
+      owned_weapon_count: 3,
+      owned_echo_count: 3,
+      evaluated_candidates: 1,
+      best_team: {
+        team_key: "phrolova|cantarella|shorekeeper",
+        suggested_name: "Phrolova Havoc Core",
+        members: [
+          {
+            resonator_id: "phrolova",
+            resonator_name: "Phrolova",
+            element: "Havoc",
+            role: "Main DPS",
+            level: 90,
+            sequence_node: 0,
+            assigned_owned_weapon_id: "ow-1",
+            assigned_weapon_id: "lethean_elegy",
+            assigned_weapon_name: "Lethean Elegy",
+            assigned_weapon_level: 90,
+            assigned_weapon_rank: 1,
+            assigned_echo_ids: ["echo-phro-1", "echo-phro-2"],
+            assigned_sonata_summary: "Midnight Veil (2pc)",
+            current_dps: 45_000,
+            current_dps_share_pct: 72.0,
+            potential_dps: 50_000,
+            effective_er_pct: 120,
+            required_er_pct: 120,
+            er_deficit_pct: 0,
+          },
+          {
+            resonator_id: "cantarella",
+            resonator_name: "Cantarella",
+            element: "Havoc",
+            role: "Sub-DPS",
+            level: 90,
+            sequence_node: 0,
+            assigned_owned_weapon_id: "ow-2",
+            assigned_weapon_id: "stellar_symphony",
+            assigned_weapon_name: "Stellar Symphony",
+            assigned_weapon_level: 90,
+            assigned_weapon_rank: 1,
+            assigned_echo_ids: [],
+            assigned_sonata_summary: "Aucun set complet",
+            current_dps: 14_000,
+            current_dps_share_pct: 22.4,
+            potential_dps: 16_000,
+            effective_er_pct: 135,
+            required_er_pct: 130,
+            er_deficit_pct: 0,
+          },
+          {
+            resonator_id: "shorekeeper",
+            resonator_name: "Shorekeeper",
+            element: "Spectro",
+            role: "Support",
+            level: 90,
+            sequence_node: 0,
+            assigned_owned_weapon_id: "ow-3",
+            assigned_weapon_id: "stellar_symphony",
+            assigned_weapon_name: "Stellar Symphony",
+            assigned_weapon_level: 90,
+            assigned_weapon_rank: 1,
+            assigned_echo_ids: ["echo-sk-1"],
+            assigned_sonata_summary: "Rejuvenating Glow (2pc)",
+            current_dps: 3_500,
+            current_dps_share_pct: 5.6,
+            potential_dps: 4_000,
+            effective_er_pct: 250,
+            required_er_pct: 250,
+            er_deficit_pct: 0,
+          },
+        ],
+        rotation_style: "standard",
+        effective_quickswap_active: false,
+        rotation_secs: 24.5,
+        current_dps: 62_500,
+        potential_dps: 70_000,
+        potential_upside_pct: 12.0,
+        negative_status_damage: 0,
+        synergy_reasons: [],
+        er_warnings: [],
+        elements: ["Havoc", "Spectro"],
+      },
+      top_teams: [],
+      disjoint_teams: [],
+      disjoint_total_current_dps: 62_500,
+      disjoint_total_potential_dps: 70_000,
+      unused_owned_resonator_ids: [],
+      warnings: [],
+    });
+
+    render(
+      <TeamsRosterPage
+        initialSubTab="account"
+        catalog={SAMPLE_CATALOG}
+        echoes={SAMPLE_ECHOES}
+        onListResonatorBuilds={vi.fn().mockResolvedValue([
+          {
+            id: "build-phrolova",
+            resonator_id: "phrolova",
+            level: 90,
+            sequence_node: 0,
+            weapon_id: "lethean_elegy",
+            weapon_rank: 1,
+            updated_at: "2026-12-09T12:00:00Z",
+          },
+        ])}
+        onListTeams={vi.fn().mockResolvedValue([])}
+        onListEchoes={vi.fn().mockResolvedValue(SAMPLE_ECHOES)}
+        onListOwnedWeapons={vi.fn().mockResolvedValue([])}
+        onGetAccountResources={vi.fn().mockResolvedValue({
+          mode: "quick",
+          shell_credits: 0,
+          resonator_exp: 0,
+          weapon_exp: 0,
+          echo_exp: 0,
+          premium_tuners: 0,
+          crystal_solvents: 0,
+          generic_forgery_gold: 0,
+          generic_weekly_boss_mats: 0,
+          forgery_gold_by_weapon_type: {},
+          weekly_boss_mats_by_key: {},
+          overworld_boss_mats_by_key: {},
+          ascension_flowers_by_key: {},
+          updated_at: "",
+        })}
+        onRecommendAccountTeams={mockRecommend}
+        onEquipTeamEchoLoadouts={mockEquipTeam}
+        onOpenAccountRoadmap={mockOpenRoadmap}
+      />,
+    );
+
+    // 1. Account Phase CTA -> Voir ma Roadmap
+    await user.click(await screen.findByTestId("phase-cta-roadmap"));
+    expect(mockOpenRoadmap).toHaveBeenCalledWith();
+
+    // 2. Account Phase CTA -> Analyser mes Teams switches to recommender sub-tab
+    await user.click(screen.getByTestId("phase-cta-recommender"));
+    expect(screen.getByTestId("roster-subtab-recommender")).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+
+    // 3. Recommender 1-click Roadmap Focus forwards member IDs + team name
+    await user.click(await screen.findByTestId("roadmap-focus-best-team-btn"));
+    expect(mockOpenRoadmap).toHaveBeenLastCalledWith(
+      ["phrolova", "cantarella", "shorekeeper"],
+      "Phrolova Havoc Core",
+    );
+
+    // 4. Recommender 1-click Equip Echoes forwards non-empty assignments
+    await user.click(screen.getByTestId("equip-best-team-btn"));
+    await waitFor(() => {
+      expect(mockEquipTeam).toHaveBeenCalledWith([
+        { resonator_id: "phrolova", echo_ids: ["echo-phro-1", "echo-phro-2"] },
+        { resonator_id: "shorekeeper", echo_ids: ["echo-sk-1"] },
+      ]);
+    });
+  });
 });

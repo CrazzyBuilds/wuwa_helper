@@ -27,8 +27,10 @@ use wuwa_domain::echo::{
 use wuwa_domain::model::Element;
 
 use super::roster::{
-    build_roster_scan_toast, merge_scanned_roster_into_build_with_mask,
-    scan_frame_for_roster_with_mask, RosterScanResult, SCANNER_ROSTER_DETECTED_EVENT,
+    build_roster_scan_toast, build_weapon_scan_result_from_roster_build, build_weapon_scan_toast,
+    merge_scanned_roster_into_build_with_mask, persist_roster_weapon_as_owned,
+    scan_frame_for_roster_with_mask, scan_frame_for_weapon_with_dedup, RosterScanResult,
+    WeaponScanResult, SCANNER_ROSTER_DETECTED_EVENT, SCANNER_WEAPON_DETECTED_EVENT,
 };
 use super::{
     compute_frame_mean_brightness, decode_base64_image_bytes, encode_rgba_preview_png_data_url,
@@ -58,7 +60,7 @@ pub const SCANNER_STATUS_CHANGED_EVENT: &str = "scanner://status-changed";
 pub struct ScannerStatusChangedPayload {
     /// `true` while a passive Watch & Scan worker is running.
     pub active: bool,
-    /// Active Watch & Scan mode (`"echoes"`, `"roster"`, or `"idle"`).
+    /// Active Watch & Scan mode (`"echoes"`, `"roster"`, `"weapons"`, or `"idle"`).
     pub kind: String,
 }
 
@@ -82,6 +84,13 @@ pub enum SmartScanOutcome {
         /// Parsed and merged Roster scan result.
         result: RosterScanResult,
         /// Toast notification summarizing the Roster scan.
+        toast: EchoScanToastPayload,
+    },
+    /// A Weapon card (e.g., unequipped Backpack weapon) was parsed and saved into `owned_weapons`.
+    Weapon {
+        /// Parsed and saved Weapon scan result.
+        result: WeaponScanResult,
+        /// Toast notification summarizing the Weapon scan.
         toast: EchoScanToastPayload,
     },
     /// Neither an Echo nor a Resonator / Weapon / Resonance Chain was detected on screen.
@@ -1357,6 +1366,25 @@ pub fn smart_scan_burst_with_sources(
         {
             let saved_build =
                 merge_scanned_roster_into_build_with_mask(state, &scanned, None, forte_mask)?;
+
+            // Always save/dedup detected weapons into `owned_weapons`, even when `saved_build` is
+            // `None` (e.g. an unequipped weapon in Backpack → Weapons or Weapon tab before Overview).
+            if saved_build.is_none() && scanned.weapon_id.is_some() {
+                if let Some((weapon_result, is_duplicate)) =
+                    persist_roster_weapon_as_owned(state, &scanned)?
+                {
+                    let toast = build_weapon_scan_toast(
+                        "f10",
+                        state.dataset(),
+                        Ok((&weapon_result, is_duplicate)),
+                    );
+                    return Ok(SmartScanOutcome::Weapon {
+                        result: weapon_result,
+                        toast,
+                    });
+                }
+            }
+
             let updated = saved_build.is_some();
             let result = RosterScanResult {
                 scanned,
@@ -1365,6 +1393,21 @@ pub fn smart_scan_burst_with_sources(
             };
             let toast = build_roster_scan_toast("f10", state.dataset(), Ok(&result), false);
             return Ok(SmartScanOutcome::Roster { result, toast });
+        }
+    }
+
+    // Step 2b: Dedicated Weapon Bag parser fallback (handles wrapped titles / noisy weapon OCR
+    // that `parse_roster_screen_ocr` may miss) and saves/dedups directly into `owned_weapons`.
+    if let Ok((weapon_result, is_duplicate)) =
+        scan_frame_for_weapon_with_dedup(state, latest_frame, profile, ocr, true)
+    {
+        if weapon_result.weapon_id.is_some() {
+            let toast =
+                build_weapon_scan_toast("f10", state.dataset(), Ok((&weapon_result, is_duplicate)));
+            return Ok(SmartScanOutcome::Weapon {
+                result: weapon_result,
+                toast,
+            });
         }
     }
 
@@ -1444,6 +1487,18 @@ pub fn handle_hotkey_echo_scan(handle: &AppHandle) {
         Ok(SmartScanOutcome::Roster { result, toast }) => {
             if result.updated {
                 let _ = handle.emit_to("dashboard", SCANNER_ROSTER_DETECTED_EVENT, &result);
+                if let Some(weapon_event) =
+                    build_weapon_scan_result_from_roster_build(app_state.inner(), &result)
+                {
+                    let _ =
+                        handle.emit_to("dashboard", SCANNER_WEAPON_DETECTED_EVENT, &weapon_event);
+                }
+            }
+            emit_echo_scan_toast(handle, &toast);
+        }
+        Ok(SmartScanOutcome::Weapon { result, toast }) => {
+            if result.saved_weapon.is_some() {
+                let _ = handle.emit_to("dashboard", SCANNER_WEAPON_DETECTED_EVENT, &result);
             }
             emit_echo_scan_toast(handle, &toast);
         }

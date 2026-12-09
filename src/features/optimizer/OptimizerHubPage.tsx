@@ -1,6 +1,7 @@
 import { Suspense, lazy, useEffect, useState } from "react";
 import type { NotifyToastFn } from "../../shared/DashboardToastStack";
 import type {
+  AccountRoadmapMode,
   AccountRoadmapReport,
   AccountRoadmapRequest,
   CompareWeaponsRequest,
@@ -48,6 +49,10 @@ export interface OptimizerHubPageProps {
   initialSubTab?: OptimizerSubTabId;
   requestedSubTab?: OptimizerSubTabId;
   requestedSubTabKey?: number;
+  requestedRoadmapMode?: AccountRoadmapMode;
+  requestedRoadmapFocusMemberIds?: string[];
+  requestedRoadmapFocusTeamName?: string;
+  requestedRoadmapFocusKey?: number;
   onListEchoes?: () => Promise<Echo[]>;
   onListResonatorBuilds?: () => Promise<SavedResonatorBuild[]>;
   onListTeams?: () => Promise<SavedTeam[]>;
@@ -74,6 +79,10 @@ export function OptimizerHubPage({
   initialSubTab = "echoes",
   requestedSubTab,
   requestedSubTabKey = 0,
+  requestedRoadmapMode,
+  requestedRoadmapFocusMemberIds,
+  requestedRoadmapFocusTeamName,
+  requestedRoadmapFocusKey = 0,
   onListEchoes,
   onListResonatorBuilds,
   onListTeams,
@@ -259,6 +268,10 @@ export function OptimizerHubPage({
             catalog={catalog}
             savedBuilds={savedBuilds}
             savedTeams={savedTeams}
+            requestedMode={requestedRoadmapMode}
+            requestedFocusMemberIds={requestedRoadmapFocusMemberIds}
+            requestedFocusTeamName={requestedRoadmapFocusTeamName}
+            requestedFocusKey={requestedRoadmapFocusKey}
             onListResonatorBuilds={onListResonatorBuilds}
             onListTeams={onListTeams}
             onGenerateAccountRoadmap={onGenerateAccountRoadmap}

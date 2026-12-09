@@ -7194,7 +7194,10 @@ fn scan_weapon_from_ocr_text_and_sources_handle_save_dedup_and_multiple_copies()
     let var_a_id = var_a.saved_weapon.expect("var A").id;
     let var_a_rescan = scan_weapon_from_ocr_text_impl(&state, "Variation\nLv.90/90\nRank 5", true)
         .expect("variation copy A rescan");
-    assert_eq!(var_a_rescan.saved_weapon.expect("var A rescan").id, var_a_id);
+    assert_eq!(
+        var_a_rescan.saved_weapon.expect("var A rescan").id,
+        var_a_id
+    );
 
     let var_b = scan_weapon_from_ocr_text_impl(&state, "Variation\nLv.1/20\nR1", true)
         .expect("variation copy B");
@@ -7207,14 +7210,12 @@ fn scan_weapon_from_ocr_text_and_sources_handle_save_dedup_and_multiple_copies()
         .build()
         .expect("synthetic frame");
     let mut source = MemoryFrameSource::new(vec![frame]);
-    let ocr = StubOcrEngine::fixed("Ages of Harvest\nLv.90/90\nSyntonization Rank 1\nEquipped: Jinhsi");
+    let ocr =
+        StubOcrEngine::fixed("Ages of Harvest\nLv.90/90\nSyntonization Rank 1\nEquipped: Jinhsi");
     let from_frame = scan_screen_weapon_with_sources(&state, &mut source, &ocr, &profile, true)
         .expect("scan from frame");
     assert_eq!(from_frame.weapon_id.as_deref(), Some("ages_of_harvest"));
-    assert_eq!(
-        from_frame.equipped_by_resonator.as_deref(),
-        Some("jinhsi")
-    );
+    assert_eq!(from_frame.equipped_by_resonator.as_deref(), Some("jinhsi"));
     assert!(from_frame.saved_weapon.is_some());
     assert_eq!(list_owned_weapons_impl(&state).expect("4 total").len(), 4);
 }
@@ -7351,16 +7352,16 @@ fn recommend_account_teams_ipc_deserializes_defaults_handles_empty_and_synthesiz
     assert!(empty_res.disjoint_teams.is_empty());
     assert!(!empty_res.warnings.is_empty());
 
-    // 4. Saved builds with equipped weapons but empty `owned_weapons` synthesizes virtual weapons
-    //    and adds the required French warning.
-    for (res_id, wpn_id) in [
-        ("jinhsi", "ages_of_harvest"),
-        ("zhezhi", "rime_draped_sprouts"),
-        ("shorekeeper", "stellar_symphony"),
-    ] {
-        upsert_resonator_build_impl(
-            &state,
-            &SavedResonatorBuild {
+    // 4. Saved builds with equipped weapons in a legacy DB where `owned_weapons` is still empty
+    //    synthesizes virtual weapons and adds the required French warning.
+    {
+        let repo = state.lock_repo().expect("lock repo");
+        for (res_id, wpn_id) in [
+            ("jinhsi", "ages_of_harvest"),
+            ("zhezhi", "rime_draped_sprouts"),
+            ("shorekeeper", "stellar_symphony"),
+        ] {
+            repo.upsert_resonator_build(&SavedResonatorBuild {
                 id: format!("build_{res_id}"),
                 resonator_id: res_id.to_string(),
                 level: 90,
@@ -7371,9 +7372,9 @@ fn recommend_account_teams_ipc_deserializes_defaults_handles_empty_and_synthesiz
                 forte_levels: [10; 5],
                 forte_bonus_nodes_unlocked: 10,
                 updated_at: String::new(),
-            },
-        )
-        .expect("seed resonator build");
+            })
+            .expect("seed legacy resonator build");
+        }
     }
 
     let synth_res = recommend_account_teams_impl(&state, default_req)
@@ -7407,37 +7408,8 @@ fn recommend_account_teams_ipc_end_to_end_toa_swap_strict_no_share_and_potential
 
     let state = test_state();
 
-    // Seed 6 meta resonators (2 full synergistic teams) + 1 under-leveled Lv.40 Camellya variant?
-    // Even better: seed 6 Lv.90 resonators (Jinhsi, Zhezhi, Shorekeeper, Carlotta, Sanhua, Verina)
-    // plus an under-leveled Lv.40 Phrolova + Cantarella so PotentialDps shines!
-    let builds = [
-        ("jinhsi", 90, [10; 5], 10, "ages_of_harvest"),
-        ("zhezhi", 90, [10; 5], 10, "rime_draped_sprouts"),
-        ("shorekeeper", 90, [10; 5], 10, "stellar_symphony"),
-        ("camellya", 90, [10; 5], 10, "red_spring"),
-        ("sanhua", 90, [10; 5], 10, "emerald_of_genesis"),
-        ("verina", 90, [10; 5], 10, "variation"),
-    ];
-    for (res_id, level, fortes, nodes, wpn_id) in builds {
-        upsert_resonator_build_impl(
-            &state,
-            &SavedResonatorBuild {
-                id: format!("b_{res_id}"),
-                resonator_id: res_id.to_string(),
-                level,
-                sequence_node: 0,
-                weapon_id: Some(wpn_id.to_string()),
-                weapon_level: 90,
-                weapon_rank: 1,
-                forte_levels: fortes,
-                forte_bonus_nodes_unlocked: nodes,
-                updated_at: String::new(),
-            },
-        )
-        .expect("seed build");
-    }
-
-    // Seed real owned weapons in SQLite.
+    // Seed real owned weapons in SQLite first so subsequent build upserts auto-sync idempotently
+    // onto these exact 6 owned weapon records rather than creating duplicates.
     let owned_weapons = [
         ("ow_1", "ages_of_harvest", 90, 1, Some("jinhsi")),
         ("ow_2", "rime_draped_sprouts", 90, 1, Some("zhezhi")),
@@ -7460,6 +7432,34 @@ fn recommend_account_teams_ipc_end_to_end_toa_swap_strict_no_share_and_potential
             },
         )
         .expect("seed owned weapon");
+    }
+
+    // Seed 6 meta resonators (2 full synergistic teams).
+    let builds = [
+        ("jinhsi", 90, [10; 5], 10, "ages_of_harvest", 1),
+        ("zhezhi", 90, [10; 5], 10, "rime_draped_sprouts", 1),
+        ("shorekeeper", 90, [10; 5], 10, "stellar_symphony", 1),
+        ("camellya", 90, [10; 5], 10, "red_spring", 1),
+        ("sanhua", 90, [10; 5], 10, "emerald_of_genesis", 1),
+        ("verina", 90, [10; 5], 10, "variation", 3),
+    ];
+    for (res_id, level, fortes, nodes, wpn_id, wpn_rank) in builds {
+        upsert_resonator_build_impl(
+            &state,
+            &SavedResonatorBuild {
+                id: format!("b_{res_id}"),
+                resonator_id: res_id.to_string(),
+                level,
+                sequence_node: 0,
+                weapon_id: Some(wpn_id.to_string()),
+                weapon_level: 90,
+                weapon_rank: wpn_rank,
+                forte_levels: fortes,
+                forte_bonus_nodes_unlocked: nodes,
+                updated_at: String::new(),
+            },
+        )
+        .expect("seed build");
     }
 
     // Seed Echo sets in SQLite (Celestial Light, Sun-sinking Eclipse, Rejuvenating Glow, Moonlit Clouds).
@@ -7887,11 +7887,13 @@ fn generate_account_roadmap_ipc_defaults_validation_and_end_to_end_modes() {
         .actions
         .iter()
         .any(|a| a.kind == RoadmapActionKind::EchoTuneStock));
-    assert!(baseline
-        .echo_diagnostics
-        .iter()
-        .any(|d| d.verdict == EchoSlotVerdict::TuneOwnedStock
-            && d.matching_plus0_stock_count == 6));
+    assert!(
+        baseline
+            .echo_diagnostics
+            .iter()
+            .any(|d| d.verdict == EchoSlotVerdict::TuneOwnedStock
+                && d.matching_plus0_stock_count == 6)
+    );
 
     // Verify exact snake_case JSON wire contract expected by Lot D2 frontend.
     let serialized = serde_json::to_value(&baseline).expect("serialize roadmap");
@@ -7967,4 +7969,347 @@ fn generate_account_roadmap_ipc_defaults_validation_and_end_to_end_modes() {
         .actions
         .iter()
         .all(|a| a.team_key == "camellya+sanhua+verina"));
+}
+
+#[test]
+fn real_weapon_screenshots_ocr_verification() {
+    use image::codecs::png::PngEncoder;
+    use image::{ExtendedColorType, ImageEncoder};
+    use std::process::Command;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use wuwa_capture::ports::{CaptureError, OcrEngine};
+    use wuwa_capture::replay::MemoryFrameSource;
+
+    if !Command::new("tesseract")
+        .arg("--version")
+        .output()
+        .is_ok_and(|o| o.status.success())
+    {
+        return;
+    }
+
+    static COUNTER: AtomicU64 = AtomicU64::new(1);
+    struct LocalTesseract;
+    impl OcrEngine for LocalTesseract {
+        fn read_text(&self, frame: &Frame) -> Result<String, CaptureError> {
+            let mut png_bytes = Vec::new();
+            PngEncoder::new(&mut png_bytes)
+                .write_image(
+                    frame.rgba(),
+                    frame.width(),
+                    frame.height(),
+                    ExtendedColorType::Rgba8,
+                )
+                .map_err(|e| CaptureError::OcrFailed(e.to_string()))?;
+            let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
+            let tmp = std::env::temp_dir().join(format!(
+                "wuwa-test-wpn-ocr-{}-{seq}.png",
+                std::process::id()
+            ));
+            std::fs::write(&tmp, &png_bytes).map_err(|e| CaptureError::OcrFailed(e.to_string()))?;
+            let out = Command::new("tesseract")
+                .arg(&tmp)
+                .arg("stdout")
+                .arg("--psm")
+                .arg("6")
+                .output();
+            let _ = std::fs::remove_file(&tmp);
+            let out = out.map_err(|e| CaptureError::OcrFailed(e.to_string()))?;
+            Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+        }
+    }
+
+    let state = test_state();
+    let profile = HudCalibrationProfile::default_16_9();
+    let ocr = LocalTesseract;
+    let fixtures_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../docs/test_fixtures");
+
+    let cases = [
+        (
+            "weapon_backpack_lethean_elegy.jpg",
+            "lethean_elegy",
+            "Lethean Elegy",
+            90u8,
+            1u8,
+        ),
+        (
+            "weapon_guardian_rectifier.png",
+            "guardian_rectifier",
+            "Guardian Rectifier",
+            20u8,
+            1u8,
+        ),
+        (
+            "weapon_tyro_sword_r5.png",
+            "tyro_sword",
+            "Tyro Sword",
+            60u8,
+            5u8,
+        ),
+        (
+            "weapon_jinzhou_keeper.png",
+            "jinzhou_keeper",
+            "Jinzhou Keeper",
+            70u8,
+            1u8,
+        ),
+    ];
+
+    for (file, exp_id, exp_name, exp_lvl, exp_rank) in cases {
+        let path = fixtures_dir.join(file);
+        let decoded = image::open(&path).expect("open fixture").to_rgba8();
+        let (w, h) = decoded.dimensions();
+        let frame = Frame::try_new(0, w, h, decoded.into_raw()).expect("frame");
+        let mut source = MemoryFrameSource::new(vec![frame]);
+
+        let scanned = scan_screen_weapon_with_sources(&state, &mut source, &ocr, &profile, true)
+            .unwrap_or_else(|err| {
+                panic!("scan_screen_weapon_with_sources failed on {file}: {err:?}")
+            });
+
+        assert_eq!(
+            scanned.weapon_id.as_deref(),
+            Some(exp_id),
+            "weapon_id mismatch on {file}: {scanned:?}"
+        );
+        assert_eq!(
+            scanned.weapon_name.as_deref(),
+            Some(exp_name),
+            "weapon_name mismatch on {file}: {scanned:?}"
+        );
+        assert_eq!(
+            scanned.level,
+            Some(exp_lvl),
+            "level mismatch on {file}: {scanned:?}"
+        );
+        assert_eq!(
+            scanned.rank,
+            Some(exp_rank),
+            "rank mismatch on {file}: {scanned:?}"
+        );
+        let saved = scanned
+            .saved_weapon
+            .as_ref()
+            .unwrap_or_else(|| panic!("expected saved_weapon on {file}"));
+        assert_eq!(saved.weapon_id, exp_id);
+        assert_eq!(saved.level, exp_lvl);
+        assert_eq!(saved.rank, exp_rank);
+    }
+
+    assert_eq!(
+        list_owned_weapons_impl(&state)
+            .expect("list persisted fixture weapons")
+            .len(),
+        4
+    );
+}
+
+#[test]
+fn auto_sync_owned_weapons_from_build_upsert_and_roster_merge() {
+    let state = test_state();
+
+    // 1. Upserting a Resonator build with a valid static weapon_id auto-syncs `owned_weapons`.
+    upsert_resonator_build_impl(
+        &state,
+        &SavedResonatorBuild {
+            id: "build-jinhsi".to_string(),
+            resonator_id: "jinhsi".to_string(),
+            level: 90,
+            sequence_node: 0,
+            weapon_id: Some("ages_of_harvest".to_string()),
+            weapon_level: 80,
+            weapon_rank: 1,
+            forte_levels: [6, 10, 10, 10, 6],
+            forte_bonus_nodes_unlocked: 10,
+            updated_at: String::new(),
+        },
+    )
+    .expect("upsert jinhsi build");
+
+    let after_first = list_owned_weapons_impl(&state).expect("list after first upsert");
+    assert_eq!(after_first.len(), 1);
+    assert_eq!(after_first[0].weapon_id, "ages_of_harvest");
+    assert_eq!(after_first[0].level, 80);
+    assert_eq!(after_first[0].rank, 1);
+    assert_eq!(
+        after_first[0].equipped_by_resonator.as_deref(),
+        Some("jinhsi")
+    );
+    let first_owned_id = after_first[0].id.clone();
+
+    // Updating the same build's weapon level/rank updates the existing owned_weapons row in place.
+    upsert_resonator_build_impl(
+        &state,
+        &SavedResonatorBuild {
+            id: "build-jinhsi".to_string(),
+            resonator_id: "jinhsi".to_string(),
+            level: 90,
+            sequence_node: 1,
+            weapon_id: Some("ages_of_harvest".to_string()),
+            weapon_level: 90,
+            weapon_rank: 2,
+            forte_levels: [6, 10, 10, 10, 6],
+            forte_bonus_nodes_unlocked: 10,
+            updated_at: String::new(),
+        },
+    )
+    .expect("update jinhsi build");
+
+    let after_update = list_owned_weapons_impl(&state).expect("list after update");
+    assert_eq!(after_update.len(), 1);
+    assert_eq!(after_update[0].id, first_owned_id);
+    assert_eq!(after_update[0].level, 90);
+    assert_eq!(after_update[0].rank, 2);
+
+    // 2. Overview-only roster merge (no weapon scanned) must NOT fabricate a fake owned weapon.
+    let overview = wuwa_data::import::parse_roster_screen_ocr(
+        "Phrolova\nLv. 90/90\nSequence 0",
+        state.dataset(),
+    )
+    .expect("parse phrolova overview");
+    merge_scanned_roster_into_build(&state, &overview, None)
+        .expect("merge phrolova overview")
+        .expect("saved phrolova build");
+    assert_eq!(
+        list_owned_weapons_impl(&state)
+            .expect("no fake weapon on overview")
+            .len(),
+        1
+    );
+
+    // 3. Scanning Phrolova's real weapon via roster merge DOES auto-sync into `owned_weapons`.
+    let weapon_scan = wuwa_data::import::parse_roster_screen_ocr(
+        "Lethean Elegy\nLv. 90/90\nSyntonize Rank 1",
+        state.dataset(),
+    )
+    .expect("parse lethean elegy");
+    merge_scanned_roster_into_build(&state, &weapon_scan, None)
+        .expect("merge phrolova weapon")
+        .expect("updated phrolova build");
+
+    let owned = list_owned_weapons_impl(&state).expect("list after weapon merge");
+    assert_eq!(owned.len(), 2);
+    assert!(owned.iter().any(|w| {
+        w.weapon_id == "lethean_elegy"
+            && w.level == 90
+            && w.rank == 1
+            && w.equipped_by_resonator.as_deref() == Some("phrolova")
+    }));
+}
+
+#[test]
+fn smart_scan_f10_saves_unequipped_and_wrapped_backpack_weapons_and_watch_scan_dedups() {
+    use wuwa_capture::replay::MemoryFrameSource;
+
+    let state = test_state();
+    let profile = HudCalibrationProfile::default_16_9();
+    let (_, _, echo_w, echo_h) = profile
+        .echo_details_panel
+        .to_pixel_bounds(1280, 720)
+        .expect("echo bounds");
+
+    let bag_frame = SyntheticHudBuilder::new(1280, 720, profile.clone())
+        .timestamp_ms(1_000)
+        .background([28, 32, 42, 255])
+        .build()
+        .expect("bag frame");
+
+    // 1. Unequipped Backpack weapon -> SmartScanOutcome::Weapon, persisted to `owned_weapons`.
+    let unequipped_ocr = StubOcrEngine::with_fn(move |crop| {
+        let is_right_panel = (crop.width() == echo_w && crop.height() == echo_h)
+            || (crop.width() == echo_w + 32 && crop.height() == echo_h + 32);
+        if is_right_panel {
+            Ok("Variation\nRectifier\nLv. 90/90\nRank 5\nEnergy Regen 51.8%".to_string())
+        } else {
+            Ok(String::new())
+        }
+    });
+    let mut src1 = MemoryFrameSource::new([bag_frame.clone()]);
+    let outcome1 = smart_scan_frame_with_sources(&state, &mut src1, &unequipped_ocr, &profile)
+        .expect("f10 unequipped backpack weapon");
+    match outcome1 {
+        SmartScanOutcome::Weapon { result, toast } => {
+            assert_eq!(result.weapon_id.as_deref(), Some("variation"));
+            assert_eq!(result.level, Some(90));
+            assert_eq!(result.rank, Some(5));
+            assert_eq!(result.equipped_by_resonator, None);
+            assert!(result.saved_weapon.is_some());
+            assert_eq!(toast.source, "f10");
+            assert_eq!(toast.status, "saved");
+            assert_eq!(toast.saved_count, 1);
+            assert_eq!(toast.duplicate_count, 0);
+        }
+        other => panic!("expected SmartScanOutcome::Weapon, got {other:?}"),
+    }
+
+    // Re-scanning the exact same unequipped weapon deduplicates cleanly.
+    let mut src2 = MemoryFrameSource::new([bag_frame.clone()]);
+    let outcome2 = smart_scan_frame_with_sources(&state, &mut src2, &unequipped_ocr, &profile)
+        .expect("f10 duplicate backpack weapon");
+    match outcome2 {
+        SmartScanOutcome::Weapon { result, toast } => {
+            assert_eq!(result.weapon_id.as_deref(), Some("variation"));
+            assert!(result.saved_weapon.is_some());
+            assert_eq!(toast.status, "duplicate");
+            assert_eq!(toast.saved_count, 0);
+            assert_eq!(toast.duplicate_count, 1);
+        }
+        other => panic!("expected duplicate SmartScanOutcome::Weapon, got {other:?}"),
+    }
+    assert_eq!(
+        list_owned_weapons_impl(&state)
+            .expect("still 1 weapon")
+            .len(),
+        1
+    );
+
+    // 2. Wrapped two-line weapon title caught by Step 2b `parse_weapon_bag_ocr_text` fallback.
+    let wrapped_ocr = StubOcrEngine::with_fn(move |crop| {
+        let is_right_panel = (crop.width() == echo_w && crop.height() == echo_h)
+            || (crop.width() == echo_w + 32 && crop.height() == echo_h + 32);
+        if is_right_panel {
+            Ok("Emerald of\nGenesis\nSword\nLv. 90/90\nSyntonization Rank 1".to_string())
+        } else {
+            Ok(String::new())
+        }
+    });
+    let mut src3 = MemoryFrameSource::new([bag_frame.clone()]);
+    let outcome3 = smart_scan_frame_with_sources(&state, &mut src3, &wrapped_ocr, &profile)
+        .expect("f10 wrapped weapon fallback");
+    match outcome3 {
+        SmartScanOutcome::Weapon { result, toast } => {
+            assert_eq!(result.weapon_id.as_deref(), Some("emerald_of_genesis"));
+            assert_eq!(result.level, Some(90));
+            assert_eq!(result.rank, Some(1));
+            assert!(result.saved_weapon.is_some());
+            assert_eq!(toast.status, "saved");
+        }
+        other => panic!("expected SmartScanOutcome::Weapon for wrapped title, got {other:?}"),
+    }
+    assert_eq!(list_owned_weapons_impl(&state).expect("2 weapons").len(), 2);
+
+    // 3. Watch & Scan Weapons single-frame helper saves once, then reports duplicate on rescan,
+    //    and skips black frames without invoking OCR.
+    let watch_ocr = StubOcrEngine::fixed("Stringmaster\nLv. 80/90\nRank 1");
+    let (watch_res1, watch_dup1) =
+        watch_scan_weapon_frame_once(&state, &bag_frame, &profile, &watch_ocr)
+            .expect("watch scan 1")
+            .expect("recognized stringmaster");
+    assert_eq!(watch_res1.weapon_id.as_deref(), Some("stringmaster"));
+    assert!(!watch_dup1);
+
+    let (watch_res2, watch_dup2) =
+        watch_scan_weapon_frame_once(&state, &bag_frame, &profile, &watch_ocr)
+            .expect("watch scan 2")
+            .expect("dedup stringmaster");
+    assert_eq!(watch_res2.weapon_id.as_deref(), Some("stringmaster"));
+    assert!(watch_dup2);
+    assert_eq!(list_owned_weapons_impl(&state).expect("3 weapons").len(), 3);
+
+    let black_frame = Frame::try_new(2_000, 1280, 720, vec![0u8; 1280 * 720 * 4]).expect("black");
+    assert!(
+        watch_scan_weapon_frame_once(&state, &black_frame, &profile, &watch_ocr)
+            .expect("black frame watch scan")
+            .is_none()
+    );
 }

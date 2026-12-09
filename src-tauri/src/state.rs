@@ -48,7 +48,7 @@ pub const LAST_SCANNED_RESONATOR_TTL: Duration = Duration::from_secs(60);
 pub struct RuntimeStatus {
     /// Whether the live telemetry background worker is currently active.
     pub telemetry_running: bool,
-    /// Currently active passive Watch & Scan mode (`Some("echoes")`, `Some("roster")`, or `None`).
+    /// Currently active passive Watch & Scan mode (`Some("echoes")`, `Some("roster")`, `Some("weapons")`, or `None`).
     pub active_watch_scanner: Option<String>,
     /// Most recent live or demo overlay snapshot, if any.
     pub latest_overlay_snapshot: Option<LiveOverlaySnapshot>,
@@ -1051,7 +1051,7 @@ impl AppState {
             })
     }
 
-    /// Returns the currently active Watch & Scan scanner mode (`Some("echoes")`, `Some("roster")`, or `None`).
+    /// Returns the currently active Watch & Scan scanner mode (`Some("echoes")`, `Some("roster")`, `Some("weapons")`, or `None`).
     pub fn active_watch_scanner(&self) -> Result<Option<String>, IpcError> {
         self.active_watch_scanner
             .lock()
@@ -1064,7 +1064,7 @@ impl AppState {
             })
     }
 
-    /// Updates the tracked active Watch & Scan scanner mode (`Some("echoes")`, `Some("roster")`, or `None`).
+    /// Updates the tracked active Watch & Scan scanner mode (`Some("echoes")`, `Some("roster")`, `Some("weapons")`, or `None`).
     pub fn set_active_watch_scanner(&self, kind: Option<&str>) -> Result<(), IpcError> {
         let mut guard = self.active_watch_scanner.lock().map_err(|err| {
             IpcError::new(
@@ -1077,7 +1077,7 @@ impl AppState {
     }
 
     /// Atomically checks and reserves the passive scanner worker slot under a single lock,
-    /// recording the active scanner kind (`"echoes"` or `"roster"`) when provided.
+    /// recording the active scanner kind (`"echoes"`, `"roster"`, or `"weapons"`) when provided.
     pub fn try_reserve_scanner_stop_for(
         &self,
         kind: &str,
@@ -1297,6 +1297,30 @@ mod tests {
             .is_none());
         state.release_scanner_stop(&scan_first);
         assert!(!state.is_scanner_running().expect("scanner released"));
+
+        let weapon_scan = state
+            .try_reserve_scanner_stop_for("weapons")
+            .expect("reserve weapons scanner")
+            .expect("weapons scanner slot free");
+        assert_eq!(
+            state
+                .active_watch_scanner()
+                .expect("active weapons scanner")
+                .as_deref(),
+            Some("weapons")
+        );
+        assert!(state
+            .try_reserve_scanner_stop_for("roster")
+            .expect("contending scanner reserve")
+            .is_none());
+        assert!(state.stop_scanner_worker().expect("stop weapons scanner"));
+        assert!(weapon_scan.load(Ordering::SeqCst));
+        assert_eq!(
+            state
+                .active_watch_scanner()
+                .expect("cleared weapons scanner"),
+            None
+        );
     }
 
     #[test]

@@ -1,3 +1,4 @@
+import { listen } from "@tauri-apps/api/event";
 import { type ChangeEvent, type FormEvent, useCallback, useEffect, useMemo, useState } from "react";
 import type { NotifyToastFn } from "../../shared/DashboardToastStack";
 import {
@@ -6,17 +7,25 @@ import {
   type IpcError,
   type OwnedWeapon,
   type ResourceInventoryMode,
+  type RuntimeStatus,
+  SCANNER_STATUS_CHANGED_EVENT,
+  SCANNER_WEAPON_DETECTED_EVENT,
+  type ScannerStatusChangedPayload,
   type StaticCatalogResponse,
   type WeaponScanResult,
   type WeaponType,
   deleteOwnedWeapon,
   exportFullProfileJson,
   getAccountResources,
+  getRuntimeStatus,
   importFullProfileJson,
+  isTauriRuntime,
   listOwnedWeapons,
   parseIpcError,
   saveAccountResources,
   scanScreenWeaponOnce,
+  startWatchAndScanWeapons,
+  stopWatchAndScanWeapons,
   syncOwnedWeaponsFromBuilds,
   upsertOwnedWeapon,
 } from "../../shared/ipc";
@@ -30,10 +39,15 @@ export interface AccountInventorySectionProps {
   onDeleteOwnedWeapon?: (id: string) => Promise<boolean>;
   onSyncOwnedWeaponsFromBuilds?: () => Promise<OwnedWeapon[]>;
   onScanScreenWeaponOnce?: (saveToInventory?: boolean) => Promise<WeaponScanResult>;
+  onStartWatchAndScanWeapons?: () => Promise<boolean>;
+  onStopWatchAndScanWeapons?: () => Promise<boolean>;
+  onGetRuntimeStatus?: () => Promise<RuntimeStatus>;
   onGetAccountResources?: () => Promise<AccountResources>;
   onSaveAccountResources?: (resources: AccountResources) => Promise<AccountResources>;
   onExportFullProfileJson?: () => Promise<string>;
   onImportFullProfileJson?: (jsonPayload: string) => Promise<FullProfileImportSummary>;
+  onOpenTeamRecommender?: () => void;
+  onOpenAccountRoadmap?: () => void;
   onProfileRestored?: () => void;
   onOwnedWeaponsChanged?: (weapons: OwnedWeapon[]) => void;
   onNotify?: NotifyToastFn;
@@ -339,10 +353,15 @@ export function AccountInventorySection({
   onDeleteOwnedWeapon = deleteOwnedWeapon,
   onSyncOwnedWeaponsFromBuilds = syncOwnedWeaponsFromBuilds,
   onScanScreenWeaponOnce = scanScreenWeaponOnce,
+  onStartWatchAndScanWeapons = startWatchAndScanWeapons,
+  onStopWatchAndScanWeapons = stopWatchAndScanWeapons,
+  onGetRuntimeStatus = getRuntimeStatus,
   onGetAccountResources = getAccountResources,
   onSaveAccountResources = saveAccountResources,
   onExportFullProfileJson = exportFullProfileJson,
   onImportFullProfileJson = importFullProfileJson,
+  onOpenTeamRecommender,
+  onOpenAccountRoadmap,
   onProfileRestored,
   onOwnedWeaponsChanged,
   onNotify,
@@ -372,6 +391,9 @@ export function AccountInventorySection({
   const [deletingWeaponId, setDeletingWeaponId] = useState<string | null>(null);
   const [isSyncingWeapons, setIsSyncingWeapons] = useState(false);
   const [isScanningWeapon, setIsScanningWeapon] = useState(false);
+  const [isWatchScanningWeapons, setIsWatchScanningWeapons] = useState(false);
+  const [isTogglingWeaponWatch, setIsTogglingWeaponWatch] = useState(false);
+  const [liveWeaponsDetectedCount, setLiveWeaponsDetectedCount] = useState(0);
   const [lastWeaponScan, setLastWeaponScan] = useState<WeaponScanResult | null>(null);
   const [weaponStatus, setWeaponStatus] = useState<string | null>(null);
   const [weaponError, setWeaponError] = useState<IpcError | null>(null);
@@ -426,6 +448,83 @@ export function AccountInventorySection({
     void refreshOwnedWeapons();
     void refreshAccountResources();
   }, [refreshAccountResources, refreshOwnedWeapons]);
+
+  useEffect(() => {
+    let cancelled = false;
+    onGetRuntimeStatus()
+      .then((status) => {
+        if (!cancelled) {
+          setIsWatchScanningWeapons(status.active_watch_scanner === "weapons");
+        }
+      })
+      .catch(() => {
+        // Keep idle default outside desktop runtime.
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [onGetRuntimeStatus]);
+
+  useEffect(() => {
+    if (!isTauriRuntime()) {
+      return;
+    }
+
+    let cancelled = false;
+    let unlistenWeaponDetected: (() => void) | null = null;
+    let unlistenScannerStatus: (() => void) | null = null;
+
+    void listen<WeaponScanResult>(SCANNER_WEAPON_DETECTED_EVENT, (event) => {
+      if (cancelled) {
+        return;
+      }
+      const detected = event.payload;
+      setLastWeaponScan(detected);
+      setLiveWeaponsDetectedCount((prev) => prev + 1);
+      const displayName = detected.weapon_name ?? detected.weapon_id ?? "Arme";
+      const lvLabel = detected.level != null ? ` Lv.${detected.level}` : "";
+      const rankLabel = detected.rank != null ? ` R${detected.rank}` : "";
+      setWeaponStatus(
+        detected.saved_weapon
+          ? `Watch & Scan : arme détectée et enregistrée (${displayName}${lvLabel}${rankLabel}).`
+          : `Watch & Scan : arme détectée (${displayName}${lvLabel}${rankLabel}).`,
+      );
+      void refreshOwnedWeapons();
+    })
+      .then((unlisten) => {
+        if (cancelled) {
+          unlisten();
+        } else {
+          unlistenWeaponDetected = unlisten;
+        }
+      })
+      .catch(() => {
+        // Ignore event subscription errors outside desktop runtime.
+      });
+
+    void listen<ScannerStatusChangedPayload>(SCANNER_STATUS_CHANGED_EVENT, (event) => {
+      if (cancelled) {
+        return;
+      }
+      setIsWatchScanningWeapons(Boolean(event.payload.active) && event.payload.kind === "weapons");
+    })
+      .then((unlisten) => {
+        if (cancelled) {
+          unlisten();
+        } else {
+          unlistenScannerStatus = unlisten;
+        }
+      })
+      .catch(() => {
+        // Ignore event subscription errors outside desktop runtime.
+      });
+
+    return () => {
+      cancelled = true;
+      unlistenWeaponDetected?.();
+      unlistenScannerStatus?.();
+    };
+  }, [refreshOwnedWeapons]);
 
   const filteredWeapons = useMemo(() => {
     if (weaponClassFilter === "all") {
@@ -580,6 +679,46 @@ export function AccountInventorySection({
       setWeaponError(parseIpcError(err));
     } finally {
       setIsScanningWeapon(false);
+    }
+  };
+
+  const handleToggleWatchAndScanWeapons = async () => {
+    setWeaponError(null);
+    setWeaponStatus(null);
+    setIsTogglingWeaponWatch(true);
+    try {
+      if (isWatchScanningWeapons) {
+        await onStopWatchAndScanWeapons();
+        setIsWatchScanningWeapons(false);
+        setWeaponStatus("Watch & Scan Armes arrêté.");
+        onNotify?.({
+          tone: "info",
+          title: "Watch & Scan Armes arrêté",
+        });
+      } else {
+        const started = await onStartWatchAndScanWeapons();
+        if (started) {
+          setIsWatchScanningWeapons(true);
+          setWeaponStatus(
+            "Watch & Scan Armes actif : parcourez vos armes dans le sac en jeu (scan automatique).",
+          );
+          onNotify?.({
+            tone: "info",
+            title: "Watch & Scan Armes actif",
+            detail: "Parcourez vos armes dans le sac en jeu",
+          });
+        } else {
+          setWeaponError({
+            code: "SCANNER_BUSY",
+            message:
+              "Un autre Watch & Scan passif (Échos, Roster ou Armes) est déjà actif. Arrêtez-le d'abord.",
+          });
+        }
+      }
+    } catch (err) {
+      setWeaponError(parseIpcError(err));
+    } finally {
+      setIsTogglingWeaponWatch(false);
     }
   };
 
@@ -795,6 +934,79 @@ export function AccountInventorySection({
           </div>
         </div>
 
+        {/* Parcours Compte (Phase 1 → 2 → 3) */}
+        <div className="account-phase-checklist field-spaced" data-testid="account-phase-checklist">
+          <div className="account-phase-header">
+            <span className="account-phase-title">Parcours Compte (Phase 1 → 2 → 3)</span>
+            <span className="text-muted account-phase-subtitle">
+              1. Inventaire → 2. Recommandations Teams → 3. Roadmap Waveplates
+            </span>
+          </div>
+          <div className="account-phase-body">
+            <div className="account-phase-pills">
+              <span
+                className={`account-check-pill ${
+                  echoCount > 0 ? "account-check-pill--ready" : "account-check-pill--pending"
+                }`}
+                data-testid="phase-check-echoes"
+              >
+                {echoCount > 0 ? "✓" : "○"} Échos ({echoCount})
+              </span>
+              <span
+                className={`account-check-pill ${
+                  resonatorBuildCount >= 3
+                    ? "account-check-pill--ready"
+                    : "account-check-pill--pending"
+                }`}
+                data-testid="phase-check-resonators"
+              >
+                {resonatorBuildCount >= 3 ? "✓" : "○"} Persos ({resonatorBuildCount}/3+)
+              </span>
+              <span
+                className={`account-check-pill ${
+                  ownedWeapons.length > 0
+                    ? "account-check-pill--ready"
+                    : "account-check-pill--pending"
+                }`}
+                data-testid="phase-check-weapons"
+              >
+                {ownedWeapons.length > 0 ? "✓" : "○"} Armes ({ownedWeapons.length})
+              </span>
+              <span
+                className="account-check-pill account-check-pill--ready"
+                data-testid="phase-check-resources"
+              >
+                ✓ Ressources ({resourceModeLabel})
+              </span>
+            </div>
+
+            {(onOpenTeamRecommender || onOpenAccountRoadmap) && (
+              <div className="account-phase-ctas">
+                {onOpenTeamRecommender && (
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-primary"
+                    data-testid="phase-cta-recommender"
+                    onClick={onOpenTeamRecommender}
+                  >
+                    Analyser mes Teams →
+                  </button>
+                )}
+                {onOpenAccountRoadmap && (
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    data-testid="phase-cta-roadmap"
+                    onClick={onOpenAccountRoadmap}
+                  >
+                    Voir ma Roadmap →
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+        </div>
+
         {profileStatus && (
           <output className="hint-banner field-spaced" data-testid="account-profile-status">
             {profileStatus}
@@ -865,6 +1077,20 @@ export function AccountInventorySection({
             </button>
             <button
               type="button"
+              className={`btn btn-sm ${isWatchScanningWeapons ? "btn-danger" : ""}`}
+              data-testid="weapon-watch-toggle-btn"
+              aria-pressed={isWatchScanningWeapons}
+              onClick={() => void handleToggleWatchAndScanWeapons()}
+              disabled={isTogglingWeaponWatch}
+            >
+              {isTogglingWeaponWatch
+                ? "..."
+                : isWatchScanningWeapons
+                  ? "Arrêter Watch & Scan Armes"
+                  : "Watch & Scan Armes (Auto)"}
+            </button>
+            <button
+              type="button"
               className="btn btn-sm"
               onClick={() => void handleSyncFromBuilds()}
               disabled={isSyncingWeapons}
@@ -873,6 +1099,20 @@ export function AccountInventorySection({
             </button>
           </div>
         </div>
+
+        {isWatchScanningWeapons && (
+          <div
+            className="passive-scanner-badges field-spaced"
+            data-testid="weapon-watch-active-badge"
+          >
+            <span className="badge-zero-touch">Watch &amp; Scan Armes actif</span>
+            {liveWeaponsDetectedCount > 0 && (
+              <span className="watch-scan-counters">
+                {liveWeaponsDetectedCount} arme(s) scannée(s)
+              </span>
+            )}
+          </div>
+        )}
 
         {weaponStatus && (
           <output className="hint-banner field-spaced" data-testid="owned-weapons-status">

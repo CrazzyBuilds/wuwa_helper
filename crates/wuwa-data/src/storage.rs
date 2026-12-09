@@ -1101,6 +1101,25 @@ impl SqliteRepository {
         Ok(affected > 0)
     }
 
+    /// Idempotently synchronizes a single [`SavedResonatorBuild`]'s equipped weapon into
+    /// `owned_weapons`.
+    ///
+    /// - Returns `Ok(None)` when `build.weapon_id` is `None` or blank (or `resonator_id` is blank).
+    /// - If an `owned_weapons` row with `equipped_by_resonator == Some(build.resonator_id)` and
+    ///   `weapon_id == wid` already exists (case-insensitively), updates its `level` and `rank` if
+    ///   they changed and returns `Ok(Some(row))`.
+    /// - Otherwise inserts a new `owned_weapons` row equipped by `build.resonator_id` and returns
+    ///   `Ok(Some(row))`.
+    pub fn sync_owned_weapon_for_build(
+        &self,
+        build: &SavedResonatorBuild,
+    ) -> Result<Option<OwnedWeapon>, DataError> {
+        let Some(owned_id) = sync_owned_weapon_for_build_conn(&self.conn, build)? else {
+            return Ok(None);
+        };
+        self.get_owned_weapon(&owned_id)
+    }
+
     /// Synchronizes `owned_weapons` from saved `resonator_builds` inside one SQLite transaction.
     ///
     /// For every [`SavedResonatorBuild`] with `Some(weapon_id)`:
@@ -1115,67 +1134,7 @@ impl SqliteRepository {
         let tx = self.conn.transaction()?;
 
         for build in &builds {
-            let Some(ref raw_weapon_id) = build.weapon_id else {
-                continue;
-            };
-            let weapon_id = raw_weapon_id.trim().to_ascii_lowercase();
-            let resonator_id = build.resonator_id.trim().to_ascii_lowercase();
-            if weapon_id.is_empty() || resonator_id.is_empty() {
-                continue;
-            }
-            let target_level = build.weapon_level.clamp(1, 90);
-            let target_rank = build.weapon_rank.clamp(1, 5);
-
-            let existing: Option<(String, i64, i64)> = {
-                let mut stmt = tx.prepare(
-                    "SELECT id, level, rank
-                     FROM owned_weapons
-                     WHERE lower(equipped_by_resonator) = ?1 AND lower(weapon_id) = ?2
-                     ORDER BY id ASC
-                     LIMIT 1",
-                )?;
-                let mut rows = stmt.query(params![resonator_id, weapon_id])?;
-                if let Some(row) = rows.next()? {
-                    Some((row.get(0)?, row.get(1)?, row.get(2)?))
-                } else {
-                    None
-                }
-            };
-
-            if let Some((existing_id, existing_level, existing_rank)) = existing {
-                if existing_level != i64::from(target_level)
-                    || existing_rank != i64::from(target_rank)
-                {
-                    tx.execute(
-                        "UPDATE owned_weapons
-                         SET level = ?1,
-                             rank = ?2,
-                             updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
-                         WHERE id = ?3",
-                        params![
-                            i64::from(target_level),
-                            i64::from(target_rank),
-                            existing_id
-                        ],
-                    )?;
-                }
-            } else {
-                let new_id = generate_owned_weapon_id();
-                tx.execute(
-                    "INSERT INTO owned_weapons (
-                        id, weapon_id, level, rank, equipped_by_resonator, locked, updated_at
-                    ) VALUES (
-                        ?1, ?2, ?3, ?4, ?5, 0, strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
-                    )",
-                    params![
-                        new_id,
-                        weapon_id,
-                        i64::from(target_level),
-                        i64::from(target_rank),
-                        resonator_id,
-                    ],
-                )?;
-            }
+            let _ = sync_owned_weapon_for_build_conn(&tx, build)?;
         }
 
         tx.commit()?;
@@ -1238,6 +1197,69 @@ impl SqliteRepository {
         )?;
 
         self.get_account_resources()
+    }
+}
+
+fn sync_owned_weapon_for_build_conn(
+    conn: &Connection,
+    build: &SavedResonatorBuild,
+) -> Result<Option<String>, DataError> {
+    let Some(ref raw_weapon_id) = build.weapon_id else {
+        return Ok(None);
+    };
+    let weapon_id = raw_weapon_id.trim().to_ascii_lowercase();
+    let resonator_id = build.resonator_id.trim().to_ascii_lowercase();
+    if weapon_id.is_empty() || resonator_id.is_empty() {
+        return Ok(None);
+    }
+    let target_level = build.weapon_level.clamp(1, 90);
+    let target_rank = build.weapon_rank.clamp(1, 5);
+
+    let existing: Option<(String, i64, i64)> = {
+        let mut stmt = conn.prepare(
+            "SELECT id, level, rank
+             FROM owned_weapons
+             WHERE lower(equipped_by_resonator) = ?1 AND lower(weapon_id) = ?2
+             ORDER BY id ASC
+             LIMIT 1",
+        )?;
+        let mut rows = stmt.query(params![resonator_id, weapon_id])?;
+        if let Some(row) = rows.next()? {
+            Some((row.get(0)?, row.get(1)?, row.get(2)?))
+        } else {
+            None
+        }
+    };
+
+    if let Some((existing_id, existing_level, existing_rank)) = existing {
+        if existing_level != i64::from(target_level) || existing_rank != i64::from(target_rank) {
+            conn.execute(
+                "UPDATE owned_weapons
+                 SET level = ?1,
+                     rank = ?2,
+                     updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+                 WHERE id = ?3",
+                params![i64::from(target_level), i64::from(target_rank), existing_id],
+            )?;
+        }
+        Ok(Some(existing_id))
+    } else {
+        let new_id = generate_owned_weapon_id();
+        conn.execute(
+            "INSERT INTO owned_weapons (
+                id, weapon_id, level, rank, equipped_by_resonator, locked, updated_at
+            ) VALUES (
+                ?1, ?2, ?3, ?4, ?5, 0, strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+            )",
+            params![
+                new_id,
+                weapon_id,
+                i64::from(target_level),
+                i64::from(target_rank),
+                resonator_id,
+            ],
+        )?;
+        Ok(Some(new_id))
     }
 }
 
@@ -2874,6 +2896,80 @@ mod tests {
     }
 
     #[test]
+    fn sync_owned_weapon_for_build_handles_none_insert_idempotency_and_update() {
+        let repo = SqliteRepository::open_in_memory().expect("open in-memory db");
+
+        // Build without weapon_id returns None and leaves owned_weapons empty.
+        let no_weapon_build = SavedResonatorBuild {
+            id: "build-sk".to_string(),
+            resonator_id: "shorekeeper".to_string(),
+            level: 90,
+            sequence_node: 0,
+            weapon_id: None,
+            weapon_level: 90,
+            weapon_rank: 0,
+            forte_levels: [1, 8, 8, 10, 8],
+            forte_bonus_nodes_unlocked: 8,
+            updated_at: String::new(),
+        };
+        assert_eq!(
+            repo.sync_owned_weapon_for_build(&no_weapon_build)
+                .expect("sync build without weapon"),
+            None
+        );
+        assert!(repo.list_owned_weapons().expect("list").is_empty());
+
+        // First sync inserts a new owned_weapons row equipped by the resonator.
+        let mut build = SavedResonatorBuild {
+            id: "build-phrolova".to_string(),
+            resonator_id: "Phrolova".to_string(),
+            level: 90,
+            sequence_node: 1,
+            weapon_id: Some("Lethean_Elegy".to_string()),
+            weapon_level: 80,
+            weapon_rank: 1,
+            forte_levels: [6, 10, 10, 10, 6],
+            forte_bonus_nodes_unlocked: 10,
+            updated_at: String::new(),
+        };
+        let inserted = repo
+            .sync_owned_weapon_for_build(&build)
+            .expect("first build sync")
+            .expect("inserted owned weapon");
+        assert_eq!(inserted.weapon_id, "lethean_elegy");
+        assert_eq!(inserted.level, 80);
+        assert_eq!(inserted.rank, 1);
+        assert_eq!(inserted.equipped_by_resonator.as_deref(), Some("phrolova"));
+
+        // Lock the row, re-sync unchanged -> idempotent, keeps same ID & locked flag.
+        let mut locked_copy = inserted.clone();
+        locked_copy.locked = true;
+        repo.upsert_owned_weapon(&locked_copy)
+            .expect("mark weapon locked");
+
+        let unchanged = repo
+            .sync_owned_weapon_for_build(&build)
+            .expect("second identical build sync")
+            .expect("unchanged owned weapon");
+        assert_eq!(unchanged.id, inserted.id);
+        assert!(unchanged.locked);
+        assert_eq!(repo.list_owned_weapons().expect("still 1").len(), 1);
+
+        // Update level & rank -> updates in place, keeps same ID & locked flag.
+        build.weapon_level = 90;
+        build.weapon_rank = 2;
+        let updated = repo
+            .sync_owned_weapon_for_build(&build)
+            .expect("third updated build sync")
+            .expect("updated owned weapon");
+        assert_eq!(updated.id, inserted.id);
+        assert_eq!(updated.level, 90);
+        assert_eq!(updated.rank, 2);
+        assert!(updated.locked);
+        assert_eq!(repo.list_owned_weapons().expect("still 1").len(), 1);
+    }
+
+    #[test]
     fn account_resources_default_roundtrip_and_mode_switching_preserves_data() {
         let repo = SqliteRepository::open_in_memory().expect("open in-memory db");
 
@@ -2909,7 +3005,10 @@ mod tests {
             .expect("save detailed resources");
         assert_eq!(saved.mode, ResourceInventoryMode::Detailed);
         assert_eq!(saved.shell_credits, 4_500_000);
-        assert_eq!(saved.forgery_gold_by_weapon_type.get("Rectifier"), Some(&22));
+        assert_eq!(
+            saved.forgery_gold_by_weapon_type.get("Rectifier"),
+            Some(&22)
+        );
         assert!(saved.updated_at.ends_with('Z'));
 
         // Switch back to Quick mode without losing detailed maps.

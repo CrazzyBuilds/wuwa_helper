@@ -555,12 +555,8 @@ pub fn generate_account_roadmap(
             let Some(&entry) = resonator_by_id.get(&key) else {
                 continue;
             };
-            let weapon = resolve_member_weapon(
-                member,
-                entry,
-                &owned_weapon_by_id,
-                &input.owned_weapons,
-            );
+            let weapon =
+                resolve_member_weapon(member, entry, &owned_weapon_by_id, &input.owned_weapons);
             let echoes: Vec<Echo> = member
                 .assigned_echo_ids
                 .iter()
@@ -676,7 +672,11 @@ pub fn generate_account_roadmap(
         team_readiness_base.push(RoadmapTeamReadiness {
             team_key: team.team_key.clone(),
             team_name: team.suggested_name.clone(),
-            member_ids: team.members.iter().map(|m| m.resonator_id.clone()).collect(),
+            member_ids: team
+                .members
+                .iter()
+                .map(|m| m.resonator_id.clone())
+                .collect(),
             current_dps: team.current_dps,
             potential_dps: team.potential_dps,
             target_ready_dps,
@@ -892,8 +892,7 @@ fn resolve_member_weapon(
         }
     }
     if let Some(wpn) = owned_weapons.iter().find(|w| {
-        w.weapon_id
-            .eq_ignore_ascii_case(&member.assigned_weapon_id)
+        w.weapon_id.eq_ignore_ascii_case(&member.assigned_weapon_id)
             && w.level == member.assigned_weapon_level
             && w.rank == member.assigned_weapon_rank
     }) {
@@ -1434,8 +1433,7 @@ fn evaluate_member_echo_slots(
                 EchoCost::Cost3 => REFARM_WP_COST3,
             }
         };
-        let marginal_per_1000_wp =
-            round_two_decimals(delta_pct * (1000.0 / refarm_reference_wp));
+        let marginal_per_1000_wp = round_two_decimals(delta_pct * (1000.0 / refarm_reference_wp));
 
         // Count compatible owned `+0` Echo stacks in inventory and compute exact combined odds.
         let matching_plus0_stock_count = count_matching_plus0_stock(
@@ -1535,9 +1533,7 @@ fn evaluate_member_echo_slots(
                     };
                     let gross_waveplates =
                         estimate_waveplates_for_materials(&gross_materials, 0.0, 0);
-                    let dedup_key = echo_id
-                        .as_ref()
-                        .map(|eid| format!("echo_tune:{eid}"));
+                    let dedup_key = echo_id.as_ref().map(|eid| format!("echo_tune:{eid}"));
                     actions_out.push(CandidateAction {
                         team_key: team.team_key.clone(),
                         team_name: team.suggested_name.clone(),
@@ -1598,9 +1594,7 @@ fn evaluate_member_echo_slots(
                     };
                     let gross_waveplates =
                         estimate_waveplates_for_materials(&gross_materials, 0.0, min_drop_runs);
-                    let dedup_key = echo_id
-                        .as_ref()
-                        .map(|eid| format!("echo_refarm:{eid}"));
+                    let dedup_key = echo_id.as_ref().map(|eid| format!("echo_refarm:{eid}"));
                     actions_out.push(CandidateAction {
                         team_key: team.team_key.clone(),
                         team_name: team.suggested_name.clone(),
@@ -1701,9 +1695,18 @@ fn infer_missing_slot_costs(entry: &AccountResonatorEntry, equipped: &[Echo]) ->
         ]
     };
 
-    let mut c4 = equipped.iter().filter(|e| e.cost == EchoCost::Cost4).count();
-    let mut c3 = equipped.iter().filter(|e| e.cost == EchoCost::Cost3).count();
-    let mut c1 = equipped.iter().filter(|e| e.cost == EchoCost::Cost1).count();
+    let mut c4 = equipped
+        .iter()
+        .filter(|e| e.cost == EchoCost::Cost4)
+        .count();
+    let mut c3 = equipped
+        .iter()
+        .filter(|e| e.cost == EchoCost::Cost3)
+        .count();
+    let mut c1 = equipped
+        .iter()
+        .filter(|e| e.cost == EchoCost::Cost1)
+        .count();
 
     let mut missing = Vec::new();
     for &cost in &desired {
@@ -1734,7 +1737,8 @@ fn build_p75_replacement_echo(
         || entry.profile.stat_conversions.iter().any(|c| {
             matches!(
                 c,
-                StatConversionRule::ErToTeamCrit { .. } | StatConversionRule::ErToSelfFlatAtk { .. }
+                StatConversionRule::ErToTeamCrit { .. }
+                    | StatConversionRule::ErToSelfFlatAtk { .. }
             )
         });
 
@@ -1747,7 +1751,10 @@ fn build_p75_replacement_echo(
                     ScalingStat::Atk => MainStatKind::AtkPct,
                 }
             } else if let Some(e) = existing {
-                if matches!(e.main_stat_kind, MainStatKind::CritRate | MainStatKind::CritDmg) {
+                if matches!(
+                    e.main_stat_kind,
+                    MainStatKind::CritRate | MainStatKind::CritDmg
+                ) {
                     e.main_stat_kind
                 } else if weapon.stats_lvl90.crit_rate >= 0.20 {
                     MainStatKind::CritDmg
@@ -1891,7 +1898,8 @@ fn count_matching_plus0_stock(
         || entry.profile.stat_conversions.iter().any(|c| {
             matches!(
                 c,
-                StatConversionRule::ErToTeamCrit { .. } | StatConversionRule::ErToSelfFlatAtk { .. }
+                StatConversionRule::ErToTeamCrit { .. }
+                    | StatConversionRule::ErToSelfFlatAtk { .. }
             )
         });
 
@@ -1936,9 +1944,7 @@ fn is_valid_main_stat_for_member(
             if is_pure_support {
                 matches!(
                     main_stat,
-                    MainStatKind::HealingBonus
-                        | MainStatKind::CritRate
-                        | MainStatKind::CritDmg
+                    MainStatKind::HealingBonus | MainStatKind::CritRate | MainStatKind::CritDmg
                 ) || main_stat == scaling_main
             } else {
                 matches!(main_stat, MainStatKind::CritRate | MainStatKind::CritDmg)
@@ -2118,7 +2124,8 @@ fn deduct_materials_from_stock(
         tacet_field_runs: missing_tacet_runs,
     };
 
-    let net_wp = estimate_waveplates_for_materials(&missing, extra_base_wp, min_tacet_runs_for_drop);
+    let net_wp =
+        estimate_waveplates_for_materials(&missing, extra_base_wp, min_tacet_runs_for_drop);
     (missing, net_wp)
 }
 
@@ -2216,9 +2223,7 @@ fn schedule_and_deduct_stock(
         shopping.weapon_exp = shopping
             .weapon_exp
             .saturating_add(materials_missing.weapon_exp);
-        shopping.echo_exp = shopping
-            .echo_exp
-            .saturating_add(materials_missing.echo_exp);
+        shopping.echo_exp = shopping.echo_exp.saturating_add(materials_missing.echo_exp);
         shopping.premium_tuners = shopping
             .premium_tuners
             .saturating_add(materials_missing.premium_tuners);
@@ -2452,8 +2457,20 @@ mod tests {
                 MainStatKind::ElementalDmg(element),
                 0.30,
             ),
-            ("c1a", "CommonA", EchoCost::Cost1, MainStatKind::AtkPct, 0.18),
-            ("c1b", "CommonB", EchoCost::Cost1, MainStatKind::AtkPct, 0.18),
+            (
+                "c1a",
+                "CommonA",
+                EchoCost::Cost1,
+                MainStatKind::AtkPct,
+                0.18,
+            ),
+            (
+                "c1b",
+                "CommonB",
+                EchoCost::Cost1,
+                MainStatKind::AtkPct,
+                0.18,
+            ),
         ];
         specs
             .into_iter()
@@ -2480,8 +2497,8 @@ mod tests {
     }
 
     #[test]
-    fn stopping_criteria_stops_strong_echoes_and_satisfied_supports_and_respects_profile_strictness()
-    {
+    fn stopping_criteria_stops_strong_echoes_and_satisfied_supports_and_respects_profile_strictness(
+    ) {
         let main_dps = make_resonator(
             "dps_a",
             "DPS Alpha",
@@ -3302,7 +3319,11 @@ mod tests {
             echoes: vec![],
             resources: AccountResourceStock::default(),
             mode: AccountRoadmapMode::FocusTeam,
-            focus_member_ids: vec!["res_b".to_string(), "res_c".to_string(), "res_d".to_string()],
+            focus_member_ids: vec![
+                "res_b".to_string(),
+                "res_c".to_string(),
+                "res_d".to_string(),
+            ],
             rotation_style: RotationStyle::Standard,
             gear_sharing_policy: GearSharingPolicy::ToaSwapBetweenTeams,
             stopping_profile: EchoStoppingProfile::Balanced,

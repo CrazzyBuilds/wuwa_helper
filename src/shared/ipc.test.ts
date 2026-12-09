@@ -19,6 +19,7 @@ import {
   type RunAnalysisInput,
   SCANNER_ECHO_TOAST_EVENT,
   SCANNER_ROSTER_DETECTED_EVENT,
+  SCANNER_WEAPON_DETECTED_EVENT,
   SETTINGS_HOTKEYS_CHANGED_EVENT,
   SETTINGS_OVERLAY_CHANGED_EVENT,
   type SavedResonatorBuild,
@@ -85,9 +86,11 @@ import {
   startLiveTelemetry,
   startWatchAndScanEchoes,
   startWatchAndScanRoster,
+  startWatchAndScanWeapons,
   stopLiveTelemetry,
   stopWatchAndScanEchoes,
   stopWatchAndScanRoster,
+  stopWatchAndScanWeapons,
   syncOwnedWeaponsFromBuilds,
   testCaptureDiagnostics,
   testEchoCaptureDiagnostics,
@@ -1052,5 +1055,23 @@ describe("Phase 2 typed Tauri IPC client helpers", () => {
     await generateAccountRoadmap(request, invoker);
 
     expect(calls).toEqual([{ cmd: "generate_account_roadmap", args: { request } }]);
+  });
+
+  it("dispatches Lot 30B startWatchAndScanWeapons and stopWatchAndScanWeapons with exact event and command names", async () => {
+    const calls: Array<{ cmd: string; args?: Record<string, unknown> }> = [];
+    const invoker: CommandInvoker = async <T>(cmd: string, args?: Record<string, unknown>) => {
+      calls.push({ cmd, args });
+      return true as T;
+    };
+
+    expect(SCANNER_WEAPON_DETECTED_EVENT).toBe("scanner://weapon-detected");
+
+    await startWatchAndScanWeapons(invoker);
+    await stopWatchAndScanWeapons(invoker);
+
+    expect(calls).toEqual([
+      { cmd: "start_watch_and_scan_weapons", args: undefined },
+      { cmd: "stop_watch_and_scan_weapons", args: undefined },
+    ]);
   });
 });

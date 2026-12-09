@@ -1233,11 +1233,9 @@ fn evaluate_candidate_team(
     let ordered_indices = order_member_indices_for_display(prepared, raw_member_indices);
     let m = ordered_indices.len();
 
-    let mut team_used_weapon_ids: HashSet<String> = excluded_owned_weapon_ids
-        .cloned()
-        .unwrap_or_default();
-    let mut team_used_echo_ids: HashSet<String> =
-        excluded_echo_ids.cloned().unwrap_or_default();
+    let mut team_used_weapon_ids: HashSet<String> =
+        excluded_owned_weapon_ids.cloned().unwrap_or_default();
+    let mut team_used_echo_ids: HashSet<String> = excluded_echo_ids.cloned().unwrap_or_default();
 
     let mut chosen_weapons: Vec<AccountWeaponCandidate> = Vec::with_capacity(m);
     let mut chosen_echoes: Vec<Vec<Echo>> = Vec::with_capacity(m);
@@ -1529,7 +1527,9 @@ fn score_weapon_for_member(
         match entry.scaling_stat {
             ScalingStat::Hp => s += scaled_wpn.hp_pct * 80.0,
             ScalingStat::Def => s += scaled_wpn.def_pct * if has_def_to_cd { 120.0 } else { 70.0 },
-            ScalingStat::Atk => s += (scaled_wpn.base_atk / 600.0) * 35.0 + scaled_wpn.atk_pct * 45.0,
+            ScalingStat::Atk => {
+                s += (scaled_wpn.base_atk / 600.0) * 35.0 + scaled_wpn.atk_pct * 45.0
+            }
         }
         if weapon.rarity >= 5 {
             s += 12.0;
@@ -1736,9 +1736,10 @@ fn sonata_fits_member(set_key: &str, member: &PreparedResonator<'_>) -> bool {
         "molten_rift" | "flaming_clawprint" | "flamewings_shadow" => el == Element::Fusion,
         "void_thunder" | "crown_of_valor" => el == Element::Electro,
         "sierra_gale" | "windward_pilgrimage" | "gusts_of_welkin" => el == Element::Aero,
-        "sun_sinking_eclipse" | "midnight_veil" | "dream_of_the_lost" | "thread_of_severed_fate" => {
-            el == Element::Havoc
-        }
+        "sun_sinking_eclipse"
+        | "midnight_veil"
+        | "dream_of_the_lost"
+        | "thread_of_severed_fate" => el == Element::Havoc,
         "rejuvenating_glow" | "halo_of_starry_radiance" => {
             member.is_pure_support
                 || member.entry.profile.has_tag(ArchetypeTag::Healer)
@@ -1756,11 +1757,13 @@ fn score_single_echo_for_member(member: &PreparedResonator<'_>, ie: &IndexedEcho
     let entry = member.entry;
     let echo = ie.echo;
     let needs_er = entry.profile.er_requirement_base_pct >= 135.0
-        || entry
-            .profile
-            .stat_conversions
-            .iter()
-            .any(|c| matches!(c, StatConversionRule::ErToTeamCrit { .. } | StatConversionRule::ErToSelfFlatAtk { .. }));
+        || entry.profile.stat_conversions.iter().any(|c| {
+            matches!(
+                c,
+                StatConversionRule::ErToTeamCrit { .. }
+                    | StatConversionRule::ErToSelfFlatAtk { .. }
+            )
+        });
 
     let mut score = 0.0;
 
@@ -1901,12 +1904,13 @@ fn build_loadout_for_strategy(
     primary_target: u8,
 ) -> Vec<usize> {
     let needs_high_er = member.entry.profile.er_requirement_base_pct >= 150.0
-        || member
-            .entry
-            .profile
-            .stat_conversions
-            .iter()
-            .any(|c| matches!(c, StatConversionRule::ErToTeamCrit { .. } | StatConversionRule::ErToSelfFlatAtk { .. }));
+        || member.entry.profile.stat_conversions.iter().any(|c| {
+            matches!(
+                c,
+                StatConversionRule::ErToTeamCrit { .. }
+                    | StatConversionRule::ErToSelfFlatAtk { .. }
+            )
+        });
 
     // Compute strategy-adjusted score per available Echo.
     let adjusted_scores: Vec<f64> = available
@@ -2321,11 +2325,13 @@ fn pad_potential_echoes(
     }
 
     let needs_er_c3 = entry.profile.er_requirement_base_pct >= 175.0
-        || entry
-            .profile
-            .stat_conversions
-            .iter()
-            .any(|c| matches!(c, StatConversionRule::ErToTeamCrit { .. } | StatConversionRule::ErToSelfFlatAtk { .. }));
+        || entry.profile.stat_conversions.iter().any(|c| {
+            matches!(
+                c,
+                StatConversionRule::ErToTeamCrit { .. }
+                    | StatConversionRule::ErToSelfFlatAtk { .. }
+            )
+        });
 
     let scaling_sub = match entry.scaling_stat {
         ScalingStat::Atk => SubstatRoll {
@@ -2391,7 +2397,10 @@ fn pad_potential_echoes(
                 if needs_er_c3 {
                     (MainStatKind::EnergyRegen, 0.32)
                 } else {
-                    (MainStatKind::ElementalDmg(entry.resonator_lvl90.element), 0.30)
+                    (
+                        MainStatKind::ElementalDmg(entry.resonator_lvl90.element),
+                        0.30,
+                    )
                 }
             }
             EchoCost::Cost1 => match entry.scaling_stat {
@@ -2426,7 +2435,10 @@ fn pad_potential_echoes(
         };
 
         result.push(Echo {
-            id: format!("__potential_synth_{}_{}", entry.resonator_lvl90.id, slot_idx),
+            id: format!(
+                "__potential_synth_{}_{}",
+                entry.resonator_lvl90.id, slot_idx
+            ),
             name: species,
             cost,
             sonata_set,
@@ -2508,7 +2520,8 @@ fn solve_disjoint_toa_swap(
             let better = current.len() > best.indices.len()
                 || (current.len() == best.indices.len()
                     && (pinned_covered > best.pinned_covered
-                        || (pinned_covered == best.pinned_covered && obj > best.objective + EPSILON)));
+                        || (pinned_covered == best.pinned_covered
+                            && obj > best.objective + EPSILON)));
             if better {
                 best.indices = current.clone();
                 best.pinned_covered = pinned_covered;
@@ -2524,8 +2537,8 @@ fn solve_disjoint_toa_swap(
         // Since `evaluated` is sorted descending by score, `scores[start]` is an upper bound on
         // every remaining candidate.
         if best.indices.len() == target_k {
-            let max_rem_pinned = (total_pinned.saturating_sub(pinned_covered))
-                .min(remaining_slots * 3);
+            let max_rem_pinned =
+                (total_pinned.saturating_sub(pinned_covered)).min(remaining_slots * 3);
             if pinned_covered + max_rem_pinned < best.pinned_covered {
                 return;
             }
@@ -2549,7 +2562,11 @@ fn solve_disjoint_toa_swap(
                 continue;
             }
             let s = scores[idx];
-            let next_min = if current.is_empty() { s } else { min_score.min(s) };
+            let next_min = if current.is_empty() {
+                s
+            } else {
+                min_score.min(s)
+            };
             current.push(idx);
             dfs(
                 idx + 1,
@@ -3491,9 +3508,11 @@ mod tests {
             .disjoint_teams
             .iter()
             .filter(|t| {
-                t.members
-                    .iter()
-                    .any(|m| m.assigned_echo_ids.iter().any(|id| id.starts_with("rejuv_")))
+                t.members.iter().any(|m| {
+                    m.assigned_echo_ids
+                        .iter()
+                        .any(|id| id.starts_with("rejuv_"))
+                })
             })
             .count();
         assert!(
@@ -3890,7 +3909,10 @@ mod tests {
         let best_cur = cur_res.best_team.unwrap();
         let best_pot = pot_res.best_team.unwrap();
         assert!(
-            best_cur.members.iter().any(|m| m.resonator_id == "weak_dps"),
+            best_cur
+                .members
+                .iter()
+                .any(|m| m.resonator_id == "weak_dps"),
             "CurrentDps should favor the maxed Lv.90 team today"
         );
         assert!(
@@ -3953,9 +3975,7 @@ mod tests {
         assert!(!pinned.top_teams.is_empty());
         for team in &pinned.top_teams {
             assert!(
-                team.members
-                    .iter()
-                    .any(|m| m.resonator_id == "xiangli_yao"),
+                team.members.iter().any(|m| m.resonator_id == "xiangli_yao"),
                 "pinned resonator must appear in every top team"
             );
         }

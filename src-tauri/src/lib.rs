@@ -205,6 +205,8 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             commands::delete_owned_weapon,
             commands::sync_owned_weapons_from_builds,
             commands::scan_screen_weapon_once,
+            commands::start_watch_and_scan_weapons,
+            commands::stop_watch_and_scan_weapons,
             commands::get_account_resources,
             commands::save_account_resources,
             commands::list_teams,

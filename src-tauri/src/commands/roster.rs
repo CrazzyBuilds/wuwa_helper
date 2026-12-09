@@ -5,6 +5,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::thread;
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, State};
@@ -47,6 +48,12 @@ use crate::state::{
 
 /// Tauri event emitted to `"dashboard"` whenever a passive or one-shot Roster scan updates a build.
 pub const SCANNER_ROSTER_DETECTED_EVENT: &str = "scanner://roster-detected";
+
+/// Tauri event emitted to `"dashboard"` whenever F10 or Watch & Scan detects/saves a Weapon.
+pub const SCANNER_WEAPON_DETECTED_EVENT: &str = "scanner://weapon-detected";
+
+/// Polling interval (~450ms) for the passive 0-Touch Watch & Scan Weapons worker.
+pub(crate) const WATCH_SCAN_WEAPONS_POLL_INTERVAL: Duration = Duration::from_millis(450);
 
 const HIGH_RESISTANCE_THRESHOLD: f64 = 0.35;
 
@@ -193,13 +200,24 @@ pub fn list_resonator_builds(
     list_resonator_builds_impl(state.inner())
 }
 
-/// Pure implementation for inserting or updating a saved Resonator build in SQLite.
+/// Pure implementation for inserting or updating a saved Resonator build in SQLite,
+/// automatically synchronizing its equipped weapon into `owned_weapons` when `weapon_id`
+/// is present and valid in the static dataset.
 pub fn upsert_resonator_build_impl(
     state: &AppState,
     build: &SavedResonatorBuild,
 ) -> Result<(), IpcError> {
     let repo = state.lock_repo()?;
-    repo.upsert_resonator_build(build).map_err(IpcError::from)
+    repo.upsert_resonator_build(build)?;
+    if build
+        .weapon_id
+        .as_deref()
+        .map(str::trim)
+        .is_some_and(|wid| !wid.is_empty() && state.dataset().weapon(wid).is_some())
+    {
+        let _ = repo.sync_owned_weapon_for_build(build)?;
+    }
+    Ok(())
 }
 
 /// Tauri command wrapper for inserting or updating a saved Resonator build.
@@ -902,6 +920,7 @@ pub fn merge_scanned_roster_into_build_with_mask(
         .list_resonator_builds()?
         .into_iter()
         .find(|b| b.resonator_id == target_resonator_id);
+    let had_existing = existing.is_some();
 
     let mut build = match existing {
         Some(mut prev) => {
@@ -983,6 +1002,20 @@ pub fn merge_scanned_roster_into_build_with_mask(
     };
 
     repo.upsert_resonator_build(&build)?;
+
+    let should_sync_weapon = effective_weapon_id.is_some()
+        || (had_existing
+            && !weapon_rejected_incompatible
+            && (scanned.weapon_level.is_some() || scanned.weapon_rank.is_some()));
+    if should_sync_weapon
+        && build
+            .weapon_id
+            .as_deref()
+            .map(str::trim)
+            .is_some_and(|wid| !wid.is_empty() && dataset.weapon(wid).is_some())
+    {
+        let _ = repo.sync_owned_weapon_for_build(&build)?;
+    }
 
     if let Some(persisted) = repo
         .list_resonator_builds()?
@@ -1731,19 +1764,95 @@ fn score_parsed_weapon_card(card: &ParsedWeaponBagCard) -> isize {
     score.saturating_sub(penalty)
 }
 
-/// Pure testable helper parsing Backpack → Weapons OCR text against the loaded static dataset
-/// and optionally saving/deduplicating the recognized weapon in `owned_weapons`.
-pub fn scan_weapon_from_ocr_text_impl(
+/// Persists or updates a recognized weapon in `owned_weapons` with deduplication.
+///
+/// Returns `(saved_weapon, is_duplicate)` where `is_duplicate == true` when an identical row
+/// already existed in SQLite (no insert and no level/rank update needed).
+pub(super) fn persist_scanned_weapon_dedup(
+    state: &AppState,
+    weapon_id: &str,
+    level: Option<u8>,
+    rank: Option<u8>,
+    equipped_by_resonator: Option<&str>,
+) -> Result<(OwnedWeapon, bool), IpcError> {
+    let wid = weapon_id.trim().to_ascii_lowercase();
+    let eq_res = equipped_by_resonator
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty());
+
+    let repo = state.lock_repo()?;
+    let existing_weapons = repo.list_owned_weapons()?;
+    let target_level = level.unwrap_or(1).clamp(1, 90);
+    let target_rank = rank.unwrap_or(1).clamp(1, 5);
+
+    // Deduplication strategy:
+    // 1. If equipped by a Resonator, match an existing owned weapon with the same
+    //    `(weapon_id, equipped_by_resonator)` and update its level/rank in place.
+    // 2. If unequipped, match an existing unequipped copy with identical
+    //    `(weapon_id, level, rank)` so re-scanning the same card does not duplicate it,
+    //    while distinct copies at different levels/ranks remain separate rows.
+    let matched_existing = if let Some(ref eq) = eq_res {
+        existing_weapons.iter().find(|item| {
+            item.weapon_id.eq_ignore_ascii_case(&wid)
+                && item
+                    .equipped_by_resonator
+                    .as_deref()
+                    .is_some_and(|existing_eq| existing_eq.eq_ignore_ascii_case(eq))
+        })
+    } else {
+        existing_weapons.iter().find(|item| {
+            item.weapon_id.eq_ignore_ascii_case(&wid)
+                && item.equipped_by_resonator.is_none()
+                && item.level == target_level
+                && item.rank == target_rank
+        })
+    };
+
+    if let Some(prev) = matched_existing {
+        let resolved_level = level.unwrap_or(prev.level).clamp(1, 90);
+        let resolved_rank = rank.unwrap_or(prev.rank).clamp(1, 5);
+        if prev.level == resolved_level && prev.rank == resolved_rank {
+            return Ok((prev.clone(), true));
+        }
+        let candidate = OwnedWeapon {
+            id: prev.id.clone(),
+            weapon_id: wid,
+            level: resolved_level,
+            rank: resolved_rank,
+            equipped_by_resonator: eq_res,
+            locked: prev.locked,
+            updated_at: String::new(),
+        };
+        return Ok((repo.upsert_owned_weapon(&candidate)?, false));
+    }
+
+    let candidate = OwnedWeapon {
+        id: String::new(),
+        weapon_id: wid,
+        level: target_level,
+        rank: target_rank,
+        equipped_by_resonator: eq_res,
+        locked: false,
+        updated_at: String::new(),
+    };
+    Ok((repo.upsert_owned_weapon(&candidate)?, false))
+}
+
+/// Parses Backpack/Character weapon OCR text against the loaded static dataset, optionally
+/// saving/deduplicating the recognized weapon in `owned_weapons`, and returns
+/// `(WeaponScanResult, is_duplicate)`.
+pub(super) fn scan_weapon_from_ocr_text_with_dedup(
     state: &AppState,
     raw_ocr_text: &str,
     save_to_inventory: bool,
-) -> Result<WeaponScanResult, IpcError> {
+) -> Result<(WeaponScanResult, bool), IpcError> {
     let dataset = state.dataset();
     let known_weapon_names: Vec<&str> = dataset.weapons.iter().map(|w| w.name.as_str()).collect();
     let known_resonator_names: Vec<&str> =
         dataset.resonators.iter().map(|r| r.name.as_str()).collect();
 
-    let parsed = parse_weapon_bag_ocr_text(raw_ocr_text, &known_weapon_names, &known_resonator_names);
+    let parsed =
+        parse_weapon_bag_ocr_text(raw_ocr_text, &known_weapon_names, &known_resonator_names);
 
     let matched_weapon = parsed.weapon_name.as_deref().and_then(|matched_name| {
         dataset
@@ -1769,79 +1878,383 @@ pub fn scan_weapon_from_ocr_text_impl(
 
     let mut warnings = parsed.warnings;
     let mut saved_weapon = None;
+    let mut is_duplicate = false;
 
     if save_to_inventory {
         if let Some(ref wid) = weapon_id {
-            let repo = state.lock_repo()?;
-            let existing_weapons = repo.list_owned_weapons()?;
-            let target_level = parsed.level.unwrap_or(1).clamp(1, 90);
-            let target_rank = parsed.rank.unwrap_or(1).clamp(1, 5);
-
-            // Deduplication strategy:
-            // 1. If equipped by a Resonator, match an existing owned weapon with the same
-            //    `(weapon_id, equipped_by_resonator)` and update its level/rank in place.
-            // 2. If unequipped, match an existing unequipped copy with identical
-            //    `(weapon_id, level, rank)` so re-scanning the same card does not duplicate it,
-            //    while distinct copies at different levels/ranks remain separate rows.
-            let matched_existing = if let Some(ref eq_res) = equipped_by_resonator {
-                existing_weapons.iter().find(|item| {
-                    item.weapon_id.eq_ignore_ascii_case(wid)
-                        && item
-                            .equipped_by_resonator
-                            .as_deref()
-                            .is_some_and(|existing_eq| existing_eq.eq_ignore_ascii_case(eq_res))
-                })
-            } else {
-                existing_weapons.iter().find(|item| {
-                    item.weapon_id.eq_ignore_ascii_case(wid)
-                        && item.equipped_by_resonator.is_none()
-                        && item.level == target_level
-                        && item.rank == target_rank
-                })
-            };
-
-            let candidate = match matched_existing {
-                Some(prev) => OwnedWeapon {
-                    id: prev.id.clone(),
-                    weapon_id: wid.clone(),
-                    level: parsed.level.unwrap_or(prev.level).clamp(1, 90),
-                    rank: parsed.rank.unwrap_or(prev.rank).clamp(1, 5),
-                    equipped_by_resonator: equipped_by_resonator.clone(),
-                    locked: prev.locked,
-                    updated_at: String::new(),
-                },
-                None => OwnedWeapon {
-                    id: String::new(),
-                    weapon_id: wid.clone(),
-                    level: target_level,
-                    rank: target_rank,
-                    equipped_by_resonator: equipped_by_resonator.clone(),
-                    locked: false,
-                    updated_at: String::new(),
-                },
-            };
-
-            saved_weapon = Some(repo.upsert_owned_weapon(&candidate)?);
+            let (saved, dup) = persist_scanned_weapon_dedup(
+                state,
+                wid,
+                parsed.level,
+                parsed.rank,
+                equipped_by_resonator.as_deref(),
+            )?;
+            saved_weapon = Some(saved);
+            is_duplicate = dup;
         } else {
             warnings.push("Skipped saving because no known weapon was recognized".to_string());
         }
     }
 
-    Ok(WeaponScanResult {
-        weapon_id,
-        weapon_name,
-        level: parsed.level,
-        rank: parsed.rank,
-        equipped_by_resonator,
+    Ok((
+        WeaponScanResult {
+            weapon_id,
+            weapon_name,
+            level: parsed.level,
+            rank: parsed.rank,
+            equipped_by_resonator,
+            saved_weapon,
+            raw_ocr_text: raw_ocr_text.to_string(),
+            warnings,
+        },
+        is_duplicate,
+    ))
+}
+
+/// Pure testable helper parsing Backpack → Weapons OCR text against the loaded static dataset
+/// and optionally saving/deduplicating the recognized weapon in `owned_weapons`.
+pub fn scan_weapon_from_ocr_text_impl(
+    state: &AppState,
+    raw_ocr_text: &str,
+    save_to_inventory: bool,
+) -> Result<WeaponScanResult, IpcError> {
+    scan_weapon_from_ocr_text_with_dedup(state, raw_ocr_text, save_to_inventory)
+        .map(|(result, _)| result)
+}
+
+/// Persists a weapon detected by `scan_frame_for_roster_with_mask` directly into `owned_weapons`
+/// even when no matching Resonator build could be updated (e.g., an unequipped Backpack weapon).
+pub(super) fn persist_roster_weapon_as_owned(
+    state: &AppState,
+    scanned: &ScannedRosterItem,
+) -> Result<Option<(WeaponScanResult, bool)>, IpcError> {
+    let dataset = state.dataset();
+    let Some(wid) = scanned
+        .weapon_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+    else {
+        return Ok(None);
+    };
+    let Some(weapon_def) = dataset.weapon(wid) else {
+        return Ok(None);
+    };
+
+    let raw_ocr_text = scanned.raw_ocr_text.clone().unwrap_or_default();
+    let bag_parsed = if raw_ocr_text.trim().is_empty() {
+        None
+    } else {
+        let known_weapon_names: Vec<&str> =
+            dataset.weapons.iter().map(|w| w.name.as_str()).collect();
+        let known_resonator_names: Vec<&str> =
+            dataset.resonators.iter().map(|r| r.name.as_str()).collect();
+        Some(parse_weapon_bag_ocr_text(
+            &raw_ocr_text,
+            &known_weapon_names,
+            &known_resonator_names,
+        ))
+    };
+
+    let level = scanned
+        .weapon_level
+        .or_else(|| bag_parsed.as_ref().and_then(|p| p.level));
+    let rank = scanned
+        .weapon_rank
+        .or_else(|| bag_parsed.as_ref().and_then(|p| p.rank));
+    let equipped_by_resonator = scanned
+        .resonator_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|id| !id.is_empty() && dataset.resonator(id).is_some())
+        .map(str::to_string)
+        .or_else(|| {
+            bag_parsed
+                .as_ref()
+                .and_then(|p| p.equipped_by_resonator.as_deref())
+                .and_then(|res_name| {
+                    dataset
+                        .resonators
+                        .iter()
+                        .find(|r| r.name.eq_ignore_ascii_case(res_name))
+                        .map(|r| r.id.clone())
+                })
+        });
+
+    let (saved, is_duplicate) = persist_scanned_weapon_dedup(
+        state,
+        &weapon_def.id,
+        level,
+        rank,
+        equipped_by_resonator.as_deref(),
+    )?;
+
+    Ok(Some((
+        WeaponScanResult {
+            weapon_id: Some(weapon_def.id.clone()),
+            weapon_name: Some(weapon_def.name.clone()),
+            level: level.or(Some(saved.level)),
+            rank: rank.or(Some(saved.rank)),
+            equipped_by_resonator,
+            saved_weapon: Some(saved),
+            raw_ocr_text,
+            warnings: Vec::new(),
+        },
+        is_duplicate,
+    )))
+}
+
+/// Builds a [`WeaponScanResult`] from a [`RosterScanResult`] whose build was updated with a
+/// scanned weapon, so `"scanner://weapon-detected"` can also refresh the Arsenal UI on F10.
+pub(super) fn build_weapon_scan_result_from_roster_build(
+    state: &AppState,
+    result: &RosterScanResult,
+) -> Option<WeaponScanResult> {
+    result.scanned.weapon_id.as_ref()?;
+    let build = result.saved_build.as_ref()?;
+    let wid = build.weapon_id.as_deref()?;
+    let weapon_def = state.dataset().weapon(wid)?;
+    let saved_weapon = state
+        .lock_repo()
+        .ok()
+        .and_then(|repo| repo.list_owned_weapons().ok())
+        .and_then(|weapons| {
+            weapons.into_iter().find(|w| {
+                w.weapon_id.eq_ignore_ascii_case(&weapon_def.id)
+                    && w.equipped_by_resonator
+                        .as_deref()
+                        .is_some_and(|eq| eq.eq_ignore_ascii_case(&build.resonator_id))
+            })
+        });
+
+    Some(WeaponScanResult {
+        weapon_id: Some(weapon_def.id.clone()),
+        weapon_name: Some(weapon_def.name.clone()),
+        level: Some(build.weapon_level),
+        rank: Some(build.weapon_rank),
+        equipped_by_resonator: Some(build.resonator_id.clone()),
         saved_weapon,
-        raw_ocr_text: raw_ocr_text.to_string(),
-        warnings,
+        raw_ocr_text: result.scanned.raw_ocr_text.clone().unwrap_or_default(),
+        warnings: Vec::new(),
     })
 }
 
-/// Pure testable helper capturing one frame, cropping the right-side detail panel ROI
-/// (`profile.echo_details_panel`), running dual-pass OCR (preprocessed dark panel + raw crop),
-/// and delegating to [`scan_weapon_from_ocr_text_impl`].
+/// Builds a compact French [`EchoScanToastPayload`] summarizing a Weapon Bag / F10 weapon scan.
+#[must_use]
+pub(super) fn build_weapon_scan_toast(
+    source: &str,
+    dataset: &StaticDataset,
+    result: Result<(&WeaponScanResult, bool), &IpcError>,
+) -> EchoScanToastPayload {
+    match result {
+        Err(err) => EchoScanToastPayload {
+            source: source.to_string(),
+            status: "error".to_string(),
+            title: "Scan Arme — Erreur".to_string(),
+            detail: format!("{}: {}", err.code, err.message),
+            echo_name: None,
+            substat_count: 0,
+            saved_count: 0,
+            duplicate_count: 0,
+        },
+        Ok((scan, is_duplicate)) => {
+            let title = scan
+                .weapon_name
+                .clone()
+                .or_else(|| scan.weapon_id.clone())
+                .unwrap_or_else(|| "Scan Arme".to_string());
+
+            if let Some(ref saved) = scan.saved_weapon {
+                let eq_suffix = saved
+                    .equipped_by_resonator
+                    .as_deref()
+                    .map(|rid| {
+                        let res_name = dataset
+                            .resonator(rid)
+                            .map(|r| r.name.as_str())
+                            .unwrap_or(rid);
+                        format!(" · équipé par {res_name}")
+                    })
+                    .unwrap_or_default();
+                let meta = format!("Lv.{} · R{}{eq_suffix}", saved.level, saved.rank);
+
+                if is_duplicate {
+                    return EchoScanToastPayload {
+                        source: source.to_string(),
+                        status: "duplicate".to_string(),
+                        title,
+                        detail: format!("{meta} · ↺ Déjà dans l'Arsenal"),
+                        echo_name: None,
+                        substat_count: 0,
+                        saved_count: 0,
+                        duplicate_count: 1,
+                    };
+                }
+
+                return EchoScanToastPayload {
+                    source: source.to_string(),
+                    status: "saved".to_string(),
+                    title,
+                    detail: format!("{meta} · ajouté à l'Arsenal"),
+                    echo_name: None,
+                    substat_count: 0,
+                    saved_count: 1,
+                    duplicate_count: 0,
+                };
+            }
+
+            let detail = scan
+                .warnings
+                .first()
+                .cloned()
+                .unwrap_or_else(|| "Aucune Arme reconnue dans la zone capturée".to_string());
+            EchoScanToastPayload {
+                source: source.to_string(),
+                status: "error".to_string(),
+                title,
+                detail,
+                echo_name: None,
+                substat_count: 0,
+                saved_count: 0,
+                duplicate_count: 0,
+            }
+        }
+    }
+}
+
+fn weapon_scan_signature(result: &WeaponScanResult) -> String {
+    let level = result
+        .saved_weapon
+        .as_ref()
+        .map(|w| w.level)
+        .or(result.level)
+        .unwrap_or(0);
+    let rank = result
+        .saved_weapon
+        .as_ref()
+        .map(|w| w.rank)
+        .or(result.rank)
+        .unwrap_or(0);
+    format!(
+        "{}|{level}|{rank}|{}",
+        result.weapon_id.as_deref().unwrap_or(""),
+        result.equipped_by_resonator.as_deref().unwrap_or("")
+    )
+}
+
+fn scan_weapon_panel_dual_pass(
+    frame: &Frame,
+    roi: NormalizedRect,
+    ocr: &dyn OcrEngine,
+    known_weapon_names: &[&str],
+    known_resonator_names: &[&str],
+) -> Result<(isize, ParsedWeaponBagCard, String), IpcError> {
+    let (w, h, rgba) = crop_roi_rgba(frame, roi)?;
+    let preprocessed = preprocess_dark_panel_for_ocr(w, h, &rgba, 16, frame.timestamp_ms)?;
+
+    let pass1_ocr = ocr.read_text(&preprocessed);
+    let pass1_scored = pass1_ocr.as_ref().ok().map(|text| {
+        let parsed = parse_weapon_bag_ocr_text(text, known_weapon_names, known_resonator_names);
+        (score_parsed_weapon_card(&parsed), parsed, text.clone())
+    });
+
+    if let Some((score1, ref parsed, ref text)) = pass1_scored {
+        if parsed.weapon_name.is_some()
+            && parsed.level.is_some()
+            && parsed.rank.is_some()
+            && parsed.warnings.is_empty()
+        {
+            return Ok((score1, parsed.clone(), text.clone()));
+        }
+    }
+
+    let raw_crop = Frame::try_new(frame.timestamp_ms, w, h, rgba)?;
+    let pass2_ocr = ocr.read_text(&raw_crop);
+    let pass2_scored = pass2_ocr.as_ref().ok().map(|text| {
+        let parsed = parse_weapon_bag_ocr_text(text, known_weapon_names, known_resonator_names);
+        (score_parsed_weapon_card(&parsed), parsed, text.clone())
+    });
+
+    match (pass1_scored, pass2_scored) {
+        (Some((s1, p1, t1)), Some((s2, p2, t2))) => {
+            if s1 >= s2 {
+                Ok((s1, p1, t1))
+            } else {
+                Ok((s2, p2, t2))
+            }
+        }
+        (Some(res), None) | (None, Some(res)) => Ok(res),
+        (None, None) => match pass1_ocr {
+            Err(err) => Err(IpcError::from(err)),
+            Ok(_) => match pass2_ocr {
+                Err(err) => Err(IpcError::from(err)),
+                Ok(_) => Ok((
+                    0,
+                    ParsedWeaponBagCard {
+                        weapon_name: None,
+                        level: None,
+                        rank: None,
+                        equipped_by_resonator: None,
+                        warnings: vec!["Weapon OCR text was empty".to_string()],
+                    },
+                    String::new(),
+                )),
+            },
+        },
+    }
+}
+
+/// Scans a single captured frame for a Weapon card: tries the right-side Backpack → Weapons
+/// detail panel (`profile.echo_details_panel`) first, then falls back to the left-side Character
+/// Menu → Weapon panel (`profile.resonator_panel`) when no known weapon was matched on the right.
+pub(super) fn scan_frame_for_weapon_with_dedup(
+    state: &AppState,
+    frame: &Frame,
+    profile: &HudCalibrationProfile,
+    ocr: &dyn OcrEngine,
+    save_to_inventory: bool,
+) -> Result<(WeaponScanResult, bool), IpcError> {
+    let dataset = state.dataset();
+    let known_weapon_names: Vec<&str> = dataset.weapons.iter().map(|w| w.name.as_str()).collect();
+    let known_resonator_names: Vec<&str> =
+        dataset.resonators.iter().map(|r| r.name.as_str()).collect();
+
+    let right_result = scan_weapon_panel_dual_pass(
+        frame,
+        profile.echo_details_panel,
+        ocr,
+        &known_weapon_names,
+        &known_resonator_names,
+    );
+
+    if let Ok((_, ref right_parsed, ref right_text)) = right_result {
+        if right_parsed.weapon_name.is_some() {
+            return scan_weapon_from_ocr_text_with_dedup(state, right_text, save_to_inventory);
+        }
+    }
+
+    // Fallback: Character Menu → Weapon tab displays weapon details in the left-side panel.
+    let left_result = scan_weapon_panel_dual_pass(
+        frame,
+        profile.resonator_panel,
+        ocr,
+        &known_weapon_names,
+        &known_resonator_names,
+    );
+
+    let best_text = match (right_result, left_result) {
+        (_, Ok((_, left_parsed, left_text))) if left_parsed.weapon_name.is_some() => left_text,
+        (Ok((_, _, right_text)), _) => right_text,
+        (Err(_), Ok((_, _, left_text))) => left_text,
+        (Err(right_err), Err(_)) => return Err(right_err),
+    };
+
+    scan_weapon_from_ocr_text_with_dedup(state, &best_text, save_to_inventory)
+}
+
+/// Pure testable helper capturing one frame, running dual-pass OCR on the right-side Backpack
+/// weapon panel (`profile.echo_details_panel`, with fallback to `profile.resonator_panel` for
+/// Character Menu → Weapon screens), and delegating to [`scan_weapon_from_ocr_text_with_dedup`].
 pub fn scan_screen_weapon_with_sources(
     state: &AppState,
     frame_source: &mut dyn FrameSource,
@@ -1855,57 +2268,8 @@ pub fn scan_screen_weapon_with_sources(
         ))
     })?;
 
-    let (w, h, rgba) = crop_roi_rgba(&frame, profile.echo_details_panel)?;
-    let preprocessed = preprocess_dark_panel_for_ocr(w, h, &rgba, 16, frame.timestamp_ms)?;
-
-    let dataset = state.dataset();
-    let known_weapon_names: Vec<&str> = dataset.weapons.iter().map(|w| w.name.as_str()).collect();
-    let known_resonator_names: Vec<&str> =
-        dataset.resonators.iter().map(|r| r.name.as_str()).collect();
-
-    let pass1_ocr = ocr.read_text(&preprocessed);
-    let pass1_scored = pass1_ocr.as_ref().ok().map(|text| {
-        let parsed = parse_weapon_bag_ocr_text(text, &known_weapon_names, &known_resonator_names);
-        (score_parsed_weapon_card(&parsed), parsed, text.clone())
-    });
-
-    if let Some((_, ref parsed, ref text)) = pass1_scored {
-        if parsed.weapon_name.is_some()
-            && parsed.level.is_some()
-            && parsed.rank.is_some()
-            && parsed.warnings.is_empty()
-        {
-            return scan_weapon_from_ocr_text_impl(state, text, save_to_inventory);
-        }
-    }
-
-    let raw_crop = Frame::try_new(frame.timestamp_ms, w, h, rgba)?;
-    let pass2_ocr = ocr.read_text(&raw_crop);
-    let pass2_scored = pass2_ocr.as_ref().ok().map(|text| {
-        let parsed = parse_weapon_bag_ocr_text(text, &known_weapon_names, &known_resonator_names);
-        (score_parsed_weapon_card(&parsed), text.clone())
-    });
-
-    let best_text = match (pass1_scored, pass2_scored) {
-        (Some((s1, _, t1)), Some((s2, t2))) => {
-            if s1 >= s2 {
-                t1
-            } else {
-                t2
-            }
-        }
-        (Some((_, _, t1)), None) => t1,
-        (None, Some((_, t2))) => t2,
-        (None, None) => match pass1_ocr {
-            Err(err) => return Err(IpcError::from(err)),
-            Ok(_) => match pass2_ocr {
-                Err(err) => return Err(IpcError::from(err)),
-                Ok(_) => String::new(),
-            },
-        },
-    };
-
-    scan_weapon_from_ocr_text_impl(state, &best_text, save_to_inventory)
+    scan_frame_for_weapon_with_dedup(state, &frame, profile, ocr, save_to_inventory)
+        .map(|(result, _)| result)
 }
 
 /// Captures a single screen frame using persisted capture settings and parses the Backpack weapon card.
@@ -1936,6 +2300,194 @@ pub fn scan_screen_weapon_once(
 ) -> Result<WeaponScanResult, IpcError> {
     let _capture_guard = DashboardCaptureExclusionGuard::acquire(&app, state.inner());
     scan_screen_weapon_once_impl(state.inner(), save_to_inventory.unwrap_or(false))
+}
+
+/// Pure testable single-tick helper for passive Watch & Scan Weapons: OCRs the right-side Weapon
+/// Bag panel (`profile.echo_details_panel`) on `frame`, saves/deduplicates into `owned_weapons`,
+/// and returns `Ok(Some((result, is_duplicate)))` when a known weapon was recognized.
+pub fn watch_scan_weapon_frame_once(
+    state: &AppState,
+    frame: &Frame,
+    profile: &HudCalibrationProfile,
+    ocr: &dyn OcrEngine,
+) -> Result<Option<(WeaponScanResult, bool)>, IpcError> {
+    if compute_frame_mean_brightness(frame) < 3.0 {
+        return Ok(None);
+    }
+
+    let dataset = state.dataset();
+    let known_weapon_names: Vec<&str> = dataset.weapons.iter().map(|w| w.name.as_str()).collect();
+    let known_resonator_names: Vec<&str> =
+        dataset.resonators.iter().map(|r| r.name.as_str()).collect();
+
+    let (_, parsed, best_text) = scan_weapon_panel_dual_pass(
+        frame,
+        profile.echo_details_panel,
+        ocr,
+        &known_weapon_names,
+        &known_resonator_names,
+    )?;
+
+    if parsed.weapon_name.is_none() {
+        return Ok(None);
+    }
+
+    let (result, is_duplicate) = scan_weapon_from_ocr_text_with_dedup(state, &best_text, true)?;
+    if result.weapon_id.is_some() {
+        Ok(Some((result, is_duplicate)))
+    } else {
+        Ok(None)
+    }
+}
+
+/// Starts a passive 0-Touch watch-and-scan worker monitoring the right-side Backpack → Weapons
+/// detail panel (`profile.echo_details_panel`) every ~450ms.
+///
+/// Uses [`detect_frame_change`] so OCR only runs after the user selects a new weapon and the
+/// panel settles. Automatically saves/deduplicates recognized weapons into `owned_weapons`,
+/// emits `"scanner://weapon-detected"` to `"dashboard"`, and emits `"scanner://echo-toast"` to
+/// both `"overlay"` and `"dashboard"`.
+#[tauri::command]
+pub fn start_watch_and_scan_weapons(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<bool, IpcError> {
+    let capture_settings = state.load_capture_settings().unwrap_or_default();
+    let profile = resolved_hud_profile(&capture_settings);
+
+    let Some(stop_flag) = state.try_reserve_scanner_stop_for("weapons")? else {
+        return Ok(false);
+    };
+
+    let mut frame_source =
+        match default_frame_source_for_target(Some(capture_settings.capture_target.as_str())) {
+            Ok(source) => source,
+            Err(err) => {
+                state.release_scanner_stop(&stop_flag);
+                return Err(IpcError::from(err));
+            }
+        };
+    let ocr = match default_ocr_engine() {
+        Ok(engine) => engine,
+        Err(err) => {
+            state.release_scanner_stop(&stop_flag);
+            return Err(IpcError::from(err));
+        }
+    };
+
+    let worker_stop = Arc::clone(&stop_flag);
+    let worker_app = app.clone();
+    let capture_guard = DashboardCaptureExclusionGuard::acquire(&app, state.inner());
+
+    let join_handle = match thread::Builder::new()
+        .name("wuwa-watch-scan-weapons".to_string())
+        .spawn(move || {
+            let _capture_guard = capture_guard;
+            let mut prev_frame: Option<Frame> = None;
+            let mut pending_stable_scan = false;
+            let mut last_screen_signature: Option<String> = None;
+
+            while !worker_stop.load(Ordering::Relaxed) {
+                if let Ok(Some(curr_frame)) = frame_source.next_frame() {
+                    if let Some(ref prev) = prev_frame {
+                        let right_change =
+                            detect_frame_change(prev, &curr_frame, profile.echo_details_panel)
+                                .unwrap_or(0.0);
+
+                        if right_change > WATCH_SCAN_CHANGE_THRESHOLD {
+                            pending_stable_scan = true;
+                        } else if pending_stable_scan {
+                            pending_stable_scan = false;
+                            if let Some(app_state) = worker_app.try_state::<AppState>() {
+                                match watch_scan_weapon_frame_once(
+                                    app_state.inner(),
+                                    &curr_frame,
+                                    &profile,
+                                    ocr.as_ref(),
+                                ) {
+                                    Ok(Some((result, is_duplicate))) => {
+                                        let sig = weapon_scan_signature(&result);
+                                        if is_duplicate {
+                                            if last_screen_signature.as_deref()
+                                                != Some(sig.as_str())
+                                            {
+                                                last_screen_signature = Some(sig);
+                                                let toast = build_weapon_scan_toast(
+                                                    "watch_scan_weapons",
+                                                    app_state.dataset(),
+                                                    Ok((&result, true)),
+                                                );
+                                                emit_echo_scan_toast(&worker_app, &toast);
+                                            }
+                                        } else {
+                                            last_screen_signature = Some(sig);
+                                            let toast = build_weapon_scan_toast(
+                                                "watch_scan_weapons",
+                                                app_state.dataset(),
+                                                Ok((&result, false)),
+                                            );
+                                            let _ = worker_app.emit_to(
+                                                "dashboard",
+                                                SCANNER_WEAPON_DETECTED_EVENT,
+                                                &result,
+                                            );
+                                            emit_echo_scan_toast(&worker_app, &toast);
+                                        }
+                                    }
+                                    Ok(None) => {}
+                                    Err(err) => {
+                                        let toast = build_weapon_scan_toast(
+                                            "watch_scan_weapons",
+                                            app_state.dataset(),
+                                            Err(&err),
+                                        );
+                                        emit_echo_scan_toast(&worker_app, &toast);
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        pending_stable_scan = true;
+                    }
+                    prev_frame = Some(curr_frame);
+                }
+
+                thread::sleep(WATCH_SCAN_WEAPONS_POLL_INTERVAL);
+            }
+
+            if let Some(app_state) = worker_app.try_state::<AppState>() {
+                let _ = app_state.set_active_watch_scanner(None);
+            }
+            emit_scanner_status_changed(&worker_app, false, "idle");
+        }) {
+        Ok(handle) => handle,
+        Err(err) => {
+            state.release_scanner_stop(&stop_flag);
+            return Err(IpcError::new(
+                "WORKER_SPAWN_FAILED",
+                format!("failed to spawn watch-and-scan weapons worker thread: {err}"),
+            ));
+        }
+    };
+
+    state.attach_scanner_worker(&stop_flag, join_handle)?;
+    if !stop_flag.load(Ordering::SeqCst) {
+        emit_scanner_status_changed(&app, true, "weapons");
+    }
+    Ok(true)
+}
+
+/// Stops the passive watch-and-scan Weapons background thread if running.
+#[tauri::command]
+pub fn stop_watch_and_scan_weapons(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<bool, IpcError> {
+    let stopped = state.stop_scanner_worker()?;
+    if stopped {
+        emit_scanner_status_changed(&app, false, "idle");
+    }
+    Ok(stopped)
 }
 
 /// Pure implementation reading the persisted [`AccountResources`] snapshot from SQLite.

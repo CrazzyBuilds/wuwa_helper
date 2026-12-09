@@ -537,4 +537,71 @@ describe("AccountRoadmapSection", () => {
       expect(mockGenerate).toHaveBeenCalledTimes(1);
     });
   });
+
+  it("auto-switches to focus_team and runs generateAccountRoadmap for incoming requestedFocusMemberIds (even unsaved)", async () => {
+    const mockGenerate = vi
+      .fn<(request: AccountRoadmapRequest) => Promise<AccountRoadmapReport>>()
+      .mockResolvedValue({ ...SAMPLE_REPORT, mode: "focus_team" });
+
+    const { rerender } = render(
+      <OptimizerHubPage
+        catalog={SAMPLE_CATALOG}
+        savedBuilds={SAMPLE_SAVED_BUILDS}
+        savedTeams={SAMPLE_SAVED_TEAMS}
+        echoes={[]}
+        requestedSubTab="roadmap"
+        requestedSubTabKey={1}
+        requestedRoadmapFocusMemberIds={["phrolova", "cantarella", "shorekeeper"]}
+        requestedRoadmapFocusTeamName="Phrolova Havoc Unsaved"
+        requestedRoadmapFocusKey={1}
+        onGenerateAccountRoadmap={mockGenerate}
+      />,
+    );
+
+    expect(screen.getByTestId("optimizer-subtab-roadmap")).toHaveAttribute("aria-selected", "true");
+    expect(await screen.findByTestId("roadmap-mode-focus_team")).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+
+    const focusSelect = screen.getByTestId("roadmap-focus-team-select") as HTMLSelectElement;
+    expect(focusSelect.selectedOptions[0]?.textContent).toContain("Phrolova Havoc Unsaved");
+
+    await waitFor(() => {
+      expect(mockGenerate).toHaveBeenCalledWith({
+        mode: "focus_team",
+        focus_member_ids: ["phrolova", "cantarella", "shorekeeper"],
+        rotation_style: "standard",
+        gear_sharing_policy: "toa_swap_between_teams",
+        stopping_profile: "balanced",
+      });
+    });
+
+    // Updating requestedRoadmapFocusKey with a different unsaved team immediately re-generates
+    rerender(
+      <OptimizerHubPage
+        catalog={SAMPLE_CATALOG}
+        savedBuilds={SAMPLE_SAVED_BUILDS}
+        savedTeams={SAMPLE_SAVED_TEAMS}
+        echoes={[]}
+        requestedSubTab="roadmap"
+        requestedSubTabKey={2}
+        requestedRoadmapFocusMemberIds={["cartethyia", "ciaccona", "rover_aero"]}
+        requestedRoadmapFocusTeamName="Cartethyia Aero Erosion"
+        requestedRoadmapFocusKey={2}
+        onGenerateAccountRoadmap={mockGenerate}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(mockGenerate).toHaveBeenLastCalledWith({
+        mode: "focus_team",
+        focus_member_ids: ["cartethyia", "ciaccona", "rover_aero"],
+        rotation_style: "standard",
+        gear_sharing_policy: "toa_swap_between_teams",
+        stopping_profile: "balanced",
+      });
+    });
+    expect(focusSelect.selectedOptions[0]?.textContent).toContain("Cartethyia Aero Erosion");
+  });
 });

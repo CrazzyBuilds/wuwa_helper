@@ -547,8 +547,7 @@ pub fn simulate_canonical_team(
 
         let scaled_resonator =
             scale_resonator_stats_for_level(&member.resonator_lvl90, member.level);
-        let scaled_weapon =
-            scale_weapon_stats_for_level(&member.weapon_lvl90, member.weapon_level);
+        let scaled_weapon = scale_weapon_stats_for_level(&member.weapon_lvl90, member.weapon_level);
         let echo_refs: Vec<&Echo> = member.echoes.iter().collect();
         let totals =
             UnbuffedStatTotals::from_loadout(&scaled_resonator, &scaled_weapon, &echo_refs)?;
@@ -633,10 +632,8 @@ pub fn simulate_canonical_team(
     let outro_recipient = build_outro_recipient_map(&canonical_order);
 
     // Accumulate team buffs per member (starting from personal_buffs).
-    let mut member_buffs: Vec<ActiveBuffs> = prepared
-        .iter()
-        .map(|p| p.personal_buffs.clone())
-        .collect();
+    let mut member_buffs: Vec<ActiveBuffs> =
+        prepared.iter().map(|p| p.personal_buffs.clone()).collect();
     let mut applied_team_keys: Vec<HashSet<&'static str>> = prepared
         .iter()
         .map(|p| p.self_team_passive_keys.clone())
@@ -670,19 +667,19 @@ pub fn simulate_canonical_team(
                 let dst_el = prepared[dst_idx].scaled_resonator.element;
                 apply_outro_rule(rule, dst_el, 1.0, dst_buffs);
             }
-            if let Some(desc) = describe_outro_synergy(
-                &member.resonator_lvl90.name,
-                rule,
-                None,
-                None,
-                1.0,
-            ) {
+            if let Some(desc) =
+                describe_outro_synergy(&member.resonator_lvl90.name, rule, None, None, 1.0)
+            {
                 active_synergies.push(desc);
             }
         } else if let Some(dst_idx) = outro_recipient[src_idx] {
             let dst_el = prepared[dst_idx].scaled_resonator.element;
-            let applied_any =
-                apply_outro_rule(rule, dst_el, non_teamwide_uptime, &mut member_buffs[dst_idx]);
+            let applied_any = apply_outro_rule(
+                rule,
+                dst_el,
+                non_teamwide_uptime,
+                &mut member_buffs[dst_idx],
+            );
             if applied_any {
                 if let Some(desc) = describe_outro_synergy(
                     &member.resonator_lvl90.name,
@@ -713,8 +710,8 @@ pub fn simulate_canonical_team(
                     max_crit_rate,
                     max_crit_dmg,
                 } => {
-                    let ratio = ((pre_stats.energy_regen - min_er) / (max_er - min_er))
-                        .clamp(0.0, 1.0);
+                    let ratio =
+                        ((pre_stats.energy_regen - min_er) / (max_er - min_er)).clamp(0.0, 1.0);
                     let cr = ratio * max_crit_rate;
                     let cd = ratio * max_crit_dmg;
                     conversion_team_buffs.crit_rate += cr;
@@ -813,9 +810,15 @@ pub fn simulate_canonical_team(
     let mut member_mv_synergy_factor = vec![1.0_f64; n];
     for (idx, member) in input.members.iter().enumerate() {
         // Spectro Frazzle Detonator synergy (Zani, Phoebe)
-        if member.profile.has_tag(ArchetypeTag::SpectroFrazzleDetonator) {
-            let (teammate_stacks, teammate_amp, applier_names) =
-                teammate_status_contributions(&input.members, idx, NegativeStatusKind::SpectroFrazzle);
+        if member
+            .profile
+            .has_tag(ArchetypeTag::SpectroFrazzleDetonator)
+        {
+            let (teammate_stacks, teammate_amp, applier_names) = teammate_status_contributions(
+                &input.members,
+                idx,
+                NegativeStatusKind::SpectroFrazzle,
+            );
             if teammate_stacks > 0 {
                 let capped = f64::from(teammate_stacks.min(10));
                 member_buffs[idx].elemental_dmg_bonus += capped * 0.035;
@@ -855,9 +858,7 @@ pub fn simulate_canonical_team(
                 .members
                 .iter()
                 .enumerate()
-                .filter(|(j, other)| {
-                    *j != idx && other.profile.has_tag(ArchetypeTag::EchoSkillDps)
-                })
+                .filter(|(j, other)| *j != idx && other.profile.has_tag(ArchetypeTag::EchoSkillDps))
                 .map(|(_, other)| other.resonator_lvl90.name.as_str())
                 .collect();
             if !partners.is_empty() {
@@ -1275,8 +1276,9 @@ fn propagate_support_loadout_passives(
                         }
                     }
                     if granted && announced_keys.insert("rejuvenating_glow_5p") {
-                        active_synergies
-                            .push(format!("Rejuvenating Glow 5p ({src_name} → +15% ATK équipe)"));
+                        active_synergies.push(format!(
+                            "Rejuvenating Glow 5p ({src_name} → +15% ATK équipe)"
+                        ));
                     }
                 }
                 ("Halo of Starry Radiance", 5) => {
@@ -1510,9 +1512,7 @@ fn describe_outro_synergy(
     };
 
     if el_matches && rule.element_amp > EPSILON {
-        let el_label = rule
-            .target_element
-            .map_or("Elem", |el| element_label(el));
+        let el_label = rule.target_element.map_or("Elem", |el| element_label(el));
         parts.push(format!(
             "+{:.0}% {el_label} Amp",
             rule.element_amp * uptime * 100.0
@@ -1691,7 +1691,14 @@ mod tests {
         }
     }
 
-    fn dummy_echo(id: &str, name: &str, cost: EchoCost, set: &str, main: MainStatKind, val: f64) -> Echo {
+    fn dummy_echo(
+        id: &str,
+        name: &str,
+        cost: EchoCost,
+        set: &str,
+        main: MainStatKind,
+        val: f64,
+    ) -> Echo {
         Echo {
             id: id.to_string(),
             name: name.to_string(),
@@ -1745,13 +1752,52 @@ mod tests {
         };
 
         let make_support = |id: &str, target_el: Element, target_dk: DamageKind, rejuv: bool| {
-            let set = if rejuv { "Rejuvenating Glow" } else { "Moonlit Clouds" };
+            let set = if rejuv {
+                "Rejuvenating Glow"
+            } else {
+                "Moonlit Clouds"
+            };
             let echoes = vec![
-                dummy_echo(&format!("{id}_1"), "Fallacy of No Return", EchoCost::Cost4, set, MainStatKind::AtkPct, 0.30),
-                dummy_echo(&format!("{id}_2"), "Echo B", EchoCost::Cost3, set, MainStatKind::EnergyRegen, 0.32),
-                dummy_echo(&format!("{id}_3"), "Echo C", EchoCost::Cost3, set, MainStatKind::EnergyRegen, 0.32),
-                dummy_echo(&format!("{id}_4"), "Echo D", EchoCost::Cost1, set, MainStatKind::AtkPct, 0.18),
-                dummy_echo(&format!("{id}_5"), "Echo E", EchoCost::Cost1, set, MainStatKind::AtkPct, 0.18),
+                dummy_echo(
+                    &format!("{id}_1"),
+                    "Fallacy of No Return",
+                    EchoCost::Cost4,
+                    set,
+                    MainStatKind::AtkPct,
+                    0.30,
+                ),
+                dummy_echo(
+                    &format!("{id}_2"),
+                    "Echo B",
+                    EchoCost::Cost3,
+                    set,
+                    MainStatKind::EnergyRegen,
+                    0.32,
+                ),
+                dummy_echo(
+                    &format!("{id}_3"),
+                    "Echo C",
+                    EchoCost::Cost3,
+                    set,
+                    MainStatKind::EnergyRegen,
+                    0.32,
+                ),
+                dummy_echo(
+                    &format!("{id}_4"),
+                    "Echo D",
+                    EchoCost::Cost1,
+                    set,
+                    MainStatKind::AtkPct,
+                    0.18,
+                ),
+                dummy_echo(
+                    &format!("{id}_5"),
+                    "Echo E",
+                    EchoCost::Cost1,
+                    set,
+                    MainStatKind::AtkPct,
+                    0.18,
+                ),
             ];
             CanonicalTeamMemberInput {
                 resonator_lvl90: dummy_resonator(id, id, target_el),
@@ -1836,7 +1882,10 @@ mod tests {
         .expect("mismatched sim");
 
         // Glacio+Skill match gives +45% Amp vs +0% Amp on carry
-        assert!(matched.member_contributions[0].total_damage > mismatched.member_contributions[0].total_damage * 1.40);
+        assert!(
+            matched.member_contributions[0].total_damage
+                > mismatched.member_contributions[0].total_damage * 1.40
+        );
 
         // Two Rejuvenating Glow carriers must NOT double-stack +15% ATK onto the carry
         let sup_a = make_support("sup_a", Element::Fusion, DamageKind::Basic, true);
@@ -2006,11 +2055,10 @@ mod tests {
         // Carry's direct damage gets +12.5% CR, +25% CD, +15% Amp, and -12% enemy DEF!
         // Exact multiplier: (1 + 0.418*0.75)/(1 + 0.293*0.50) * 1.15 * (def_shred_mult / base_def_mult) ≈ 1.403
         let expected_crit_gain = (1.0 + 0.418 * 0.75) / (1.0 + 0.293 * 0.50);
-        let expected_def_gain =
-            (1520.0 / (1520.0 + 1592.0 * 0.88)) / (1520.0 / (1520.0 + 1592.0));
+        let expected_def_gain = (1520.0 / (1520.0 + 1592.0 * 0.88)) / (1520.0 / (1520.0 + 1592.0));
         let expected_total_gain = expected_crit_gain * 1.15 * expected_def_gain;
-        let actual_gain =
-            with_sk.member_contributions[0].total_damage / solo.member_contributions[0].total_damage;
+        let actual_gain = with_sk.member_contributions[0].total_damage
+            / solo.member_contributions[0].total_damage;
         assert!(
             (actual_gain - expected_total_gain).abs() < 1e-6,
             "expected gain {expected_total_gain:.6}, got {actual_gain:.6}"

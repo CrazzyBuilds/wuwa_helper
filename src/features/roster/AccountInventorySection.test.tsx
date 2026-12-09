@@ -437,4 +437,84 @@ describe("AccountInventorySection", () => {
       }),
     );
   });
+
+  it("toggles Watch & Scan Armes (Auto) and renders Phase 1->2->3 checklist pills and CTAs", async () => {
+    const user = userEvent.setup();
+    const mockStartWatch = vi.fn().mockResolvedValue(true);
+    const mockStopWatch = vi.fn().mockResolvedValue(true);
+    const mockOpenRecommender = vi.fn();
+    const mockOpenRoadmap = vi.fn();
+    const mockNotify = vi.fn();
+
+    render(
+      <AccountInventorySection
+        catalog={SAMPLE_CATALOG}
+        echoCount={18}
+        resonatorBuildCount={4}
+        onListOwnedWeapons={vi.fn().mockResolvedValue([
+          {
+            id: "ow-1",
+            weapon_id: "lethean_elegy",
+            level: 90,
+            rank: 1,
+            equipped_by_resonator: "phrolova",
+            locked: false,
+            updated_at: "2026-12-09T12:00:00Z",
+          },
+        ])}
+        onStartWatchAndScanWeapons={mockStartWatch}
+        onStopWatchAndScanWeapons={mockStopWatch}
+        onGetRuntimeStatus={vi.fn().mockResolvedValue({
+          telemetry_running: false,
+          active_watch_scanner: null,
+          latest_overlay_snapshot: null,
+        })}
+        onGetAccountResources={vi.fn().mockResolvedValue({ ...EMPTY_RESOURCES, mode: "detailed" })}
+        onOpenTeamRecommender={mockOpenRecommender}
+        onOpenAccountRoadmap={mockOpenRoadmap}
+        onNotify={mockNotify}
+      />,
+    );
+
+    // Phase 1 -> 2 -> 3 checklist pills
+    const checklist = screen.getByTestId("account-phase-checklist");
+    expect(within(checklist).getByTestId("phase-check-echoes")).toHaveTextContent("✓ Échos (18)");
+    expect(within(checklist).getByTestId("phase-check-resonators")).toHaveTextContent(
+      "✓ Persos (4/3+)",
+    );
+    await waitFor(() => {
+      expect(within(checklist).getByTestId("phase-check-weapons")).toHaveTextContent("✓ Armes (1)");
+      expect(within(checklist).getByTestId("phase-check-resources")).toHaveTextContent(
+        "✓ Ressources (Détaillé)",
+      );
+    });
+
+    // Direct CTA buttons
+    await user.click(screen.getByTestId("phase-cta-recommender"));
+    expect(mockOpenRecommender).toHaveBeenCalledTimes(1);
+
+    await user.click(screen.getByTestId("phase-cta-roadmap"));
+    expect(mockOpenRoadmap).toHaveBeenCalledTimes(1);
+
+    // Watch & Scan Armes (Auto) toggle start -> stop
+    const watchBtn = screen.getByTestId("weapon-watch-toggle-btn");
+    expect(watchBtn).toHaveTextContent("Watch & Scan Armes (Auto)");
+    expect(watchBtn).toHaveAttribute("aria-pressed", "false");
+
+    await user.click(watchBtn);
+    await waitFor(() => {
+      expect(mockStartWatch).toHaveBeenCalledTimes(1);
+    });
+    expect(watchBtn).toHaveTextContent("Arrêter Watch & Scan Armes");
+    expect(watchBtn).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByTestId("weapon-watch-active-badge")).toBeInTheDocument();
+
+    await user.click(watchBtn);
+    await waitFor(() => {
+      expect(mockStopWatch).toHaveBeenCalledTimes(1);
+    });
+    expect(watchBtn).toHaveTextContent("Watch & Scan Armes (Auto)");
+    expect(watchBtn).toHaveAttribute("aria-pressed", "false");
+    expect(screen.queryByTestId("weapon-watch-active-badge")).not.toBeInTheDocument();
+  });
 });

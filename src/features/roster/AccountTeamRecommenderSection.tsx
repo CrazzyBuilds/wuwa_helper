@@ -4,6 +4,7 @@ import {
   type AccountTeamRecommendationRequest,
   type AccountTeamRecommendations,
   type AccountTeamSortMetric,
+  type Echo,
   type Element,
   type GearSharingPolicy,
   type IpcError,
@@ -12,6 +13,9 @@ import {
   type RotationStyle,
   type SavedResonatorBuild,
   type StaticCatalogResponse,
+  type TeamEquipAssignment,
+  equipTeamEchoLoadouts,
+  listEchoes,
   parseIpcError,
   recommendAccountTeams,
 } from "../../shared/ipc";
@@ -24,6 +28,10 @@ export interface AccountTeamRecommenderSectionProps {
     request: AccountTeamRecommendationRequest,
   ) => Promise<AccountTeamRecommendations>;
   onSaveRecommendedTeam?: (team: RecommendedTeamSummary) => Promise<void> | void;
+  onOpenTeamRoadmap?: (memberIds: string[], teamName: string) => void;
+  onEquipTeamEchoLoadouts?: (assignments: TeamEquipAssignment[]) => Promise<number>;
+  onEchoesChanged?: (echoes: Echo[]) => void;
+  onRefreshEchoes?: () => Promise<void>;
   onNotify?: NotifyToastFn;
 }
 
@@ -118,6 +126,10 @@ export function AccountTeamRecommenderSection({
   builds,
   onRecommendAccountTeams = recommendAccountTeams,
   onSaveRecommendedTeam,
+  onOpenTeamRoadmap,
+  onEquipTeamEchoLoadouts = equipTeamEchoLoadouts,
+  onEchoesChanged,
+  onRefreshEchoes,
   onNotify,
 }: AccountTeamRecommenderSectionProps) {
   const [rotationStyle, setRotationStyle] = useState<RotationStyle>("standard");
@@ -134,6 +146,8 @@ export function AccountTeamRecommenderSection({
   const [error, setError] = useState<IpcError | null>(null);
   const [savingTeamKey, setSavingTeamKey] = useState<string | null>(null);
   const [savedTeamKeys, setSavedTeamKeys] = useState<Record<string, boolean>>({});
+  const [equippingTeamKey, setEquippingTeamKey] = useState<string | null>(null);
+  const [equippedTeamKeys, setEquippedTeamKeys] = useState<Record<string, boolean>>({});
   const hasRequestedOnceRef = useRef<boolean>(false);
 
   const recommendFnRef = useRef(onRecommendAccountTeams);
@@ -241,6 +255,53 @@ export function AccountTeamRecommenderSection({
       setSavingTeamKey(null);
     }
   };
+
+  const handleEquipTeamEchoes = async (team: RecommendedTeamSummary) => {
+    const assignments: TeamEquipAssignment[] = team.members
+      .filter((member) => member.assigned_echo_ids.length > 0)
+      .map((member) => ({
+        resonator_id: member.resonator_id,
+        echo_ids: member.assigned_echo_ids,
+      }));
+    if (assignments.length === 0) {
+      return;
+    }
+
+    setEquippingTeamKey(team.team_key);
+    setError(null);
+    try {
+      const equippedCount = await onEquipTeamEchoLoadouts(assignments);
+      setEquippedTeamKeys((prev) => ({ ...prev, [team.team_key]: true }));
+      if (onRefreshEchoes) {
+        await onRefreshEchoes();
+      } else if (onEchoesChanged) {
+        try {
+          const refreshed = await listEchoes();
+          onEchoesChanged(refreshed);
+        } catch {
+          // Non-blocking outside desktop runtime.
+        }
+      }
+      onNotify?.({
+        tone: "success",
+        title: "Échos de l'équipe équipés",
+        detail: `${team.suggested_name} · ${equippedCount} écho(s) verrouillé(s) sur ${assignments.length} membre(s)`,
+      });
+    } catch (err) {
+      const parsed = parseIpcError(err);
+      setError(parsed);
+      onNotify?.({
+        tone: "error",
+        title: "Impossible d'équiper les Échos",
+        detail: parsed.message,
+      });
+    } finally {
+      setEquippingTeamKey(null);
+    }
+  };
+
+  const hasAssignedEchoes = (team: RecommendedTeamSummary): boolean =>
+    team.members.some((member) => member.assigned_echo_ids.length > 0);
 
   const activeAdvancedFilterCount =
     requiredElements.length + excludedElements.length + (enemyResistance !== 0.1 ? 1 : 0);
@@ -524,23 +585,61 @@ export function AccountTeamRecommenderSection({
               </h3>
             </div>
 
-            {onSaveRecommendedTeam && (
+            <div className="recommender-card-btn-group">
               <button
                 type="button"
-                className="btn btn-primary"
-                data-testid="save-best-team-btn"
-                disabled={savingTeamKey === recommendations.best_team.team_key}
+                className="btn btn-sm"
+                data-testid="equip-best-team-btn"
+                disabled={
+                  !hasAssignedEchoes(recommendations.best_team) ||
+                  equippingTeamKey === recommendations.best_team.team_key
+                }
                 onClick={() =>
-                  recommendations.best_team && void handleSaveTeam(recommendations.best_team)
+                  recommendations.best_team && void handleEquipTeamEchoes(recommendations.best_team)
                 }
               >
-                {savingTeamKey === recommendations.best_team.team_key
-                  ? "Sauvegarde..."
-                  : savedTeamKeys[recommendations.best_team.team_key]
-                    ? "Team sauvegardée ✓"
-                    : "Sauvegarder cette team"}
+                {equippingTeamKey === recommendations.best_team.team_key
+                  ? "Équipement..."
+                  : equippedTeamKeys[recommendations.best_team.team_key]
+                    ? "Échos équipés ✓"
+                    : "Équiper ces Échos"}
               </button>
-            )}
+
+              {onOpenTeamRoadmap && (
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  data-testid="roadmap-focus-best-team-btn"
+                  onClick={() =>
+                    recommendations.best_team &&
+                    onOpenTeamRoadmap(
+                      recommendations.best_team.members.map((m) => m.resonator_id),
+                      recommendations.best_team.suggested_name,
+                    )
+                  }
+                >
+                  Roadmap Focus →
+                </button>
+              )}
+
+              {onSaveRecommendedTeam && (
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  data-testid="save-best-team-btn"
+                  disabled={savingTeamKey === recommendations.best_team.team_key}
+                  onClick={() =>
+                    recommendations.best_team && void handleSaveTeam(recommendations.best_team)
+                  }
+                >
+                  {savingTeamKey === recommendations.best_team.team_key
+                    ? "Sauvegarde..."
+                    : savedTeamKeys[recommendations.best_team.team_key]
+                      ? "Team sauvegardée ✓"
+                      : "Sauvegarder cette team"}
+                </button>
+              )}
+            </div>
           </div>
 
           <div className="recommender-dps-strip">
@@ -650,21 +749,53 @@ export function AccountTeamRecommenderSection({
                       </span>
                     </div>
 
-                    {onSaveRecommendedTeam && (
+                    <div className="recommender-card-btn-group">
                       <button
                         type="button"
                         className="btn btn-sm"
-                        data-testid={`save-top-team-${index + 1}`}
-                        disabled={savingTeamKey === team.team_key}
-                        onClick={() => void handleSaveTeam(team)}
+                        data-testid={`equip-top-team-${index + 1}`}
+                        disabled={!hasAssignedEchoes(team) || equippingTeamKey === team.team_key}
+                        onClick={() => void handleEquipTeamEchoes(team)}
                       >
-                        {savingTeamKey === team.team_key
+                        {equippingTeamKey === team.team_key
                           ? "..."
-                          : savedTeamKeys[team.team_key]
-                            ? "Sauvegardée ✓"
-                            : "Sauvegarder"}
+                          : equippedTeamKeys[team.team_key]
+                            ? "Échos équipés ✓"
+                            : "Équiper ces Échos"}
                       </button>
-                    )}
+
+                      {onOpenTeamRoadmap && (
+                        <button
+                          type="button"
+                          className="btn btn-sm"
+                          data-testid={`roadmap-focus-top-team-${index + 1}`}
+                          onClick={() =>
+                            onOpenTeamRoadmap(
+                              team.members.map((m) => m.resonator_id),
+                              team.suggested_name,
+                            )
+                          }
+                        >
+                          Roadmap Focus →
+                        </button>
+                      )}
+
+                      {onSaveRecommendedTeam && (
+                        <button
+                          type="button"
+                          className="btn btn-sm"
+                          data-testid={`save-top-team-${index + 1}`}
+                          disabled={savingTeamKey === team.team_key}
+                          onClick={() => void handleSaveTeam(team)}
+                        >
+                          {savingTeamKey === team.team_key
+                            ? "..."
+                            : savedTeamKeys[team.team_key]
+                              ? "Sauvegardée ✓"
+                              : "Sauvegarder"}
+                        </button>
+                      )}
+                    </div>
                   </div>
                 </div>
 
@@ -755,21 +886,53 @@ export function AccountTeamRecommenderSection({
                         <span className="recommender-rank-badge">Équipe {idx + 1}</span>
                         <h4 className="echo-card-title">{team.suggested_name}</h4>
                       </div>
-                      {onSaveRecommendedTeam && (
+                      <div className="recommender-card-btn-group">
                         <button
                           type="button"
                           className="btn btn-sm"
-                          data-testid={`save-disjoint-team-${idx + 1}`}
-                          disabled={savingTeamKey === team.team_key}
-                          onClick={() => void handleSaveTeam(team)}
+                          data-testid={`equip-disjoint-team-${idx + 1}`}
+                          disabled={!hasAssignedEchoes(team) || equippingTeamKey === team.team_key}
+                          onClick={() => void handleEquipTeamEchoes(team)}
                         >
-                          {savingTeamKey === team.team_key
+                          {equippingTeamKey === team.team_key
                             ? "..."
-                            : savedTeamKeys[team.team_key]
-                              ? "Sauvegardée ✓"
-                              : "Sauvegarder"}
+                            : equippedTeamKeys[team.team_key]
+                              ? "Échos équipés ✓"
+                              : "Équiper ces Échos"}
                         </button>
-                      )}
+
+                        {onOpenTeamRoadmap && (
+                          <button
+                            type="button"
+                            className="btn btn-sm"
+                            data-testid={`roadmap-focus-disjoint-team-${idx + 1}`}
+                            onClick={() =>
+                              onOpenTeamRoadmap(
+                                team.members.map((m) => m.resonator_id),
+                                team.suggested_name,
+                              )
+                            }
+                          >
+                            Roadmap Focus →
+                          </button>
+                        )}
+
+                        {onSaveRecommendedTeam && (
+                          <button
+                            type="button"
+                            className="btn btn-sm"
+                            data-testid={`save-disjoint-team-${idx + 1}`}
+                            disabled={savingTeamKey === team.team_key}
+                            onClick={() => void handleSaveTeam(team)}
+                          >
+                            {savingTeamKey === team.team_key
+                              ? "..."
+                              : savedTeamKeys[team.team_key]
+                                ? "Sauvegardée ✓"
+                                : "Sauvegarder"}
+                          </button>
+                        )}
+                      </div>
                     </div>
 
                     <div className="badge-row">

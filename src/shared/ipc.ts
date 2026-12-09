@@ -1498,7 +1498,7 @@ export interface EchoScanToastPayload {
 
 export interface ScannerStatusChangedPayload {
   active: boolean;
-  kind: "echoes" | "roster" | "idle" | string;
+  kind: "echoes" | "roster" | "weapons" | "idle" | string;
 }
 
 export interface StartLiveTelemetryRequest {
@@ -1524,6 +1524,7 @@ export const TELEMETRY_STATUS_CHANGED_EVENT = "telemetry://status-changed";
 export const SCANNER_ECHO_DETECTED_EVENT = "scanner://echo-detected";
 export const SCANNER_ECHO_TOAST_EVENT = "scanner://echo-toast";
 export const SCANNER_ROSTER_DETECTED_EVENT = "scanner://roster-detected";
+export const SCANNER_WEAPON_DETECTED_EVENT = "scanner://weapon-detected";
 export const SCANNER_STATUS_CHANGED_EVENT = "scanner://status-changed";
 export const SETTINGS_HOTKEYS_CHANGED_EVENT = "settings://hotkeys-changed";
 export const SETTINGS_OVERLAY_CHANGED_EVENT = "settings://overlay-changed";
@@ -1751,6 +1752,14 @@ export function scanScreenWeaponOnce(
     { save_to_inventory: saveToInventory ?? false },
     invoker,
   );
+}
+
+export function startWatchAndScanWeapons(invoker?: CommandInvoker): Promise<boolean> {
+  return invokeCommand<boolean>("start_watch_and_scan_weapons", undefined, invoker);
+}
+
+export function stopWatchAndScanWeapons(invoker?: CommandInvoker): Promise<boolean> {
+  return invokeCommand<boolean>("stop_watch_and_scan_weapons", undefined, invoker);
 }
 
 export function getAccountResources(invoker?: CommandInvoker): Promise<AccountResources> {

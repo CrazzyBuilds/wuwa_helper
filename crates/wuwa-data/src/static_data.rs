@@ -1520,8 +1520,7 @@ mod tests {
         // Invalid forte_tree (> 4) rejected
         let temp_bad_tree = copy_v1_to_temp("bad_forte_tree");
         let mut profiles: Vec<CanonicalRotationProfile> = serde_json::from_str(
-            &fs::read_to_string(temp_bad_tree.path().join(ROTATIONS_FILE))
-                .expect("read rotations"),
+            &fs::read_to_string(temp_bad_tree.path().join(ROTATIONS_FILE)).expect("read rotations"),
         )
         .expect("parse rotations");
         profiles[0].actions[0].forte_tree = Some(5);

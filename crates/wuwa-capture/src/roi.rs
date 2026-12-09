@@ -4348,10 +4348,7 @@ fn parse_weapon_level_from_line(line: &str) -> Option<u8> {
                     let after_trimmed = after_lvl.trim_start();
                     if let Some(after_slash) = after_trimmed.strip_prefix('/') {
                         if let Some((cap, _)) = parse_leading_u16(after_slash) {
-                            if (1..=90).contains(&lvl)
-                                && lvl <= cap
-                                && (20..=90).contains(&cap)
-                            {
+                            if (1..=90).contains(&lvl) && lvl <= cap && (20..=90).contains(&cap) {
                                 return u8::try_from(lvl).ok();
                             }
                         }
@@ -4399,13 +4396,24 @@ fn parse_rank_digit_token(s: &str) -> Option<u8> {
     let mut chars = trimmed.chars();
     let first = chars.next()?;
     let next = chars.next();
-    let boundary_after = next.is_none_or(|c| !c.is_ascii_alphanumeric() && c != '%');
-    if !boundary_after {
-        return None;
-    }
     match first {
-        '1'..='5' => Some((first as u8) - b'0'),
-        'i' | 'l' | '|' => Some(1),
+        // Explicit `Rank` / `Rang` / `Syntonization` prefix allows a glued passive title
+        // immediately after the digit (e.g., `"Rank 1Underworld Requiem"` from real Tesseract
+        // OCR), while rejecting multi-digit numbers (`"Rank 12"`), decimals (`"Rank 1.5"`), or `%`.
+        '1'..='5' => {
+            if next.is_none_or(|c| !c.is_ascii_digit() && c != '%' && c != '.') {
+                Some((first as u8) - b'0')
+            } else {
+                None
+            }
+        }
+        'i' | 'l' | '|' => {
+            if next.is_none_or(|c| !c.is_ascii_alphanumeric() && c != '%') {
+                Some(1)
+            } else {
+                None
+            }
+        }
         _ => None,
     }
 }
@@ -4421,8 +4429,7 @@ fn parse_weapon_rank_from_line(line: &str) -> Option<u8> {
             let idx = search_from + rel;
             let left_ok = idx == 0 || !bytes[idx - 1].is_ascii_alphabetic();
             let after_idx = idx + keyword.len();
-            let right_ok =
-                after_idx == lower.len() || !bytes[after_idx].is_ascii_alphabetic();
+            let right_ok = after_idx == lower.len() || !bytes[after_idx].is_ascii_alphabetic();
             if left_ok && right_ok {
                 let mut rest = lower[after_idx..].trim_start();
                 for sub in ["rank", "rang", "de syntonisation", "lv", "level"] {
@@ -4594,8 +4601,12 @@ pub fn parse_weapon_bag_ocr_text(
         };
     }
 
-    let level = lines.iter().find_map(|line| parse_weapon_level_from_line(line));
-    let rank = lines.iter().find_map(|line| parse_weapon_rank_from_line(line));
+    let level = lines
+        .iter()
+        .find_map(|line| parse_weapon_level_from_line(line));
+    let rank = lines
+        .iter()
+        .find_map(|line| parse_weapon_rank_from_line(line));
     let equipped_by_resonator = parse_weapon_equipped_resonator(&lines, known_resonator_names);
 
     let mut weapon_candidates: Vec<String> = Vec::new();
@@ -7214,10 +7225,7 @@ mod tests {
         assert_eq!(spaced.weapon_name.as_deref(), Some("Variation"));
         assert_eq!(spaced.level, Some(80));
         assert_eq!(spaced.rank, Some(5));
-        assert_eq!(
-            spaced.equipped_by_resonator.as_deref(),
-            Some("Shorekeeper")
-        );
+        assert_eq!(spaced.equipped_by_resonator.as_deref(), Some("Shorekeeper"));
         assert!(spaced.warnings.is_empty());
 
         // 3. Noisy OCR: lookalike letters in weapon name, "Iv.70/80", shorthand "R3", wrapped title, French equipped line.
@@ -7251,5 +7259,70 @@ mod tests {
         assert_eq!(empty.rank, None);
         assert_eq!(empty.equipped_by_resonator, None);
         assert!(!empty.warnings.is_empty());
+    }
+
+    #[test]
+    fn parse_weapon_bag_ocr_text_regression_real_tesseract_captures() {
+        let weapons = &[
+            "Lethean Elegy",
+            "Guardian Rectifier",
+            "Tyro Sword",
+            "Jinzhou Keeper",
+            "Ages of Harvest",
+            "Variation",
+        ];
+        let resonators = &["Phrolova", "Baizhi", "Danjin", "Verina"];
+
+        // 1. Real Tesseract raw OCR of `weapon_backpack_lethean_elegy.jpg` (glued "Rank 1Underworld Requiem").
+        let lethean_raw = parse_weapon_bag_ocr_text(
+            "Lethean Elegy\n23\n\nRectifier / #\nLevel 90/90 i )\ne e O X Y\n\nWATK 587\n4 Crit. Rate 243%\nRank 1Underworld Requiem\nATKis increased by 12%.",
+            weapons,
+            resonators,
+        );
+        assert_eq!(lethean_raw.weapon_name.as_deref(), Some("Lethean Elegy"));
+        assert_eq!(lethean_raw.level, Some(90));
+        assert_eq!(lethean_raw.rank, Some(1));
+        assert!(lethean_raw.warnings.is_empty());
+
+        // 2. Real Tesseract OCR of `weapon_guardian_rectifier.png`.
+        let guardian = parse_weapon_bag_ocr_text(
+            "& &\nGuardian Rectifier\n\nLv.20/40\n\nA X X X X . i\nX ATK 84\nX ATK 95%\nRank 1 Companionship o\nIncreases Basic Attack and Heavy\nAttack DMG Bonus by 12%.",
+            weapons,
+            resonators,
+        );
+        assert_eq!(guardian.weapon_name.as_deref(), Some("Guardian Rectifier"));
+        assert_eq!(guardian.level, Some(20));
+        assert_eq!(guardian.rank, Some(1));
+        assert!(guardian.warnings.is_empty());
+
+        // 3. Real Tesseract OCR of `weapon_tyro_sword_r5.png` (MAX banner garbled to "= __vax]").
+        let tyro = parse_weapon_bag_ocr_text(
+            "N\\ 6\nTyro Sword\n\nLv.60 = __vax]\nX\n\nX ATK 175\nX ATK 109%\nRank 5 Prologue\n\nIncreases ATK by 10%.",
+            weapons,
+            resonators,
+        );
+        assert_eq!(tyro.weapon_name.as_deref(), Some("Tyro Sword"));
+        assert_eq!(tyro.level, Some(60));
+        assert_eq!(tyro.rank, Some(5));
+        assert!(tyro.warnings.is_empty());
+
+        // 4. Real Tesseract raw OCR of `weapon_jinzhou_keeper.png`.
+        let jinzhou = parse_weapon_bag_ocr_text(
+            "& e\nJinzhou Keeper\n\nLv.70/70 = __vAx]\nX d d ol\nX ATK 293\nX ATK 30.1%\nRank 1 Guardian\n\nCasting Intro Skillincreases the",
+            weapons,
+            resonators,
+        );
+        assert_eq!(jinzhou.weapon_name.as_deref(), Some("Jinzhou Keeper"));
+        assert_eq!(jinzhou.level, Some(70));
+        assert_eq!(jinzhou.rank, Some(1));
+        assert!(jinzhou.warnings.is_empty());
+
+        // Guard: explicit "Rank 12" or "Rank 1%" must NOT falsely match Rank 1.
+        let non_rank = parse_weapon_bag_ocr_text(
+            "Tyro Sword\nLv.60/60\nRank 12\nRank 1%",
+            weapons,
+            resonators,
+        );
+        assert_eq!(non_rank.rank, None);
     }
 }

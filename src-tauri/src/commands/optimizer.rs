@@ -1273,8 +1273,8 @@ fn load_account_solver_data(
             .weapon_type
             .map_or("Sword", |wt| wt.as_str())
             .to_string();
-        let is_pure_support = !profile.has_tag(ArchetypeTag::MainDps)
-            && !profile.has_tag(ArchetypeTag::SubDps);
+        let is_pure_support =
+            !profile.has_tag(ArchetypeTag::MainDps) && !profile.has_tag(ArchetypeTag::SubDps);
         let Some(fallback_weapon) = build_fallback_weapon_for_resonator(
             dataset,
             res_def,
@@ -1436,8 +1436,8 @@ pub fn recommend_account_teams_impl(
     state: &AppState,
     request: AccountTeamRecommendationRequest,
 ) -> Result<AccountTeamRecommendations, IpcError> {
-    let enemy =
-        EnemyProfile::try_new(request.enemy_level, request.enemy_resistance).map_err(IpcError::from)?;
+    let enemy = EnemyProfile::try_new(request.enemy_level, request.enemy_resistance)
+        .map_err(IpcError::from)?;
     let (data, _) = load_account_solver_data(state)?;
 
     let solver_input = AccountSolverInput {
@@ -1521,8 +1521,8 @@ pub fn generate_account_roadmap_impl(
     state: &AppState,
     request: AccountRoadmapRequest,
 ) -> Result<AccountRoadmapReport, IpcError> {
-    let enemy =
-        EnemyProfile::try_new(request.enemy_level, request.enemy_resistance).map_err(IpcError::from)?;
+    let enemy = EnemyProfile::try_new(request.enemy_level, request.enemy_resistance)
+        .map_err(IpcError::from)?;
     if !request.target_clear_dps.is_finite() || request.target_clear_dps <= 0.0 {
         return Err(IpcError::invalid_input(format!(
             "target_clear_dps must be finite and > 0.0 (got {})",
