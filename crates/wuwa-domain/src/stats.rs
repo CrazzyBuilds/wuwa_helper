@@ -1038,6 +1038,24 @@ fn evaluate_single_sonata_set(
                 return None;
             }
         }
+        "song_of_feathered_trace" => {
+            if pieces >= 5 {
+                buffs.energy_regen = 0.10;
+                buffs.crit_rate = 0.10;
+                buffs.heavy_dmg_bonus = 0.15;
+                (
+                    "Song of Feathered Trace",
+                    5,
+                    "5p: +10% ER, +10% Crit Rate, +15% Heavy DMG (Havoc Bane; Glacio Chafe: +ATK équipe)"
+                        .to_string(),
+                )
+            } else if pieces >= 2 {
+                buffs.energy_regen = 0.10;
+                ("Song of Feathered Trace", 2, "2p: +10% ER".to_string())
+            } else {
+                return None;
+            }
+        }
         _ => return None,
     };
 
@@ -1592,6 +1610,7 @@ mod tests {
                 },
             ],
             locked_by_resonator: None,
+            quantity: 1,
         };
 
         let echo_3 = Echo {
@@ -1620,6 +1639,7 @@ mod tests {
                 },
             ],
             locked_by_resonator: None,
+            quantity: 1,
         };
 
         let echo_1 = Echo {
@@ -1648,6 +1668,7 @@ mod tests {
                 },
             ],
             locked_by_resonator: None,
+            quantity: 1,
         };
 
         let buffs = ActiveBuffs {
@@ -1824,6 +1845,7 @@ mod tests {
             main_stat_value: 0.30,
             substats: vec![],
             locked_by_resonator: None,
+            quantity: 1,
         };
         let off_element = Echo {
             id: "glacio".to_string(),
@@ -1834,6 +1856,7 @@ mod tests {
             main_stat_value: 0.30,
             substats: vec![],
             locked_by_resonator: None,
+            quantity: 1,
         };
 
         let stats = aggregate_character_stats(
@@ -1896,6 +1919,7 @@ mod tests {
             main_stat_value: -0.1,
             substats: vec![],
             locked_by_resonator: None,
+            quantity: 1,
         };
         assert!(matches!(
             aggregate_character_stats(
@@ -1960,6 +1984,7 @@ mod tests {
             main_stat_value: 0.18,
             substats: vec![],
             locked_by_resonator: None,
+            quantity: 1,
         };
 
         let c4_a = plain_echo("c4_a", EchoCost::Cost4);
@@ -2007,6 +2032,7 @@ mod tests {
             main_stat_value: 0.22,
             substats: vec![],
             locked_by_resonator: None,
+            quantity: 1,
         }
     }
 
@@ -2771,5 +2797,57 @@ mod tests {
         assert!(approx_eq(wpn80.base_atk, 588.0 * 0.890, 1e-9));
         assert!(approx_eq(wpn80.crit_rate, 0.243 * 0.890, 1e-9));
         assert!(approx_eq(wpn80.dmg_bonus, 0.12, 1e-9)); // passive preserved
+    }
+
+    #[test]
+    fn sonata_song_of_feathered_trace_2p_and_5p_buffs() {
+        let e1 = test_echo(
+            "sft-1",
+            "Thousand-Puppet Pavilion",
+            EchoCost::Cost4,
+            "Song of Feathered Trace",
+        );
+        let e2 = test_echo(
+            "sft-2",
+            "Fog Lionarch",
+            EchoCost::Cost3,
+            "Song of Feathered Trace",
+        );
+        let e3 = test_echo(
+            "sft-3",
+            "Fog Lionarch: Body",
+            EchoCost::Cost3,
+            "Song of Feathered Trace",
+        );
+        let e4 = test_echo(
+            "sft-4",
+            "Smolder",
+            EchoCost::Cost1,
+            "Song of Feathered Trace",
+        );
+        let e5 = test_echo(
+            "sft-5",
+            "Phantom: Smolder",
+            EchoCost::Cost1,
+            "Song of Feathered Trace",
+        );
+
+        let (buffs_2p, summaries_2p) =
+            evaluate_sonata_set_bonuses(&[&e1, &e2], Element::Havoc, 1.0);
+        assert_eq!(summaries_2p.len(), 1);
+        assert_eq!(summaries_2p[0].tier_activated, 2);
+        assert!(approx_eq(buffs_2p.energy_regen, 0.10, 1e-9));
+        assert!(approx_eq(buffs_2p.crit_rate, 0.0, 1e-9));
+        assert!(approx_eq(buffs_2p.heavy_dmg_bonus, 0.0, 1e-9));
+
+        let (buffs_5p, summaries_5p) =
+            evaluate_sonata_set_bonuses(&[&e1, &e2, &e3, &e4, &e5], Element::Havoc, 1.0);
+        assert_eq!(summaries_5p.len(), 1);
+        assert_eq!(summaries_5p[0].tier_activated, 5);
+        assert!(approx_eq(buffs_5p.energy_regen, 0.10, 1e-9));
+        assert!(approx_eq(buffs_5p.crit_rate, 0.10, 1e-9));
+        assert!(approx_eq(buffs_5p.heavy_dmg_bonus, 0.15, 1e-9));
+        assert!(summaries_5p[0].description.contains("Havoc Bane"));
+        assert!(summaries_5p[0].description.contains("Glacio Chafe"));
     }
 }

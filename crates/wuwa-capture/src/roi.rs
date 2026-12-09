@@ -3145,7 +3145,7 @@ fn scan_whiwa_numeric_at(chars: &[char], start: usize) -> (Option<u32>, usize) {
 #[must_use]
 pub fn parse_whiwa_score_for_mode(raw: &str, require_label: bool) -> Option<u32> {
     let lower = raw.to_lowercase();
-    const REJECT_CUES: [&str; 16] = [
+    const REJECT_CUES: [&str; 19] = [
         "at least",
         "tower",
         "floor",
@@ -3162,6 +3162,9 @@ pub fn parse_whiwa_score_for_mode(raw: &str, require_label: bool) -> Option<u32>
         "120 s",
         "180 s",
         "300 s",
+        "first half points",
+        "proceed to second half",
+        "second half points",
     ];
     if REJECT_CUES.iter().any(|cue| lower.contains(cue)) {
         return None;
@@ -3197,6 +3200,20 @@ pub fn parse_whiwa_score_for_mode(raw: &str, require_label: bool) -> Option<u32>
             }
             if chars[pos].is_ascii_digit() {
                 return scan_whiwa_numeric_at(&chars, pos).0;
+            }
+            // OCR frequently reads zero `0` after `"Total Points:"` / `"Total Pamis:"` / `"Points:"`
+            // as `()` or standalone `O`/`o` (e.g. `"Total Points: ()"`).
+            if chars[pos] == '('
+                && pos + 1 < len
+                && chars[pos + 1] == ')'
+                && (pos + 2 == len || !chars[pos + 2].is_ascii_alphanumeric())
+            {
+                return Some(0);
+            }
+            if matches!(chars[pos], 'O' | 'o')
+                && (pos + 1 == len || !chars[pos + 1].is_ascii_alphanumeric())
+            {
+                return Some(0);
             }
             // Allow a second score label word immediately following `"total"` (e.g.
             // `"Total Points: 1,040"` or `"Total Pamis: 1040"`).
@@ -5927,5 +5944,51 @@ mod tests {
         assert!((roi.h - 0.180).abs() < 1e-6);
         assert!(roi.x + roi.w <= 0.86);
         assert!(roi.to_pixel_bounds(1920, 1080).is_ok());
+    }
+
+    #[test]
+    fn parse_whiwa_score_handles_zero_parens_and_rejects_half_transition_banners() {
+        // Zero rendered as `()`, `O`, `o`, or `0` after score label -> Some(0) in both modes!
+        for raw in [
+            "Total Points: ()",
+            "Total Points: O",
+            "Total Points: o",
+            "Total Points: 0",
+            "Total Pamis: ()",
+            "Points: ()",
+        ] {
+            assert_eq!(
+                parse_whiwa_score_for_mode(raw, true),
+                Some(0),
+                "expected Some(0) with require_label=true for '{raw}'"
+            );
+            assert_eq!(
+                parse_whiwa_score_for_mode(raw, false),
+                Some(0),
+                "expected Some(0) with require_label=false for '{raw}'"
+            );
+        }
+
+        // End-of-half transition banners MUST be rejected so Auto-Run stops immediately!
+        for transition in [
+            "First Half Points: 1680",
+            "Proceed to Second Half",
+            "Second Half Points: 2450",
+            "First Half Points: 0",
+        ] {
+            assert_eq!(
+                parse_whiwa_score_for_mode(transition, true),
+                None,
+                "expected None with require_label=true for '{transition}'"
+            );
+            assert_eq!(
+                parse_whiwa_score_for_mode(transition, false),
+                None,
+                "expected None with require_label=false for '{transition}'"
+            );
+        }
+
+        // Words starting with 'O' after label must NOT falsely parse as 0
+        assert_eq!(parse_whiwa_score_for_mode("Total Points: Open", true), None);
     }
 }

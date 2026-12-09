@@ -50,6 +50,7 @@ import {
   formatEchoCost,
   formatMainStat,
   formatSubstatRoll,
+  getEchoQuantity,
   getMainStatElement,
   getSonataElementClass,
   hasDoubleCrit,
@@ -261,15 +262,26 @@ function mergeParsedCardsWithDelta(
   const normalizeScannedIds = options?.normalizeScannedIds ?? true;
   const mergedEchoes: Echo[] = [...(existing?.echoes ?? [])];
   const addedEchoes: Echo[] = [];
-  const seenSignatures = new Set(mergedEchoes.map(buildEchoSignature));
+  const seenSignatureIndex = new Map<string, number>();
+  mergedEchoes.forEach((item, index) => {
+    seenSignatureIndex.set(buildEchoSignature(item), index);
+  });
   const usedIds = new Set(mergedEchoes.map((echo) => echo.id));
 
   for (const echo of incoming.echoes) {
     const signature = buildEchoSignature(echo);
-    if (seenSignatures.has(signature)) {
+    const existingIdx = seenSignatureIndex.get(signature);
+    if (existingIdx !== undefined) {
+      const existingEcho = mergedEchoes[existingIdx];
+      const existingQty = getEchoQuantity(existingEcho);
+      const incomingQty = getEchoQuantity(echo);
+      if (incomingQty > existingQty) {
+        const updatedEcho: Echo = { ...existingEcho, quantity: incomingQty };
+        mergedEchoes[existingIdx] = updatedEcho;
+        addedEchoes.push(updatedEcho);
+      }
       continue;
     }
-    seenSignatures.add(signature);
 
     const needsDeterministicId =
       usedIds.has(echo.id) || (normalizeScannedIds && echo.id.startsWith("discord-echo-"));
@@ -286,6 +298,7 @@ function mergeParsedCardsWithDelta(
 
     usedIds.add(finalId);
     const normalizedEcho = finalId === echo.id ? echo : { ...echo, id: finalId };
+    seenSignatureIndex.set(signature, mergedEchoes.length);
     mergedEchoes.push(normalizedEcho);
     addedEchoes.push(normalizedEcho);
   }
@@ -645,7 +658,7 @@ export function EchoInventoryPage({
     setIncompleteQueueIds(
       echo.substats.length < 5 ? incompleteEchoes.map((item) => item.id) : null,
     );
-    setEditingEcho({ ...echo });
+    setEditingEcho({ ...echo, quantity: getEchoQuantity(echo) });
   };
 
   const handleStartIncompleteQueue = () => {
@@ -656,7 +669,7 @@ export function EchoInventoryPage({
     setIsAddModalOpen(false);
     setFilterIncompleteOnly(true);
     setIncompleteQueueIds(incompleteEchoes.map((item) => item.id));
-    setEditingEcho({ ...incompleteEchoes[0] });
+    setEditingEcho({ ...incompleteEchoes[0], quantity: getEchoQuantity(incompleteEchoes[0]) });
   };
 
   const handleCancelEdit = useCallback(() => {
@@ -711,7 +724,7 @@ export function EchoInventoryPage({
       }
 
       if (nextEcho) {
-        setEditingEcho({ ...nextEcho });
+        setEditingEcho({ ...nextEcho, quantity: getEchoQuantity(nextEcho) });
         setStatusMessage(`Écho « ${payload.name} » enregistré — passage à « ${nextEcho.name} ».`);
         onNotify?.({
           tone: "success",
@@ -1318,6 +1331,16 @@ export function EchoInventoryPage({
     searchQuery,
   ]);
 
+  const totalEchoUnits = useMemo(
+    () => echoes.reduce((sum, echo) => sum + getEchoQuantity(echo), 0),
+    [echoes],
+  );
+
+  const filteredEchoUnits = useMemo(
+    () => filteredEchoes.reduce((sum, echo) => sum + getEchoQuantity(echo), 0),
+    [filteredEchoes],
+  );
+
   const handleToggleSort = (key: Exclude<EchoSortKey, "none">) => {
     if (sortKey === key) {
       setSortDir((prev) => (prev === "asc" ? "desc" : "asc"));
@@ -1471,8 +1494,16 @@ export function EchoInventoryPage({
           <section className="card card-wide" aria-labelledby="inventory-list-heading">
             <div className="section-header-row">
               <div>
-                <h2 id="inventory-list-heading" className="card-title">
-                  Inventaire d'Échos ({echoes.length})
+                <h2
+                  id="inventory-list-heading"
+                  className="card-title"
+                  data-testid="echo-inventory-heading"
+                >
+                  Inventaire d'Échos (
+                  {totalEchoUnits > echoes.length
+                    ? `${echoes.length} entrées · ${totalEchoUnits} au total`
+                    : echoes.length}
+                  )
                 </h2>
                 <p className="card-description">
                   Échos locaux SQLite : filtrez, triez ou complétez vos pièces en un clic.
@@ -1601,7 +1632,18 @@ export function EchoInventoryPage({
                 <div className="echo-filter-meta">
                   <div className="echo-filter-pills">
                     <span className="text-muted" data-testid="echo-filter-count">
-                      Affichage : <strong>{filteredEchoes.length}</strong> / {echoes.length} écho(s)
+                      {totalEchoUnits > echoes.length ? (
+                        <>
+                          Affichage : <strong>{filteredEchoes.length}</strong> / {echoes.length}{" "}
+                          entrée(s) · <strong>{filteredEchoUnits}</strong> / {totalEchoUnits} au
+                          total
+                        </>
+                      ) : (
+                        <>
+                          Affichage : <strong>{filteredEchoes.length}</strong> / {echoes.length}{" "}
+                          écho(s)
+                        </>
+                      )}
                     </span>
                     <button
                       type="button"
@@ -1734,6 +1776,7 @@ export function EchoInventoryPage({
                       const mainStatElem = getMainStatElement(echo.main_stat_kind);
                       const mainStatElemClass = getSonataElementClass(mainStatElem);
                       const doubleCrit = hasDoubleCrit(echo);
+                      const echoQuantity = getEchoQuantity(echo);
                       const isComplete = echo.substats.length >= 5;
                       const isConfirmingDelete = confirmDeleteId === echo.id;
 
@@ -1742,6 +1785,15 @@ export function EchoInventoryPage({
                           <td className="echo-name-cell">
                             <div className="echo-name-line">
                               <strong className="echo-row-name">{echo.name}</strong>
+                              {echoQuantity > 1 && (
+                                <span
+                                  className="badge-echo-quantity"
+                                  data-testid="echo-quantity-badge"
+                                  title={`${echoQuantity} exemplaires empilés`}
+                                >
+                                  ×{echoQuantity}
+                                </span>
+                              )}
                               {doubleCrit && (
                                 <span
                                   className="badge-double-crit"
@@ -2116,17 +2168,21 @@ export function EchoInventoryPage({
 
                   {echoDiag.parsed_card && echoDiag.parsed_card.echoes.length > 0 && (
                     <ul className="compact-list" data-testid="echo-diag-parsed-list">
-                      {echoDiag.parsed_card.echoes.map((echo) => (
-                        <li key={echo.id}>
-                          <strong>{echo.name}</strong> ({formatEchoCost(echo.cost)} ·{" "}
-                          {echo.sonata_set} ·{" "}
-                          {formatMainStat(echo.main_stat_kind, echo.main_stat_value)}
-                          {echo.substats.length > 0
-                            ? ` · ${echo.substats.map(formatPreviewSubstat).join(", ")}`
-                            : ""}
-                          )
-                        </li>
-                      ))}
+                      {echoDiag.parsed_card.echoes.map((echo) => {
+                        const qty = getEchoQuantity(echo);
+                        return (
+                          <li key={echo.id}>
+                            <strong>{echo.name}</strong>
+                            {qty > 1 ? ` ×${qty}` : ""} ({formatEchoCost(echo.cost)} ·{" "}
+                            {echo.sonata_set} ·{" "}
+                            {formatMainStat(echo.main_stat_kind, echo.main_stat_value)}
+                            {echo.substats.length > 0
+                              ? ` · ${echo.substats.map(formatPreviewSubstat).join(", ")}`
+                              : ""}
+                            )
+                          </li>
+                        );
+                      })}
                     </ul>
                   )}
 
@@ -2251,17 +2307,21 @@ export function EchoInventoryPage({
 
                   {parsedCard.echoes.length > 0 && (
                     <ul className="compact-list">
-                      {parsedCard.echoes.map((echo) => (
-                        <li key={echo.id}>
-                          <strong>{echo.name}</strong> ({formatEchoCost(echo.cost)} ·{" "}
-                          {echo.sonata_set} ·{" "}
-                          {formatMainStat(echo.main_stat_kind, echo.main_stat_value)}
-                          {echo.substats.length > 0
-                            ? ` · ${echo.substats.map(formatPreviewSubstat).join(", ")}`
-                            : ""}
-                          )
-                        </li>
-                      ))}
+                      {parsedCard.echoes.map((echo) => {
+                        const qty = getEchoQuantity(echo);
+                        return (
+                          <li key={echo.id}>
+                            <strong>{echo.name}</strong>
+                            {qty > 1 ? ` ×${qty}` : ""} ({formatEchoCost(echo.cost)} ·{" "}
+                            {echo.sonata_set} ·{" "}
+                            {formatMainStat(echo.main_stat_kind, echo.main_stat_value)}
+                            {echo.substats.length > 0
+                              ? ` · ${echo.substats.map(formatPreviewSubstat).join(", ")}`
+                              : ""}
+                            )
+                          </li>
+                        );
+                      })}
                     </ul>
                   )}
 

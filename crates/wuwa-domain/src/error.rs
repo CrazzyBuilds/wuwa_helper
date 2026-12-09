@@ -56,6 +56,10 @@ pub enum DomainError {
     /// No echo combination satisfies all optimizer constraints.
     #[error("no valid echo loadout satisfies constraints")]
     NoValidLoadout,
+
+    /// A domain input parameter violates a structural or semantic invariant.
+    #[error("invalid input: {0}")]
+    InvalidInput(String),
 }
 
 #[cfg(test)]
@@ -96,5 +100,10 @@ mod tests {
                 .contains("3p + 3p > 5")
         );
         assert!(!DomainError::NoValidLoadout.to_string().is_empty());
+        assert!(
+            DomainError::InvalidInput("quantity must be >= 1".to_string())
+                .to_string()
+                .contains("quantity")
+        );
     }
 }

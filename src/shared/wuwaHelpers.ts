@@ -550,6 +550,14 @@ export function filterWeaponsForResonator(
   return compatible.length > 0 ? compatible : [...weapons];
 }
 
+export function getEchoQuantity(echo: Pick<Echo, "quantity">): number {
+  const raw = echo.quantity;
+  if (typeof raw !== "number" || !Number.isFinite(raw) || raw < 1) {
+    return 1;
+  }
+  return Math.min(999, Math.floor(raw));
+}
+
 export function indexEchoesById(echoes: ReadonlyArray<Echo>): Map<string, Echo> {
   return new Map(echoes.map((echo) => [echo.id, echo]));
 }
@@ -704,6 +712,13 @@ export const KNOWN_ECHO_CATALOG: ReadonlyArray<KnownEchoCatalogEntry> = [
   { name: "Hecate", cost: "Cost4", defaultSonata: "Empyrean Anthem" },
   { name: "Reminiscence: Fenrico", cost: "Cost4", defaultSonata: "Dream of the Lost" },
   { name: "Reminiscence: Fleurdelys", cost: "Cost4", defaultSonata: "Windward Pilgrimage" },
+  {
+    name: "Reminiscence: Threnodian - Leviathan",
+    cost: "Cost4",
+    defaultSonata: "Flamewing's Shadow",
+  },
+  { name: "Reminiscence: Denia", cost: "Cost4", defaultSonata: "Song of Feathered Trace" },
+  { name: "Thousand-Puppet Pavilion", cost: "Cost4", defaultSonata: "Song of Feathered Trace" },
   { name: "Lioness of Glory", cost: "Cost4", defaultSonata: "Flaming Clawprint" },
   { name: "The False Sovereign", cost: "Cost4", defaultSonata: "Crown of Valor" },
   { name: "Lady of the Sea", cost: "Cost4", defaultSonata: "Law of Harmony" },
@@ -744,7 +759,10 @@ export const KNOWN_ECHO_CATALOG: ReadonlyArray<KnownEchoCatalogEntry> = [
   { name: "Lightcrusher", cost: "Cost3", defaultSonata: "Celestial Light" },
   { name: "Twin Nova: Collapsar Blade", cost: "Cost3", defaultSonata: "Rite of Gilded Revelation" },
   { name: "Twin Nova: Nebulous Cannon", cost: "Cost3", defaultSonata: "Pact of Neonlight Leap" },
+  { name: "Fog Lionarch", cost: "Cost3", defaultSonata: "Song of Feathered Trace" },
+  { name: "Fog Lionarch: Body", cost: "Cost3", defaultSonata: "Song of Feathered Trace" },
   // Cost 1 — Common Echoes
+  { name: "Phantom: Smolder", cost: "Cost1", defaultSonata: "Song of Feathered Trace" },
   { name: "Excarat", cost: "Cost1", defaultSonata: "Sun-sinking Eclipse" },
   { name: "Nightmare: Havoc Warrior", cost: "Cost1", defaultSonata: "Dream of the Lost" },
   { name: "Clang Bang", cost: "Cost1", defaultSonata: "Freezing Frost" },
@@ -796,6 +814,7 @@ export const KNOWN_SONATA_SET_NAMES: ReadonlyArray<string> = [
   "Thread of Severed Fate",
   "Pact of Neonlight Leap",
   "Rite of Gilded Revelation",
+  "Song of Feathered Trace",
 ];
 
 export function getEchoCatalogSuggestions(

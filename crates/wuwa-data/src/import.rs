@@ -328,6 +328,7 @@ pub fn parse_discord_card_ocr(raw_text: &str) -> Result<ParsedDiscordCard, DataE
     let mut current_block: Option<DiscordEchoDraft> = None;
     let mut block_counter: usize = 0;
     let mut pending_name_candidates: Vec<(String, bool)> = Vec::new();
+    let mut pending_quantity: Option<u32> = None;
 
     for raw_line in &lines {
         let line = raw_line.trim();
@@ -346,14 +347,17 @@ pub fn parse_discord_card_ocr(raw_text: &str) -> Result<ParsedDiscordCard, DataE
             }
 
             block_counter += 1;
+            let has_explicit_cost = header.cost.is_some();
             current_block = Some(DiscordEchoDraft {
                 block_index: block_counter,
                 cost: header.cost,
+                has_explicit_cost,
                 name: header.name,
                 sonata_set: header.sonata_set,
                 main_stat: None,
                 substats: Vec::new(),
                 locked_by_resonator: None,
+                quantity: pending_quantity.take().unwrap_or(1),
                 skipped_secondary_main: false,
                 in_echo_skill_section: false,
                 expecting_sonata_name: false,
@@ -368,11 +372,13 @@ pub fn parse_discord_card_ocr(raw_text: &str) -> Result<ParsedDiscordCard, DataE
             current_block = Some(DiscordEchoDraft {
                 block_index: block_counter,
                 cost: None,
+                has_explicit_cost: false,
                 name: recovered_name,
                 sonata_set: None,
                 main_stat: None,
                 substats: Vec::new(),
                 locked_by_resonator: None,
+                quantity: pending_quantity.take().unwrap_or(1),
                 skipped_secondary_main: false,
                 in_echo_skill_section: false,
                 expecting_sonata_name: false,
@@ -390,11 +396,13 @@ pub fn parse_discord_card_ocr(raw_text: &str) -> Result<ParsedDiscordCard, DataE
             current_block = Some(DiscordEchoDraft {
                 block_index: block_counter,
                 cost: None,
+                has_explicit_cost: false,
                 name: recovered_name,
                 sonata_set: None,
                 main_stat: None,
                 substats: Vec::new(),
                 locked_by_resonator: None,
+                quantity: pending_quantity.take().unwrap_or(1),
                 skipped_secondary_main: false,
                 in_echo_skill_section: false,
                 expecting_sonata_name: false,
@@ -405,6 +413,10 @@ pub fn parse_discord_card_ocr(raw_text: &str) -> Result<ParsedDiscordCard, DataE
         if let Some(draft) = current_block.as_mut() {
             process_discord_echo_line(line, draft, &mut card.warnings);
         } else {
+            if let Some(qty) = parse_owned_quantity_line(line) {
+                pending_quantity = Some(qty);
+                continue;
+            }
             if is_echo_metadata_line(line) || is_ui_noise_line(line) {
                 continue;
             }
@@ -591,6 +603,14 @@ fn parse_community_echo(index: usize, item: &Value) -> Result<Echo, String> {
         ],
     );
 
+    let quantity = obj
+        .get("quantity")
+        .or_else(|| obj.get("count"))
+        .or_else(|| obj.get("owned"))
+        .and_then(Value::as_u64)
+        .and_then(|v| u32::try_from(v).ok())
+        .map_or(1, |v| v.clamp(1, 999));
+
     Ok(Echo {
         id,
         name,
@@ -600,6 +620,7 @@ fn parse_community_echo(index: usize, item: &Value) -> Result<Echo, String> {
         main_stat_value,
         substats,
         locked_by_resonator,
+        quantity,
     })
 }
 
@@ -994,6 +1015,11 @@ fn normalize_stat_key(raw: &str) -> String {
             'ç' | 'Ç' => out.push('c'),
             'œ' | 'Œ' => out.push_str("oe"),
             'æ' | 'Æ' => out.push_str("ae"),
+            'ﬀ' => out.push_str("ff"),
+            'ﬁ' => out.push_str("fi"),
+            'ﬂ' => out.push_str("fl"),
+            'ﬃ' => out.push_str("ffi"),
+            'ﬄ' => out.push_str("ffl"),
             _ => {}
         }
     }
@@ -1405,7 +1431,7 @@ pub fn levenshtein_distance(a: &str, b: &str) -> usize {
     prev[b_len]
 }
 
-/// Built-in canonical list of all 25 official Wuthering Waves (1.0–3.0) Echo Sonata set names.
+/// Built-in canonical list of all 26 official Wuthering Waves (1.0–3.x) Echo Sonata set names.
 pub const KNOWN_SONATA_SET_NAMES: &[&str] = &[
     "Celestial Light",
     "Freezing Frost",
@@ -1432,6 +1458,7 @@ pub const KNOWN_SONATA_SET_NAMES: &[&str] = &[
     "Pact of Neonlight Leap",
     "Halo of Starry Radiance",
     "Rite of Gilded Revelation",
+    "Song of Feathered Trace",
 ];
 
 /// Canonical display names of known 4-cost / 3-cost Main-Slot and commonly scanned WuWa Echoes.
@@ -1441,6 +1468,13 @@ pub const KNOWN_MAIN_SLOT_ECHO_NAMES: &[&str] = &[
     "Dragon of Dirge",
     "Reminiscence: Fenrico",
     "Reminiscence: Fleurdelys",
+    "Reminiscence: Threnodian - Leviathan",
+    "Reminiscence: Denia",
+    "Thousand-Puppet Pavilion",
+    "Fog Lionarch",
+    "Fog Lionarch: Body",
+    "Smolder",
+    "Phantom: Smolder",
     "Fallacy of No Return",
     "Nightmare: Crownless",
     "Nightmare: Inferno Rider",
@@ -1509,7 +1543,9 @@ fn canonicalize_fuzzy_name(raw: &str, known_names: &[&str]) -> Option<String> {
             continue;
         }
         let raw_cand_len = candidate.trim().chars().count();
-        let max_dist = if cand_len >= 16 || raw_cand_len >= 16 {
+        let max_dist = if cand_len >= 20 {
+            4
+        } else if cand_len >= 16 || raw_cand_len >= 16 {
             3
         } else if cand_len >= 6 {
             2
@@ -1837,11 +1873,13 @@ struct DiscordEchoHeader {
 struct DiscordEchoDraft {
     block_index: usize,
     cost: Option<EchoCost>,
+    has_explicit_cost: bool,
     name: String,
     sonata_set: Option<String>,
     main_stat: Option<(MainStatKind, f64)>,
     substats: Vec<SubstatRoll>,
     locked_by_resonator: Option<String>,
+    quantity: u32,
     skipped_secondary_main: bool,
     in_echo_skill_section: bool,
     expecting_sonata_name: bool,
@@ -3023,6 +3061,12 @@ fn process_discord_echo_line(line: &str, draft: &mut DiscordEchoDraft, warnings:
         return;
     }
 
+    // `Owned: N` / `Owned N` / `Possédé : N` stacked +0 Echo quantity line
+    if let Some(qty) = parse_owned_quantity_line(stripped) {
+        draft.quantity = qty;
+        return;
+    }
+
     // `Equipped by <Resonator>` (recognized anywhere in the line, tolerating avatar icon noise like `G) Equipped by Phrolova`)
     if let Some(name) = extract_equipped_by(stripped) {
         draft.locked_by_resonator = Some(name);
@@ -3384,7 +3428,7 @@ fn finalize_discord_echo_draft(draft: DiscordEchoDraft, card: &mut ParsedDiscord
         return;
     };
 
-    let Some((main_stat_kind, main_stat_value)) = draft.main_stat else {
+    let Some((main_stat_kind, mut main_stat_value)) = draft.main_stat else {
         card.warnings.push(format!(
             "echo block {} ('{}'): missing main stat",
             draft.block_index, draft.name
@@ -3392,14 +3436,31 @@ fn finalize_discord_echo_draft(draft: DiscordEchoDraft, card: &mut ParsedDiscord
         return;
     };
 
-    let name = if draft.name.trim().is_empty() {
+    // Recover dropped decimal points on unlevelled (+0..+5) Echo primary main stats
+    // (e.g., `COST 4` `Crit. Rate 44%` -> `0.44 / 10.0 = 0.044`, `ATK 66%` -> `0.066`,
+    // `Crit. DMG 88%` -> `0.088`). Requires an explicit `COST` tag (`1/3/4`) so weapon
+    // screens (`Crit. Rate 36.0%` / `24.3%`) can never trigger this recovery.
+    if draft.has_explicit_cost {
+        if let Some((min_main, max_main)) = legal_main_stat_range_for_cost(cost, main_stat_kind) {
+            const EPS: f64 = 1e-9;
+            if main_stat_value > max_main + EPS {
+                let divided = main_stat_value / 10.0;
+                if divided >= min_main - EPS && divided <= max_main + EPS {
+                    main_stat_value = divided;
+                }
+            }
+        }
+    }
+
+    let cleaned_name = clean_echo_title(&draft.name);
+    let name = if cleaned_name.is_empty() {
         card.warnings.push(format!(
             "echo block {}: missing echo name, defaulted to 'Unknown Echo'",
             draft.block_index
         ));
         "Unknown Echo".to_string()
     } else {
-        canonicalize_known_echo_name(&draft.name).unwrap_or(draft.name)
+        canonicalize_known_echo_name(&cleaned_name).unwrap_or(cleaned_name)
     };
 
     let sonata_set = match draft.sonata_set {
@@ -3416,6 +3477,7 @@ fn finalize_discord_echo_draft(draft: DiscordEchoDraft, card: &mut ParsedDiscord
         main_stat_value,
         substats: draft.substats,
         locked_by_resonator: draft.locked_by_resonator,
+        quantity: draft.quantity.clamp(1, 999),
     };
 
     match echo.validate() {
@@ -3640,11 +3702,87 @@ fn strip_bullet_prefix(line: &str) -> &str {
     }
 }
 
+fn parse_owned_quantity_line(line: &str) -> Option<u32> {
+    let stripped = strip_bullet_prefix(line.trim());
+    let rest = strip_prefix_ci(
+        stripped,
+        &[
+            "owned:",
+            "owned",
+            "possédés:",
+            "possedes:",
+            "possédé:",
+            "possede:",
+            "possédés",
+            "possedes",
+            "possédé",
+            "possede",
+        ],
+    )?;
+    if !stripped.contains(':') && rest.chars().next().is_some_and(char::is_alphabetic) {
+        return None;
+    }
+    let after = rest.trim_start_matches([':', '-', '—', '–', ' ']).trim();
+    if after.is_empty() {
+        return None;
+    }
+    let first_tok = after.split_whitespace().next()?;
+    let norm: String = first_tok
+        .chars()
+        .take_while(|&c| is_ocr_digit_char(c))
+        .map(normalize_ocr_digit_char)
+        .collect();
+    if norm.is_empty() {
+        return None;
+    }
+    let parsed = norm.parse::<u32>().ok()?;
+    Some(parsed.clamp(1, 999))
+}
+
+fn clean_echo_title(raw: &str) -> String {
+    let mut current = raw.trim();
+    loop {
+        let next = current
+            .trim_start_matches(|c: char| {
+                c.is_whitespace()
+                    || matches!(
+                        c,
+                        '.' | ','
+                            | ';'
+                            | ':'
+                            | '-'
+                            | '—'
+                            | '–'
+                            | '|'
+                            | '/'
+                            | '\\'
+                            | '•'
+                            | '·'
+                            | '*'
+                            | '~'
+                    )
+            })
+            .trim();
+        if next.len() == current.len() {
+            break;
+        }
+        current = next;
+    }
+    clean_header_fragment(current)
+}
+
 fn clean_header_fragment(text: &str) -> String {
     let mut current = text.trim();
     loop {
         let next = current
-            .trim_matches(|c: char| {
+            .trim_start_matches(|c: char| {
+                c.is_whitespace()
+                    || matches!(
+                        c,
+                        '|' | '-' | ':' | '—' | '–' | '/' | ',' | '.' | ';' | '•' | '·' | '*' | '~'
+                    )
+            })
+            .trim_end_matches(|c: char| {
                 c.is_whitespace() || matches!(c, '|' | '-' | ':' | '—' | '–' | '/' | ',')
             })
             .trim();
@@ -3801,6 +3939,14 @@ const ROSTER_FUZZY_STOPWORDS: &[&str] = &[
     "tune",
     "unlock",
     "outline",
+    "grant",
+    "grants",
+    "brand",
+    "print",
+    "front",
+    "grand",
+    "plant",
+    "giant",
 ];
 
 fn is_roster_fuzzy_stopword(key: &str) -> bool {
@@ -4456,6 +4602,88 @@ fn is_non_resonator_roster_line(line: &str) -> bool {
     )
 }
 
+fn is_echo_section_header(line: &str) -> bool {
+    let stripped = strip_bullet_prefix(line.trim())
+        .trim_end_matches(':')
+        .trim();
+    if stripped.is_empty() {
+        return false;
+    }
+    if stripped.eq_ignore_ascii_case("sonata effect")
+        || stripped.eq_ignore_ascii_case("sonata effects")
+        || stripped.eq_ignore_ascii_case("effet sonata")
+        || stripped.eq_ignore_ascii_case("effets sonata")
+        || stripped.eq_ignore_ascii_case("compétence d'écho")
+        || stripped.eq_ignore_ascii_case("competence d'echo")
+    {
+        return true;
+    }
+    let key = normalize_stat_key(stripped);
+    key == "echoskill"
+        || key == "sonataeffect"
+        || key == "sonataeffects"
+        || (key.len().abs_diff(9) <= 2 && levenshtein_distance(&key, "echoskill") <= 2)
+}
+
+fn is_echo_panel_ocr_lines(lines: &[&str]) -> bool {
+    lines.iter().any(|line| {
+        is_echo_section_header(line)
+            || find_echo_cost_tag(line).is_some_and(|(cost, _, _)| matches!(cost, 1 | 3 | 4))
+    })
+}
+
+fn has_weapon_screen_marker(lines: &[&str], weapon_rank: Option<u8>) -> bool {
+    if weapon_rank.is_some() {
+        return true;
+    }
+    lines.iter().any(|line| {
+        let key = normalize_stat_key(line);
+        key.contains("syntoniz") || key.contains("syntonis")
+    })
+}
+
+fn match_rover_by_overview_element_header<'a>(
+    lines: &[&str],
+    dataset: &'a StaticDataset,
+) -> Option<(&'a str, &'a str, usize)> {
+    let mut found_havoc: Option<usize> = None;
+    let mut found_spectro: Option<usize> = None;
+    let mut found_aero: Option<usize> = None;
+
+    for (idx, line) in lines.iter().enumerate() {
+        let words = tokenize_roster_words(line);
+        let key = normalize_stat_key(line);
+        let short_header = key.len() <= 16;
+
+        let is_havoc = words.iter().any(|w| w == "havoc" || w == "destruction")
+            || (short_header && key.ends_with("havoc"));
+        let is_spectro =
+            words.iter().any(|w| w == "spectro") || (short_header && key.ends_with("spectro"));
+        let is_aero = words.iter().any(|w| w == "aero") || (short_header && key.ends_with("aero"));
+
+        if is_havoc && found_havoc.is_none() {
+            found_havoc = Some(idx);
+        }
+        if is_spectro && found_spectro.is_none() {
+            found_spectro = Some(idx);
+        }
+        if is_aero && found_aero.is_none() {
+            found_aero = Some(idx);
+        }
+    }
+
+    let (target_id, line_idx) = match (found_havoc, found_spectro, found_aero) {
+        (Some(idx), None, None) => ("rover_havoc", idx),
+        (None, Some(idx), None) => ("rover_spectro", idx),
+        (None, None, Some(idx)) => ("rover_aero", idx),
+        _ => return None,
+    };
+
+    dataset
+        .resonator(target_id)
+        .map(|res| (res.id.as_str(), res.name.as_str(), line_idx))
+}
+
 /// Parses OCR text captured from a Wuthering Waves Character Menu (Overview or Weapon tab)
 /// or Backpack → Weapons detail panel against the loaded [`StaticDataset`].
 ///
@@ -4483,8 +4711,11 @@ pub fn parse_roster_screen_ocr(
         .filter(|line| !line.is_empty())
         .collect();
 
+    let is_echo_panel = is_echo_panel_ocr_lines(&lines);
+
     let mut warnings: Vec<String> = Vec::new();
     let mut equipped_by_found = false;
+    let mut in_echo_prose_section = false;
 
     let mut best_resonator: Option<(String, String, MatchScore, usize)> = None;
     let mut best_weapon: Option<(String, String, MatchScore, usize)> = None;
@@ -4493,6 +4724,11 @@ pub fn parse_roster_screen_ocr(
     let mut sequence: Option<u8> = None;
 
     for (line_idx, line) in lines.iter().enumerate() {
+        if is_echo_section_header(line) {
+            in_echo_prose_section = true;
+            continue;
+        }
+
         if let Some(equipped_fragment) = extract_equipped_by_fragment(line) {
             equipped_by_found = true;
             if let Some((id, name, score)) =
@@ -4520,7 +4756,7 @@ pub fn parse_roster_screen_ocr(
                     );
                 }
             }
-        } else if !is_non_resonator_roster_line(line) {
+        } else if !is_echo_panel && !in_echo_prose_section && !is_non_resonator_roster_line(line) {
             if let Some((id, name, score)) = match_best_candidate(line, &resonator_candidates) {
                 let should_replace = best_resonator
                     .as_ref()
@@ -4531,12 +4767,14 @@ pub fn parse_roster_screen_ocr(
             }
         }
 
-        if let Some((id, name, score)) = match_best_candidate(line, &weapon_candidates) {
-            let should_replace = best_weapon
-                .as_ref()
-                .is_none_or(|(_, _, prev_score, _)| score.is_strictly_better_than(*prev_score));
-            if should_replace {
-                best_weapon = Some((id.to_string(), name.to_string(), score, line_idx));
+        if !is_echo_panel && !in_echo_prose_section {
+            if let Some((id, name, score)) = match_best_candidate(line, &weapon_candidates) {
+                let should_replace = best_weapon
+                    .as_ref()
+                    .is_none_or(|(_, _, prev_score, _)| score.is_strictly_better_than(*prev_score));
+                if should_replace {
+                    best_weapon = Some((id.to_string(), name.to_string(), score, line_idx));
+                }
             }
         }
 
@@ -4558,7 +4796,7 @@ pub fn parse_roster_screen_ocr(
     }
 
     // Fallback for bare "Rover" with element context elsewhere in the screen text.
-    if best_resonator.is_none() {
+    if best_resonator.is_none() && !is_echo_panel {
         if let Some((id, name, ambiguous)) = match_rover_by_context(raw_text, dataset) {
             let rover_line = lines
                 .iter()
@@ -4580,6 +4818,39 @@ pub fn parse_roster_screen_ocr(
                         .to_string(),
                 );
             }
+        }
+    }
+
+    let overview_stats_candidate = if best_weapon.is_none() {
+        extract_overview_stats(raw_text)
+    } else {
+        None
+    };
+
+    // Fallback for Rover Overview screens where the player's custom nickname (e.g. "CrazzyBuilds")
+    // replaces "Rover": requires an Overview screen (`Lv.` + >= 3 overview stats, no weapon/Echo
+    // markers, and no other Resonator matched) plus an unambiguous Rover element header.
+    if best_resonator.is_none()
+        && best_weapon.is_none()
+        && !is_echo_panel
+        && !has_weapon_screen_marker(&lines, weapon_rank)
+        && !detected_levels.is_empty()
+        && overview_stats_candidate
+            .as_ref()
+            .is_some_and(|stats| stats.count() >= 3)
+    {
+        if let Some((id, name, elem_line)) = match_rover_by_overview_element_header(&lines, dataset)
+        {
+            best_resonator = Some((
+                id.to_string(),
+                name.to_string(),
+                MatchScore {
+                    tier: 2,
+                    distance: 0,
+                    cand_len: name.len(),
+                },
+                elem_line,
+            ));
         }
     }
 
@@ -4635,12 +4906,6 @@ pub fn parse_roster_screen_ocr(
             }
         }
     }
-
-    let overview_stats_candidate = if weapon_id.is_none() {
-        extract_overview_stats(raw_text)
-    } else {
-        None
-    };
 
     let has_resonance_chain_header = {
         let normalized = normalize_stat_key(raw_text);
@@ -5440,6 +5705,7 @@ mod tests {
                 },
             ],
             locked_by_resonator: Some("jinhsi".to_string()),
+            quantity: 1,
         }
     }
 
@@ -7784,5 +8050,158 @@ Sun-sinking Eclipse (2/5)
             "lethean_elegy",
             &dataset
         ));
+    }
+
+    #[test]
+    fn lot26a_stacked_quantity_dropped_decimal_3x_echoes_false_brant_and_rover_nickname() {
+        let dataset = real_v1_dataset();
+
+        // 1. Stacked +0 Echo with `Owned: 3` and mangled OCR title `Thousand-Puppetfﬂl lion`
+        let stacked_ocr = "\
+Thousand-Puppetfﬂl lion
++0
+COST 4
+Owned: 3
+HP 6.6%
+ATK 30
+Echo Skill
+Use Echo Skill to attack nearby enemies.
+";
+        let mut card = parse_discord_card_ocr(stacked_ocr).expect("parse stacked echo");
+        refine_parsed_echoes_with_dataset(&mut card, &dataset);
+        assert_eq!(card.echoes.len(), 1);
+        assert_eq!(card.echoes[0].name, "Thousand-Puppet Pavilion");
+        assert_eq!(card.echoes[0].quantity, 3);
+        assert_eq!(card.echoes[0].sonata_set, "Song of Feathered Trace");
+        assert!(card.warnings.is_empty(), "warnings: {:?}", card.warnings);
+
+        // French `Possédé : 4` before/after COST tag
+        let fr_stacked = "\
+. Fog Lionarch
+COST 3
+Possédé : 4
+HP 6.0%
+ATK 20
+";
+        let mut fr_card = parse_discord_card_ocr(fr_stacked).expect("parse fr stacked");
+        refine_parsed_echoes_with_dataset(&mut fr_card, &dataset);
+        assert_eq!(fr_card.echoes.len(), 1);
+        assert_eq!(fr_card.echoes[0].name, "Fog Lionarch");
+        assert_eq!(fr_card.echoes[0].quantity, 4);
+        assert!(fr_card.warnings.is_empty());
+
+        // `Fog Lionarch:Body` (missing space after colon)
+        let body_ocr = "\
+Fog Lionarch:Body
+COST 3
+ATK 6.0%
+ATK 20
+";
+        let mut body_card = parse_discord_card_ocr(body_ocr).expect("parse body echo");
+        refine_parsed_echoes_with_dataset(&mut body_card, &dataset);
+        assert_eq!(body_card.echoes.len(), 1);
+        assert_eq!(body_card.echoes[0].name, "Fog Lionarch: Body");
+
+        // 2. Dropped-decimal +0 Echo main stat recovery (`44%` -> `4.4%`, `66%` -> `6.6%`, `88%` -> `8.8%`)
+        let dropped_cr = "\
+Thousand-Puppet Pavilion +0
+COST 4
+Crit. Rate 44%
+ATK 30
+Sonata Effect
+Song of Feathered Trace (2/2)
+";
+        let mut cr_card = parse_discord_card_ocr(dropped_cr).expect("parse dropped cr");
+        refine_parsed_echoes_with_dataset(&mut cr_card, &dataset);
+        assert_eq!(cr_card.echoes.len(), 1);
+        assert_eq!(cr_card.echoes[0].main_stat_kind, MainStatKind::CritRate);
+        assert!((cr_card.echoes[0].main_stat_value - 0.044).abs() < 1e-9);
+
+        let dropped_cd = "Thousand-Puppet Pavilion +0\nCOST 4\nCrit. DMG 88%\nATK 30\n";
+        let cd_card = parse_discord_card_ocr(dropped_cd).expect("parse dropped cd");
+        assert_eq!(cd_card.echoes.len(), 1);
+        assert!((cd_card.echoes[0].main_stat_value - 0.088).abs() < 1e-9);
+
+        // Weapon screens (36.0% or 24.3% Crit Rate, NO explicit COST) MUST STILL FAIL!
+        let weapon_36 = "Stringmaster\nATK 500\nCrit. Rate 36.0%\nRank 1\n";
+        let wpn_card_36 = parse_discord_card_ocr(weapon_36).expect("parse weapon 36");
+        assert!(wpn_card_36.echoes.is_empty());
+
+        let weapon_243 = "Ages of Harvest\nATK 588\nCrit. Rate 24.3%\n";
+        let wpn_card_243 = parse_discord_card_ocr(weapon_243).expect("parse weapon 24.3");
+        assert!(wpn_card_243.echoes.is_empty());
+
+        // 3. False `RES=Brant` on Echo panel (`grant ATK increase for`) must NOT match Brant!
+        let fog_echo_panel = "\
+. Fog Lionarch +10
+COST 3
+HP 15.6%
+ATK 52
+Resonance Liberation DMG Bonus 7.9%
+Heavy Attack DMG Bonus 10.9%
+Echo Skill
+Summon Fog Lionarch to attack enemies, dealing Fusion DMG.
+Sonata Effect
+Song of Feathered Trace (2/2)
+Energy Regen+
+Song of Feathered Trace (5/5)
+Upon inflicting Havoc Bane, gain Crit. Rate and Heavy Attack DMG Bonus increase.
+Upon inflicting Glacio Chafe,
+grant ATK increase for
+Resonators in the team.
+Equipped by Suisui
+";
+        let roster_echo =
+            parse_roster_screen_ocr(fog_echo_panel, &dataset).expect("parse echo as roster");
+        assert_eq!(roster_echo.resonator_id, None);
+        assert_eq!(roster_echo.resonator_name, None);
+
+        // Explicit `Equipped by Phrolova` on an Echo panel STILL resolves cleanly.
+        let equipped_echo_panel =
+            fog_echo_panel.replace("Equipped by Suisui", "Equipped by Phrolova");
+        let roster_equipped =
+            parse_roster_screen_ocr(&equipped_echo_panel, &dataset).expect("parse equipped echo");
+        assert_eq!(roster_equipped.resonator_id.as_deref(), Some("phrolova"));
+
+        // 4. Rover custom-nickname Overview (`CrazzyBuilds` + `Havoc` + `Lv. 90/90` + stats)
+        let rover_havoc_ocr = "\
+Havoc
+CrazzyBuilds
+Lv. 90/90
+HP 18123
+ATK 2063
+DEF 1409
+Energy Regen 170.7%
+Crit. Rate 43.2%
+Crit. DMG 150.0%
+";
+        let rover_havoc =
+            parse_roster_screen_ocr(rover_havoc_ocr, &dataset).expect("parse rover havoc overview");
+        assert_eq!(rover_havoc.source_screen, "resonator_overview");
+        assert_eq!(rover_havoc.resonator_id.as_deref(), Some("rover_havoc"));
+        assert_eq!(rover_havoc.resonator_level, Some(90));
+        assert!(rover_havoc.overview_stats.is_some());
+
+        let rover_spectro_ocr = rover_havoc_ocr.replace("Havoc", "Spectro");
+        let rover_spectro = parse_roster_screen_ocr(&rover_spectro_ocr, &dataset)
+            .expect("parse rover spectro overview");
+        assert_eq!(rover_spectro.resonator_id.as_deref(), Some("rover_spectro"));
+
+        let rover_aero_ocr = rover_havoc_ocr.replace("Havoc", "Aero");
+        let rover_aero =
+            parse_roster_screen_ocr(&rover_aero_ocr, &dataset).expect("parse rover aero overview");
+        assert_eq!(rover_aero.resonator_id.as_deref(), Some("rover_aero"));
+
+        // Weapon screen mentioning Havoc must NOT trigger Rover custom-nickname fallback!
+        let weapon_havoc_ocr = "\
+Unknown Sword
+Lv. 90/90
+ATK 500
+Rank 1
+Increases Havoc DMG by 12%.
+";
+        let weapon_havoc =
+            parse_roster_screen_ocr(weapon_havoc_ocr, &dataset).expect("parse weapon havoc");
+        assert_eq!(weapon_havoc.resonator_id, None);
     }
 }

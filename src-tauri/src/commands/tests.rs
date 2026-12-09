@@ -72,6 +72,7 @@ fn sample_echo(
             },
         ],
         locked_by_resonator: None,
+        quantity: 1,
     }
 }
 
@@ -487,6 +488,7 @@ fn compare_weapons_ab_reoptimizes_echoes_per_weapon_from_sqlite() {
             },
         ],
         locked_by_resonator: None,
+        quantity: 1,
     };
     let cd_4cost = Echo {
         id: "jue-cd".to_string(),
@@ -506,6 +508,7 @@ fn compare_weapons_ab_reoptimizes_echoes_per_weapon_from_sqlite() {
             },
         ],
         locked_by_resonator: None,
+        quantity: 1,
     };
     let c3_a = sample_echo(
         "c3-a",
@@ -666,6 +669,7 @@ fn estimate_refarm_gains_ranks_weakest_slot_and_reports_not_found() {
             value: 40.0,
         }],
         locked_by_resonator: None,
+        quantity: 1,
     };
     upsert_echo_impl(&state, &strong).expect("upsert strong");
     upsert_echo_impl(&state, &weak).expect("upsert weak");
@@ -2252,6 +2256,7 @@ fn optimize_echoes_dps_uses_static_resonator_scaling_defaults_and_validates_inpu
                 },
             ],
             locked_by_resonator: None,
+            quantity: 1,
         },
         Echo {
             id: "c3_aero1".to_string(),
@@ -2265,6 +2270,7 @@ fn optimize_echoes_dps_uses_static_resonator_scaling_defaults_and_validates_inpu
                 value: 0.09,
             }],
             locked_by_resonator: None,
+            quantity: 1,
         },
         Echo {
             id: "c3_aero2".to_string(),
@@ -2278,6 +2284,7 @@ fn optimize_echoes_dps_uses_static_resonator_scaling_defaults_and_validates_inpu
                 value: 0.168,
             }],
             locked_by_resonator: None,
+            quantity: 1,
         },
         Echo {
             id: "c1_hp".to_string(),
@@ -2291,6 +2298,7 @@ fn optimize_echoes_dps_uses_static_resonator_scaling_defaults_and_validates_inpu
                 value: 0.09,
             }],
             locked_by_resonator: None,
+            quantity: 1,
         },
         Echo {
             id: "c1_atk".to_string(),
@@ -2304,6 +2312,7 @@ fn optimize_echoes_dps_uses_static_resonator_scaling_defaults_and_validates_inpu
                 value: 0.116,
             }],
             locked_by_resonator: None,
+            quantity: 1,
         },
         Echo {
             id: "c1_hp2".to_string(),
@@ -2317,6 +2326,7 @@ fn optimize_echoes_dps_uses_static_resonator_scaling_defaults_and_validates_inpu
                 value: 0.084,
             }],
             locked_by_resonator: None,
+            quantity: 1,
         },
     ];
     for echo in &echoes {
@@ -2981,6 +2991,7 @@ fn optimize_team_echoes_and_equip_team_loadouts_roundtrip_conflict_free() {
             value: cr,
         }],
         locked_by_resonator: locked.map(str::to_string),
+        quantity: 1,
     };
 
     let echoes = vec![
@@ -3203,6 +3214,7 @@ fn compare_weapons_ab_and_team_rotation_apply_resonator_sequences_s0_to_s6() {
             },
         ],
         locked_by_resonator: None,
+        quantity: 1,
     };
     upsert_echo_impl(&state, &echo).expect("seed echo");
 
@@ -3391,6 +3403,7 @@ fn triage_echo_inventory_command_evaluates_sqlite_echoes_against_all_static_reso
                 },
             ],
             locked_by_resonator: None,
+            quantity: 1,
         },
         // +0 HP% Cost-1 on Windward Pilgrimage -> UpgradeCandidate, top fit Cartethyia
         Echo {
@@ -3402,6 +3415,7 @@ fn triage_echo_inventory_command_evaluates_sqlite_echoes_against_all_static_reso
             main_stat_value: 0.228,
             substats: vec![],
             locked_by_resonator: None,
+            quantity: 1,
         },
         // +25 DEF% Cost-1 on Halo of Starry Radiance -> Keep, top fit Mornye
         Echo {
@@ -3434,6 +3448,7 @@ fn triage_echo_inventory_command_evaluates_sqlite_echoes_against_all_static_reso
                 },
             ],
             locked_by_resonator: None,
+            quantity: 1,
         },
         // Off-element Cost-3 Aero DMG on Molten Rift -> Discard
         Echo {
@@ -3445,6 +3460,7 @@ fn triage_echo_inventory_command_evaluates_sqlite_echoes_against_all_static_reso
             main_stat_value: 0.30,
             substats: vec![],
             locked_by_resonator: None,
+            quantity: 1,
         },
     ];
 
@@ -3527,6 +3543,7 @@ fn persist_scanned_echoes_dedup_saves_unseen_ignores_duplicates_and_builds_toast
             },
         ],
         locked_by_resonator: None,
+        quantity: 1,
     };
 
     // First persistence saves the unseen Echo with a deterministic `scan-` ID.
@@ -3595,6 +3612,7 @@ fn persist_scanned_echoes_dedup_saves_unseen_ignores_duplicates_and_builds_toast
             },
         ],
         locked_by_resonator: None,
+        quantity: 1,
     };
     let (saved_partial, dup_partial) =
         persist_scanned_echoes_dedup(&state, std::slice::from_ref(&partial_echo))
@@ -5138,6 +5156,7 @@ fn project_unmaxed_to_25_promotes_plus10_double_crit_in_rv_and_dps_optimizers() 
             },
         ],
         locked_by_resonator: None,
+        quantity: 1,
     };
 
     // Mediocre +25 Cost-4 (main stat Lv25 Crit DMG 44.0%, 5/5 substats, current RV = 1.722)
@@ -5171,6 +5190,7 @@ fn project_unmaxed_to_25_promotes_plus10_double_crit_in_rv_and_dps_optimizers() 
             },
         ],
         locked_by_resonator: None,
+        quantity: 1,
     };
 
     upsert_echo_impl(&state, &promising_plus10).expect("upsert +10 echo");
@@ -6021,6 +6041,7 @@ fn optimize_echoes_dps_honors_saved_forte_weapon_level_and_sequence_build_scalin
                 },
             ],
             locked_by_resonator: None,
+            quantity: 1,
         },
         Echo {
             id: "jinhsi-e2".to_string(),
@@ -6052,6 +6073,7 @@ fn optimize_echoes_dps_honors_saved_forte_weapon_level_and_sequence_build_scalin
                 },
             ],
             locked_by_resonator: None,
+            quantity: 1,
         },
         Echo {
             id: "jinhsi-e3".to_string(),
@@ -6083,6 +6105,7 @@ fn optimize_echoes_dps_honors_saved_forte_weapon_level_and_sequence_build_scalin
                 },
             ],
             locked_by_resonator: None,
+            quantity: 1,
         },
         Echo {
             id: "jinhsi-e4".to_string(),
@@ -6114,6 +6137,7 @@ fn optimize_echoes_dps_honors_saved_forte_weapon_level_and_sequence_build_scalin
                 },
             ],
             locked_by_resonator: None,
+            quantity: 1,
         },
         Echo {
             id: "jinhsi-e5".to_string(),
@@ -6145,6 +6169,7 @@ fn optimize_echoes_dps_honors_saved_forte_weapon_level_and_sequence_build_scalin
                 },
             ],
             locked_by_resonator: None,
+            quantity: 1,
         },
     ];
     for echo in &echoes {
@@ -6211,5 +6236,55 @@ fn optimize_echoes_dps_honors_saved_forte_weapon_level_and_sequence_build_scalin
         high_res.loadouts[0].aggregated_stats.atk
             > low_res.loadouts[0].aggregated_stats.atk + 200.0,
         "Lv90 + W90 + 10 Forte nodes must raise atk over Lv70 + W70 + 0 nodes"
+    );
+}
+
+#[test]
+fn persist_scanned_echoes_dedup_updates_stacked_echo_quantity_in_place() {
+    let state = test_state();
+
+    let mut stack_echo = Echo {
+        id: "discord-echo-1".to_string(),
+        name: "Thousand-Puppet Pavilion".to_string(),
+        cost: EchoCost::Cost4,
+        sonata_set: "Song of Feathered Trace".to_string(),
+        main_stat_kind: MainStatKind::CritRate,
+        main_stat_value: 0.044,
+        substats: Vec::new(),
+        locked_by_resonator: None,
+        quantity: 3,
+    };
+
+    let (saved1, dup1) =
+        persist_scanned_echoes_dedup(&state, std::slice::from_ref(&stack_echo)).expect("save 1");
+    assert_eq!(saved1.len(), 1);
+    assert_eq!(dup1, 0);
+    assert_eq!(saved1[0].quantity, 3);
+    let persisted_id = saved1[0].id.clone();
+
+    // Re-scanning identical stack with same quantity -> ignored as duplicate
+    let (saved2, dup2) =
+        persist_scanned_echoes_dedup(&state, std::slice::from_ref(&stack_echo)).expect("save 2");
+    assert!(saved2.is_empty());
+    assert_eq!(dup2, 1);
+
+    // Re-scanning identical stack after farming one more (`Owned: 3` -> `Owned: 4`) -> updated in place!
+    stack_echo.quantity = 4;
+    let (saved3, dup3) =
+        persist_scanned_echoes_dedup(&state, std::slice::from_ref(&stack_echo)).expect("save 3");
+    assert_eq!(saved3.len(), 1);
+    assert_eq!(dup3, 0);
+    assert_eq!(saved3[0].id, persisted_id);
+    assert_eq!(saved3[0].quantity, 4);
+
+    let all_echoes = list_echoes_impl(&state).expect("list echoes");
+    assert_eq!(all_echoes.len(), 1);
+    assert_eq!(all_echoes[0].id, persisted_id);
+    assert_eq!(all_echoes[0].quantity, 4);
+
+    // Verify DomainError::InvalidInput maps to INVALID_INPUT IPC code
+    assert_eq!(
+        IpcError::from(DomainError::InvalidInput("bad quantity".to_string())).code,
+        "INVALID_INPUT"
     );
 }

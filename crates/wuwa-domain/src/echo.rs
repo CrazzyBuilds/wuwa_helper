@@ -326,6 +326,10 @@ impl SubstatRoll {
     }
 }
 
+const fn default_echo_quantity() -> u32 {
+    1
+}
+
 /// A single Echo piece in a player's inventory.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Echo {
@@ -345,13 +349,23 @@ pub struct Echo {
     pub substats: Vec<SubstatRoll>,
     /// Optional Resonator ID that exclusively locks this Echo.
     pub locked_by_resonator: Option<String>,
+    /// Stack quantity of identical unlevelled (`+0`) Echoes in Backpack (defaults to `1`, must be `>= 1`).
+    #[serde(default = "default_echo_quantity")]
+    pub quantity: u32,
 }
 
 impl Echo {
     /// Validates Echo structural and canonical WuWa domain invariants:
+    /// - `quantity >= 1`
     /// - legal `(cost, main_stat_kind)` combination and Lv0..=Lv25 main stat range
     /// - max 5 substats, no duplicate substat kinds, finite non-negative values
     pub fn validate(&self) -> Result<(), DomainError> {
+        if self.quantity < 1 {
+            return Err(DomainError::InvalidInput(format!(
+                "echo '{}' quantity must be >= 1 (got {})",
+                self.id, self.quantity
+            )));
+        }
         if !self.main_stat_value.is_finite() || self.main_stat_value < 0.0 {
             return Err(DomainError::InvalidStat {
                 field: "main_stat_value",
@@ -2889,6 +2903,7 @@ mod tests {
             main_stat_value,
             substats,
             locked_by_resonator: None,
+            quantity: 1,
         }
     }
 
@@ -5495,5 +5510,31 @@ mod tests {
             saw_hp_ev.get(),
             "HP scaler projection must project HpPct EV"
         );
+    }
+
+    #[test]
+    fn echo_quantity_defaults_to_one_and_rejects_zero() {
+        assert_eq!(default_echo_quantity(), 1);
+
+        let mut stacked = make_echo(
+            "stacked-1",
+            "Thousand-Puppet Pavilion",
+            EchoCost::Cost4,
+            "Song of Feathered Trace",
+            MainStatKind::CritRate,
+            0.044,
+            Vec::new(),
+        );
+        assert_eq!(stacked.quantity, 1);
+        assert!(stacked.validate().is_ok());
+
+        stacked.quantity = 4;
+        assert!(stacked.validate().is_ok());
+
+        stacked.quantity = 0;
+        assert!(matches!(
+            stacked.validate(),
+            Err(DomainError::InvalidInput(msg)) if msg.contains("quantity")
+        ));
     }
 }

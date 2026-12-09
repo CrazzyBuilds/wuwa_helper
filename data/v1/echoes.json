@@ -852,5 +852,41 @@
     "name": "Geospider S4",
     "cost": 1,
     "sonata_set_ids": ["halo_of_starry_radiance", "rite_of_gilded_revelation"]
+  },
+  {
+    "id": "thousand_puppet_pavilion",
+    "name": "Thousand-Puppet Pavilion",
+    "cost": 4,
+    "sonata_set_ids": ["song_of_feathered_trace"]
+  },
+  {
+    "id": "reminiscence_denia",
+    "name": "Reminiscence: Denia",
+    "cost": 4,
+    "sonata_set_ids": ["flaming_clawprint", "flamewings_shadow"]
+  },
+  {
+    "id": "fog_lionarch",
+    "name": "Fog Lionarch",
+    "cost": 3,
+    "sonata_set_ids": ["song_of_feathered_trace"]
+  },
+  {
+    "id": "fog_lionarch_body",
+    "name": "Fog Lionarch: Body",
+    "cost": 3,
+    "sonata_set_ids": ["song_of_feathered_trace"]
+  },
+  {
+    "id": "smolder",
+    "name": "Smolder",
+    "cost": 1,
+    "sonata_set_ids": ["song_of_feathered_trace"]
+  },
+  {
+    "id": "phantom_smolder",
+    "name": "Phantom: Smolder",
+    "cost": 1,
+    "sonata_set_ids": ["song_of_feathered_trace"]
   }
 ]

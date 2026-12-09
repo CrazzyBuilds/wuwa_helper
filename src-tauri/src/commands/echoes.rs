@@ -998,10 +998,18 @@ pub fn persist_scanned_echoes_dedup(
         let sig = echo_dedup_signature(echo);
         if let Some(&existing_idx) = index_by_sig.get(&sig) {
             let prev = &mut existing[existing_idx];
+            let mut changed = false;
             if echo.locked_by_resonator.is_some()
                 && prev.locked_by_resonator != echo.locked_by_resonator
             {
                 prev.locked_by_resonator = echo.locked_by_resonator.clone();
+                changed = true;
+            }
+            if prev.quantity != echo.quantity {
+                prev.quantity = echo.quantity;
+                changed = true;
+            }
+            if changed {
                 to_upsert.push(prev.clone());
             } else {
                 duplicate_count += 1;
@@ -1019,6 +1027,7 @@ pub fn persist_scanned_echoes_dedup(
             index_by_sig.remove(&old_sig);
             let prev = &mut existing[upgrade_idx];
             prev.substats = echo.substats.clone();
+            prev.quantity = echo.quantity;
             if echo.locked_by_resonator.is_some() {
                 prev.locked_by_resonator = echo.locked_by_resonator.clone();
             }
@@ -1465,8 +1474,9 @@ pub fn start_watch_and_scan_echoes(
 
                                     let primary_sig = echo_dedup_signature(&parsed.echoes[0]);
                                     let watch_sig = format!(
-                                        "{primary_sig}|{:?}",
-                                        parsed.echoes[0].locked_by_resonator
+                                        "{primary_sig}|{:?}|{}",
+                                        parsed.echoes[0].locked_by_resonator,
+                                        parsed.echoes[0].quantity
                                     );
                                     let is_complete_known =
                                         is_complete_high_confidence_echo_card(&parsed, dataset_opt);
@@ -1495,9 +1505,10 @@ pub fn start_watch_and_scan_echoes(
                                                     .iter()
                                                     .map(|e| {
                                                         format!(
-                                                            "{}|{:?}",
+                                                            "{}|{:?}|{}",
                                                             echo_dedup_signature(e),
-                                                            e.locked_by_resonator
+                                                            e.locked_by_resonator,
+                                                            e.quantity
                                                         )
                                                     })
                                                     .collect();
@@ -1506,9 +1517,10 @@ pub fn start_watch_and_scan_echoes(
 
                                         let has_unseen = parsed.echoes.iter().any(|echo| {
                                             let key = format!(
-                                                "{}|{:?}",
+                                                "{}|{:?}|{}",
                                                 echo_dedup_signature(echo),
-                                                echo.locked_by_resonator
+                                                echo.locked_by_resonator,
+                                                echo.quantity
                                             );
                                             !seen_signatures.contains(&key)
                                         });
@@ -1538,9 +1550,10 @@ pub fn start_watch_and_scan_echoes(
                                                     // DB persistence succeeds.
                                                     for echo in &saved {
                                                         seen_signatures.insert(format!(
-                                                            "{}|{:?}",
+                                                            "{}|{:?}|{}",
                                                             echo_dedup_signature(echo),
-                                                            echo.locked_by_resonator
+                                                            echo.locked_by_resonator,
+                                                            echo.quantity
                                                         ));
                                                     }
                                                     if !saved.is_empty() {

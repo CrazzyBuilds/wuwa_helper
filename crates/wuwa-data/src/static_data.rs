@@ -810,9 +810,9 @@ mod tests {
             StaticDataset::load_from_dir(&real_v1_dir()).expect("real data/v1 should load cleanly");
 
         assert_eq!(dataset.schema_version, "v1");
-        assert_eq!(dataset.sonata_sets.len(), 25);
+        assert_eq!(dataset.sonata_sets.len(), 26);
         assert_eq!(dataset.resonators.len(), 43);
-        assert_eq!(dataset.weapons.len(), 40);
+        assert_eq!(dataset.weapons.len(), 65);
         assert_eq!(dataset.toa_floors.len(), 6);
         assert!(
             dataset.echoes.len() >= 100,

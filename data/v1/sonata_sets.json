@@ -173,5 +173,12 @@
     "two_piece_effect": "Spectro DMG +10%.",
     "five_piece_effect": "Basic Attack hits grant stacking Spectro DMG Bonus (up to +30%) and empower Basic Attack & Resonance Liberation DMG.",
     "element_bonus": "Spectro"
+  },
+  {
+    "id": "song_of_feathered_trace",
+    "name": "Song of Feathered Trace",
+    "two_piece_effect": "Energy Regen +10%.",
+    "five_piece_effect": "Upon inflicting Havoc Bane, gain Crit. Rate and Heavy Attack DMG Bonus increase. Upon inflicting Glacio Chafe, grant ATK increase for Resonators in the team.",
+    "element_bonus": null
   }
 ]

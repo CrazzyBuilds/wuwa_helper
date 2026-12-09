@@ -18,6 +18,7 @@ import {
   formatEchoCost,
   getDefaultMainStatPct,
   getEchoCatalogSuggestions,
+  getEchoQuantity,
   getLegalMainStatOptionsForCost,
   inferSonataElement,
   isFlatSubstat,
@@ -48,6 +49,7 @@ interface ManualEchoFormState {
   mainStatPct: string;
   substatSlots: FiveSubstatSlots;
   lockedByResonator: string;
+  quantity: string;
 }
 
 const DEFAULT_SUBSTAT_SLOTS: FiveSubstatSlots = [
@@ -74,6 +76,7 @@ function createDefaultManualForm(): ManualEchoFormState {
       { ...DEFAULT_SUBSTAT_SLOTS[4] },
     ],
     lockedByResonator: "",
+    quantity: "1",
   };
 }
 
@@ -177,6 +180,7 @@ export function EchoManualForm({
           : fallbackDefaults.pct,
         substatSlots: buildSubstatSlotsFromEcho(editingEcho.substats),
         lockedByResonator: matchedResonator ? matchedResonator.id : rawLocked,
+        quantity: String(getEchoQuantity(editingEcho)),
       });
     } else if (prevEditingEchoRef.current !== null) {
       setManualError(null);
@@ -385,6 +389,16 @@ export function EchoManualForm({
       return;
     }
 
+    const rawQuantity = manualForm.quantity.trim();
+    const parsedQuantity = rawQuantity === "" ? 1 : Number(rawQuantity);
+    if (!Number.isInteger(parsedQuantity) || parsedQuantity < 1 || parsedQuantity > 999) {
+      setManualError({
+        code: "INVALID_INPUT",
+        message: "La quantité (stack) doit être un entier compris entre 1 et 999.",
+      });
+      return;
+    }
+
     const substats: SubstatRoll[] = [];
     const seenKinds = new Set<SubstatKind>();
 
@@ -445,6 +459,7 @@ export function EchoManualForm({
       main_stat_value: Math.round(mainStatPct * 10000) / 1_000_000,
       substats,
       locked_by_resonator: manualForm.lockedByResonator.trim() || null,
+      quantity: parsedQuantity,
     };
 
     setIsSavingManual(true);
@@ -457,7 +472,7 @@ export function EchoManualForm({
           setManualForm(createDefaultManualForm());
           onCancelEdit();
         } else {
-          setManualForm((prev) => ({ ...prev, id: "", name: "" }));
+          setManualForm((prev) => ({ ...prev, id: "", name: "", quantity: "1" }));
         }
         await onSaved(payload, wasEditing);
       }
@@ -481,6 +496,15 @@ export function EchoManualForm({
   const hasLegacyLockedResonator =
     manualForm.lockedByResonator.trim() !== "" &&
     !resolvedResonators.some((res) => res.id === manualForm.lockedByResonator);
+
+  const hasFilledSubstats = manualForm.substatSlots.some((slot) => {
+    const trimmed = slot.value.trim();
+    if (!slot.kind || !trimmed) {
+      return false;
+    }
+    const parsed = Number(trimmed);
+    return Number.isFinite(parsed) && parsed > 0;
+  });
 
   const formBody = (
     <>
@@ -704,6 +728,25 @@ export function EchoManualForm({
                 </option>
               ))}
             </select>
+          </div>
+
+          <div className="field">
+            <label htmlFor="manual-echo-quantity">Quantité (stack)</label>
+            <input
+              id="manual-echo-quantity"
+              type="number"
+              min={1}
+              max={999}
+              step={1}
+              data-testid="echo-quantity-input"
+              value={manualForm.quantity}
+              onChange={(e) => setManualForm((prev) => ({ ...prev, quantity: e.target.value }))}
+            />
+            {!hasFilledSubstats && (
+              <span className="field-hint text-muted" data-testid="echo-quantity-hint">
+                Stack +0 (ex: Owned: 4)
+              </span>
+            )}
           </div>
         </div>
 

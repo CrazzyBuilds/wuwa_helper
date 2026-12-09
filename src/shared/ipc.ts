@@ -43,6 +43,7 @@ export interface Echo {
   main_stat_value: number;
   substats: SubstatRoll[];
   locked_by_resonator: string | null;
+  quantity?: number;
 }
 
 export interface EnemyProfile {

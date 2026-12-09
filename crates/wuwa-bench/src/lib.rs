@@ -337,6 +337,9 @@ pub struct BenchObservation {
     pub echo_count: usize,
     /// Names of Echoes parsed from the Echo details panel.
     pub echo_names: Vec<String>,
+    /// Stack quantities (`Owned: N`) of Echoes parsed from the Echo details panel.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub echo_quantities: Vec<u32>,
 }
 
 /// Evaluation outcome for a single [`BenchCase`].
@@ -642,16 +645,17 @@ pub fn inspect_frame(
         (None, None, None, None)
     };
 
-    let (echo_count, echo_names) = if let Some(engine) = active_ocr {
+    let (echo_count, echo_names, echo_quantities) = if let Some(engine) = active_ocr {
         match scan_echo_panel_dual_pass(frame, profile.echo_details_panel, engine, dataset) {
             Some(card) => {
                 let names = card.echoes.iter().map(|e| e.name.clone()).collect();
-                (card.echoes.len(), names)
+                let quantities = card.echoes.iter().map(|e| e.quantity).collect();
+                (card.echoes.len(), names, quantities)
             }
-            None => (0, Vec::new()),
+            None => (0, Vec::new(), Vec::new()),
         }
     } else {
-        (0, Vec::new())
+        (0, Vec::new(), Vec::new())
     };
 
     BenchObservation {
@@ -677,6 +681,7 @@ pub fn inspect_frame(
         weapon_name,
         echo_count,
         echo_names,
+        echo_quantities,
     }
 }
 
@@ -1061,6 +1066,7 @@ mod tests {
             weapon_name: Some("Ages of Harvest".to_string()),
             echo_count: 1,
             echo_names: vec!["Jué".to_string()],
+            echo_quantities: vec![1],
         }
     }
 

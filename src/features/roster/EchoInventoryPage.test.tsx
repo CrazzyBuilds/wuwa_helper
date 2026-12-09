@@ -117,6 +117,7 @@ describe("EchoInventoryPage", () => {
         { kind: "CritDmg", value: 0.162 },
       ],
       locked_by_resonator: null,
+      quantity: 1,
     });
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   });
@@ -1007,6 +1008,7 @@ describe("EchoInventoryPage", () => {
         { kind: "FlatHp", value: 320 },
       ],
       locked_by_resonator: "jinhsi",
+      quantity: 1,
     });
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     expect(screen.queryByTestId("manual-echo-edit-banner")).not.toBeInTheDocument();
@@ -2138,5 +2140,121 @@ describe("EchoInventoryPage", () => {
 
     await user.click(within(hub).getByTestId("scan-hub-open-roster-btn"));
     expect(mockOpenRoster).toHaveBeenCalledTimes(1);
+  });
+
+  it("renders ×N stack badge and total stacked unit count, hydrates quantity on edit, and saves quantity=3 via EchoManualForm", async () => {
+    const user = userEvent.setup();
+    const stackedEchoes: Echo[] = [
+      {
+        id: "echo-pavilion-stack",
+        name: "Thousand-Puppet Pavilion",
+        cost: "Cost4",
+        sonata_set: "Song of Feathered Trace",
+        main_stat_kind: "CritRate",
+        main_stat_value: 0.22,
+        substats: [],
+        locked_by_resonator: null,
+        quantity: 4,
+      },
+      {
+        id: "echo-jue-single",
+        name: "Jue",
+        cost: "Cost4",
+        sonata_set: "Celestial Light",
+        main_stat_kind: "CritDmg",
+        main_stat_value: 0.44,
+        substats: [{ kind: "CritRate", value: 0.087 }],
+        locked_by_resonator: "jinhsi",
+      },
+    ];
+
+    const catalogWithFeathered: StaticCatalogResponse = {
+      ...SAMPLE_CATALOG,
+      sonata_sets: [
+        ...SAMPLE_CATALOG.sonata_sets,
+        {
+          id: "song_of_feathered_trace",
+          name: "Song of Feathered Trace",
+          two_piece_effect: "Energy Regen +10%.",
+          five_piece_effect: "Grants stacking buffs on negative status triggers.",
+          element_bonus: null,
+        },
+      ],
+    };
+
+    const mockList = vi.fn<() => Promise<Echo[]>>().mockResolvedValue(stackedEchoes);
+    const mockUpsert = vi.fn<(echo: Echo) => Promise<void>>().mockResolvedValue(undefined);
+
+    render(
+      <EchoInventoryPage
+        catalog={catalogWithFeathered}
+        onListEchoes={mockList}
+        onUpsertEcho={mockUpsert}
+      />,
+    );
+
+    const table = await screen.findByTestId("echo-inventory-list");
+    const pavilionRow = within(table).getByTestId("echo-row-echo-pavilion-stack");
+    const jueRow = within(table).getByTestId("echo-row-echo-jue-single");
+
+    // Stacked echo displays ×4 badge; single echo does not render a quantity badge
+    const badge = within(pavilionRow).getByTestId("echo-quantity-badge");
+    expect(badge).toHaveTextContent("×4");
+    expect(within(jueRow).queryByTestId("echo-quantity-badge")).not.toBeInTheDocument();
+
+    // Inventory header & filter counter reflect 2 unique entries totaling 5 echoes
+    expect(screen.getByTestId("echo-inventory-heading")).toHaveTextContent(
+      "Inventaire d'Échos (2 entrées · 5 au total)",
+    );
+    expect(screen.getByTestId("echo-filter-count")).toHaveTextContent(
+      "Affichage : 2 / 2 entrée(s) · 5 / 5 au total",
+    );
+
+    // Editing stacked +0 echo hydrates quantity=4 and displays the +0 stack hint
+    await user.click(
+      within(pavilionRow).getByRole("button", { name: "Éditer Thousand-Puppet Pavilion" }),
+    );
+    const editDialog = screen.getByRole("dialog");
+    expect(within(editDialog).getByTestId("echo-quantity-input")).toHaveValue(4);
+    expect(within(editDialog).getByTestId("echo-quantity-hint")).toHaveTextContent(
+      "Stack +0 (ex: Owned: 4)",
+    );
+    await user.click(
+      within(editDialog).getByRole("button", { name: "Fermer la fenêtre d'édition" }),
+    );
+
+    // Creating a new Echo with quantity=3 via EchoManualForm persists quantity: 3 in upsertEcho payload
+    await user.click(screen.getByTestId("open-add-echo-modal-btn"));
+    const addDialog = screen.getByRole("dialog");
+
+    const nameInput = within(addDialog).getByRole("combobox", { name: "Nom de l'Écho" });
+    await user.type(nameInput, "Fog Lionarch");
+    const listbox = within(addDialog).getByRole("listbox", { name: "Suggestions d'Échos WuWa" });
+    expect(within(listbox).getByText("Fog Lionarch: Body")).toBeInTheDocument();
+    await user.click(within(listbox).getByRole("option", { name: /^Fog Lionarch(?!:)/i }));
+
+    expect(within(addDialog).getByLabelText("Coût")).toHaveValue("Cost3");
+    expect(within(addDialog).getByLabelText("Set Sonata")).toHaveValue("Song of Feathered Trace");
+
+    await user.type(within(addDialog).getByLabelText("ID (optionnel)"), "manual-lionarch-stack");
+    const qtyInput = within(addDialog).getByTestId("echo-quantity-input");
+    expect(qtyInput).toHaveValue(1);
+    await user.clear(qtyInput);
+    await user.type(qtyInput, "3");
+
+    await user.click(within(addDialog).getByRole("button", { name: "Ajouter l'Écho" }));
+
+    await waitFor(() => {
+      expect(mockUpsert).toHaveBeenCalledTimes(1);
+    });
+    expect(mockUpsert).toHaveBeenCalledWith(
+      expect.objectContaining({
+        id: "manual-lionarch-stack",
+        name: "Fog Lionarch",
+        cost: "Cost3",
+        sonata_set: "Song of Feathered Trace",
+        quantity: 3,
+      }),
+    );
   });
 });

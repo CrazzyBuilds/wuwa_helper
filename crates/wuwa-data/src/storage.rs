@@ -32,6 +32,10 @@ const MIGRATIONS: &[Migration] = &[
         version: 4,
         sql: include_str!("../migrations/0004_forte_skills.sql"),
     },
+    Migration {
+        version: 5,
+        sql: include_str!("../migrations/0005_echo_quantity.sql"),
+    },
 ];
 
 const ECHO_MAIN_STAT_PATH: &str = "<sqlite:echoes.main_stat_kind_json>";
@@ -41,9 +45,9 @@ const TEAM_MEMBERS_PATH: &str = "<sqlite:teams.member_ids_json>";
 const COMBAT_EVENTS_PATH: &str = "<sqlite:combat_runs.events_json>";
 const UPSERT_ECHO_SQL: &str = "INSERT INTO echoes (
                 id, name, cost, sonata_set, main_stat_kind_json,
-                main_stat_value, substats_json, locked_by_resonator, updated_at
+                main_stat_value, substats_json, locked_by_resonator, quantity, updated_at
             ) VALUES (
-                ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+                ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
             )
             ON CONFLICT(id) DO UPDATE SET
                 name = excluded.name,
@@ -53,6 +57,7 @@ const UPSERT_ECHO_SQL: &str = "INSERT INTO echoes (
                 main_stat_value = excluded.main_stat_value,
                 substats_json = excluded.substats_json,
                 locked_by_resonator = excluded.locked_by_resonator,
+                quantity = excluded.quantity,
                 updated_at = excluded.updated_at";
 
 const fn default_weapon_level() -> u8 {
@@ -239,6 +244,7 @@ impl SqliteRepository {
                 echo.main_stat_value,
                 substats_json,
                 echo.locked_by_resonator,
+                i64::from(echo.quantity.max(1)),
             ],
         )?;
         Ok(())
@@ -264,6 +270,7 @@ impl SqliteRepository {
                     echo.main_stat_value,
                     substats_json,
                     echo.locked_by_resonator,
+                    i64::from(echo.quantity.max(1)),
                 ])?;
             }
         }
@@ -282,11 +289,12 @@ impl SqliteRepository {
             f64,
             String,
             Option<String>,
+            i64,
         );
 
         let mut stmt = self.conn.prepare(
             "SELECT id, name, cost, sonata_set, main_stat_kind_json,
-                    main_stat_value, substats_json, locked_by_resonator
+                    main_stat_value, substats_json, locked_by_resonator, quantity
              FROM echoes
              ORDER BY id ASC",
         )?;
@@ -300,6 +308,7 @@ impl SqliteRepository {
                 row.get::<_, f64>(5)?,
                 row.get::<_, String>(6)?,
                 row.get::<_, Option<String>>(7)?,
+                row.get::<_, i64>(8)?,
             ))
         })?;
 
@@ -314,9 +323,11 @@ impl SqliteRepository {
                 main_stat_value,
                 substats_json,
                 locked_by_resonator,
+                quantity_raw,
             ): RawEchoRow = raw_row?;
 
             let cost = echo_cost_from_i64(cost_raw)?;
+            let quantity = u32::try_from(quantity_raw).unwrap_or(1).max(1);
             let main_stat_kind: MainStatKind =
                 serde_json::from_str(&main_stat_kind_json).map_err(|source| DataError::Json {
                     path: PathBuf::from(ECHO_MAIN_STAT_PATH),
@@ -337,6 +348,7 @@ impl SqliteRepository {
                 main_stat_value,
                 substats,
                 locked_by_resonator,
+                quantity,
             });
         }
         Ok(echoes)
@@ -1246,25 +1258,26 @@ mod tests {
                 },
             ],
             locked_by_resonator: Some("jinhsi".to_string()),
+            quantity: 1,
         }
     }
 
     #[test]
     fn applies_migrations_idempotently() {
         let mut repo = SqliteRepository::open_in_memory().expect("open in-memory db");
-        assert_eq!(repo.schema_version().expect("schema version"), 4);
+        assert_eq!(repo.schema_version().expect("schema version"), 5);
         assert_eq!(
             repo.applied_migrations().expect("migrations"),
-            vec![1, 2, 3, 4]
+            vec![1, 2, 3, 4, 5]
         );
 
         // Re-running migrations must succeed cleanly without duplicating migration rows.
         repo.apply_migrations()
             .expect("second migration pass must be idempotent");
-        assert_eq!(repo.schema_version().expect("schema version"), 4);
+        assert_eq!(repo.schema_version().expect("schema version"), 5);
         assert_eq!(
             repo.applied_migrations().expect("migrations"),
-            vec![1, 2, 3, 4]
+            vec![1, 2, 3, 4, 5]
         );
 
         // Verify file-backed open + reopen is also idempotent.
@@ -1276,13 +1289,13 @@ mod tests {
         ));
         {
             let file_repo = SqliteRepository::open(&db_path).expect("open file db");
-            assert_eq!(file_repo.schema_version().expect("file schema version"), 4);
+            assert_eq!(file_repo.schema_version().expect("file schema version"), 5);
         }
         {
             let reopened = SqliteRepository::open(&db_path).expect("reopen file db");
             assert_eq!(
                 reopened.applied_migrations().expect("reopened"),
-                vec![1, 2, 3, 4]
+                vec![1, 2, 3, 4, 5]
             );
         }
         let _ = fs::remove_file(&db_path);
@@ -1348,6 +1361,7 @@ mod tests {
                 value: 0.108,
             }],
             locked_by_resonator: None,
+            quantity: 1,
         };
 
         repo.upsert_echo(&echo_a).expect("insert echo_a");
@@ -1959,7 +1973,7 @@ mod tests {
     #[test]
     fn weapon_level_migration_roundtrip_validation_and_legacy_json_default() {
         let repo = SqliteRepository::open_in_memory().expect("open in-memory db");
-        assert_eq!(repo.schema_version().expect("schema version"), 4);
+        assert_eq!(repo.schema_version().expect("schema version"), 5);
 
         let mut build = SavedResonatorBuild {
             id: "build-phrolova".to_string(),
@@ -2020,7 +2034,7 @@ mod tests {
     #[test]
     fn forte_skills_migration_roundtrip_and_validation() {
         let repo = SqliteRepository::open_in_memory().expect("open in-memory db");
-        assert_eq!(repo.schema_version().expect("schema version"), 4);
+        assert_eq!(repo.schema_version().expect("schema version"), 5);
 
         let mut build = SavedResonatorBuild {
             id: "build-cantarella".to_string(),
@@ -2146,5 +2160,51 @@ mod tests {
             .expect("get wrapped")
             .expect("exists");
         assert_eq!(loaded_wrapped.note.as_deref(), Some("Clean 24s rotation"));
+    }
+
+    #[test]
+    fn echo_quantity_migration_v5_roundtrips_and_validates() {
+        let mut repo = SqliteRepository::open_in_memory().expect("open in-memory db");
+        assert_eq!(repo.schema_version().expect("schema version"), 5);
+
+        let mut stacked = sample_echo("echo-stack-1");
+        stacked.substats.clear();
+        stacked.main_stat_value = 0.044;
+        stacked.quantity = 3;
+        repo.upsert_echo(&stacked).expect("insert stacked echo");
+
+        let loaded = repo.list_echoes().expect("list echoes");
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(loaded[0].quantity, 3);
+
+        stacked.quantity = 5;
+        repo.upsert_echoes_batch(&[stacked.clone()])
+            .expect("batch update quantity");
+        let reloaded = repo.list_echoes().expect("relist echoes");
+        assert_eq!(reloaded[0].quantity, 5);
+
+        let mut zero_qty = stacked;
+        zero_qty.quantity = 0;
+        assert!(matches!(
+            repo.upsert_echo(&zero_qty),
+            Err(DataError::Domain(DomainError::InvalidInput(_)))
+        ));
+
+        // Legacy Echo JSON without `quantity` deserializes cleanly with default 1.
+        let legacy_json = r#"{
+            "id": "legacy-echo-1",
+            "name": "Thousand-Puppet Pavilion",
+            "cost": "Cost4",
+            "sonata_set": "Song of Feathered Trace",
+            "main_stat_kind": "CritRate",
+            "main_stat_value": 0.044,
+            "substats": [],
+            "locked_by_resonator": null
+        }"#;
+        let parsed_legacy: Echo =
+            serde_json::from_str(legacy_json).expect("deserialize legacy Echo JSON");
+        assert_eq!(parsed_legacy.quantity, 1);
+        repo.upsert_echo(&parsed_legacy)
+            .expect("persist legacy deserialized echo");
     }
 }

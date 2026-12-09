@@ -52,6 +52,7 @@ impl From<DomainError> for IpcError {
             DomainError::TooManySubstats { .. } => "TOO_MANY_SUBSTATS",
             DomainError::InvalidEchoConstraint(_) => "INVALID_ECHO_CONSTRAINT",
             DomainError::NoValidLoadout => "NO_VALID_LOADOUT",
+            DomainError::InvalidInput(_) => "INVALID_INPUT",
         };
         Self::new(code, err.to_string())
     }

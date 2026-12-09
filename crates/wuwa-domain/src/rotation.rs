@@ -1965,6 +1965,7 @@ mod tests {
                 .map(|(kind, value)| SubstatRoll { kind, value })
                 .collect(),
             locked_by_resonator: None,
+            quantity: 1,
         }
     }
 

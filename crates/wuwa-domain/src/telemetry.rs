@@ -1603,6 +1603,14 @@ fn smooth_boss_hp_sample(
     }
 }
 
+/// Minimum confident Boss HP samples required before treating a run as having an active top
+/// Boss HP bar (eliminates single-frame VFX phantoms on multi-wave no-boss floors).
+const MIN_BOSS_HP_SAMPLES_FOR_TIMELINE: usize = 3;
+
+/// Relaxed minimum confident Boss HP samples when the entire run has fewer than 5 samples
+/// (preserves tiny synthetic test timelines).
+const MIN_BOSS_HP_SAMPLES_SHORT_RUN: usize = 2;
+
 /// Builds the DPS and pace timeline from confident samples.
 fn build_timeline(
     confident_samples: &[&FrameTelemetrySample],
@@ -1611,6 +1619,19 @@ fn build_timeline(
     three_star_time_limit_secs: Option<u32>,
     required_dps: Option<f64>,
 ) -> Vec<DpsTimelinePoint> {
+    let confident_boss_hp_count = confident_samples
+        .iter()
+        .filter(|s| s.boss_hp_pct.is_some_and(f64::is_finite))
+        .count();
+    let required_boss_hp_samples = if confident_samples.len() < 5 {
+        MIN_BOSS_HP_SAMPLES_SHORT_RUN
+    } else {
+        MIN_BOSS_HP_SAMPLES_FOR_TIMELINE
+    };
+    if confident_boss_hp_count < required_boss_hp_samples {
+        return Vec::new();
+    }
+
     let mut timeline = Vec::with_capacity(confident_samples.len());
     let mut damage_points: Vec<(f64, f64)> = Vec::with_capacity(confident_samples.len());
     let mut boss_hp_window: VecDeque<f64> = VecDeque::with_capacity(BOSS_HP_MEDIAN_WINDOW);
@@ -6558,5 +6579,71 @@ mod tests {
         assert_eq!(s3.rolling_dps, 0.0);
         assert!((s3.cumulative_dps - (100_000.0 / 8.0)).abs() < 1e-3);
         assert!((s3.pace_delta_secs.expect("pace") - 42.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn three_frame_minimum_boss_hp_gate_rejects_isolated_vfx_phantom_on_no_boss_floor() {
+        // 10-frame multi-wave no-boss Floor 3 run with 1 isolated red VFX phantom (0.8% HP)
+        // on frame 6: must NOT treat the run as a boss bar fight!
+        let mut phantom_samples: Vec<FrameTelemetrySample> = (0..10)
+            .map(|i| sample(i * 1_000, None, Some(1), None, 0.95))
+            .collect();
+        phantom_samples[6].boss_hp_pct = Some(0.8);
+
+        let report_1 = analyze_combat_run(&RunAnalysisInput {
+            mode: EndgameMode::Toa,
+            floor_name: "Echoing Tower F3 (Multi-Wave)".to_string(),
+            total_boss_hp: Some(1_500_000.0),
+            three_star_time_limit_secs: Some(120),
+            theoretical_team_dps: Some(40_000.0),
+            target_rotation_secs: 25.0,
+            member_names: default_members(),
+            samples: phantom_samples.clone(),
+            inputs: Vec::new(),
+            whiwa_target_s_score: None,
+        })
+        .expect("analyze phantom run");
+        assert!(report_1.timeline.is_empty());
+        assert!((report_1.boss_hp_remaining_pct - 100.0).abs() < 1e-9);
+        assert!((report_1.observed_dps - 0.0).abs() < 1e-9);
+
+        // Even 2 isolated phantom frames out of 10 must be rejected (< 3 gate).
+        phantom_samples[7].boss_hp_pct = Some(0.9);
+        let report_2 = analyze_combat_run(&RunAnalysisInput {
+            mode: EndgameMode::Toa,
+            floor_name: "Echoing Tower F3 (2 Phantoms)".to_string(),
+            total_boss_hp: Some(1_500_000.0),
+            three_star_time_limit_secs: Some(120),
+            theoretical_team_dps: Some(40_000.0),
+            target_rotation_secs: 25.0,
+            member_names: default_members(),
+            samples: phantom_samples.clone(),
+            inputs: Vec::new(),
+            whiwa_target_s_score: None,
+        })
+        .expect("analyze 2-phantom run");
+        assert!(report_2.timeline.is_empty());
+        assert!((report_2.boss_hp_remaining_pct - 100.0).abs() < 1e-9);
+
+        // With 3 confident boss HP frames out of 10, timeline IS built normally.
+        phantom_samples[5].boss_hp_pct = Some(90.0);
+        phantom_samples[6].boss_hp_pct = Some(85.0);
+        phantom_samples[7].boss_hp_pct = Some(80.0);
+        let report_3 = analyze_combat_run(&RunAnalysisInput {
+            mode: EndgameMode::Toa,
+            floor_name: "Hazard F1 (Real Boss)".to_string(),
+            total_boss_hp: Some(1_500_000.0),
+            three_star_time_limit_secs: Some(120),
+            theoretical_team_dps: Some(40_000.0),
+            target_rotation_secs: 25.0,
+            member_names: default_members(),
+            samples: phantom_samples,
+            inputs: Vec::new(),
+            whiwa_target_s_score: None,
+        })
+        .expect("analyze real 3-frame boss run");
+        assert_eq!(report_3.timeline.len(), 3);
+        assert!(report_3.boss_hp_remaining_pct < 90.0);
+        assert!(report_3.observed_dps > 0.0);
     }
 }
