@@ -165,6 +165,13 @@ function validateSonataSets(sets) {
     if (!isNonEmptyString(set.name)) {
       addError(file, `${id}: 'name' must be a non-empty string`);
     }
+    if (
+      set.one_piece_effect !== undefined &&
+      set.one_piece_effect !== null &&
+      !isNonEmptyString(set.one_piece_effect)
+    ) {
+      addError(file, `${id}: 'one_piece_effect' must be a non-empty string when present`);
+    }
     if (!isNonEmptyString(set.two_piece_effect)) {
       addError(file, `${id}: 'two_piece_effect' must be a non-empty string`);
     }
@@ -329,13 +336,39 @@ function validateResonators(resonators, sonataSetIds) {
       }
     }
     if (
+      resonator.recommended_tertiary_sonata_id !== undefined &&
+      resonator.recommended_tertiary_sonata_id !== null
+    ) {
+      if (
+        !isNonEmptyString(resonator.recommended_tertiary_sonata_id) ||
+        !sonataSetIds.has(resonator.recommended_tertiary_sonata_id)
+      ) {
+        addError(
+          file,
+          `${id}: unknown 'recommended_tertiary_sonata_id' ${JSON.stringify(resonator.recommended_tertiary_sonata_id)}`,
+        );
+      } else if (resonator.recommended_tertiary_sonata_id === resonator.recommended_sonata_id) {
+        addError(
+          file,
+          `${id}: 'recommended_tertiary_sonata_id' cannot equal 'recommended_sonata_id'`,
+        );
+      } else if (
+        resonator.recommended_tertiary_sonata_id === resonator.recommended_secondary_sonata_id
+      ) {
+        addError(
+          file,
+          `${id}: 'recommended_tertiary_sonata_id' cannot equal 'recommended_secondary_sonata_id'`,
+        );
+      }
+    }
+    if (
       resonator.recommended_sonata_pieces !== undefined &&
       resonator.recommended_sonata_pieces !== null &&
-      !isIntInRange(resonator.recommended_sonata_pieces, 2, 5)
+      !isIntInRange(resonator.recommended_sonata_pieces, 1, 5)
     ) {
       addError(
         file,
-        `${id}: 'recommended_sonata_pieces' must be an integer in 2..=5 (got ${resonator.recommended_sonata_pieces})`,
+        `${id}: 'recommended_sonata_pieces' must be an integer in 1..=5 (got ${resonator.recommended_sonata_pieces})`,
       );
     }
     if (resonator.recommended_substats !== undefined) {

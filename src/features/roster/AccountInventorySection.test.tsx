@@ -652,4 +652,23 @@ describe("AccountInventorySection", () => {
       }),
     );
   });
+
+  it("displays the Hybrid CV v1.6 capabilities hint pill in the Watch & Scan section", async () => {
+    render(
+      <AccountInventorySection
+        catalog={SAMPLE_CATALOG}
+        echoCount={10}
+        resonatorBuildCount={3}
+        onListOwnedWeapons={vi.fn().mockResolvedValue([])}
+        onGetAccountResources={vi.fn().mockResolvedValue(EMPTY_RESOURCES)}
+      />,
+    );
+
+    const hint = await screen.findByTestId("hybrid-cv-scanner-hint");
+    expect(hint).toHaveTextContent("CV Hybride (v1.6)");
+    expect(hint).toHaveTextContent("Portraits appris auto");
+    expect(hint).toHaveTextContent(
+      "Couleur de rareté + icônes Sonata/Substats + consensus multi-frames",
+    );
+  });
 });

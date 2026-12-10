@@ -630,14 +630,20 @@ pub struct OptimizerConstraints {
     pub max_cost: u8,
     /// Maximum number of equipped Echo slots (default `5`).
     pub max_slots: usize,
-    /// Optional required Sonata set `(set_name, distinct_piece_count)` (e.g., `("Celestial Light", 5)`).
+    /// Optional required Sonata set `(set_name, distinct_piece_count)` (e.g., `("Celestial Light", 5)` or `("Shadow of Shattered Dreams", 1)`).
     pub required_sonata: Option<(String, u8)>,
-    /// Optional secondary Sonata set name for mixed loadouts (e.g., `3p + 2p` or `2p + 2p`).
+    /// Optional secondary Sonata set name for mixed loadouts (e.g., `3p + 2p`, `2p + 2p`, or `1p + 2p + 2p`).
     #[serde(default)]
     pub secondary_sonata_set: Option<String>,
     /// Distinct piece count required for `secondary_sonata_set` (defaults to `2` when `secondary_sonata_set` is `Some`).
     #[serde(default)]
     pub secondary_sonata_pieces: Option<u8>,
+    /// Optional tertiary Sonata set name for triple-split loadouts (e.g., `1p + 2p + 2p`).
+    #[serde(default)]
+    pub tertiary_sonata_set: Option<String>,
+    /// Distinct piece count required for `tertiary_sonata_set` (defaults to `2` when `tertiary_sonata_set` is `Some`).
+    #[serde(default)]
+    pub tertiary_sonata_pieces: Option<u8>,
     /// Minimum total Energy Regen bonus required from equipped Echoes.
     pub min_energy_regen_bonus: f64,
     /// Target Resonator ID; permits unlocked echoes and echoes locked by this Resonator.
@@ -657,6 +663,8 @@ impl Default for OptimizerConstraints {
             required_sonata: None,
             secondary_sonata_set: None,
             secondary_sonata_pieces: None,
+            tertiary_sonata_set: None,
+            tertiary_sonata_pieces: None,
             min_energy_regen_bonus: 0.0,
             resonator_id: None,
             top_n: 5,
@@ -729,6 +737,7 @@ struct Candidate<'a> {
     er_bonus: f64,
     primary_sonata_name_id: Option<usize>,
     secondary_sonata_name_id: Option<usize>,
+    tertiary_sonata_name_id: Option<usize>,
     solo_score: f64,
 }
 
@@ -738,15 +747,18 @@ struct DfsContext<'a, F> {
     max_slots: usize,
     req_primary_count: u8,
     req_secondary_count: u8,
+    req_tertiary_count: u8,
     min_er: f64,
     top_n: usize,
     suffix_min_cost: &'a [u8],
     suffix_primary_matches: &'a [u8],
     suffix_secondary_matches: &'a [u8],
+    suffix_tertiary_matches: &'a [u8],
     suffix_max_er: &'a [Vec<f64>],
     score_fn: &'a F,
     primary_name_counts: Vec<u16>,
     secondary_name_counts: Vec<u16>,
+    tertiary_name_counts: Vec<u16>,
     current: Vec<&'a Echo>,
     top: Vec<ScoredLoadout>,
 }
@@ -805,7 +817,14 @@ where
     }
 
     let (req_sonata_set, req_sonata_count) = match &constraints.required_sonata {
-        Some((set, count)) if *count > 0 => (Some(set.trim()), *count),
+        Some((set, count)) if *count > 0 => {
+            if *count > 5 {
+                return Err(DomainError::InvalidEchoConstraint(format!(
+                    "required_sonata piece count must be in 1..=5 (got {count})"
+                )));
+            }
+            (Some(set.trim()), *count)
+        }
         _ => (None, 0),
     };
 
@@ -840,12 +859,53 @@ where
         None => (None, 0),
     };
 
+    let (ter_sonata_set, ter_sonata_count) = match &constraints.tertiary_sonata_set {
+        Some(set) => {
+            let trimmed = set.trim();
+            if trimmed.is_empty() {
+                return Err(DomainError::InvalidEchoConstraint(
+                    "tertiary_sonata_set must not be empty".to_string(),
+                ));
+            }
+            let pieces = constraints.tertiary_sonata_pieces.unwrap_or(2);
+            if !(1..=5).contains(&pieces) {
+                return Err(DomainError::InvalidEchoConstraint(format!(
+                    "tertiary_sonata_pieces must be in 1..=5 (got {pieces})"
+                )));
+            }
+            if let Some(primary) = req_sonata_set {
+                if normalize_sonata_key(primary) == normalize_sonata_key(trimmed) {
+                    return Err(DomainError::InvalidEchoConstraint(format!(
+                        "tertiary_sonata_set '{trimmed}' cannot match primary Sonata set '{primary}'"
+                    )));
+                }
+            }
+            if let Some(secondary) = sec_sonata_set {
+                if normalize_sonata_key(secondary) == normalize_sonata_key(trimmed) {
+                    return Err(DomainError::InvalidEchoConstraint(format!(
+                        "tertiary_sonata_set '{trimmed}' cannot match secondary Sonata set '{secondary}'"
+                    )));
+                }
+            }
+            let total_three =
+                u16::from(req_sonata_count) + u16::from(sec_sonata_count) + u16::from(pieces);
+            if total_three > 5 {
+                return Err(DomainError::InvalidEchoConstraint(format!(
+                    "primary ({req_sonata_count}p) + secondary ({sec_sonata_count}p) + tertiary ({pieces}p) Sonata pieces exceed 5 slots"
+                )));
+            }
+            (Some(trimmed), pieces)
+        }
+        None => (None, 0),
+    };
+
     if constraints.max_slots == 0 || constraints.top_n == 0 || constraints.max_cost == 0 {
         return Err(DomainError::NoValidLoadout);
     }
 
-    let total_required_sonata_pieces =
-        usize::from(req_sonata_count) + usize::from(sec_sonata_count);
+    let total_required_sonata_pieces = usize::from(req_sonata_count)
+        + usize::from(sec_sonata_count)
+        + usize::from(ter_sonata_count);
     if total_required_sonata_pieces > constraints.max_slots {
         return Err(DomainError::NoValidLoadout);
     }
@@ -872,7 +932,9 @@ where
         .filter(|echo| echo.cost.cost_value() <= constraints.max_cost)
         .filter(|echo| {
             if all_slots_must_match_sonata {
-                sonata_matches(echo, req_sonata_set) || sonata_matches(echo, sec_sonata_set)
+                sonata_matches(echo, req_sonata_set)
+                    || sonata_matches(echo, sec_sonata_set)
+                    || sonata_matches(echo, ter_sonata_set)
             } else {
                 true
             }
@@ -891,6 +953,8 @@ where
             req_sonata_count,
             sec_sonata_set,
             sec_sonata_count,
+            ter_sonata_set,
+            ter_sonata_count,
             constraints.max_cost,
             constraints.max_slots,
             constraints.min_energy_regen_bonus,
@@ -901,6 +965,7 @@ where
     // 3. Build compact Candidate structs with integer Sonata species IDs for O(1) distinct tracking.
     let mut primary_name_to_id: HashMap<String, usize> = HashMap::new();
     let mut secondary_name_to_id: HashMap<String, usize> = HashMap::new();
+    let mut tertiary_name_to_id: HashMap<String, usize> = HashMap::new();
     let mut candidates: Vec<Candidate<'_>> = eligible
         .into_iter()
         .map(|echo| {
@@ -917,7 +982,17 @@ where
             };
             let secondary_sonata_name_id = if sonata_matches(echo, sec_sonata_set) {
                 let next_id = secondary_name_to_id.len();
-                Some(*secondary_name_to_id.entry(species_key).or_insert(next_id))
+                Some(
+                    *secondary_name_to_id
+                        .entry(species_key.clone())
+                        .or_insert(next_id),
+                )
+            } else {
+                None
+            };
+            let tertiary_sonata_name_id = if sonata_matches(echo, ter_sonata_set) {
+                let next_id = tertiary_name_to_id.len();
+                Some(*tertiary_name_to_id.entry(species_key).or_insert(next_id))
             } else {
                 None
             };
@@ -933,6 +1008,7 @@ where
                 er_bonus: echo.energy_regen_bonus(),
                 primary_sonata_name_id,
                 secondary_sonata_name_id,
+                tertiary_sonata_name_id,
                 solo_score,
             }
         })
@@ -941,14 +1017,19 @@ where
     // Quick infeasibility check: distinct Sonata species available across all candidates.
     if primary_name_to_id.len() < usize::from(req_sonata_count)
         || secondary_name_to_id.len() < usize::from(sec_sonata_count)
+        || tertiary_name_to_id.len() < usize::from(ter_sonata_count)
     {
         return Err(DomainError::NoValidLoadout);
     }
 
     // Order by descending cost, then Sonata match, then solo score, then ID for determinism.
     candidates.sort_by(|a, b| {
-        let a_matches = a.primary_sonata_name_id.is_some() || a.secondary_sonata_name_id.is_some();
-        let b_matches = b.primary_sonata_name_id.is_some() || b.secondary_sonata_name_id.is_some();
+        let a_matches = a.primary_sonata_name_id.is_some()
+            || a.secondary_sonata_name_id.is_some()
+            || a.tertiary_sonata_name_id.is_some();
+        let b_matches = b.primary_sonata_name_id.is_some()
+            || b.secondary_sonata_name_id.is_some()
+            || b.tertiary_sonata_name_id.is_some();
         b.cost
             .cmp(&a.cost)
             .then_with(|| b_matches.cmp(&a_matches))
@@ -961,6 +1042,7 @@ where
     let mut suffix_min_cost = vec![u8::MAX; n + 1];
     let mut suffix_primary_matches = vec![0u8; n + 1];
     let mut suffix_secondary_matches = vec![0u8; n + 1];
+    let mut suffix_tertiary_matches = vec![0u8; n + 1];
     let mut suffix_max_er = vec![vec![0.0_f64; constraints.max_slots + 1]; n + 1];
 
     let mut sorted_ers: Vec<f64> = Vec::with_capacity(n);
@@ -970,6 +1052,8 @@ where
         suffix_primary_matches[i] = suffix_primary_matches[i + 1].saturating_add(inc_primary);
         let inc_secondary = u8::from(candidates[i].secondary_sonata_name_id.is_some());
         suffix_secondary_matches[i] = suffix_secondary_matches[i + 1].saturating_add(inc_secondary);
+        let inc_tertiary = u8::from(candidates[i].tertiary_sonata_name_id.is_some());
+        suffix_tertiary_matches[i] = suffix_tertiary_matches[i + 1].saturating_add(inc_tertiary);
 
         let er = candidates[i].er_bonus.max(0.0);
         let pos = sorted_ers.partition_point(|&x| x > er);
@@ -991,20 +1075,23 @@ where
         max_slots: constraints.max_slots,
         req_primary_count: req_sonata_count,
         req_secondary_count: sec_sonata_count,
+        req_tertiary_count: ter_sonata_count,
         min_er: constraints.min_energy_regen_bonus,
         top_n: constraints.top_n,
         suffix_min_cost: &suffix_min_cost,
         suffix_primary_matches: &suffix_primary_matches,
         suffix_secondary_matches: &suffix_secondary_matches,
+        suffix_tertiary_matches: &suffix_tertiary_matches,
         suffix_max_er: &suffix_max_er,
         score_fn: &score_fn,
         primary_name_counts: vec![0; primary_name_to_id.len()],
         secondary_name_counts: vec![0; secondary_name_to_id.len()],
+        tertiary_name_counts: vec![0; tertiary_name_to_id.len()],
         current: Vec::with_capacity(constraints.max_slots),
         top: Vec::with_capacity(constraints.top_n + 1),
     };
 
-    dfs_search(0, 0, 0.0, 0, 0, &mut ctx);
+    dfs_search(0, 0, 0.0, 0, 0, 0, &mut ctx);
 
     if ctx.top.is_empty() {
         Err(DomainError::NoValidLoadout)
@@ -1039,6 +1126,8 @@ fn prune_large_candidate_pool<'a, F>(
     req_sonata_count: u8,
     sec_sonata_set: Option<&str>,
     sec_sonata_count: u8,
+    ter_sonata_set: Option<&str>,
+    ter_sonata_count: u8,
     max_cost: u8,
     max_slots: usize,
     min_er: f64,
@@ -1053,6 +1142,7 @@ where
         er_bonus: f64,
         matches_primary: bool,
         matches_secondary: bool,
+        matches_tertiary: bool,
     }
 
     let scored: Vec<ScoredEcho<'a>> = eligible
@@ -1070,6 +1160,7 @@ where
                 er_bonus: echo.energy_regen_bonus(),
                 matches_primary: sonata_matches(echo, req_sonata_set),
                 matches_secondary: sonata_matches(echo, sec_sonata_set),
+                matches_tertiary: sonata_matches(echo, ter_sonata_set),
             }
         })
         .collect();
@@ -1090,7 +1181,8 @@ where
         }
     }
 
-    let has_any_sonata = req_sonata_set.is_some() || sec_sonata_set.is_some();
+    let has_any_sonata =
+        req_sonata_set.is_some() || sec_sonata_set.is_some() || ter_sonata_set.is_some();
 
     // Pass 1: When an Energy Regen threshold is active, reserve enough highest-ER candidates per
     // cost tier (up to the maximum equippable slots in that tier) so cumulative ER comfortably
@@ -1106,8 +1198,8 @@ where
                 .filter(|s| s.echo.cost == cost && s.er_bonus > 0.0)
                 .collect();
             tier.sort_by(|a, b| {
-                let a_match = a.matches_primary || a.matches_secondary;
-                let b_match = b.matches_primary || b.matches_secondary;
+                let a_match = a.matches_primary || a.matches_secondary || a.matches_tertiary;
+                let b_match = b.matches_primary || b.matches_secondary || b.matches_tertiary;
                 b.er_bonus
                     .total_cmp(&a.er_bonus)
                     .then_with(|| b_match.cmp(&a_match))
@@ -1119,6 +1211,7 @@ where
             let mut tier_cum_er = 0.0_f64;
             let mut seen_er_primary_names: HashSet<String> = HashSet::new();
             let mut seen_er_secondary_names: HashSet<String> = HashSet::new();
+            let mut seen_er_tertiary_names: HashSet<String> = HashSet::new();
 
             // Prefer distinct matching Sonata species with ER first if a Sonata set is required.
             if has_any_sonata {
@@ -1131,7 +1224,9 @@ where
                     let species_key = normalize_species_key(&item.echo.name);
                     let is_new_sonata_species = (item.matches_primary
                         && seen_er_primary_names.insert(species_key.clone()))
-                        || (item.matches_secondary && seen_er_secondary_names.insert(species_key));
+                        || (item.matches_secondary
+                            && seen_er_secondary_names.insert(species_key.clone()))
+                        || (item.matches_tertiary && seen_er_tertiary_names.insert(species_key));
                     if is_new_sonata_species && try_add(&mut selected, &mut chosen_ids, item.echo) {
                         added_er += 1;
                         tier_cum_er += item.er_bonus;
@@ -1155,8 +1250,8 @@ where
     }
 
     // Pass 2: Ensure best-scoring representative for distinct Sonata species across cost tiers
-    // for BOTH primary and secondary Sonata sets (interleaved across sets and tiers so neither
-    // crowds out the other).
+    // for primary, secondary, and tertiary Sonata sets (interleaved across sets and tiers so
+    // none crowds out the others).
     if has_any_sonata {
         let mut seen_primary: HashSet<String> = selected
             .iter()
@@ -1168,12 +1263,19 @@ where
             .filter(|e| sonata_matches(e, sec_sonata_set))
             .map(|e| normalize_species_key(&e.name))
             .collect();
+        let mut seen_tertiary: HashSet<String> = selected
+            .iter()
+            .filter(|e| sonata_matches(e, ter_sonata_set))
+            .map(|e| normalize_species_key(&e.name))
+            .collect();
 
         let primary_tier_limit = usize::from(req_sonata_count).max(4);
         let secondary_tier_limit = usize::from(sec_sonata_count).max(3);
+        let tertiary_tier_limit = usize::from(ter_sonata_count).max(3);
 
         let mut primary_tiers: [Vec<&ScoredEcho<'a>>; 3] = [Vec::new(), Vec::new(), Vec::new()];
         let mut secondary_tiers: [Vec<&ScoredEcho<'a>>; 3] = [Vec::new(), Vec::new(), Vec::new()];
+        let mut tertiary_tiers: [Vec<&ScoredEcho<'a>>; 3] = [Vec::new(), Vec::new(), Vec::new()];
         for item in &scored {
             let idx = match item.echo.cost {
                 EchoCost::Cost4 => 0,
@@ -1184,9 +1286,15 @@ where
                 primary_tiers[idx].push(item);
             } else if item.matches_secondary {
                 secondary_tiers[idx].push(item);
+            } else if item.matches_tertiary {
+                tertiary_tiers[idx].push(item);
             }
         }
-        for list in primary_tiers.iter_mut().chain(secondary_tiers.iter_mut()) {
+        for list in primary_tiers
+            .iter_mut()
+            .chain(secondary_tiers.iter_mut())
+            .chain(tertiary_tiers.iter_mut())
+        {
             list.sort_by(|a, b| {
                 b.solo_score
                     .total_cmp(&a.solo_score)
@@ -1196,8 +1304,10 @@ where
 
         let mut p_cursors = [0usize; 3];
         let mut s_cursors = [0usize; 3];
+        let mut t_cursors = [0usize; 3];
         let mut p_added = [0usize; 3];
         let mut s_added = [0usize; 3];
+        let mut t_added = [0usize; 3];
 
         while selected.len() < LARGE_INVENTORY_CANDIDATE_CAP {
             let mut progressed = false;
@@ -1234,6 +1344,22 @@ where
                 if selected.len() >= LARGE_INVENTORY_CANDIDATE_CAP {
                     break;
                 }
+                if ter_sonata_set.is_some() && t_added[tier_idx] < tertiary_tier_limit {
+                    while t_cursors[tier_idx] < tertiary_tiers[tier_idx].len() {
+                        let item = tertiary_tiers[tier_idx][t_cursors[tier_idx]];
+                        t_cursors[tier_idx] += 1;
+                        if seen_tertiary.insert(normalize_species_key(&item.echo.name))
+                            && try_add(&mut selected, &mut chosen_ids, item.echo)
+                        {
+                            t_added[tier_idx] += 1;
+                            progressed = true;
+                            break;
+                        }
+                    }
+                }
+                if selected.len() >= LARGE_INVENTORY_CANDIDATE_CAP {
+                    break;
+                }
             }
             if !progressed {
                 break;
@@ -1252,8 +1378,11 @@ where
             best_per_main_stat
                 .entry(key)
                 .and_modify(|existing| {
-                    let item_match = item.matches_primary || item.matches_secondary;
-                    let existing_match = existing.matches_primary || existing.matches_secondary;
+                    let item_match =
+                        item.matches_primary || item.matches_secondary || item.matches_tertiary;
+                    let existing_match = existing.matches_primary
+                        || existing.matches_secondary
+                        || existing.matches_tertiary;
                     let better = item
                         .solo_score
                         .total_cmp(&existing.solo_score)
@@ -1269,8 +1398,8 @@ where
 
         let mut diverse: Vec<&ScoredEcho<'a>> = best_per_main_stat.into_values().collect();
         diverse.sort_by(|a, b| {
-            let a_match = a.matches_primary || a.matches_secondary;
-            let b_match = b.matches_primary || b.matches_secondary;
+            let a_match = a.matches_primary || a.matches_secondary || a.matches_tertiary;
+            let b_match = b.matches_primary || b.matches_secondary || b.matches_tertiary;
             b.solo_score
                 .total_cmp(&a.solo_score)
                 .then_with(|| b_match.cmp(&a_match))
@@ -1296,8 +1425,8 @@ where
     }
     for list in &mut tier_lists {
         list.sort_by(|a, b| {
-            let a_match = a.matches_primary || a.matches_secondary;
-            let b_match = b.matches_primary || b.matches_secondary;
+            let a_match = a.matches_primary || a.matches_secondary || a.matches_tertiary;
+            let b_match = b.matches_primary || b.matches_secondary || b.matches_tertiary;
             b.solo_score
                 .total_cmp(&a.solo_score)
                 .then_with(|| b_match.cmp(&a_match))
@@ -1335,6 +1464,7 @@ fn dfs_search<'a, F>(
     current_er: f64,
     distinct_primary: u8,
     distinct_secondary: u8,
+    distinct_tertiary: u8,
     ctx: &mut DfsContext<'a, F>,
 ) where
     F: Fn(&[&Echo]) -> f64,
@@ -1342,6 +1472,7 @@ fn dfs_search<'a, F>(
     if !ctx.current.is_empty()
         && distinct_primary >= ctx.req_primary_count
         && distinct_secondary >= ctx.req_secondary_count
+        && distinct_tertiary >= ctx.req_tertiary_count
         && current_er + ER_EPSILON >= ctx.min_er
     {
         let score = (ctx.score_fn)(&ctx.current);
@@ -1368,7 +1499,9 @@ fn dfs_search<'a, F>(
 
     let needed_primary = ctx.req_primary_count.saturating_sub(distinct_primary);
     let needed_secondary = ctx.req_secondary_count.saturating_sub(distinct_secondary);
-    let total_needed = usize::from(needed_primary) + usize::from(needed_secondary);
+    let needed_tertiary = ctx.req_tertiary_count.saturating_sub(distinct_tertiary);
+    let total_needed =
+        usize::from(needed_primary) + usize::from(needed_secondary) + usize::from(needed_tertiary);
     if total_needed > rem_slots {
         return;
     }
@@ -1378,6 +1511,7 @@ fn dfs_search<'a, F>(
     for i in start..ctx.candidates.len() {
         if needed_primary > ctx.suffix_primary_matches[i]
             || needed_secondary > ctx.suffix_secondary_matches[i]
+            || needed_tertiary > ctx.suffix_tertiary_matches[i]
         {
             break;
         }
@@ -1398,9 +1532,15 @@ fn dfs_search<'a, F>(
             cand.secondary_sonata_name_id,
             Some(nid) if ctx.secondary_name_counts[nid] == 0
         );
+        let added_tertiary = matches!(
+            cand.tertiary_sonata_name_id,
+            Some(nid) if ctx.tertiary_name_counts[nid] == 0
+        );
 
         if must_advance_sonata
-            && !((added_primary && needed_primary > 0) || (added_secondary && needed_secondary > 0))
+            && !((added_primary && needed_primary > 0)
+                || (added_secondary && needed_secondary > 0)
+                || (added_tertiary && needed_tertiary > 0))
         {
             continue;
         }
@@ -1412,6 +1552,9 @@ fn dfs_search<'a, F>(
         if let Some(nid) = cand.secondary_sonata_name_id {
             ctx.secondary_name_counts[nid] += 1;
         }
+        if let Some(nid) = cand.tertiary_sonata_name_id {
+            ctx.tertiary_name_counts[nid] += 1;
+        }
 
         dfs_search(
             i + 1,
@@ -1419,6 +1562,7 @@ fn dfs_search<'a, F>(
             current_er + cand.er_bonus,
             distinct_primary + u8::from(added_primary),
             distinct_secondary + u8::from(added_secondary),
+            distinct_tertiary + u8::from(added_tertiary),
             ctx,
         );
 
@@ -1427,6 +1571,9 @@ fn dfs_search<'a, F>(
         }
         if let Some(nid) = cand.secondary_sonata_name_id {
             ctx.secondary_name_counts[nid] -= 1;
+        }
+        if let Some(nid) = cand.tertiary_sonata_name_id {
+            ctx.tertiary_name_counts[nid] -= 1;
         }
         ctx.current.pop();
     }
@@ -4199,6 +4346,7 @@ mod tests {
             resonator_id: None,
             top_n: 3,
             project_unmaxed_to_25: false,
+            ..OptimizerConstraints::default()
         };
 
         let results = optimize_echoes(&inventory, &constraints, |loadout| {
@@ -5741,5 +5889,326 @@ mod tests {
             .stock_verdict
             .as_deref()
             .is_some_and(|v| v.contains("Stock ×4")));
+    }
+
+    #[test]
+    fn optimizer_supports_1p_plus_2p_plus_2p_triple_split_with_distinct_species_and_validation() {
+        let desired = [SubstatKind::CritRate, SubstatKind::CritDmg];
+
+        let inventory = vec![
+            // 1p Shadow of Shattered Dreams (Cost 4)
+            make_echo(
+                "sosd_c4",
+                "Reminiscence - Nightmare: Adam Smasher",
+                EchoCost::Cost4,
+                "Shadow of Shattered Dreams",
+                MainStatKind::CritDmg,
+                0.44,
+                vec![
+                    SubstatRoll {
+                        kind: SubstatKind::CritRate,
+                        value: 0.093,
+                    },
+                    SubstatRoll {
+                        kind: SubstatKind::CritDmg,
+                        value: 0.186,
+                    },
+                ],
+            ),
+            // Two duplicate-species Void Thunder Cost-3 (only ONE may count toward 2p!)
+            make_echo(
+                "vt_c3_dup_1",
+                "Flautist",
+                EchoCost::Cost3,
+                "Void Thunder",
+                MainStatKind::ElementalDmg(Element::Electro),
+                0.30,
+                vec![SubstatRoll {
+                    kind: SubstatKind::CritRate,
+                    value: 0.105,
+                }],
+            ),
+            make_echo(
+                "vt_c3_dup_2",
+                "flautist",
+                EchoCost::Cost3,
+                "Void Thunder",
+                MainStatKind::ElementalDmg(Element::Electro),
+                0.30,
+                vec![SubstatRoll {
+                    kind: SubstatKind::CritDmg,
+                    value: 0.210,
+                }],
+            ),
+            // Distinct Void Thunder Cost-3
+            make_echo(
+                "vt_c3_distinct",
+                "Violet-Feathered Heron",
+                EchoCost::Cost3,
+                "Void Thunder",
+                MainStatKind::ElementalDmg(Element::Electro),
+                0.30,
+                vec![SubstatRoll {
+                    kind: SubstatKind::CritRate,
+                    value: 0.075,
+                }],
+            ),
+            // Two duplicate-species Lingering Tunes Cost-1 (only ONE may count toward 2p!)
+            make_echo(
+                "lt_c1_dup_1",
+                "Zig Zag",
+                EchoCost::Cost1,
+                "Lingering Tunes",
+                MainStatKind::AtkPct,
+                0.18,
+                vec![SubstatRoll {
+                    kind: SubstatKind::CritRate,
+                    value: 0.105,
+                }],
+            ),
+            make_echo(
+                "lt_c1_dup_2",
+                "zig zag",
+                EchoCost::Cost1,
+                "Lingering Tunes",
+                MainStatKind::AtkPct,
+                0.18,
+                vec![SubstatRoll {
+                    kind: SubstatKind::CritDmg,
+                    value: 0.210,
+                }],
+            ),
+            // Distinct Lingering Tunes Cost-1
+            make_echo(
+                "lt_c1_distinct",
+                "Whiff Whaff",
+                EchoCost::Cost1,
+                "Lingering Tunes",
+                MainStatKind::AtkPct,
+                0.18,
+                vec![SubstatRoll {
+                    kind: SubstatKind::CritRate,
+                    value: 0.069,
+                }],
+            ),
+            // Godroll off-set trap that must be excluded by 1+2+2=5 exact slot constraint
+            make_echo(
+                "off_c1_godroll",
+                "Off Set Trap",
+                EchoCost::Cost1,
+                "Moonlit Clouds",
+                MainStatKind::AtkPct,
+                0.18,
+                vec![
+                    SubstatRoll {
+                        kind: SubstatKind::CritRate,
+                        value: 0.105,
+                    },
+                    SubstatRoll {
+                        kind: SubstatKind::CritDmg,
+                        value: 0.210,
+                    },
+                ],
+            ),
+        ];
+
+        let constraints = OptimizerConstraints {
+            max_cost: 12,
+            max_slots: 5,
+            required_sonata: Some(("Shadow of Shattered Dreams".to_string(), 1)),
+            secondary_sonata_set: Some("Void Thunder".to_string()),
+            secondary_sonata_pieces: Some(2),
+            tertiary_sonata_set: Some("Lingering Tunes".to_string()),
+            tertiary_sonata_pieces: Some(2),
+            ..OptimizerConstraints::default()
+        };
+
+        let results = optimize_echoes(&inventory, &constraints, |loadout| {
+            loadout.iter().map(|e| e.roll_value_score(&desired)).sum()
+        })
+        .expect("1p+2p+2p triple split should solve cleanly");
+
+        let best = &results[0];
+        assert_eq!(best.echo_ids.len(), 5);
+        assert_eq!(best.total_cost, 12);
+        assert!(best.echo_ids.contains(&"sosd_c4".to_string()));
+        assert!(best.echo_ids.contains(&"vt_c3_distinct".to_string()));
+        assert_eq!(
+            best.echo_ids
+                .iter()
+                .filter(|id| id.starts_with("vt_c3_dup_"))
+                .count(),
+            1
+        );
+        assert!(best.echo_ids.contains(&"lt_c1_distinct".to_string()));
+        assert_eq!(
+            best.echo_ids
+                .iter()
+                .filter(|id| id.starts_with("lt_c1_dup_"))
+                .count(),
+            1
+        );
+        assert!(!best.echo_ids.contains(&"off_c1_godroll".to_string()));
+
+        // Validation: reject primary + secondary + tertiary > 5
+        let over_5 = OptimizerConstraints {
+            required_sonata: Some(("Shadow of Shattered Dreams".to_string(), 2)),
+            ..constraints.clone()
+        };
+        assert!(matches!(
+            optimize_echoes(&inventory, &over_5, |_| 1.0),
+            Err(DomainError::InvalidEchoConstraint(_))
+        ));
+
+        // Validation: reject duplicate tertiary == secondary
+        let dup_sec_ter = OptimizerConstraints {
+            tertiary_sonata_set: Some("void_thunder".to_string()),
+            ..constraints.clone()
+        };
+        assert!(matches!(
+            optimize_echoes(&inventory, &dup_sec_ter, |_| 1.0),
+            Err(DomainError::InvalidEchoConstraint(_))
+        ));
+
+        // Validation: reject duplicate tertiary == primary
+        let dup_pri_ter = OptimizerConstraints {
+            tertiary_sonata_set: Some("shadow_of_shattered_dreams".to_string()),
+            ..constraints.clone()
+        };
+        assert!(matches!(
+            optimize_echoes(&inventory, &dup_pri_ter, |_| 1.0),
+            Err(DomainError::InvalidEchoConstraint(_))
+        ));
+
+        // Validation: reject empty tertiary_sonata_set and 0 tertiary pieces
+        let empty_ter = OptimizerConstraints {
+            tertiary_sonata_set: Some("   ".to_string()),
+            ..constraints.clone()
+        };
+        assert!(matches!(
+            optimize_echoes(&inventory, &empty_ter, |_| 1.0),
+            Err(DomainError::InvalidEchoConstraint(_))
+        ));
+        let zero_ter = OptimizerConstraints {
+            tertiary_sonata_pieces: Some(0),
+            ..constraints
+        };
+        assert!(matches!(
+            optimize_echoes(&inventory, &zero_ter, |_| 1.0),
+            Err(DomainError::InvalidEchoConstraint(_))
+        ));
+    }
+
+    #[test]
+    fn optimizer_large_pool_preserves_all_three_sonata_sets_for_1p_2p_2p() {
+        let desired = [SubstatKind::CritRate, SubstatKind::CritDmg];
+        let mut inventory = Vec::with_capacity(42);
+
+        // 30 high-RV Void Thunder echoes (> candidate cap 24) that would drown out 1p & tertiary
+        // if Pass 2 pruning did not interleave all three Sonata sets.
+        for i in 0..30usize {
+            let cost = match i % 3 {
+                0 => EchoCost::Cost4,
+                1 => EchoCost::Cost3,
+                _ => EchoCost::Cost1,
+            };
+            inventory.push(make_echo(
+                &format!("vt_flood_{i}"),
+                &format!("VT Species {i}"),
+                cost,
+                "Void Thunder",
+                match cost {
+                    EchoCost::Cost4 => MainStatKind::CritRate,
+                    EchoCost::Cost3 => MainStatKind::ElementalDmg(Element::Electro),
+                    EchoCost::Cost1 => MainStatKind::AtkPct,
+                },
+                canonical_lv25_main_stat_value(
+                    cost,
+                    match cost {
+                        EchoCost::Cost4 => MainStatKind::CritRate,
+                        EchoCost::Cost3 => MainStatKind::ElementalDmg(Element::Electro),
+                        EchoCost::Cost1 => MainStatKind::AtkPct,
+                    },
+                ),
+                vec![
+                    SubstatRoll {
+                        kind: SubstatKind::CritRate,
+                        value: 0.105,
+                    },
+                    SubstatRoll {
+                        kind: SubstatKind::CritDmg,
+                        value: 0.210,
+                    },
+                ],
+            ));
+        }
+
+        // Modest 1p Shadow of Shattered Dreams Cost-4 + 2 distinct Lingering Tunes Cost-1
+        inventory.push(make_echo(
+            "adam_c4",
+            "Reminiscence - Nightmare: Adam Smasher",
+            EchoCost::Cost4,
+            "Shadow of Shattered Dreams",
+            MainStatKind::CritDmg,
+            0.44,
+            vec![SubstatRoll {
+                kind: SubstatKind::CritRate,
+                value: 0.063,
+            }],
+        ));
+        inventory.push(make_echo(
+            "lt_c1_a",
+            "Zig Zag",
+            EchoCost::Cost1,
+            "Lingering Tunes",
+            MainStatKind::AtkPct,
+            0.18,
+            vec![SubstatRoll {
+                kind: SubstatKind::CritRate,
+                value: 0.063,
+            }],
+        ));
+        inventory.push(make_echo(
+            "lt_c1_b",
+            "Whiff Whaff",
+            EchoCost::Cost1,
+            "Lingering Tunes",
+            MainStatKind::AtkPct,
+            0.18,
+            vec![SubstatRoll {
+                kind: SubstatKind::CritRate,
+                value: 0.063,
+            }],
+        ));
+
+        let constraints = OptimizerConstraints {
+            max_cost: 12,
+            max_slots: 5,
+            required_sonata: Some(("Shadow of Shattered Dreams".to_string(), 1)),
+            secondary_sonata_set: Some("Void Thunder".to_string()),
+            secondary_sonata_pieces: Some(2),
+            tertiary_sonata_set: Some("Lingering Tunes".to_string()),
+            tertiary_sonata_pieces: Some(2),
+            ..OptimizerConstraints::default()
+        };
+
+        let results = optimize_echoes(&inventory, &constraints, |loadout| {
+            loadout.iter().map(|e| e.roll_value_score(&desired)).sum()
+        })
+        .expect("large pool 1p+2p+2p must preserve primary, secondary, and tertiary sets");
+
+        let best = &results[0];
+        assert_eq!(best.echo_ids.len(), 5);
+        assert!(best.total_cost <= 12);
+        assert!(best.echo_ids.contains(&"adam_c4".to_string()));
+        assert!(best.echo_ids.contains(&"lt_c1_a".to_string()));
+        assert!(best.echo_ids.contains(&"lt_c1_b".to_string()));
+        assert_eq!(
+            best.echo_ids
+                .iter()
+                .filter(|id| id.starts_with("vt_flood_"))
+                .count(),
+            2
+        );
     }
 }

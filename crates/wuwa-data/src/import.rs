@@ -6,7 +6,8 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use wuwa_domain::echo::{
-    legal_main_stat_range_for_cost, Echo, EchoCost, MainStatKind, SubstatKind, SubstatRoll,
+    legal_main_stat_range_for_cost, normalize_species_key, Echo, EchoCost, MainStatKind,
+    SubstatKind, SubstatRoll,
 };
 use wuwa_domain::model::Element;
 
@@ -1431,7 +1432,7 @@ pub fn levenshtein_distance(a: &str, b: &str) -> usize {
     prev[b_len]
 }
 
-/// Built-in canonical list of all 30 official Wuthering Waves (1.0–3.8) Echo Sonata set names.
+/// Built-in canonical list of all 36 official Wuthering Waves (1.0–3.9+) Echo Sonata set names.
 pub const KNOWN_SONATA_SET_NAMES: &[&str] = &[
     "Celestial Light",
     "Freezing Frost",
@@ -1463,6 +1464,12 @@ pub const KNOWN_SONATA_SET_NAMES: &[&str] = &[
     "Trailblazing Star",
     "Wishes of Quiet Snowfall",
     "Reel of Spliced Memories",
+    "Shadow of Shattered Dreams",
+    "Heart of Evil's Purge",
+    "Lamp of Nether Road",
+    "Flower of Tinged Yearning",
+    "Heart of Sworn Vigil",
+    "Flash of Electric Reflection",
 ];
 
 /// Canonical display names of known 4-cost / 3-cost Main-Slot and commonly scanned WuWa Echoes.
@@ -3208,8 +3215,301 @@ fn is_exact_legal_flat_hp(value: f64) -> bool {
         .any(|&tier| (tier - value).abs() < 1e-9)
 }
 
+/// Returns `true` when `value` matches an exact legal 5-star Wuthering Waves substat roll tier
+/// for `kind` (within `1e-4` for percentage substats or `0.5` for flat substats).
+#[must_use]
+pub fn is_exact_legal_substat_roll(kind: SubstatKind, value: f64) -> bool {
+    if !value.is_finite() {
+        return false;
+    }
+    let tol = if is_flat_substat(kind) { 0.5 } else { 1e-4 };
+    kind.legal_roll_values()
+        .iter()
+        .any(|&tier| (tier - value).abs() <= tol)
+}
+
+/// Validates and recovers a labeled WuWa substat roll against the exact discrete 5-star roll table.
+///
+/// - Snaps exact/single-digit-glitch readings to their canonical legal tier via
+///   [`SubstatKind::snap_ocr_value`].
+/// - For percentage substats, recovers dropped decimal points across all disjoint OCR scales
+///   (e.g. `Crit. Rate 81%` -> `0.81 / 10 = 0.081`, `Crit. DMG 162%` -> `1.62 / 10 = 0.162`,
+///   `Energy Regen 108%` -> `1.08 / 10 = 0.108`, or raw unnormalized `8.1` / `81.0` / `162.0`).
+/// - Returns `value` unchanged if no unique canonical tier matches (never mangles custom inputs).
+#[must_use]
+pub fn snap_or_recover_substat_roll(kind: SubstatKind, value: f64) -> f64 {
+    if !value.is_finite() {
+        return value;
+    }
+    if let Some(snapped) = kind.snap_ocr_value(value) {
+        return snapped;
+    }
+    if !is_flat_substat(kind) {
+        for divisor in [10.0, 100.0, 1000.0] {
+            if let Some(snapped) = kind.snap_ocr_value(value / divisor) {
+                return snapped;
+            }
+        }
+    }
+    value
+}
+
+/// Estimates an Echo's upgrade level (`0..=25`) from its primary main stat value using the
+/// linear Lv0..Lv25 5-star scaling table in [`legal_main_stat_range_for_cost`].
+#[must_use]
+pub fn estimate_echo_level(
+    cost: EchoCost,
+    main_stat_kind: MainStatKind,
+    main_stat_value: f64,
+) -> Option<u8> {
+    if !main_stat_value.is_finite() {
+        return None;
+    }
+    let (min_tol, max_tol) = legal_main_stat_range_for_cost(cost, main_stat_kind)?;
+    const RANGE_TOL: f64 = 0.005;
+    let lv0 = min_tol + RANGE_TOL;
+    let lv25 = max_tol - RANGE_TOL;
+    let span = lv25 - lv0;
+    if span <= 1e-6 || main_stat_value < min_tol - 1e-6 || main_stat_value > max_tol + 1e-6 {
+        return None;
+    }
+    let ratio = ((main_stat_value - lv0) / span).clamp(0.0, 1.0);
+    Some((ratio * 25.0).round() as u8)
+}
+
+/// Returns the maximum number of unlocked substats (`0..=5`) allowed at an Echo's `level` (`0..=25`).
+#[must_use]
+pub const fn expected_substat_count(level: u8) -> usize {
+    let clamped = if level > 25 { 25 } else { level };
+    (clamped / 5) as usize
+}
+
+/// Recovers standalone unlabeled Flat HP substat rows (`320`, `360`, `390`, `430`, `470`, `510`,
+/// `540`, `580` — a 100% exclusive WuWa substat range) from `raw_lines` when `"HP"` was obscured
+/// by background motion, ONLY if `FlatHp` is not already present and `substats.len() < max_substats`.
+///
+/// Returns the number of recovered substats (`0` or `1`).
+pub fn recover_unlabeled_unique_substats(
+    raw_lines: &[&str],
+    substats: &mut Vec<SubstatRoll>,
+    max_substats: usize,
+) -> usize {
+    let cap = max_substats.min(5);
+    if substats.len() >= cap || substats.iter().any(|roll| roll.kind == SubstatKind::FlatHp) {
+        return 0;
+    }
+
+    for &line in raw_lines {
+        let stripped = strip_bullet_prefix(line.trim());
+        if stripped.is_empty() || stripped.starts_with('+') {
+            continue;
+        }
+        if let Ok((value, false)) = parse_numeric_str(stripped) {
+            if is_exact_legal_flat_hp(value) {
+                substats.push(SubstatRoll {
+                    kind: SubstatKind::FlatHp,
+                    value: SubstatKind::FlatHp.snap_ocr_value(value).unwrap_or(value),
+                });
+                return 1;
+            }
+        }
+    }
+
+    0
+}
+
+fn is_unknown_echo_sonata(sonata: &str) -> bool {
+    let trimmed = sonata.trim();
+    trimmed.is_empty() || trimmed.eq_ignore_ascii_case("unknown")
+}
+
+fn is_unknown_echo_species_name(name: &str) -> bool {
+    let trimmed = name.trim();
+    trimmed.is_empty()
+        || trimmed.eq_ignore_ascii_case("unknown")
+        || trimmed.eq_ignore_ascii_case("unknown echo")
+        || trimmed.starts_with("Echo #")
+}
+
+fn substat_values_match(kind: SubstatKind, a: f64, b: f64) -> bool {
+    let tol = if is_flat_substat(kind) { 1.0 } else { 2e-4 };
+    (a - b).abs() <= tol
+}
+
+fn substat_within_bounds(roll: SubstatRoll) -> bool {
+    if !roll.value.is_finite() || roll.value <= 0.0 {
+        return false;
+    }
+    let b = roll.kind.roll_bounds();
+    roll.value >= b.min - 1e-4 && roll.value <= b.max + 1e-4
+}
+
+/// Returns `true` when two Echo observations `a` and `b` refer to the same underlying Echo
+/// across consecutive/multi-frame scans (same normalized species name, cost, main stat/level,
+/// compatible Sonata, and non-conflicting substats whose union fits within the level cap).
+#[must_use]
+pub fn echoes_match_for_consensus(a: &Echo, b: &Echo) -> bool {
+    if a.cost != b.cost || a.main_stat_kind != b.main_stat_kind {
+        return false;
+    }
+    if (a.main_stat_value - b.main_stat_value).abs() > 1e-3 {
+        return false;
+    }
+    let a_known_species = !is_unknown_echo_species_name(&a.name);
+    let b_known_species = !is_unknown_echo_species_name(&b.name);
+    if a_known_species
+        && b_known_species
+        && normalize_species_key(&a.name) != normalize_species_key(&b.name)
+    {
+        return false;
+    }
+    if !is_unknown_echo_sonata(&a.sonata_set)
+        && !is_unknown_echo_sonata(&b.sonata_set)
+        && !a
+            .sonata_set
+            .trim()
+            .eq_ignore_ascii_case(b.sonata_set.trim())
+    {
+        return false;
+    }
+
+    let max_substats = estimate_echo_level(a.cost, a.main_stat_kind, a.main_stat_value)
+        .map_or(5, expected_substat_count)
+        .max(a.substats.len())
+        .max(b.substats.len())
+        .min(5);
+
+    if a.substats.is_empty() && b.substats.is_empty() {
+        return true;
+    }
+
+    let mut union_kinds: Vec<SubstatKind> = Vec::with_capacity(5);
+    let mut shared_compatible = 0usize;
+
+    for ra in &a.substats {
+        if !union_kinds.contains(&ra.kind) {
+            union_kinds.push(ra.kind);
+        }
+    }
+
+    for rb in &b.substats {
+        if let Some(ra) = a.substats.iter().find(|r| r.kind == rb.kind) {
+            let va = snap_or_recover_substat_roll(ra.kind, ra.value);
+            let vb = snap_or_recover_substat_roll(rb.kind, rb.value);
+            if substat_values_match(ra.kind, va, vb) {
+                shared_compatible += 1;
+            } else if is_exact_legal_substat_roll(ra.kind, va)
+                && is_exact_legal_substat_roll(rb.kind, vb)
+            {
+                // Two distinct exact legal roll tiers for the same substat kind -> different Echoes!
+                return false;
+            } else {
+                // One side is an OCR glitch (off-table value) while the other is legal: compatible!
+                shared_compatible += 1;
+            }
+        } else {
+            union_kinds.push(rb.kind);
+        }
+    }
+
+    if union_kinds.len() > max_substats {
+        return false;
+    }
+
+    // Require concrete substat overlap when both observations have multiple substats so two
+    // different low-level Echoes with disjoint substat lines never collapse into one.
+    if a.substats.len() >= 2 && b.substats.len() >= 2 && shared_compatible == 0 {
+        return false;
+    }
+    if a.substats.len() >= 3 && b.substats.len() >= 3 && shared_compatible < 2 {
+        return false;
+    }
+
+    true
+}
+
+/// Deterministically merges two observations (`base` and `incoming`) of the same Echo across
+/// multiple frames or OCR passes:
+/// - Preserves known species name over `"Unknown Echo"` / empty.
+/// - Preserves known Sonata set over `"Unknown"` / empty.
+/// - Preserves known `locked_by_resonator` (`owner_resonator_id`) over `None`.
+/// - Unions substats (snapping & preferring values matching the exact discrete WuWa roll table,
+///   capped at `expected_substat_count(level)`).
+/// - Preserves the higher `quantity` (`owned_count`) for stacked `+0` Echoes.
+#[must_use]
+pub fn merge_echo_frame_consensus(base: &Echo, incoming: &Echo) -> Echo {
+    let mut merged = base.clone();
+
+    if merged.id.trim().is_empty() && !incoming.id.trim().is_empty() {
+        merged.id = incoming.id.clone();
+    }
+    if is_unknown_echo_species_name(&merged.name) && !is_unknown_echo_species_name(&incoming.name) {
+        merged.name = incoming.name.clone();
+    }
+    if is_unknown_echo_sonata(&merged.sonata_set) && !is_unknown_echo_sonata(&incoming.sonata_set) {
+        merged.sonata_set = incoming.sonata_set.clone();
+    }
+    if merged.locked_by_resonator.is_none() && incoming.locked_by_resonator.is_some() {
+        merged.locked_by_resonator = incoming.locked_by_resonator.clone();
+    }
+    merged.quantity = merged.quantity.max(incoming.quantity).clamp(1, 999);
+
+    let max_substats =
+        estimate_echo_level(merged.cost, merged.main_stat_kind, merged.main_stat_value)
+            .map_or(5, expected_substat_count)
+            .min(5);
+
+    let mut consensus_substats: Vec<SubstatRoll> = Vec::with_capacity(max_substats);
+    for roll in &base.substats {
+        if consensus_substats.len() >= max_substats {
+            break;
+        }
+        let snapped = SubstatRoll {
+            kind: roll.kind,
+            value: snap_or_recover_substat_roll(roll.kind, roll.value),
+        };
+        if !consensus_substats.iter().any(|r| r.kind == snapped.kind) {
+            consensus_substats.push(snapped);
+        }
+    }
+
+    for roll in &incoming.substats {
+        let snapped = SubstatRoll {
+            kind: roll.kind,
+            value: snap_or_recover_substat_roll(roll.kind, roll.value),
+        };
+        if let Some(existing) = consensus_substats
+            .iter_mut()
+            .find(|r| r.kind == snapped.kind)
+        {
+            let existing_exact = is_exact_legal_substat_roll(existing.kind, existing.value);
+            let incoming_exact = is_exact_legal_substat_roll(snapped.kind, snapped.value);
+            if (!existing_exact && incoming_exact)
+                || (!existing_exact
+                    && !incoming_exact
+                    && !substat_within_bounds(*existing)
+                    && substat_within_bounds(snapped))
+            {
+                *existing = snapped;
+            }
+        } else if consensus_substats.len() < max_substats && substat_within_bounds(snapped) {
+            consensus_substats.push(snapped);
+        }
+    }
+
+    merged.substats = consensus_substats;
+    merged
+}
+
 fn can_recover_flat_hp_substat(draft: &DiscordEchoDraft) -> bool {
-    draft.main_stat.is_some()
+    let Some((main_kind, main_val)) = draft.main_stat else {
+        return false;
+    };
+    let max_substats = draft
+        .cost
+        .and_then(|c| estimate_echo_level(c, main_kind, main_val))
+        .map_or(5, expected_substat_count);
+    draft.substats.len() < max_substats
         && !draft
             .substats
             .iter()
@@ -3532,15 +3832,7 @@ fn process_discord_echo_line(line: &str, draft: &mut DiscordEchoDraft, warnings:
                         }
                     }
                 }
-                if let Some(snapped) = roll.kind.snap_ocr_value(roll.value) {
-                    roll.value = snapped;
-                } else if !is_flat_substat(roll.kind) {
-                    // Recover dropped decimal points in `< 10%` OCR substats (e.g. `ATK 79%` ->
-                    // `0.79 / 10.0 = 0.079`, `Crit. Rate 87%` -> `0.87 / 10.0 = 0.087`).
-                    if let Some(snapped) = roll.kind.snap_ocr_value(roll.value / 10.0) {
-                        roll.value = snapped;
-                    }
-                }
+                roll.value = snap_or_recover_substat_roll(roll.kind, roll.value);
                 draft.substats.push(roll);
             }
             Err(err) => {
@@ -4234,6 +4526,7 @@ struct NameMatchCandidate<'a> {
     word_count: usize,
     allow_leading_il1: bool,
     is_weapon: bool,
+    rarity: Option<u8>,
     requires_hash_or_digit: bool,
     required_digits: String,
 }
@@ -4264,16 +4557,29 @@ struct MatchScore {
     distance: usize,
     /// Candidate key length (longer is preferred on tie).
     cand_len: usize,
+    /// Scaled Tier-3 fuzzy score (`(similarity + rarity_bonus) * 10_000`, higher is better).
+    /// Unused (`0`) for exact/substring tiers (`0..=2`) so rarity hints NEVER override exact matches.
+    fuzzy_score_scaled: i32,
 }
 
 impl MatchScore {
     fn is_strictly_better_than(self, other: Self) -> bool {
-        (self.tier, self.distance, std::cmp::Reverse(self.cand_len))
-            < (
-                other.tier,
+        if self.tier != other.tier {
+            return self.tier < other.tier;
+        }
+        if self.tier == 3 {
+            return (
+                std::cmp::Reverse(self.fuzzy_score_scaled),
+                self.distance,
+                std::cmp::Reverse(self.cand_len),
+            ) < (
+                std::cmp::Reverse(other.fuzzy_score_scaled),
                 other.distance,
                 std::cmp::Reverse(other.cand_len),
-            )
+            );
+        }
+        (self.distance, std::cmp::Reverse(self.cand_len))
+            < (other.distance, std::cmp::Reverse(other.cand_len))
     }
 }
 
@@ -4291,6 +4597,7 @@ fn build_resonator_candidates(dataset: &StaticDataset) -> Vec<NameMatchCandidate
                 word_count: words.len().max(1),
                 allow_leading_il1: true,
                 is_weapon: false,
+                rarity: Some(r.rarity),
                 requires_hash_or_digit: false,
                 required_digits: String::new(),
             }
@@ -4318,6 +4625,7 @@ fn build_weapon_candidates(dataset: &StaticDataset) -> Vec<NameMatchCandidate<'_
                 word_count: words.len().max(1),
                 allow_leading_il1: false,
                 is_weapon: true,
+                rarity: Some(w.rarity),
                 requires_hash_or_digit,
                 required_digits,
             }
@@ -4341,6 +4649,7 @@ fn score_line_against_candidate(
     line_key: &str,
     line_words: &[String],
     cand: &NameMatchCandidate<'_>,
+    rarity_hint: Option<u8>,
 ) -> Option<MatchScore> {
     if line_key.is_empty() || cand.key.is_empty() {
         return None;
@@ -4359,6 +4668,7 @@ fn score_line_against_candidate(
                 tier: 0,
                 distance: 0,
                 cand_len,
+                fuzzy_score_scaled: 0,
             });
         }
         if cand.allow_leading_il1
@@ -4369,6 +4679,7 @@ fn score_line_against_candidate(
                 tier: 0,
                 distance: 1,
                 cand_len,
+                fuzzy_score_scaled: 0,
             });
         }
     }
@@ -4393,6 +4704,7 @@ fn score_line_against_candidate(
                     tier: 1,
                     distance: 0,
                     cand_len,
+                    fuzzy_score_scaled: 0,
                 });
             }
             if cand.allow_leading_il1
@@ -4403,6 +4715,7 @@ fn score_line_against_candidate(
                     tier: 1,
                     distance: 1,
                     cand_len,
+                    fuzzy_score_scaled: 0,
                 });
             }
         }
@@ -4415,6 +4728,7 @@ fn score_line_against_candidate(
             tier: 2,
             distance: 0,
             cand_len,
+            fuzzy_score_scaled: 0,
         });
     }
 
@@ -4462,16 +4776,34 @@ fn score_line_against_candidate(
         }
     }
 
-    best_dist.map(|distance| MatchScore {
-        tier: 3,
-        distance,
-        cand_len,
+    best_dist.map(|distance| {
+        let base_sim = 1.0 - (distance as f64 / cand_len.max(1) as f64);
+        let rarity_bonus = if cand.is_weapon && rarity_hint.is_some() && cand.rarity == rarity_hint
+        {
+            0.08
+        } else {
+            0.0
+        };
+        MatchScore {
+            tier: 3,
+            distance,
+            cand_len,
+            fuzzy_score_scaled: ((base_sim + rarity_bonus) * 10_000.0).round() as i32,
+        }
     })
 }
 
 fn match_best_candidate<'a>(
     text: &str,
     candidates: &[NameMatchCandidate<'a>],
+) -> Option<(&'a str, &'a str, MatchScore)> {
+    match_best_candidate_with_rarity(text, candidates, None)
+}
+
+fn match_best_candidate_with_rarity<'a>(
+    text: &str,
+    candidates: &[NameMatchCandidate<'a>],
+    rarity_hint: Option<u8>,
 ) -> Option<(&'a str, &'a str, MatchScore)> {
     let line_key = normalize_stat_key(text);
     if line_key.is_empty() || is_roster_fuzzy_stopword(&line_key) {
@@ -4494,7 +4826,8 @@ fn match_best_candidate<'a>(
         {
             continue;
         }
-        let Some(score) = score_line_against_candidate(&line_key, &line_words, cand) else {
+        let Some(score) = score_line_against_candidate(&line_key, &line_words, cand, rarity_hint)
+        else {
             continue;
         };
         match best {
@@ -4508,6 +4841,7 @@ fn match_best_candidate<'a>(
                     fuzzy_tie = false;
                 } else if score.tier == 3
                     && best_score.tier == 3
+                    && score.fuzzy_score_scaled == best_score.fuzzy_score_scaled
                     && score.distance == best_score.distance
                     && score.cand_len == best_score.cand_len
                 {
@@ -5154,6 +5488,19 @@ pub fn parse_roster_screen_ocr_with_rover_nickname(
     dataset: &StaticDataset,
     rover_nickname: Option<&str>,
 ) -> Result<ScannedRosterItem, DataError> {
+    parse_roster_screen_ocr_with_options(raw_text, dataset, rover_nickname, None)
+}
+
+/// Parses OCR text captured from a Wuthering Waves Character Menu (Overview or Weapon tab)
+/// or Backpack → Weapons detail panel against the loaded [`StaticDataset`], supporting an
+/// optional custom `rover_nickname` and an optional visually classified `weapon_rarity_hint`
+/// (`1..=5`, softly boosting fuzzy weapon matches without ever overriding exact matches).
+pub fn parse_roster_screen_ocr_with_options(
+    raw_text: &str,
+    dataset: &StaticDataset,
+    rover_nickname: Option<&str>,
+    weapon_rarity_hint: Option<u8>,
+) -> Result<ScannedRosterItem, DataError> {
     if raw_text.trim().is_empty() {
         return Err(DataError::Validation(
             "roster screen OCR text must not be empty".to_string(),
@@ -5197,6 +5544,7 @@ pub fn parse_roster_screen_ocr_with_rover_nickname(
                     tier: 0,
                     distance: score.distance,
                     cand_len: score.cand_len,
+                    fuzzy_score_scaled: 0,
                 };
                 best_resonator = Some((id.to_string(), name.to_string(), boosted, line_idx));
             } else if let Some((id, name, ambiguous)) =
@@ -5206,6 +5554,7 @@ pub fn parse_roster_screen_ocr_with_rover_nickname(
                     tier: 0,
                     distance: 0,
                     cand_len: name.len(),
+                    fuzzy_score_scaled: 0,
                 };
                 best_resonator = Some((id.to_string(), name.to_string(), boosted, line_idx));
                 if ambiguous {
@@ -5227,7 +5576,9 @@ pub fn parse_roster_screen_ocr_with_rover_nickname(
         }
 
         if !is_echo_panel && !in_echo_prose_section {
-            if let Some((id, name, score)) = match_best_candidate(line, &weapon_candidates) {
+            if let Some((id, name, score)) =
+                match_best_candidate_with_rarity(line, &weapon_candidates, weapon_rarity_hint)
+            {
                 let should_replace = best_weapon
                     .as_ref()
                     .is_none_or(|(_, _, prev_score, _)| score.is_strictly_better_than(*prev_score));
@@ -5275,6 +5626,7 @@ pub fn parse_roster_screen_ocr_with_rover_nickname(
                     tier: 1,
                     distance: 0,
                     cand_len: name.len(),
+                    fuzzy_score_scaled: 0,
                 },
                 rover_line,
             ));
@@ -5327,6 +5679,7 @@ pub fn parse_roster_screen_ocr_with_rover_nickname(
                     tier: 2,
                     distance: 0,
                     cand_len: name.len(),
+                    fuzzy_score_scaled: 0,
                 },
                 elem_line,
             ));
@@ -5429,6 +5782,33 @@ pub fn parse_roster_screen_ocr_with_rover_nickname(
         warnings,
         raw_ocr_text: Some(raw_text.to_string()),
     })
+}
+
+/// Applies an optional visually detected weapon rarity hint (`1..=5`) to an already-parsed
+/// [`ScannedRosterItem`] by re-evaluating its `raw_ocr_text` with the rarity boost when present.
+///
+/// Softly boosts fuzzy weapon candidates matching `rarity_hint` (`+0.08`) while never overriding
+/// an exact weapon name match.
+pub fn apply_weapon_rarity_hint(
+    item: &mut ScannedRosterItem,
+    dataset: &StaticDataset,
+    rarity_hint: Option<u8>,
+) {
+    let Some(hint) = rarity_hint.filter(|r| (1..=5).contains(r)) else {
+        return;
+    };
+    let Some(raw) = item.raw_ocr_text.as_deref() else {
+        return;
+    };
+    if let Ok(reparsed) = parse_roster_screen_ocr_with_options(raw, dataset, None, Some(hint)) {
+        if let Some(new_wid) = reparsed.weapon_id {
+            item.weapon_id = Some(new_wid);
+            item.weapon_name = reparsed.weapon_name;
+            if item.source_screen == "unknown" {
+                item.source_screen = reparsed.source_screen;
+            }
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -8884,5 +9264,210 @@ Increases Havoc DMG by 12%.
             assert_eq!(card.echoes[0].name, expected_name);
             assert_eq!(card.echoes[0].sonata_set, "Sun-sinking Eclipse");
         }
+    }
+
+    #[test]
+    fn track34b_substat_roll_table_recovery_unlabeled_flat_hp_and_echo_consensus() {
+        // 1. Dropped decimal recovery on labeled percentage substats.
+        assert!((snap_or_recover_substat_roll(SubstatKind::CritRate, 0.81) - 0.081).abs() < 1e-6);
+        assert!((snap_or_recover_substat_roll(SubstatKind::CritDmg, 1.62) - 0.162).abs() < 1e-6);
+        assert!(
+            (snap_or_recover_substat_roll(SubstatKind::EnergyRegen, 1.08) - 0.108).abs() < 1e-6
+        );
+        assert!((snap_or_recover_substat_roll(SubstatKind::AtkPct, 79.0) - 0.079).abs() < 1e-6);
+        assert!((snap_or_recover_substat_roll(SubstatKind::DefPct, 128.0) - 0.128).abs() < 1e-6);
+
+        // End-to-end OCR text with dropped decimals + unlabeled Flat HP row.
+        let ocr_text = "\
+Reminiscence: Fenrico +25
+COST 4
+Crit. Rate 22.0%
+ATK 150
+Crit. Rate 81%
+Crit. DMG 162%
+Energy Regen 108%
+ATK 9.4%
+430
+Sonata Effect
+Dream of the Lost (3/3)";
+        let parsed = parse_discord_card_ocr(ocr_text).expect("parse dropped-decimal echo");
+        assert_eq!(parsed.echoes.len(), 1);
+        let echo = &parsed.echoes[0];
+        assert_eq!(echo.substats.len(), 5);
+        assert!((echo.substats[0].value - 0.081).abs() < 1e-6);
+        assert!((echo.substats[1].value - 0.162).abs() < 1e-6);
+        assert!((echo.substats[2].value - 0.108).abs() < 1e-6);
+        assert!((echo.substats[3].value - 0.094).abs() < 1e-6);
+        assert_eq!(echo.substats[4].kind, SubstatKind::FlatHp);
+        assert!((echo.substats[4].value - 430.0).abs() < 1e-6);
+
+        // 2. Unlabeled Flat HP recovery respects uniqueness & max_substats level cap.
+        assert_eq!(
+            estimate_echo_level(EchoCost::Cost4, MainStatKind::CritRate, 0.22),
+            Some(25)
+        );
+        assert_eq!(
+            estimate_echo_level(EchoCost::Cost4, MainStatKind::CritRate, 0.114),
+            Some(10)
+        );
+        assert_eq!(
+            estimate_echo_level(EchoCost::Cost4, MainStatKind::CritDmg, 0.088),
+            Some(0)
+        );
+        assert_eq!(expected_substat_count(25), 5);
+        assert_eq!(expected_substat_count(10), 2);
+        assert_eq!(expected_substat_count(0), 0);
+
+        let mut subs_lv0 = Vec::new();
+        assert_eq!(
+            recover_unlabeled_unique_substats(&["430"], &mut subs_lv0, expected_substat_count(0)),
+            0,
+            "+0 echo must never recover an unlabeled Flat HP substat"
+        );
+        let mut subs_lv10 = vec![SubstatRoll {
+            kind: SubstatKind::CritRate,
+            value: 0.081,
+        }];
+        assert_eq!(
+            recover_unlabeled_unique_substats(&["510"], &mut subs_lv10, expected_substat_count(10)),
+            1
+        );
+        assert_eq!(subs_lv10.len(), 2);
+        assert_eq!(subs_lv10[1].kind, SubstatKind::FlatHp);
+        assert!((subs_lv10[1].value - 510.0).abs() < 1e-6);
+        // Must not duplicate FlatHp even if another legal number appears.
+        assert_eq!(
+            recover_unlabeled_unique_substats(&["390"], &mut subs_lv10, 5),
+            0
+        );
+
+        // 3. Multi-frame Echo consensus merge repairs off-table OCR glitch, Sonata, owner & quantity.
+        let frame_a = Echo {
+            id: "echo-a".to_string(),
+            name: "Reminiscence: Fenrico".to_string(),
+            cost: EchoCost::Cost4,
+            sonata_set: "Unknown".to_string(),
+            main_stat_kind: MainStatKind::CritRate,
+            main_stat_value: 0.22,
+            substats: vec![
+                SubstatRoll {
+                    kind: SubstatKind::LiberationDmgPct,
+                    value: 0.06, // off-table OCR glitch
+                },
+                SubstatRoll {
+                    kind: SubstatKind::EnergyRegen,
+                    value: 0.068,
+                },
+                SubstatRoll {
+                    kind: SubstatKind::CritRate,
+                    value: 0.087,
+                },
+                SubstatRoll {
+                    kind: SubstatKind::AtkPct,
+                    value: 0.109,
+                },
+            ],
+            locked_by_resonator: None,
+            quantity: 1,
+        };
+        let frame_b = Echo {
+            id: "echo-b".to_string(),
+            name: "Reminiscence: Fenrico".to_string(),
+            cost: EchoCost::Cost4,
+            sonata_set: "Dream of the Lost".to_string(),
+            main_stat_kind: MainStatKind::CritRate,
+            main_stat_value: 0.22,
+            substats: vec![
+                SubstatRoll {
+                    kind: SubstatKind::LiberationDmgPct,
+                    value: 0.086, // exact legal roll
+                },
+                SubstatRoll {
+                    kind: SubstatKind::EnergyRegen,
+                    value: 0.068,
+                },
+                SubstatRoll {
+                    kind: SubstatKind::CritRate,
+                    value: 0.087,
+                },
+                SubstatRoll {
+                    kind: SubstatKind::AtkPct,
+                    value: 0.109,
+                },
+                SubstatRoll {
+                    kind: SubstatKind::DefPct,
+                    value: 0.128,
+                },
+            ],
+            locked_by_resonator: Some("phrolova".to_string()),
+            quantity: 1,
+        };
+        assert!(echoes_match_for_consensus(&frame_a, &frame_b));
+        let merged = merge_echo_frame_consensus(&frame_a, &frame_b);
+        assert_eq!(merged.sonata_set, "Dream of the Lost");
+        assert_eq!(merged.locked_by_resonator.as_deref(), Some("phrolova"));
+        assert_eq!(merged.substats.len(), 5);
+        assert!(
+            (merged
+                .substats
+                .iter()
+                .find(|s| s.kind == SubstatKind::LiberationDmgPct)
+                .expect("liberation dmg")
+                .value
+                - 0.086)
+                .abs()
+                < 1e-6,
+            "consensus must prefer exact legal roll 0.086 over off-table 0.06"
+        );
+
+        // Two genuinely different Echoes with different exact legal CritRate rolls MUST NOT match.
+        let mut distinct_echo = frame_b.clone();
+        distinct_echo.substats[2].value = 0.099;
+        assert!(
+            !echoes_match_for_consensus(&frame_b, &distinct_echo),
+            "different exact legal roll values on the same substat kind belong to distinct Echoes"
+        );
+
+        // Stacked +0 Echoes preserve higher quantity.
+        let stack_a = Echo {
+            id: "s-a".to_string(),
+            name: "Inferno Rider".to_string(),
+            cost: EchoCost::Cost4,
+            sonata_set: "Unknown".to_string(),
+            main_stat_kind: MainStatKind::CritDmg,
+            main_stat_value: 0.088,
+            substats: Vec::new(),
+            locked_by_resonator: None,
+            quantity: 1,
+        };
+        let stack_b = Echo {
+            sonata_set: "Molten Rift".to_string(),
+            quantity: 7,
+            ..stack_a.clone()
+        };
+        assert!(echoes_match_for_consensus(&stack_a, &stack_b));
+        let merged_stack = merge_echo_frame_consensus(&stack_a, &stack_b);
+        assert_eq!(merged_stack.sonata_set, "Molten Rift");
+        assert_eq!(merged_stack.quantity, 7);
+    }
+
+    #[test]
+    fn track34b_roster_weapon_rarity_hint_boosts_fuzzy_without_overriding_exact() {
+        let dataset = real_v1_dataset();
+        // Exact match (`Lethean Elegy`, 5★) MUST NOT be overridden even when hinted as 4★.
+        let exact = parse_roster_screen_ocr_with_options(
+            "Lethean Elegy\nLv. 90/90\nRank 1",
+            &dataset,
+            None,
+            Some(4),
+        )
+        .expect("exact weapon parse");
+        assert_eq!(exact.weapon_id.as_deref(), Some("lethean_elegy"));
+
+        // `apply_weapon_rarity_hint` preserves exact matches and refines fuzzy weapon OCR.
+        let mut item = parse_roster_screen_ocr("Variation\nLv. 90/90\nRank 1", &dataset)
+            .expect("parse variation");
+        apply_weapon_rarity_hint(&mut item, &dataset, Some(5));
+        assert_eq!(item.weapon_id.as_deref(), Some("variation"));
     }
 }

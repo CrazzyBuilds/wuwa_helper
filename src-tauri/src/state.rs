@@ -1,6 +1,6 @@
 //! Shared Tauri managed application state.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -8,7 +8,10 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
-use wuwa_capture::roi::{sidebar_fingerprint_changed, HudCalibrationProfile, NormalizedRect};
+use wuwa_capture::roi::{
+    match_sidebar_portrait_signature, sidebar_fingerprint_changed, HudCalibrationProfile,
+    NormalizedRect, SidebarPortraitSignature,
+};
 use wuwa_data::static_data::{StaticDataset, ToaFloorDefinition};
 use wuwa_data::storage::SqliteRepository;
 use wuwa_domain::stats::ActiveBuffs;
@@ -486,6 +489,7 @@ pub struct AppState {
     active_watch_scanner: Mutex<Option<String>>,
     latest_overlay_snapshot: Mutex<Option<LiveOverlaySnapshot>>,
     last_scanned_resonator_id: Mutex<Option<LastScannedResonator>>,
+    sidebar_portrait_cache: Mutex<HashMap<String, SidebarPortraitSignature>>,
     dashboard_capture_exclusion_count: Arc<AtomicUsize>,
 }
 
@@ -537,6 +541,7 @@ impl AppState {
             active_watch_scanner: Mutex::new(None),
             latest_overlay_snapshot: Mutex::new(None),
             last_scanned_resonator_id: Mutex::new(None),
+            sidebar_portrait_cache: Mutex::new(HashMap::new()),
             dashboard_capture_exclusion_count: Arc::new(AtomicUsize::new(0)),
         }
     }
@@ -944,6 +949,60 @@ impl AppState {
             )
         })?;
         *guard = resonator_id.map(|id| (id, Instant::now(), sidebar_fp));
+        Ok(())
+    }
+
+    /// Learns or updates the right-sidebar [`SidebarPortraitSignature`] associated with
+    /// `resonator_id` so subsequent cross-tab scans (`Weapon`, `Forte`, `Resonance Chain`,
+    /// `Echoes`) can automatically recognize this Resonator without re-visiting Overview.
+    pub fn remember_sidebar_portrait(
+        &self,
+        resonator_id: &str,
+        signature: SidebarPortraitSignature,
+    ) -> Result<(), IpcError> {
+        let trimmed = resonator_id.trim();
+        if trimmed.is_empty() {
+            return Ok(());
+        }
+        let mut guard = self.sidebar_portrait_cache.lock().map_err(|err| {
+            IpcError::new(
+                "STATE_LOCK_POISONED",
+                format!("sidebar_portrait_cache mutex poisoned: {err}"),
+            )
+        })?;
+        guard.insert(trimmed.to_string(), signature);
+        Ok(())
+    }
+
+    /// Queries the learned right-sidebar portrait cache for a confident match to `signature`.
+    pub fn match_sidebar_portrait(
+        &self,
+        signature: &SidebarPortraitSignature,
+    ) -> Result<Option<String>, IpcError> {
+        let guard = self.sidebar_portrait_cache.lock().map_err(|err| {
+            IpcError::new(
+                "STATE_LOCK_POISONED",
+                format!("sidebar_portrait_cache mutex poisoned: {err}"),
+            )
+        })?;
+        if guard.is_empty() {
+            return Ok(None);
+        }
+        let mut entries: Vec<(String, SidebarPortraitSignature)> =
+            guard.iter().map(|(id, &sig)| (id.clone(), sig)).collect();
+        entries.sort_by(|a, b| a.0.cmp(&b.0));
+        Ok(match_sidebar_portrait_signature(signature, &entries).map(str::to_string))
+    }
+
+    /// Clears all learned right-sidebar portrait signatures.
+    pub fn clear_sidebar_portrait_cache(&self) -> Result<(), IpcError> {
+        let mut guard = self.sidebar_portrait_cache.lock().map_err(|err| {
+            IpcError::new(
+                "STATE_LOCK_POISONED",
+                format!("sidebar_portrait_cache mutex poisoned: {err}"),
+            )
+        })?;
+        guard.clear();
         Ok(())
     }
 

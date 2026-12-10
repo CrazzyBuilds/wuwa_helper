@@ -8,6 +8,7 @@ import type {
   ResonatorDefinition,
   RotationStep,
   ScalingStat,
+  SonataSetDefinition,
   StaticCatalogResponse,
   SubstatKind,
   SubstatRoll,
@@ -656,6 +657,27 @@ export function getMainStatElement(kind: MainStatKind): Element | null {
   return null;
 }
 
+export function isOnePieceSonataSet(
+  set: Pick<SonataSetDefinition, "one_piece_effect" | "two_piece_effect"> | null | undefined,
+): boolean {
+  if (!set) {
+    return false;
+  }
+  if (typeof set.one_piece_effect === "string" && set.one_piece_effect.trim().length > 0) {
+    return true;
+  }
+  return set.two_piece_effect.trim().toLowerCase().startsWith("1-piece");
+}
+
+export function isThreePieceSonataSet(
+  set: Pick<SonataSetDefinition, "two_piece_effect"> | null | undefined,
+): boolean {
+  if (!set) {
+    return false;
+  }
+  return set.two_piece_effect.trim().toLowerCase().startsWith("3-piece");
+}
+
 export function inferSonataElement(
   sonataName: string,
   catalog?: StaticCatalogResponse | null,
@@ -816,6 +838,16 @@ export const KNOWN_SONATA_SET_NAMES: ReadonlyArray<string> = [
   "Halo of Starry Radiance",
   "Rite of Gilded Revelation",
   "Song of Feathered Trace",
+  "Sound of True Name",
+  "Trailblazing Star",
+  "Wishes of Quiet Snowfall",
+  "Reel of Spliced Memories",
+  "Shadow of Shattered Dreams",
+  "Heart of Evil's Purge",
+  "Lamp of Nether Road",
+  "Flower of Tinged Yearning",
+  "Heart of Sworn Vigil",
+  "Flash of Electric Reflection",
 ];
 
 export function getEchoCatalogSuggestions(

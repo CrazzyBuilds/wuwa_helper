@@ -1351,6 +1351,11 @@ fn evaluate_member_echo_slots(
         .as_deref()
         .map(normalize_sonata_key)
         .filter(|k| !k.is_empty());
+    let tertiary_sonata_key = entry
+        .recommended_tertiary_sonata_id
+        .as_deref()
+        .map(normalize_sonata_key)
+        .filter(|k| !k.is_empty());
 
     let missing_costs = infer_missing_slot_costs(entry, member_echoes);
     let mut missing_cursor = 0usize;
@@ -1368,7 +1373,10 @@ fn evaluate_member_echo_slots(
                 let is_on_recommended_set = echo_set_key == primary_sonata_key
                     || secondary_sonata_key
                         .as_deref()
-                        .is_some_and(|sec| echo_set_key == sec);
+                        .is_some_and(|sec| echo_set_key == sec)
+                    || tertiary_sonata_key
+                        .as_deref()
+                        .is_some_and(|ter| echo_set_key == ter);
                 let target_sonata = if is_on_recommended_set {
                     echo.sonata_set.clone()
                 } else {
@@ -2378,6 +2386,7 @@ mod tests {
             recommended_layout: "4-3-3-1-1".to_string(),
             recommended_sonata_id: Some(sonata.to_string()),
             recommended_secondary_sonata_id: None,
+            recommended_tertiary_sonata_id: None,
             recommended_sonata_pieces: Some(5),
             recommended_substats: vec![
                 SubstatKind::CritRate,

@@ -1452,6 +1452,13 @@ kbd {
   color: #7dd3fc;
 }
 
+.hybrid-cv-hint {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
 .telemetry-auto-mode-row {
   margin-top: 12px;
 }

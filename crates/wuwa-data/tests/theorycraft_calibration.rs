@@ -95,6 +95,7 @@ fn main_slot_echo_name(res: &ResonatorDefinition) -> &'static str {
         "zani" => "Nightmare: Mourning Aix",
         "brant" => "Dragon of Dirge",
         "ciaccona" => "Nightmare: Kelpie",
+        "rebecca" | "lucy" => "Reminiscence - Nightmare: Adam Smasher",
         _ => "Impermanence Heron",
     }
 }
@@ -110,7 +111,11 @@ fn build_realistic_echoes(dataset: &StaticDataset, res: &ResonatorDefinition) ->
         .as_deref()
         .unwrap_or("celestial_light");
     let secondary_set = res.recommended_secondary_sonata_id.as_deref();
+    let tertiary_set = res.recommended_tertiary_sonata_id.as_deref();
     let use_3p_2p = secondary_set.is_some() && res.recommended_sonata_pieces == Some(3);
+    let use_1p_2p_2p = secondary_set.is_some()
+        && tertiary_set.is_some()
+        && res.recommended_sonata_pieces == Some(1);
     let is_44111 = res.recommended_layout == "4-4-1-1-1";
 
     let wpn = dataset
@@ -172,7 +177,15 @@ fn build_realistic_echoes(dataset: &StaticDataset, res: &ResonatorDefinition) ->
     };
 
     let set_for_slot = |slot: usize| -> String {
-        if use_3p_2p && slot >= 3 {
+        if use_1p_2p_2p {
+            if slot == 0 {
+                primary_set.to_string()
+            } else if slot <= 2 {
+                secondary_set.unwrap_or(primary_set).to_string()
+            } else {
+                tertiary_set.unwrap_or(primary_set).to_string()
+            }
+        } else if use_3p_2p && slot >= 3 {
             secondary_set.unwrap_or(primary_set).to_string()
         } else {
             primary_set.to_string()
@@ -418,9 +431,9 @@ fn all_60_resonators_simulate_cleanly_with_finite_positive_dps() {
     let dataset = load_real_dataset();
     assert_eq!(dataset.resonators.len(), 60);
     assert_eq!(dataset.weapons.len(), 111);
-    assert_eq!(dataset.sonata_sets.len(), 30);
+    assert_eq!(dataset.sonata_sets.len(), 36);
     assert_eq!(dataset.rotation_profiles().len(), 60);
-    assert_eq!(dataset.echoes.len(), 156);
+    assert_eq!(dataset.echoes.len(), 157);
 
     for res in &dataset.resonators {
         let solo = simulate_team(&dataset, &[&res.id], RotationStyle::Standard);
@@ -1054,4 +1067,69 @@ fn golden_limited_5star_teams_strictly_beat_chixia_s6_and_lingyang() {
             rover_havoc_s6.team_dps
         );
     }
+}
+
+#[test]
+fn golden_3_5_to_3_8_sonatas_and_1p_2p_2p_cyberpunk_builds_activate_cleanly() {
+    let dataset = load_real_dataset();
+
+    // 1. Rebecca & Lucy activate 1p Shadow of Shattered Dreams + 2p Element + 2p Lingering Tunes + Adam Smasher Main-Slot
+    for (res_id, expected_sec) in [("rebecca", "Void Thunder"), ("lucy", "Celestial Light")] {
+        let member = build_s0r1_member(&dataset, res_id);
+        let echo_refs: Vec<&Echo> = member.echoes.iter().collect();
+        let breakdown = wuwa_domain::stats::evaluate_echo_loadout_passives(
+            &echo_refs,
+            member.resonator_lvl90.element,
+            1.2,
+            Some(res_id),
+        );
+        assert_eq!(
+            breakdown.sonata_bonuses.len(),
+            3,
+            "{res_id} should activate 3 Sonata tiers"
+        );
+        assert!(breakdown
+            .sonata_bonuses
+            .iter()
+            .any(|s| s.set_name == "Shadow of Shattered Dreams" && s.tier_activated == 1));
+        assert!(breakdown
+            .sonata_bonuses
+            .iter()
+            .any(|s| s.set_name == expected_sec && s.tier_activated == 2));
+        assert!(breakdown
+            .sonata_bonuses
+            .iter()
+            .any(|s| s.set_name == "Lingering Tunes" && s.tier_activated == 2));
+        let main = breakdown
+            .main_slot_passive
+            .as_ref()
+            .expect("Adam Smasher main-slot passive");
+        assert!((main.buffs.crit_rate - 0.15).abs() < 1e-9);
+    }
+
+    // 2. Lucy + Rebecca + Shorekeeper simulates cleanly with strong synergy
+    let lucy_team = simulate_team(
+        &dataset,
+        &["lucy", "rebecca", "shorekeeper"],
+        RotationStyle::Quickswap,
+    );
+    assert!(
+        lucy_team.team_dps > 45_000.0,
+        "Lucy + Rebecca + Shorekeeper expected > 45k DPS, got {:.0}",
+        lucy_team.team_dps
+    );
+
+    // 3. Hsin (Heart of Sworn Vigil 5p) + Suoming (Flash of Electric Reflection 5p) + Shorekeeper
+    let hsin_team = simulate_team(
+        &dataset,
+        &["hsin", "suoming", "shorekeeper"],
+        RotationStyle::Standard,
+    );
+    assert!(
+        hsin_team
+            .active_synergies
+            .iter()
+            .any(|s| s.contains("Flash of Electric Reflection 5p")),
+        "Hsin + Suoming must activate Flash of Electric Reflection 5p Outro buff"
+    );
 }

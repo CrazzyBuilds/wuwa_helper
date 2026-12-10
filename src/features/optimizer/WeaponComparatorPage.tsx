@@ -38,6 +38,8 @@ import {
   getElementToneClass,
   getWeaponStatsForRank,
   indexEchoesById,
+  isOnePieceSonataSet,
+  isThreePieceSonataSet,
   mergeActiveBuffs,
 } from "../../shared/wuwaHelpers";
 
@@ -162,8 +164,9 @@ export function WeaponComparatorPage({
   const [weaponBRank, setWeaponBRank] = useState<number>(1);
   const [optionBSequence, setOptionBSequence] = useState<number>(0);
   const [selectedSonata, setSelectedSonata] = useState<string>("");
-  const [sonataPieces, setSonataPieces] = useState<"2" | "3" | "5">("5");
+  const [sonataPieces, setSonataPieces] = useState<"1" | "2" | "3" | "5">("5");
   const [secondarySonata, setSecondarySonata] = useState<string>("");
+  const [tertiarySonata, setTertiarySonata] = useState<string>("");
   const [projectUnmaxedTo25, setProjectUnmaxedTo25] = useState<boolean>(false);
   const [minErTotalPct, setMinErTotalPct] = useState<string>("120");
   const [durationSecs, setDurationSecs] = useState<string>("25");
@@ -281,13 +284,26 @@ export function WeaponComparatorPage({
     [compatibleWeapons, weaponBId, weapons],
   );
   const showSecondarySonata =
-    Boolean(selectedSonata) && (sonataPieces === "2" || sonataPieces === "3");
+    Boolean(selectedSonata) &&
+    (sonataPieces === "1" || sonataPieces === "2" || sonataPieces === "3");
+  const showTertiarySonata = Boolean(selectedSonata) && sonataPieces === "1";
   const secondarySonataOptions = useMemo(
     () =>
       sonataSets.filter(
         (set) => set.name.trim().toLowerCase() !== selectedSonata.trim().toLowerCase(),
       ),
     [selectedSonata, sonataSets],
+  );
+  const tertiarySonataOptions = useMemo(
+    () =>
+      sonataSets.filter((set) => {
+        const normalized = set.name.trim().toLowerCase();
+        return (
+          normalized !== selectedSonata.trim().toLowerCase() &&
+          normalized !== secondarySonata.trim().toLowerCase()
+        );
+      }),
+    [secondarySonata, selectedSonata, sonataSets],
   );
   const selectedFloor = useMemo(
     () => toaFloors.find((floor) => floor.id === selectedToaFloorId) ?? null,
@@ -479,6 +495,12 @@ export function WeaponComparatorPage({
     const optionBLabel = `${weaponB.name} R${weaponBRank}${optionBSequence > 0 ? ` + S${optionBSequence}` : ""}`;
 
     const effectiveSecondary = showSecondarySonata && secondarySonata ? secondarySonata : null;
+    const effectiveTertiary =
+      showTertiarySonata &&
+      tertiarySonata &&
+      tertiarySonata.toLowerCase() !== effectiveSecondary?.toLowerCase()
+        ? tertiarySonata
+        : null;
     const request: CompareWeaponsRequest = {
       resonator: selectedResonator.base_stats_lvl90,
       constraints: {
@@ -487,6 +509,9 @@ export function WeaponComparatorPage({
         required_sonata: selectedSonata ? [selectedSonata, Number(sonataPieces)] : null,
         ...(effectiveSecondary
           ? { secondary_sonata_set: effectiveSecondary, secondary_sonata_pieces: 2 }
+          : {}),
+        ...(effectiveTertiary
+          ? { tertiary_sonata_set: effectiveTertiary, tertiary_sonata_pieces: 2 }
           : {}),
         min_energy_regen_bonus: 0,
         resonator_id: selectedResonator.id,
@@ -857,8 +882,19 @@ export function WeaponComparatorPage({
                 onChange={(e) => {
                   const next = e.target.value;
                   setSelectedSonata(next);
+                  const matchedSet = sonataSets.find((s) => s.name === next);
+                  if (isOnePieceSonataSet(matchedSet)) {
+                    setSonataPieces("1");
+                  } else if (isThreePieceSonataSet(matchedSet) && sonataPieces === "1") {
+                    setSonataPieces("3");
+                  } else if (next && sonataPieces === "1") {
+                    setSonataPieces("5");
+                  }
                   if (!next || next.toLowerCase() === secondarySonata.toLowerCase()) {
                     setSecondarySonata("");
+                  }
+                  if (!next || next.toLowerCase() === tertiarySonata.toLowerCase()) {
+                    setTertiarySonata("");
                   }
                 }}
               >
@@ -866,6 +902,7 @@ export function WeaponComparatorPage({
                 {sonataSets.map((set) => (
                   <option key={set.id} value={set.name}>
                     {set.name}
+                    {isOnePieceSonataSet(set) ? " [1p]" : ""}
                   </option>
                 ))}
               </select>
@@ -877,10 +914,13 @@ export function WeaponComparatorPage({
                 id="cmp-sonata-pieces"
                 value={sonataPieces}
                 onChange={(e) => {
-                  const next = e.target.value as "2" | "3" | "5";
+                  const next = e.target.value as "1" | "2" | "3" | "5";
                   setSonataPieces(next);
                   if (next === "5") {
                     setSecondarySonata("");
+                    setTertiarySonata("");
+                  } else if (next !== "1") {
+                    setTertiarySonata("");
                   }
                 }}
                 disabled={!selectedSonata}
@@ -888,6 +928,7 @@ export function WeaponComparatorPage({
                 <option value="5">5 pièces</option>
                 <option value="3">3 pièces</option>
                 <option value="2">2 pièces</option>
+                <option value="1">1 pièce (1+2+2)</option>
               </select>
             </div>
 
@@ -897,10 +938,37 @@ export function WeaponComparatorPage({
                 <select
                   id="cmp-sonata-secondary"
                   value={secondarySonata}
-                  onChange={(e) => setSecondarySonata(e.target.value)}
+                  onChange={(e) => {
+                    const nextSecondary = e.target.value;
+                    setSecondarySonata(nextSecondary);
+                    if (
+                      nextSecondary &&
+                      nextSecondary.toLowerCase() === tertiarySonata.toLowerCase()
+                    ) {
+                      setTertiarySonata("");
+                    }
+                  }}
                 >
                   <option value="">Aucun (libre)</option>
                   {secondarySonataOptions.map((set) => (
+                    <option key={set.id} value={set.name}>
+                      {set.name} (2p)
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+
+            {showTertiarySonata && (
+              <div className="field" data-testid="cmp-tertiary-sonata-field">
+                <label htmlFor="cmp-sonata-tertiary">3e Set Sonata (2p)</label>
+                <select
+                  id="cmp-sonata-tertiary"
+                  value={tertiarySonata}
+                  onChange={(e) => setTertiarySonata(e.target.value)}
+                >
+                  <option value="">Aucun (libre)</option>
+                  {tertiarySonataOptions.map((set) => (
                     <option key={set.id} value={set.name}>
                       {set.name} (2p)
                     </option>

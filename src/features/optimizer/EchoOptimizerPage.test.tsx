@@ -1187,4 +1187,242 @@ describe("EchoOptimizerPage", () => {
     expect(SUBSTAT_ROLL_BOUNDS.FlatAtk).toEqual({ min: 30, median: 45, max: 60 });
     expect(SUBSTAT_ROLL_BOUNDS.FlatDef).toEqual({ min: 40, median: 55, max: 70 });
   });
+
+  it("auto-selects 1p and reveals secondary + tertiary (1+2+2) Sonata dropdowns when selecting a 1-piece set", async () => {
+    const user = userEvent.setup();
+    const mockOptimize = vi
+      .fn<(req: OptimizeEchoesRequest) => Promise<OptimizeEchoesResponse>>()
+      .mockResolvedValue({ loadouts: [], weak_links: [] });
+
+    const catalogWith1p: StaticCatalogResponse = {
+      ...SAMPLE_CATALOG,
+      sonata_sets: [
+        ...SAMPLE_CATALOG.sonata_sets,
+        {
+          id: "shadow_of_shattered_dreams",
+          name: "Shadow of Shattered Dreams",
+          one_piece_effect: "1-Piece Set: +12% ATK and Fusion Burst bonus.",
+          two_piece_effect: "1-Piece Set (no 2-piece bonus).",
+          five_piece_effect: "1-Piece Set: +12% ATK and Fusion Burst bonus.",
+          element_bonus: null,
+        },
+        {
+          id: "molten_rift",
+          name: "Molten Rift",
+          two_piece_effect: "Fusion DMG +10%.",
+          five_piece_effect: "Fusion DMG +30%.",
+          element_bonus: "Fusion",
+        },
+        {
+          id: "flaming_clawprint",
+          name: "Flaming Clawprint",
+          two_piece_effect: "Fusion DMG +10%.",
+          five_piece_effect: "Liberation DMG +15% & Fusion DMG +20%.",
+          element_bonus: "Fusion",
+        },
+      ],
+    };
+
+    render(
+      <EchoOptimizerPage
+        catalog={catalogWith1p}
+        echoes={SAMPLE_ECHOES}
+        onOptimizeEchoLoadout={mockOptimize}
+      />,
+    );
+
+    await user.click(screen.getByRole("button", { name: "Roll Value (RV)" }));
+
+    await user.selectOptions(
+      screen.getByLabelText("Set Sonata requis (optionnel)"),
+      "Shadow of Shattered Dreams",
+    );
+
+    expect(screen.getByLabelText("Nombre de pièces Sonata")).toHaveValue("1");
+    const secondarySelect = screen.getByLabelText("2e Set Sonata (2p, optionnel)");
+    const tertiarySelect = screen.getByLabelText("3e Set Sonata (2p, optionnel)");
+
+    await user.selectOptions(secondarySelect, "Molten Rift");
+    await user.selectOptions(tertiarySelect, "Flaming Clawprint");
+    await user.click(screen.getByRole("button", { name: "Optimiser les Échos" }));
+
+    await waitFor(() => {
+      expect(mockOptimize).toHaveBeenCalledTimes(1);
+    });
+    expect(mockOptimize.mock.calls[0]?.[0]?.constraints).toMatchObject({
+      required_sonata: ["Shadow of Shattered Dreams", 1],
+      secondary_sonata_set: "Molten Rift",
+      secondary_sonata_pieces: 2,
+      tertiary_sonata_set: "Flaming Clawprint",
+      tertiary_sonata_pieces: 2,
+    });
+  });
+
+  it("applies 1p+2p+2p Meta Build Preset (Lucy) and renders 1p/2p/2p active passive badges", async () => {
+    const user = userEvent.setup();
+    const mockOptimizeDps = vi
+      .fn<(req: DpsOptimizeEchoesRequest) => Promise<DpsOptimizeEchoesResult>>()
+      .mockResolvedValue({
+        loadouts: [
+          {
+            echo_ids: ["e1", "e2"],
+            total_cost: 12,
+            total_er_bonus: 0.2,
+            total_roll_value: 2.9,
+            expected_damage: 98500,
+            relative_to_best_pct: 100,
+            aggregated_stats: {
+              atk: 2350,
+              hp: 16200,
+              def: 1180,
+              crit_rate: 0.74,
+              crit_dmg_multiplier: 2.68,
+              energy_regen: 1.2,
+              elemental_dmg_bonus: 0.8,
+              basic_dmg_bonus: 0.12,
+              heavy_dmg_bonus: 0,
+              skill_dmg_bonus: 0.25,
+              liberation_dmg_bonus: 0.1,
+              amplification_bonus: 0,
+              def_ignore: 0,
+              res_shred: 0,
+            },
+            active_passives: {
+              sonata_bonuses: [
+                {
+                  set_name: "Shadow of Shattered Dreams",
+                  pieces_equipped: 1,
+                  tier_activated: 1,
+                  description: "1p: +12% ATK",
+                  buffs: EMPTY_BUFFS,
+                },
+                {
+                  set_name: "Molten Rift",
+                  pieces_equipped: 2,
+                  tier_activated: 2,
+                  description: "2p: +10% Fusion DMG",
+                  buffs: EMPTY_BUFFS,
+                },
+                {
+                  set_name: "Flaming Clawprint",
+                  pieces_equipped: 2,
+                  tier_activated: 2,
+                  description: "2p: +10% Fusion DMG",
+                  buffs: EMPTY_BUFFS,
+                },
+              ],
+              main_slot_passive: null,
+              combined_buffs: EMPTY_BUFFS,
+            },
+          },
+        ],
+        top_substat_sensitivity: [],
+      });
+
+    const catalogWithLucy: StaticCatalogResponse = {
+      ...SAMPLE_CATALOG,
+      sonata_sets: [
+        ...SAMPLE_CATALOG.sonata_sets,
+        {
+          id: "shadow_of_shattered_dreams",
+          name: "Shadow of Shattered Dreams",
+          one_piece_effect: "1-Piece Set: +12% ATK.",
+          two_piece_effect: "1-Piece Set (no 2-piece bonus).",
+          five_piece_effect: "1-Piece Set: +12% ATK.",
+          element_bonus: null,
+        },
+        {
+          id: "molten_rift",
+          name: "Molten Rift",
+          two_piece_effect: "Fusion DMG +10%.",
+          five_piece_effect: "Fusion DMG +30%.",
+          element_bonus: "Fusion",
+        },
+        {
+          id: "flaming_clawprint",
+          name: "Flaming Clawprint",
+          two_piece_effect: "Fusion DMG +10%.",
+          five_piece_effect: "Fusion DMG +20%.",
+          element_bonus: "Fusion",
+        },
+      ],
+      resonators: [
+        {
+          id: "lucy",
+          name: "Lucy",
+          element: "Fusion",
+          rarity: 5,
+          base_stats_lvl90: {
+            id: "lucy",
+            name: "Lucy",
+            element: "Fusion",
+            level: 90,
+            base_atk: 450,
+            base_hp: 10500,
+            base_def: 1120,
+            base_crit_rate: 0.05,
+            base_crit_dmg: 1.5,
+            base_energy_regen: 1.0,
+          },
+          skill_multipliers: { resonance_skill: 4.2 },
+          scaling_stat: "Atk",
+          primary_damage_kind: "Skill",
+          role: "Main DPS",
+          recommended_er_pct: 120,
+          recommended_layout: "4-3-3-1-1",
+          recommended_sonata_id: "shadow_of_shattered_dreams",
+          recommended_secondary_sonata_id: "molten_rift",
+          recommended_tertiary_sonata_id: "flaming_clawprint",
+          recommended_sonata_pieces: 1,
+          recommended_substats: ["CritRate", "CritDmg", "AtkPct", "EnergyRegen"],
+        },
+      ],
+    };
+
+    render(
+      <EchoOptimizerPage
+        catalog={catalogWithLucy}
+        echoes={SAMPLE_ECHOES}
+        onOptimizeEchoesDps={mockOptimizeDps}
+      />,
+    );
+
+    const guide = screen.getByTestId("meta-build-guide");
+    expect(guide).toHaveTextContent("Guide Build Méta — Lucy");
+    expect(guide).toHaveTextContent(
+      "1p Shadow of Shattered Dreams + 2p Molten Rift + 2p Flaming Clawprint",
+    );
+
+    await user.click(screen.getByRole("button", { name: "Appliquer preset méta" }));
+
+    expect(screen.getByLabelText("Set Sonata requis (optionnel)")).toHaveValue(
+      "Shadow of Shattered Dreams",
+    );
+    expect(screen.getByLabelText("Nombre de pièces Sonata")).toHaveValue("1");
+    expect(screen.getByLabelText("2e Set Sonata (2p, optionnel)")).toHaveValue("Molten Rift");
+    expect(screen.getByLabelText("3e Set Sonata (2p, optionnel)")).toHaveValue("Flaming Clawprint");
+    expect(screen.getByLabelText("Min ER Bonus (%)")).toHaveValue(20);
+
+    await user.click(screen.getByRole("button", { name: "Optimiser les Échos (DPS Réel)" }));
+    await waitFor(() => {
+      expect(mockOptimizeDps).toHaveBeenCalledTimes(1);
+    });
+    expect(mockOptimizeDps.mock.calls[0]?.[0]?.constraints).toEqual({
+      max_cost: 12,
+      max_slots: 5,
+      required_sonata: ["Shadow of Shattered Dreams", 1],
+      secondary_sonata_set: "Molten Rift",
+      secondary_sonata_pieces: 2,
+      tertiary_sonata_set: "Flaming Clawprint",
+      tertiary_sonata_pieces: 2,
+      min_energy_regen_bonus: 0.2,
+      resonator_id: "lucy",
+      top_n: 3,
+    });
+
+    const passives = await screen.findByTestId("dps-active-passives-0");
+    expect(passives).toHaveTextContent("1p Shadow of Shattered Dreams");
+    expect(passives).toHaveTextContent("2p Molten Rift");
+    expect(passives).toHaveTextContent("2p Flaming Clawprint");
+  });
 });

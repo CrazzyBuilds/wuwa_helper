@@ -1588,6 +1588,7 @@ fn equip_echo_loadout_and_mixed_3p_2p_optimize_command_roundtrip() {
             resonator_id: Some("phrolova".to_string()),
             top_n: 3,
             project_unmaxed_to_25: false,
+            ..OptimizerConstraints::default()
         },
         desired_substats: vec![SubstatKind::CritRate, SubstatKind::CritDmg],
     };
@@ -9390,5 +9391,341 @@ fn lot33b_real_video_v4_sidebar_fingerprint_and_v1_v3_gold_equipped_strip_if_pre
             "gold Equipped by Yangyang: Xuanling strip must be recovered; raw={:?}",
             e_card.raw_ocr_text
         );
+    }
+}
+
+#[test]
+fn track34b_cross_tab_portrait_auto_learning_switches_to_learned_and_guards_unseen() {
+    use wuwa_capture::replay::MemoryFrameSource;
+
+    let state = test_state();
+    let profile = HudCalibrationProfile::default_16_9();
+    let (w, h) = (1920u32, 1080u32);
+    let (_, _, res_w, res_h) = profile
+        .resonator_panel
+        .to_pixel_bounds(w, h)
+        .expect("resonator bounds");
+
+    let make_sidebar_frame = |ts_ms: u64, selected_slot: usize| -> Frame {
+        let mut rgba = vec![0u8; (w as usize) * (h as usize) * 4];
+        for px in rgba.as_chunks_mut::<4>().0 {
+            px.copy_from_slice(&[22, 26, 36, 255]);
+        }
+        let xc = 0.946 * f64::from(w);
+        let ys = [0.2005, 0.3243, 0.4481, 0.5719, 0.6957, 0.8195];
+        let disc_rx = 0.018 * f64::from(w);
+        let disc_ry = 0.032 * f64::from(h);
+        let ring_in_rx = 0.024 * f64::from(w);
+        let ring_in_ry = 0.043 * f64::from(h);
+        let ring_out_rx = 0.033 * f64::from(w);
+        let ring_out_ry = 0.058 * f64::from(h);
+
+        let palettes: [([u8; 3], [u8; 3]); 6] = [
+            ([185, 220, 210], [215, 55, 70]),   // slot 0: Phrolova
+            ([45, 52, 48], [225, 215, 195]),    // slot 1: Qiuyuan
+            ([95, 185, 240], [235, 238, 245]),  // slot 2: Unseen Shorekeeper
+            ([245, 145, 185], [75, 45, 95]),    // slot 3
+            ([50, 50, 58], [180, 165, 130]),    // slot 4
+            ([235, 215, 145], [105, 140, 210]), // slot 5
+        ];
+
+        for (slot_idx, &yc_n) in ys.iter().enumerate() {
+            let yc = yc_n * f64::from(h);
+            let (top_c, bot_c) = palettes[slot_idx];
+            let ay0 = ((yc - ring_out_ry).floor().max(0.0)) as u32;
+            let ay1 = ((yc + ring_out_ry).ceil().min(f64::from(h))) as u32;
+            let ax0 = ((xc - ring_out_rx).floor().max(0.0)) as u32;
+            let ax1 = ((xc + ring_out_rx).ceil().min(f64::from(w))) as u32;
+            for py in ay0..ay1 {
+                let dy = f64::from(py) + 0.5 - yc;
+                for px in ax0..ax1 {
+                    let dx = f64::from(px) + 0.5 - xc;
+                    let d_disc = (dx / disc_rx).powi(2) + (dy / disc_ry).powi(2);
+                    let d_in = (dx / ring_in_rx).powi(2) + (dy / ring_in_ry).powi(2);
+                    let d_out = (dx / ring_out_rx).powi(2) + (dy / ring_out_ry).powi(2);
+                    let idx = (py as usize * w as usize + px as usize) * 4;
+                    if d_disc <= 1.0 {
+                        let base = if dy < 0.0 { top_c } else { bot_c };
+                        rgba[idx] = base[0];
+                        rgba[idx + 1] = base[1];
+                        rgba[idx + 2] = base[2];
+                        rgba[idx + 3] = 255;
+                    } else if slot_idx == selected_slot && d_in >= 1.0 && d_out <= 1.0 {
+                        rgba[idx] = 232;
+                        rgba[idx + 1] = 212;
+                        rgba[idx + 2] = 138;
+                        rgba[idx + 3] = 255;
+                    }
+                }
+            }
+        }
+        Frame::try_new(ts_ms, w, h, rgba).expect("sidebar frame")
+    };
+
+    let make_left_ocr = move |text: &'static str| {
+        StubOcrEngine::with_fn(move |crop| {
+            let is_left = (crop.width() == res_w && crop.height() == res_h)
+                || (crop.width() == res_w + 32 && crop.height() == res_h + 32);
+            if is_left {
+                Ok(text.to_string())
+            } else {
+                Ok(String::new())
+            }
+        })
+    };
+
+    // 1. Learn Phrolova on Overview (slot 0) and Qiuyuan on Overview (slot 1).
+    let mut src1 = MemoryFrameSource::new([make_sidebar_frame(1_000, 0)]);
+    let _ = smart_scan_frame_with_sources(
+        &state,
+        &mut src1,
+        &make_left_ocr("Phrolova\nLv. 90/90"),
+        &profile,
+    )
+    .expect("scan phrolova overview");
+
+    let mut src2 = MemoryFrameSource::new([make_sidebar_frame(2_000, 1)]);
+    let _ = smart_scan_frame_with_sources(
+        &state,
+        &mut src2,
+        &make_left_ocr("Qiuyuan\nLv. 81/90"),
+        &profile,
+    )
+    .expect("scan qiuyuan overview");
+    assert_eq!(
+        state.last_scanned_resonator_id().expect("last res"),
+        Some("qiuyuan".to_string())
+    );
+
+    // 2. User switches on Weapon tab directly back to slot 0 (Phrolova, ALREADY LEARNED!):
+    // Must auto-switch to Phrolova and equip Lethean Elegy on Phrolova without overwriting Qiuyuan!
+    let mut src3 = MemoryFrameSource::new([make_sidebar_frame(3_000, 0)]);
+    let out3 = smart_scan_frame_with_sources(
+        &state,
+        &mut src3,
+        &make_left_ocr("Lethean Elegy\nLv. 90/90\nRank 1"),
+        &profile,
+    )
+    .expect("scan phrolova weapon via portrait auto-learning");
+    match out3 {
+        SmartScanOutcome::Roster { result, .. } => {
+            let saved = result
+                .saved_build
+                .expect("portrait auto-learning must associate weapon to Phrolova");
+            assert_eq!(saved.resonator_id, "phrolova");
+            assert_eq!(saved.weapon_id.as_deref(), Some("lethean_elegy"));
+            assert_eq!(saved.weapon_level, 90);
+            assert_eq!(saved.weapon_rank, 1);
+        }
+        other => panic!("expected Roster outcome, got {other:?}"),
+    }
+    assert_eq!(
+        state
+            .last_scanned_resonator_id()
+            .expect("switched last res"),
+        Some("phrolova".to_string())
+    );
+
+    // 3. User switches on Weapon tab to UNSEEN slot 2: safety guard MUST fire and refuse!
+    let mut src4 = MemoryFrameSource::new([make_sidebar_frame(4_000, 2)]);
+    let out4 = smart_scan_frame_with_sources(
+        &state,
+        &mut src4,
+        &make_left_ocr("Variation\nLv. 90/90\nRank 1"),
+        &profile,
+    )
+    .expect("scan unseen character weapon");
+    match out4 {
+        SmartScanOutcome::Roster { result, toast } => {
+            assert!(!result.updated);
+            assert!(result.saved_build.is_none());
+            assert!(
+                toast
+                    .detail
+                    .contains("Changement de perso détecté hors Aperçu"),
+                "unseen portrait switch must trigger safety warning, got: {}",
+                toast.detail
+            );
+        }
+        other => panic!("expected switch warning Roster outcome, got {other:?}"),
+    }
+    assert_eq!(state.last_scanned_resonator_id().expect("cleared"), None);
+}
+
+#[test]
+fn track34b_real_weapon_fixtures_classify_all_five_rarities() {
+    use wuwa_capture::roi::classify_weapon_header_rarity;
+
+    let fixtures_dir =
+        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../docs/test_fixtures");
+    let cases = [
+        ("weapon_backpack_lethean_elegy.jpg", true, Some(5)),
+        ("weapon_backpack_variation_purple.jpg", true, Some(4)),
+        ("weapon_equip_lethean_elegy.jpg", false, Some(5)),
+        ("weapon_jinzhou_keeper.png", false, Some(4)),
+        ("weapon_guardian_rectifier.png", false, Some(3)),
+        ("weapon_tyro_sword_r5.png", false, Some(2)),
+        ("weapon_equip_training_pistols.jpg", false, Some(1)),
+    ];
+
+    for (filename, is_backpack, expected) in cases {
+        let path = fixtures_dir.join(filename);
+        if !path.exists() {
+            continue;
+        }
+        let img = image::open(&path).expect("open weapon fixture").to_rgba8();
+        let (w, h) = img.dimensions();
+        let frame = Frame::try_new(0, w, h, img.into_raw()).expect("weapon fixture frame");
+        let got = classify_weapon_header_rarity(&frame, is_backpack);
+        assert_eq!(
+            got, expected,
+            "rarity mismatch on fixture `{filename}` (is_backpack={is_backpack})"
+        );
+    }
+}
+
+#[test]
+fn track34b_real_video_v4_portrait_matching_and_v3_rarity_if_present() {
+    use wuwa_capture::roi::{
+        classify_weapon_header_rarity, extract_selected_sidebar_portrait_signature,
+        match_sidebar_portrait_signature, sidebar_portrait_distance,
+    };
+
+    let load_frame = |path: &std::path::Path| -> Frame {
+        let img = image::open(path).expect("open real frame").to_rgba8();
+        let (w, h) = img.dimensions();
+        Frame::try_new(0, w, h, img.into_raw()).expect("frame")
+    };
+
+    let v4_dir = std::path::Path::new("/tmp/vid_v2/frames/v4");
+    if v4_dir.join("f_0001.jpg").exists()
+        && v4_dir.join("f_0005.jpg").exists()
+        && v4_dir.join("f_0007.jpg").exists()
+        && v4_dir.join("f_0008.jpg").exists()
+        && v4_dir.join("f_0010.jpg").exists()
+        && v4_dir.join("f_0015.jpg").exists()
+        && v4_dir.join("f_0016.jpg").exists()
+        && v4_dir.join("f_0020.jpg").exists()
+        && v4_dir.join("f_0026.jpg").exists()
+        && v4_dir.join("f_0027.jpg").exists()
+        && v4_dir.join("f_0028.jpg").exists()
+        && v4_dir.join("f_0032.jpg").exists()
+    {
+        let sig_phrolova_ov =
+            extract_selected_sidebar_portrait_signature(&load_frame(&v4_dir.join("f_0001.jpg")))
+                .expect("phrolova overview sig");
+        let sig_phrolova_wpn =
+            extract_selected_sidebar_portrait_signature(&load_frame(&v4_dir.join("f_0005.jpg")))
+                .expect("phrolova weapon sig");
+        let sig_phrolova_forte7 =
+            extract_selected_sidebar_portrait_signature(&load_frame(&v4_dir.join("f_0007.jpg")))
+                .expect("phrolova forte f_0007 sig");
+        let sig_phrolova_forte =
+            extract_selected_sidebar_portrait_signature(&load_frame(&v4_dir.join("f_0008.jpg")))
+                .expect("phrolova forte sig");
+        let sig_phrolova_chain =
+            extract_selected_sidebar_portrait_signature(&load_frame(&v4_dir.join("f_0010.jpg")))
+                .expect("phrolova chain sig");
+        let sig_qiuyuan_ov =
+            extract_selected_sidebar_portrait_signature(&load_frame(&v4_dir.join("f_0020.jpg")))
+                .expect("qiuyuan overview sig");
+        let sig_qiuyuan_wpn =
+            extract_selected_sidebar_portrait_signature(&load_frame(&v4_dir.join("f_0016.jpg")))
+                .expect("qiuyuan weapon sig");
+        let sig_shorekeeper_ov =
+            extract_selected_sidebar_portrait_signature(&load_frame(&v4_dir.join("f_0026.jpg")))
+                .expect("shorekeeper overview sig");
+        let sig_shorekeeper_wpn =
+            extract_selected_sidebar_portrait_signature(&load_frame(&v4_dir.join("f_0027.jpg")))
+                .expect("shorekeeper weapon sig");
+        let sig_shorekeeper_forte =
+            extract_selected_sidebar_portrait_signature(&load_frame(&v4_dir.join("f_0028.jpg")))
+                .expect("shorekeeper forte sig");
+        let sig_aemeath_unseen =
+            extract_selected_sidebar_portrait_signature(&load_frame(&v4_dir.join("f_0032.jpg")))
+                .expect("aemeath overview sig");
+
+        let d_ph_w = sidebar_portrait_distance(&sig_phrolova_ov, &sig_phrolova_wpn);
+        let d_ph_f7 = sidebar_portrait_distance(&sig_phrolova_ov, &sig_phrolova_forte7);
+        let d_ph_f = sidebar_portrait_distance(&sig_phrolova_ov, &sig_phrolova_forte);
+        let d_ph_c = sidebar_portrait_distance(&sig_phrolova_ov, &sig_phrolova_chain);
+        let d_qy_w = sidebar_portrait_distance(&sig_qiuyuan_ov, &sig_qiuyuan_wpn);
+        let d_sk_w = sidebar_portrait_distance(&sig_shorekeeper_ov, &sig_shorekeeper_wpn);
+        let d_sk_f = sidebar_portrait_distance(&sig_shorekeeper_ov, &sig_shorekeeper_forte);
+        let d_ph_qy = sidebar_portrait_distance(&sig_phrolova_ov, &sig_qiuyuan_ov);
+        let d_ph_sk = sidebar_portrait_distance(&sig_phrolova_ov, &sig_shorekeeper_ov);
+        let d_qy_sk = sidebar_portrait_distance(&sig_qiuyuan_ov, &sig_shorekeeper_ov);
+        let d_ph_ae = sidebar_portrait_distance(&sig_phrolova_ov, &sig_aemeath_unseen);
+
+        eprintln!(
+            "[Track34B v4 portrait distances] same: ph(w={d_ph_w:.4}, f7={d_ph_f7:.4}, f8={d_ph_f:.4}, c={d_ph_c:.4}), qy(w={d_qy_w:.4}), sk(w={d_sk_w:.4}, f={d_sk_f:.4}) | diff: ph-qy={d_ph_qy:.4}, ph-sk={d_ph_sk:.4}, qy-sk={d_qy_sk:.4}, ph-ae={d_ph_ae:.4}"
+        );
+
+        let cache = vec![
+            ("phrolova".to_string(), sig_phrolova_ov),
+            ("qiuyuan".to_string(), sig_qiuyuan_ov),
+            ("shorekeeper".to_string(), sig_shorekeeper_ov),
+        ];
+
+        assert_eq!(
+            match_sidebar_portrait_signature(&sig_phrolova_wpn, &cache),
+            Some("phrolova")
+        );
+        assert_eq!(
+            match_sidebar_portrait_signature(&sig_phrolova_forte7, &cache),
+            Some("phrolova")
+        );
+        assert_eq!(
+            match_sidebar_portrait_signature(&sig_phrolova_forte, &cache),
+            Some("phrolova")
+        );
+        assert_eq!(
+            match_sidebar_portrait_signature(&sig_phrolova_chain, &cache),
+            Some("phrolova")
+        );
+        assert_eq!(
+            match_sidebar_portrait_signature(&sig_qiuyuan_wpn, &cache),
+            Some("qiuyuan")
+        );
+        assert_eq!(
+            match_sidebar_portrait_signature(&sig_shorekeeper_wpn, &cache),
+            Some("shorekeeper")
+        );
+        assert_eq!(
+            match_sidebar_portrait_signature(&sig_shorekeeper_forte, &cache),
+            Some("shorekeeper")
+        );
+        assert_eq!(
+            match_sidebar_portrait_signature(&sig_aemeath_unseen, &cache),
+            None,
+            "unseen Aemeath portrait MUST NOT false-match any learned character"
+        );
+    }
+
+    let v3_dir = std::path::Path::new("/tmp/vid_v2/frames/v3");
+    if v3_dir.join("f_0001.jpg").exists() && v3_dir.join("f_0034.jpg").exists() {
+        let v3_cases = [
+            ("f_0001.jpg", Some(5)), // Lethean Elegy 5★
+            ("f_0003.jpg", Some(5)), // Static Mist 5★
+            ("f_0006.jpg", Some(5)), // Azure Oath 5★
+            ("f_0007.jpg", Some(5)), // Bloodpact's Pledge 5★
+            ("f_0010.jpg", Some(4)), // Variation 4★
+            ("f_0012.jpg", Some(4)), // Call of the Abyss 4★
+            ("f_0015.jpg", Some(4)), // Jinzhou Keeper 4★
+            ("f_0027.jpg", Some(3)), // Guardian Sword 3★
+            ("f_0030.jpg", Some(3)), // Originite: Type V 3★
+            ("f_0033.jpg", Some(1)), // Training Sword 1★
+            ("f_0034.jpg", Some(1)), // Training Pistols 1★
+        ];
+        for (fname, expected) in v3_cases {
+            let p = v3_dir.join(fname);
+            if p.exists() {
+                let got = classify_weapon_header_rarity(&load_frame(&p), true);
+                assert_eq!(
+                    got, expected,
+                    "v3 Backpack weapon rarity mismatch on `{fname}`"
+                );
+            }
+        }
     }
 }

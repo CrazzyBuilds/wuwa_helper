@@ -1339,6 +1339,16 @@ export function AccountInventorySection({
           </div>
         </div>
 
+        <div className="stage-buff-note hybrid-cv-hint" data-testid="hybrid-cv-scanner-hint">
+          <span className="badge-zero-touch">CV Hybride (v1.6)</span>
+          <span>
+            <strong>Portraits appris auto</strong> : une fois un perso vu sur Overview, changer de
+            perso depuis Arme / Échos / Forte / Chaîne est reconnu automatiquement ·{" "}
+            <strong>Couleur de rareté + icônes Sonata/Substats + consensus multi-frames</strong>{" "}
+            actifs automatiquement.
+          </span>
+        </div>
+
         {isWatchScanningWeapons && (
           <div
             className="passive-scanner-badges field-spaced"

@@ -1313,6 +1313,7 @@ fn load_account_solver_data(
             recommended_layout: res_def.recommended_layout.clone(),
             recommended_sonata_id: res_def.recommended_sonata_id.clone(),
             recommended_secondary_sonata_id: res_def.recommended_secondary_sonata_id.clone(),
+            recommended_tertiary_sonata_id: res_def.recommended_tertiary_sonata_id.clone(),
             recommended_sonata_pieces: res_def.recommended_sonata_pieces,
             recommended_substats: res_def.recommended_substats.clone(),
             profile: profile.clone(),

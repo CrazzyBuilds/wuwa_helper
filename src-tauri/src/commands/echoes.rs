@@ -16,15 +16,16 @@ use wuwa_capture::ports::{CaptureError, Frame, FrameSource, OcrEngine};
 use wuwa_capture::roi::{
     classify_backpack_sonata_icon, compose_temporal_min_frame, compute_right_sidebar_fingerprint,
     count_preprocessed_ink_pixels, crop_roi_rgba, detect_forte_bonus_nodes, detect_frame_change,
-    detect_resonance_chain_sequence, echo_backpack_title_roi, parse_equipped_by_resonator_from_ocr,
-    preprocess_dark_panel_for_ocr, preprocess_gold_text_on_light_bg_for_ocr,
-    sidebar_fingerprint_changed, HudCalibrationProfile, NormalizedRect,
-    BACKPACK_EQUIPPED_BY_STRIP_ROI,
+    detect_resonance_chain_sequence, echo_backpack_title_roi,
+    extract_selected_sidebar_portrait_signature, match_sidebar_portrait_signature,
+    parse_equipped_by_resonator_from_ocr, preprocess_dark_panel_for_ocr,
+    preprocess_gold_text_on_light_bg_for_ocr, sidebar_fingerprint_changed, HudCalibrationProfile,
+    NormalizedRect, SidebarPortraitSignature, BACKPACK_EQUIPPED_BY_STRIP_ROI,
 };
 use wuwa_data::import::{
-    export_inventory_snapshot, import_echoes_from_json, parse_discord_card_ocr,
-    refine_parsed_echoes_with_dataset, resonator_weapon_type_compatible, ImportItemIssue,
-    ParsedDiscordCard,
+    echoes_match_for_consensus, export_inventory_snapshot, import_echoes_from_json,
+    merge_echo_frame_consensus, parse_discord_card_ocr, refine_parsed_echoes_with_dataset,
+    resonator_weapon_type_compatible, ImportItemIssue, ParsedDiscordCard,
 };
 use wuwa_data::static_data::StaticDataset;
 use wuwa_data::storage::OwnedWeapon;
@@ -560,7 +561,7 @@ fn merge_dual_pass_echo_cards(
         return winner;
     }
 
-    let w_echo = &mut winner.echoes[0];
+    let w_echo = &winner.echoes[0];
     let d_echo = &donor.echoes[0];
 
     let same_cost = w_echo.cost == d_echo.cost;
@@ -575,47 +576,16 @@ fn merge_dual_pass_echo_cards(
         return winner;
     }
 
+    let mut merged = merge_echo_frame_consensus(w_echo, d_echo);
     if !w_known && d_known {
-        w_echo.name = d_echo.name.clone();
+        merged.name = d_echo.name.clone();
     }
-    if !is_known_sonata_set(&w_echo.sonata_set, dataset)
+    if !is_known_sonata_set(&merged.sonata_set, dataset)
         && is_known_sonata_set(&d_echo.sonata_set, dataset)
     {
-        w_echo.sonata_set = d_echo.sonata_set.clone();
+        merged.sonata_set = d_echo.sonata_set.clone();
     }
-    if w_echo.locked_by_resonator.is_none() && d_echo.locked_by_resonator.is_some() {
-        w_echo.locked_by_resonator = d_echo.locked_by_resonator.clone();
-    }
-
-    // Replace any out-of-bounds substat value in winner with a valid value of the same kind from donor.
-    for existing in &mut w_echo.substats {
-        if !is_valid_substat_value(existing) {
-            if let Some(better) = d_echo
-                .substats
-                .iter()
-                .find(|s| s.kind == existing.kind && is_valid_substat_value(s))
-            {
-                *existing = *better;
-            }
-        }
-    }
-
-    // Merge non-conflicting valid substats from donor up to 5 unique SubstatKinds.
-    for candidate in &d_echo.substats {
-        if w_echo.substats.len() >= 5 {
-            break;
-        }
-        if !is_valid_substat_value(candidate) {
-            continue;
-        }
-        if !w_echo
-            .substats
-            .iter()
-            .any(|existing| existing.kind == candidate.kind)
-        {
-            w_echo.substats.push(*candidate);
-        }
-    }
+    winner.echoes[0] = merged;
 
     winner
 }
@@ -1241,42 +1211,42 @@ fn substats_compatible_for_cross_screen_merge(a: &Echo, b: &Echo) -> bool {
         || (!b.substats.is_empty() && substats_is_strict_superset(b, a))
 }
 
-/// Finds an existing Echo matching across Backpack vs Character Menu screens: same
-/// `(normalized_name, cost, main_stat_kind, main_stat_value)`, compatible Sonata (equal or at
-/// least one `"Unknown"`), and equal or strict-subset substats.
+/// Finds an existing Echo matching across Backpack vs Character Menu screens or multi-frame
+/// scans: same normalized species, cost, main stat/level, compatible Sonata (equal or at least
+/// one `"Unknown"`), and compatible/mergeable substats via [`echoes_match_for_consensus`].
 fn find_cross_screen_echo_match(existing: &[Echo], echo: &Echo) -> Option<usize> {
     let agnostic_key = echo_sonata_agnostic_key(echo);
     existing.iter().position(|prev| {
-        echo_sonata_agnostic_key(prev) == agnostic_key
+        (echo_sonata_agnostic_key(prev) == agnostic_key
             && sonatas_compatible_for_cross_screen_merge(&prev.sonata_set, &echo.sonata_set)
-            && substats_compatible_for_cross_screen_merge(prev, echo)
+            && substats_compatible_for_cross_screen_merge(prev, echo))
+            || echoes_match_for_consensus(prev, echo)
     })
 }
 
-/// Merges a cross-screen scan `incoming` into `prev` in-place, always preserving the known Sonata,
-/// the richer substat list, and any newly discovered `locked_by_resonator`. Returns `true` when
-/// `prev` was meaningfully upgraded.
+/// Merges a cross-screen or multi-frame scan `incoming` into `prev` in-place via
+/// [`merge_echo_frame_consensus`], preserving known Sonata, exact roll-table substats,
+/// higher stacked `quantity`, and newly discovered `locked_by_resonator`.
+/// Returns `true` when `prev` was meaningfully upgraded.
 fn merge_cross_screen_echo_in_place(prev: &mut Echo, incoming: &Echo) -> bool {
-    let mut changed = false;
-    if is_unknown_sonata(&prev.sonata_set) && !is_unknown_sonata(&incoming.sonata_set) {
-        prev.sonata_set = incoming.sonata_set.clone();
-        changed = true;
-    }
-    if incoming.substats.len() > prev.substats.len() {
-        prev.substats = incoming.substats.clone();
-        changed = true;
-    }
+    let before = prev.clone();
+    let mut merged = merge_echo_frame_consensus(prev, incoming);
+    // Preserve explicit owner updates (e.g., Echo moved from Resonator A to Resonator B)
+    // and exact-count updates when substat counts already match.
     if incoming.locked_by_resonator.is_some()
-        && prev.locked_by_resonator != incoming.locked_by_resonator
+        && merged.locked_by_resonator != incoming.locked_by_resonator
     {
-        prev.locked_by_resonator = incoming.locked_by_resonator.clone();
-        changed = true;
+        merged.locked_by_resonator = incoming.locked_by_resonator.clone();
     }
-    if incoming.quantity > prev.quantity
-        || (incoming.substats.len() == prev.substats.len() && incoming.quantity != prev.quantity)
+    if incoming.substats.len() == before.substats.len()
+        && incoming.quantity != before.quantity
+        && incoming.quantity > 1
     {
-        prev.quantity = incoming.quantity;
-        changed = true;
+        merged.quantity = incoming.quantity;
+    }
+    let changed = merged != before;
+    if changed {
+        *prev = merged;
     }
     changed
 }
@@ -1543,6 +1513,7 @@ pub fn smart_scan_burst_with_sources(
         .ok()
         .and_then(|s| s.rover_nickname);
     let sidebar_fp = compute_right_sidebar_fingerprint(latest_frame);
+    let portrait_sig = extract_selected_sidebar_portrait_signature(latest_frame);
 
     // Fast (<1ms) sidebar CV detectors run BEFORE blind Echo/Roster OCR so Forte and Resonance
     // Chain screens can never be hijacked by overlapping background text.
@@ -1562,6 +1533,7 @@ pub fn smart_scan_burst_with_sources(
                 None,
                 forte_mask,
                 sidebar_fp,
+                portrait_sig,
             )?;
             let updated = saved_build.is_some();
             let result = RosterScanResult {
@@ -1627,6 +1599,7 @@ pub fn smart_scan_burst_with_sources(
                     None,
                     forte_mask,
                     sidebar_fp,
+                    portrait_sig,
                 )?;
 
             // Always save/dedup detected weapons into `owned_weapons`, even when `saved_build` is
@@ -1832,6 +1805,7 @@ pub fn start_watch_and_scan_echoes(
             let mut prev_frame: Option<Frame> = None;
             let mut pending_stable_scan = false;
             let mut pending_candidate_sig: Option<String> = None;
+            let mut pending_candidate_echo: Option<Echo> = None;
             let mut seen_signatures: HashSet<String> = HashSet::new();
             let mut last_screen_signature: Option<String> = None;
 
@@ -1842,10 +1816,12 @@ pub fn start_watch_and_scan_echoes(
                             if change > WATCH_SCAN_CHANGE_THRESHOLD {
                                 pending_stable_scan = true;
                                 pending_candidate_sig = None;
+                                pending_candidate_echo = None;
                             } else if pending_stable_scan {
                                 if compute_frame_mean_brightness(&curr_frame) < 3.0 {
                                     pending_stable_scan = false;
                                     pending_candidate_sig = None;
+                                    pending_candidate_echo = None;
                                     prev_frame = Some(curr_frame);
                                     thread::sleep(WATCH_SCAN_POLL_INTERVAL);
                                     continue;
@@ -1874,9 +1850,24 @@ pub fn start_watch_and_scan_echoes(
                                     if parsed.echoes.is_empty() {
                                         pending_stable_scan = false;
                                         pending_candidate_sig = None;
+                                        pending_candidate_echo = None;
                                         prev_frame = Some(curr_frame);
                                         thread::sleep(WATCH_SCAN_POLL_INTERVAL);
                                         continue;
+                                    }
+
+                                    // Multi-frame consensus merge across consecutive stable cycles
+                                    // of the same Echo before committing to SQLite.
+                                    let mut consensus_matched = false;
+                                    if let Some(ref prev_echo) = pending_candidate_echo {
+                                        if echoes_match_for_consensus(prev_echo, &parsed.echoes[0])
+                                        {
+                                            parsed.echoes[0] = merge_echo_frame_consensus(
+                                                prev_echo,
+                                                &parsed.echoes[0],
+                                            );
+                                            consensus_matched = true;
+                                        }
                                     }
 
                                     let primary_sig = echo_dedup_signature(&parsed.echoes[0]);
@@ -1888,13 +1879,15 @@ pub fn start_watch_and_scan_echoes(
                                     let is_complete_known =
                                         is_watch_scan_fast_commit_ready(&parsed, dataset_opt);
 
-                                    // Require 2 coherent readings (or 1 complete valid 5-substat
-                                    // known-species/known-sonata reading) before auto-persisting.
+                                    // Require 2 coherent/consensus readings (or 1 complete valid
+                                    // 5-substat known-species/known-sonata reading) before saving.
                                     if !is_complete_known
+                                        && !consensus_matched
                                         && pending_candidate_sig.as_deref()
                                             != Some(watch_sig.as_str())
                                     {
                                         pending_candidate_sig = Some(watch_sig);
+                                        pending_candidate_echo = Some(parsed.echoes[0].clone());
                                         prev_frame = Some(curr_frame);
                                         thread::sleep(WATCH_SCAN_POLL_INTERVAL);
                                         continue;
@@ -1902,6 +1895,7 @@ pub fn start_watch_and_scan_echoes(
 
                                     pending_stable_scan = false;
                                     pending_candidate_sig = None;
+                                    pending_candidate_echo = None;
 
                                     if let Some(app_state) = app_state {
                                         // Re-sync `seen_signatures` against SQLite so Echoes
@@ -1998,6 +1992,7 @@ pub fn start_watch_and_scan_echoes(
                                 } else {
                                     pending_stable_scan = false;
                                     pending_candidate_sig = None;
+                                    pending_candidate_echo = None;
                                 }
                             }
                         }
@@ -2522,6 +2517,7 @@ pub fn import_account_from_frames_with_ocr(
     let mut last_analyzed_frame: Option<Frame> = None;
     let mut tracked_resonator_id: Option<String> = None;
     let mut tracked_sidebar_fp: Option<[u8; 64]> = None;
+    let mut local_portrait_cache: Vec<(String, SidebarPortraitSignature)> = Vec::new();
 
     let mut stable_frames_analyzed = 0usize;
     let mut echoes_saved = 0usize;
@@ -2579,6 +2575,7 @@ pub fn import_account_from_frames_with_ocr(
 
         stable_frames_analyzed += 1;
         let sidebar_fp = compute_right_sidebar_fingerprint(&frame);
+        let portrait_sig = extract_selected_sidebar_portrait_signature(&frame);
 
         // Step 1: Fast (<1ms) sidebar CV detectors for Resonance Chain S0–S6 and Forte screens.
         let is_chain_screen = detect_resonance_chain_sequence(&frame).is_some();
@@ -2600,10 +2597,24 @@ pub fn import_account_from_frames_with_ocr(
                     forte_screens_parsed += 1;
                 }
 
-                let switched = match (tracked_sidebar_fp.as_ref(), sidebar_fp.as_ref()) {
+                let mut switched = match (tracked_sidebar_fp.as_ref(), sidebar_fp.as_ref()) {
                     (Some(prev_fp), Some(curr_fp)) => sidebar_fingerprint_changed(prev_fp, curr_fp),
                     _ => false,
                 };
+
+                if switched || tracked_resonator_id.is_none() {
+                    if let Some(matched_id) = portrait_sig
+                        .as_ref()
+                        .and_then(|sig| {
+                            match_sidebar_portrait_signature(sig, &local_portrait_cache)
+                        })
+                        .map(str::to_string)
+                    {
+                        tracked_resonator_id = Some(matched_id);
+                        tracked_sidebar_fp = sidebar_fp;
+                        switched = false;
+                    }
+                }
 
                 if switched {
                     tracked_resonator_id = None;
@@ -2625,6 +2636,7 @@ pub fn import_account_from_frames_with_ocr(
                                 Some(active_res_id.as_str()),
                                 forte_mask,
                                 sidebar_fp,
+                                portrait_sig,
                             )?;
                         if invalidated {
                             tracked_resonator_id = None;
@@ -2710,17 +2722,44 @@ pub fn import_account_from_frames_with_ocr(
 
                 let mut invalidated_by_switch = false;
                 if let Some(ref direct_id) = direct_resonator_id {
+                    let is_overview = scanned.source_screen == "resonator_overview";
                     tracked_resonator_id = Some(direct_id.clone());
-                    tracked_sidebar_fp = (scanned.source_screen == "resonator_overview")
-                        .then_some(sidebar_fp)
-                        .flatten();
+                    tracked_sidebar_fp = is_overview.then_some(sidebar_fp).flatten();
+                    if is_overview {
+                        if let Some(sig) = portrait_sig {
+                            if let Some(existing) = local_portrait_cache
+                                .iter_mut()
+                                .find(|(id, _)| id == direct_id)
+                            {
+                                existing.1 = sig;
+                            } else {
+                                local_portrait_cache.push((direct_id.clone(), sig));
+                            }
+                            if save_to_db {
+                                let _ = state.remember_sidebar_portrait(direct_id, sig);
+                            }
+                        }
+                    }
                 } else if scanned.source_screen != "backpack_weapon" {
-                    let switched = match (tracked_sidebar_fp.as_ref(), sidebar_fp.as_ref()) {
+                    let mut switched = match (tracked_sidebar_fp.as_ref(), sidebar_fp.as_ref()) {
                         (Some(prev_fp), Some(curr_fp)) => {
                             sidebar_fingerprint_changed(prev_fp, curr_fp)
                         }
                         _ => false,
                     };
+                    if switched || tracked_resonator_id.is_none() {
+                        if let Some(matched_id) = portrait_sig
+                            .as_ref()
+                            .and_then(|sig| {
+                                match_sidebar_portrait_signature(sig, &local_portrait_cache)
+                            })
+                            .map(str::to_string)
+                        {
+                            tracked_resonator_id = Some(matched_id);
+                            tracked_sidebar_fp = sidebar_fp;
+                            switched = false;
+                        }
+                    }
                     if switched {
                         tracked_resonator_id = None;
                         tracked_sidebar_fp = None;
@@ -2749,6 +2788,7 @@ pub fn import_account_from_frames_with_ocr(
                             fallback_res,
                             forte_mask,
                             sidebar_fp,
+                            portrait_sig,
                         )?;
                     if merge_invalidated {
                         tracked_resonator_id = None;

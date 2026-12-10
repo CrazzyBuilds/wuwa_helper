@@ -5380,7 +5380,7 @@ dependencies = [
 
 [[package]]
 name = "wuwa-bench"
-version = "1.5.0"
+version = "1.6.0"
 dependencies = [
  "image",
  "serde",
@@ -5392,7 +5392,7 @@ dependencies = [
 
 [[package]]
 name = "wuwa-capture"
-version = "1.5.0"
+version = "1.6.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -5404,7 +5404,7 @@ dependencies = [
 
 [[package]]
 name = "wuwa-data"
-version = "1.5.0"
+version = "1.6.0"
 dependencies = [
  "rusqlite",
  "serde",
@@ -5415,7 +5415,7 @@ dependencies = [
 
 [[package]]
 name = "wuwa-domain"
-version = "1.5.0"
+version = "1.6.0"
 dependencies = [
  "serde",
  "thiserror 2.0.21",
@@ -5423,7 +5423,7 @@ dependencies = [
 
 [[package]]
 name = "wuwa-helper"
-version = "1.5.0"
+version = "1.6.0"
 dependencies = [
  "base64 0.23.1",
  "image",

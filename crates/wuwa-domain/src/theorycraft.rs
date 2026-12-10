@@ -1225,6 +1225,9 @@ fn record_wearer_baked_team_keys(
                 "Halo of Starry Radiance" => {
                     keys.insert("halo_of_starry_radiance_5p");
                 }
+                "Flower of Tinged Yearning" => {
+                    keys.insert("flower_of_tinged_yearning_5p_base");
+                }
                 "Gusts of Welkin" => {
                     keys.insert("gusts_of_welkin_5p_team");
                 }
@@ -1293,6 +1296,51 @@ fn propagate_support_loadout_passives(
                         active_synergies.push(format!(
                             "Halo of Starry Radiance 5p ({src_name} → +15% ATK équipe)"
                         ));
+                    }
+                }
+                ("Flower of Tinged Yearning", 5) => {
+                    let mut granted_base = false;
+                    for (dst_idx, dst_buffs) in member_buffs.iter_mut().enumerate() {
+                        if applied_team_keys[dst_idx].insert("flower_of_tinged_yearning_5p_base") {
+                            dst_buffs.atk_pct += 0.10;
+                            granted_base = true;
+                        }
+                    }
+                    let mut granted_unison = false;
+                    if members.len() >= 2 {
+                        for (dst_idx, dst_buffs) in member_buffs.iter_mut().enumerate() {
+                            if applied_team_keys[dst_idx]
+                                .insert("flower_of_tinged_yearning_5p_unison")
+                            {
+                                dst_buffs.atk_pct += 0.15;
+                                granted_unison = true;
+                            }
+                        }
+                    }
+                    if (granted_base || granted_unison)
+                        && announced_keys.insert("flower_of_tinged_yearning_5p")
+                    {
+                        let desc = if granted_unison {
+                            format!(
+                                "Flower of Tinged Yearning 5p ({src_name} → +25% ATK équipe avec Unison)"
+                            )
+                        } else {
+                            format!("Flower of Tinged Yearning 5p ({src_name} → +10% ATK équipe)")
+                        };
+                        active_synergies.push(desc);
+                    }
+                }
+                ("Flash of Electric Reflection", 5) => {
+                    if let Some(dst_idx) = outro_recipient[src_idx] {
+                        if prepared[dst_idx].scaled_resonator.element == Element::Electro
+                            && applied_team_keys[dst_idx].insert("flash_of_electric_reflection_5p")
+                        {
+                            member_buffs[dst_idx].elemental_dmg_bonus += 0.25;
+                            active_synergies.push(format!(
+                                "Flash of Electric Reflection 5p ({src_name} → +25% Electro DMG {})",
+                                members[dst_idx].resonator_lvl90.name
+                            ));
+                        }
                     }
                 }
                 ("Moonlit Clouds", 5) => {
@@ -2068,5 +2116,171 @@ mod tests {
             .active_synergies
             .iter()
             .any(|s| s.contains("Havoc Bane")));
+    }
+
+    #[test]
+    fn flower_of_tinged_yearning_and_flash_of_electric_reflection_team_buffs() {
+        let mk_five = |prefix: &str, set_name: &str| -> Vec<Echo> {
+            ["Alpha", "Beta", "Gamma", "Delta", "Epsilon"]
+                .into_iter()
+                .enumerate()
+                .map(|(i, sp)| Echo {
+                    id: format!("{prefix}_{i}"),
+                    name: sp.to_string(),
+                    cost: if i == 0 {
+                        EchoCost::Cost4
+                    } else if i <= 2 {
+                        EchoCost::Cost3
+                    } else {
+                        EchoCost::Cost1
+                    },
+                    sonata_set: set_name.to_string(),
+                    main_stat_kind: if i == 0 {
+                        MainStatKind::CritRate
+                    } else {
+                        MainStatKind::AtkPct
+                    },
+                    main_stat_value: if i == 0 {
+                        0.22
+                    } else if i <= 2 {
+                        0.30
+                    } else {
+                        0.18
+                    },
+                    substats: vec![],
+                    locked_by_resonator: None,
+                    quantity: 1,
+                })
+                .collect()
+        };
+
+        let make_member = |id: &str,
+                           name: &str,
+                           element: Element,
+                           tags: Vec<ArchetypeTag>,
+                           echoes: Vec<Echo>|
+         -> CanonicalTeamMemberInput {
+            CanonicalTeamMemberInput {
+                resonator_lvl90: dummy_resonator(id, name, element),
+                weapon_lvl90: dummy_weapon("wpn", 0.25),
+                level: 90,
+                weapon_level: 90,
+                sequence_node: 0,
+                sequence_buffs: ActiveBuffs::default(),
+                forte_levels: [10; 5],
+                forte_bonus_nodes_unlocked: 10,
+                echoes,
+                profile: CanonicalRotationProfile {
+                    resonator_id: id.to_string(),
+                    archetype_tags: tags,
+                    base_field_time_secs: 8.0,
+                    quickswap_field_time_secs: 8.0,
+                    quickswap_mv_multiplier: 1.0,
+                    er_requirement_base_pct: 100.0,
+                    self_passives: ActiveBuffs::default(),
+                    stat_conversions: vec![],
+                    outro_rule: TargetedOutroRule::default(),
+                    negative_status: None,
+                    actions: vec![CanonicalRotationAction {
+                        label: "Hit".to_string(),
+                        damage_kind: DamageKind::Skill,
+                        forte_tree: Some(1),
+                        scaling_stat: ScalingStat::Atk,
+                        mv_lvl10: 30.0,
+                        hits: 1,
+                        self_buffs: ActiveBuffs::default(),
+                        scales_with_coordinated_stacks: false,
+                        coordinated_stack_mv_bonus: 0.0,
+                    }],
+                },
+                extra_buffs: ActiveBuffs::default(),
+            }
+        };
+
+        // 1. Electro Main DPS + Electro Sub-DPS (Flash of Electric Reflection) + Healer (Flower of Tinged Yearning)
+        let electro_carry = make_member(
+            "hsin",
+            "Hsin",
+            Element::Electro,
+            vec![ArchetypeTag::MainDps],
+            vec![],
+        );
+        let electro_sub_bare = make_member(
+            "suoming",
+            "Suoming",
+            Element::Electro,
+            vec![ArchetypeTag::SubDps],
+            vec![],
+        );
+        let electro_sub_fer = make_member(
+            "suoming",
+            "Suoming",
+            Element::Electro,
+            vec![ArchetypeTag::SubDps],
+            mk_five("fer", "Flash of Electric Reflection"),
+        );
+        let healer_bare = make_member(
+            "healer",
+            "Healer",
+            Element::Spectro,
+            vec![ArchetypeTag::Support, ArchetypeTag::Healer],
+            vec![],
+        );
+        let healer_fty = make_member(
+            "healer",
+            "Healer",
+            Element::Spectro,
+            vec![ArchetypeTag::Support, ArchetypeTag::Healer],
+            mk_five("fty", "Flower of Tinged Yearning"),
+        );
+
+        let sim_bare = simulate_canonical_team(&CanonicalTeamSimulationInput {
+            members: vec![electro_carry.clone(), electro_sub_bare, healer_bare],
+            rotation_style: RotationStyle::Standard,
+            enemy: EnemyProfile::standard(100, 0.10),
+            apply_loadout_passives: true,
+        })
+        .expect("bare team");
+
+        let sim_buffed = simulate_canonical_team(&CanonicalTeamSimulationInput {
+            members: vec![electro_carry, electro_sub_fer.clone(), healer_fty],
+            rotation_style: RotationStyle::Standard,
+            enemy: EnemyProfile::standard(100, 0.10),
+            apply_loadout_passives: true,
+        })
+        .expect("buffed team");
+
+        assert!(
+            sim_buffed.member_contributions[0].total_damage
+                > sim_bare.member_contributions[0].total_damage * 1.30,
+            "Electro carry must receive +25% Electro DMG (Flash of Electric Reflection) + +25% ATK (Flower of Tinged Yearning Unison)"
+        );
+        assert!(sim_buffed
+            .active_synergies
+            .iter()
+            .any(|s| s.contains("Flower of Tinged Yearning 5p") && s.contains("+25% ATK")));
+        assert!(sim_buffed.active_synergies.iter().any(|s| s
+            .contains("Flash of Electric Reflection 5p")
+            && s.contains("+25% Electro DMG")));
+
+        // 2. Non-Electro carry must NOT receive Flash of Electric Reflection's +25% Electro DMG Outro buff
+        let aero_carry = make_member(
+            "aero_carry",
+            "Aero Carry",
+            Element::Aero,
+            vec![ArchetypeTag::MainDps],
+            vec![],
+        );
+        let sim_off_el = simulate_canonical_team(&CanonicalTeamSimulationInput {
+            members: vec![aero_carry, electro_sub_fer],
+            rotation_style: RotationStyle::Standard,
+            enemy: EnemyProfile::standard(100, 0.10),
+            apply_loadout_passives: true,
+        })
+        .expect("off-element team");
+        assert!(!sim_off_el
+            .active_synergies
+            .iter()
+            .any(|s| s.contains("Flash of Electric Reflection")));
     }
 }

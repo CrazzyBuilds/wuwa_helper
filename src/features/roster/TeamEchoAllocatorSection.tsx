@@ -21,6 +21,7 @@ import {
   formatNumber,
   formatPercentFromDecimal,
   indexEchoesById,
+  isOnePieceSonataSet,
 } from "../../shared/wuwaHelpers";
 
 const TEAM_PRIORITY_ORDERS: ReadonlyArray<{
@@ -173,10 +174,22 @@ export function TeamEchoAllocatorSection({
       ? sonataById.get(res.recommended_sonata_id)
       : undefined;
     const pieces =
-      res.recommended_sonata_pieces === 3 ? 3 : res.recommended_sonata_pieces === 2 ? 2 : 5;
+      res.recommended_sonata_pieces === 1 || isOnePieceSonataSet(primarySonata)
+        ? 1
+        : res.recommended_sonata_pieces === 3
+          ? 3
+          : res.recommended_sonata_pieces === 2
+            ? 2
+            : 5;
     const secondarySonata =
-      primarySonata && (pieces === 2 || pieces === 3) && res.recommended_secondary_sonata_id
+      primarySonata &&
+      (pieces === 1 || pieces === 2 || pieces === 3) &&
+      res.recommended_secondary_sonata_id
         ? sonataById.get(res.recommended_secondary_sonata_id)
+        : undefined;
+    const tertiarySonata =
+      primarySonata && pieces === 1 && res.recommended_tertiary_sonata_id
+        ? sonataById.get(res.recommended_tertiary_sonata_id)
         : undefined;
 
     const erBonus = Math.max(0, Math.round((res.recommended_er_pct ?? 100) - 100)) / 100;
@@ -190,6 +203,15 @@ export function TeamEchoAllocatorSection({
         ? {
             secondary_sonata_set: secondarySonata.name,
             secondary_sonata_pieces: 2,
+          }
+        : {}),
+      ...(tertiarySonata &&
+      primarySonata &&
+      tertiarySonata.name.trim().toLowerCase() !== primarySonata.name.trim().toLowerCase() &&
+      tertiarySonata.name.trim().toLowerCase() !== secondarySonata?.name.trim().toLowerCase()
+        ? {
+            tertiary_sonata_set: tertiarySonata.name,
+            tertiary_sonata_pieces: 2,
           }
         : {}),
       min_energy_regen_bonus: erBonus,

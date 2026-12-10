@@ -132,9 +132,12 @@ pub struct AccountResonatorEntry {
     pub recommended_layout: String,
     /// Optional recommended primary Sonata set ID/name.
     pub recommended_sonata_id: Option<String>,
-    /// Optional recommended secondary Sonata set ID/name (for 3p+2p sets).
+    /// Optional recommended secondary Sonata set ID/name (for `3p+2p` or `1p+2p+2p` sets).
     pub recommended_secondary_sonata_id: Option<String>,
-    /// Optional recommended piece count for the primary Sonata set (`3` or `5`).
+    /// Optional recommended tertiary Sonata set ID/name (for `1p+2p+2p` triple-split sets).
+    #[serde(default)]
+    pub recommended_tertiary_sonata_id: Option<String>,
+    /// Optional recommended piece count for the primary Sonata set (`1`, `3`, or `5`).
     pub recommended_sonata_pieces: Option<u8>,
     /// Recommended priority substats.
     #[serde(default)]
@@ -346,6 +349,7 @@ struct PreparedResonator<'a> {
     identity_slot: usize,
     primary_sonata_key: Option<String>,
     secondary_sonata_key: Option<String>,
+    tertiary_sonata_key: Option<String>,
     is_pure_support: bool,
     is_healer: bool,
     role_priority: u8,
@@ -965,6 +969,11 @@ fn prepare_resonator<'a>(
             .filter(|k| !k.is_empty()),
         secondary_sonata_key: entry
             .recommended_secondary_sonata_id
+            .as_deref()
+            .map(normalize_sonata_key)
+            .filter(|k| !k.is_empty()),
+        tertiary_sonata_key: entry
+            .recommended_tertiary_sonata_id
             .as_deref()
             .map(normalize_sonata_key)
             .filter(|k| !k.is_empty()),
@@ -1783,16 +1792,34 @@ fn pick_best_echoes_for_member(
         }
     }
 
-    // Build compact list of Sonata targets to try: (primary_key, secondary_key, primary_target_pieces).
-    let mut strategies: Vec<(Option<&str>, Option<&str>, u8)> = Vec::with_capacity(4);
+    #[derive(Clone, Copy)]
+    struct SonataStrategy<'a> {
+        primary: Option<&'a str>,
+        secondary: Option<&'a str>,
+        tertiary: Option<&'a str>,
+        primary_target: u8,
+    }
+
+    // Build compact list of Sonata targets to try.
+    let mut strategies: Vec<SonataStrategy<'_>> = Vec::with_capacity(4);
     if let Some(ref primary) = member.primary_sonata_key {
         let pieces = entry.recommended_sonata_pieces.unwrap_or(5);
-        let secondary = if pieces == 3 {
+        let secondary = if pieces < 5 {
             member.secondary_sonata_key.as_deref()
         } else {
             None
         };
-        strategies.push((Some(primary.as_str()), secondary, pieces));
+        let tertiary = if pieces == 1 {
+            member.tertiary_sonata_key.as_deref()
+        } else {
+            None
+        };
+        strategies.push(SonataStrategy {
+            primary: Some(primary.as_str()),
+            secondary,
+            tertiary,
+            primary_target: pieces,
+        });
     }
 
     // Add up to 2 best available 5pc sets from inventory that fit this member's element or role.
@@ -1807,11 +1834,21 @@ fn pick_best_echoes_for_member(
         .collect();
     alt_sets.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(b.0)));
     for (set_key, _) in alt_sets.into_iter().take(2) {
-        strategies.push((Some(set_key), None, 5));
+        strategies.push(SonataStrategy {
+            primary: Some(set_key),
+            secondary: None,
+            tertiary: None,
+            primary_target: 5,
+        });
     }
 
     // Always try an unconstrained strategy (handles sparse inventories / strong off-set pieces).
-    strategies.push((None, None, 0));
+    strategies.push(SonataStrategy {
+        primary: None,
+        secondary: None,
+        tertiary: None,
+        primary_target: 0,
+    });
 
     let patterns: &[&[EchoCost]] = if entry.recommended_layout == "4-4-1-1-1" {
         &[
@@ -1852,16 +1889,17 @@ fn pick_best_echoes_for_member(
     let mut best_loadout_score = f64::NEG_INFINITY;
     let mut best_loadout: Vec<Echo> = Vec::new();
 
-    for &(primary_set, secondary_set, primary_target) in &strategies {
+    for &strategy in &strategies {
         for pattern in patterns {
             let candidate_indices = build_loadout_for_strategy(
                 member,
                 &available,
                 &piece_scores,
                 pattern,
-                primary_set,
-                secondary_set,
-                primary_target,
+                strategy.primary,
+                strategy.secondary,
+                strategy.tertiary,
+                strategy.primary_target,
             );
             if candidate_indices.is_empty() {
                 continue;
@@ -1896,18 +1934,25 @@ fn sonata_fits_member(set_key: &str, member: &PreparedResonator<'_>) -> bool {
         | "pact_of_neonlight_leap"
         | "rite_of_gilded_revelation" => el == Element::Spectro,
         "freezing_frost" | "frosty_resolve" | "wishes_of_quiet_snowfall" => el == Element::Glacio,
-        "molten_rift" | "flaming_clawprint" | "flamewings_shadow" | "trailblazing_star" => {
-            el == Element::Fusion
-        }
-        "void_thunder" | "crown_of_valor" => el == Element::Electro,
-        "sierra_gale" | "windward_pilgrimage" | "gusts_of_welkin" | "sound_of_true_name" => {
-            el == Element::Aero
-        }
+        "molten_rift"
+        | "flaming_clawprint"
+        | "flamewings_shadow"
+        | "trailblazing_star"
+        | "lamp_of_nether_road" => el == Element::Fusion,
+        "void_thunder"
+        | "crown_of_valor"
+        | "heart_of_sworn_vigil"
+        | "flash_of_electric_reflection" => el == Element::Electro,
+        "sierra_gale"
+        | "windward_pilgrimage"
+        | "gusts_of_welkin"
+        | "sound_of_true_name"
+        | "heart_of_evils_purge" => el == Element::Aero,
         "sun_sinking_eclipse"
         | "midnight_veil"
         | "dream_of_the_lost"
         | "thread_of_severed_fate" => el == Element::Havoc,
-        "rejuvenating_glow" | "halo_of_starry_radiance" => {
+        "rejuvenating_glow" | "halo_of_starry_radiance" | "flower_of_tinged_yearning" => {
             member.is_pure_support
                 || member.entry.profile.has_tag(ArchetypeTag::Healer)
                 || member.entry.profile.has_tag(ArchetypeTag::Support)
@@ -1915,7 +1960,10 @@ fn sonata_fits_member(set_key: &str, member: &PreparedResonator<'_>) -> bool {
         "moonlit_clouds" | "empyrean_anthem" | "law_of_harmony" => {
             member.is_pure_support || member.entry.profile.has_tag(ArchetypeTag::SubDps)
         }
-        "lingering_tunes" | "tidebreaking_courage" | "reel_of_spliced_memories" => true,
+        "lingering_tunes"
+        | "tidebreaking_courage"
+        | "reel_of_spliced_memories"
+        | "shadow_of_shattered_dreams" => true,
         _ => true,
     }
 }
@@ -2061,6 +2109,7 @@ fn score_single_echo_for_member(member: &PreparedResonator<'_>, ie: &IndexedEcho
 }
 
 /// Builds a valid Echo loadout (cost <= 12, unique species) for one Sonata strategy and cost pattern.
+#[allow(clippy::too_many_arguments)]
 fn build_loadout_for_strategy(
     member: &PreparedResonator<'_>,
     available: &[&IndexedEcho<'_>],
@@ -2068,6 +2117,7 @@ fn build_loadout_for_strategy(
     pattern: &[EchoCost],
     primary_set: Option<&str>,
     secondary_set: Option<&str>,
+    tertiary_set: Option<&str>,
     primary_target: u8,
 ) -> Vec<usize> {
     let needs_high_er = member.entry.profile.er_requirement_base_pct >= 150.0
@@ -2087,9 +2137,17 @@ fn build_loadout_for_strategy(
             let mut s = piece_scores[idx];
             if let Some(p) = primary_set {
                 if ie.sonata_key == p {
-                    s += 4.5;
+                    s += if primary_target == 1 { 5.0 } else { 4.5 };
                 } else if let Some(sec) = secondary_set {
                     if ie.sonata_key == sec {
+                        s += 3.6;
+                    } else if let Some(ter) = tertiary_set {
+                        if ie.sonata_key == ter {
+                            s += 3.6;
+                        }
+                    }
+                } else if let Some(ter) = tertiary_set {
+                    if ie.sonata_key == ter {
                         s += 3.6;
                     }
                 }
@@ -2147,6 +2205,7 @@ fn build_loadout_for_strategy(
         cost: u8,
         primary_count: u8,
         secondary_count: u8,
+        tertiary_count: u8,
         score: f64,
     }
 
@@ -2156,6 +2215,7 @@ fn build_loadout_for_strategy(
         cost: 0,
         primary_count: 0,
         secondary_count: 0,
+        tertiary_count: 0,
         score: 0.0,
     }];
 
@@ -2189,19 +2249,30 @@ fn build_loadout_for_strategy(
 
                 let is_primary = primary_set.is_some_and(|p| ie.sonata_key == p);
                 let is_secondary = secondary_set.is_some_and(|sec| ie.sonata_key == sec);
+                let is_tertiary = tertiary_set.is_some_and(|ter| ie.sonata_key == ter);
                 let next_primary = state.primary_count + u8::from(is_primary);
                 let next_secondary = state.secondary_count + u8::from(is_secondary);
+                let next_tertiary = state.tertiary_count + u8::from(is_tertiary);
 
-                // Penalize overshooting a 3pc+2pc primary set beyond 3 pieces when a secondary is desired.
+                // Penalize overshooting a 1pc+2pc+2pc or 3pc+2pc primary set beyond its target.
                 let mut delta = piece_scores[cand_idx];
                 if is_primary {
-                    if primary_target == 3 && secondary_set.is_some() && next_primary > 3 {
+                    if (primary_target == 1 || primary_target == 3)
+                        && (secondary_set.is_some() || tertiary_set.is_some())
+                        && next_primary > primary_target
+                    {
                         delta += 0.2;
                     } else {
-                        delta += 4.5;
+                        delta += if primary_target == 1 { 5.0 } else { 4.5 };
                     }
                 } else if is_secondary {
                     if next_secondary <= 2 {
+                        delta += 4.0;
+                    } else {
+                        delta += 0.3;
+                    }
+                } else if is_tertiary {
+                    if next_tertiary <= 2 {
                         delta += 4.0;
                     } else {
                         delta += 0.3;
@@ -2216,6 +2287,7 @@ fn build_loadout_for_strategy(
                     cost: new_cost,
                     primary_count: next_primary,
                     secondary_count: next_secondary,
+                    tertiary_count: next_tertiary,
                     score: state.score + delta,
                 });
                 extended = true;
@@ -2351,8 +2423,12 @@ fn evaluate_loadout_fit(
         // Strongly reward team-buffing Sonata sets & Main-Slot support passives.
         for set in &breakdown.sonata_bonuses {
             match (set.set_name.as_str(), set.tier_activated) {
+                ("Flower of Tinged Yearning", 5) => score += 100.0,
                 ("Rejuvenating Glow", 5) | ("Halo of Starry Radiance", 5) => score += 95.0,
-                ("Moonlit Clouds", 5) | ("Empyrean Anthem", 5) | ("Gusts of Welkin", 5) => {
+                ("Moonlit Clouds", 5)
+                | ("Empyrean Anthem", 5)
+                | ("Gusts of Welkin", 5)
+                | ("Flash of Electric Reflection", 5) => {
                     score += 85.0;
                 }
                 _ if set.tier_activated >= 2 => score += 15.0,
@@ -2402,7 +2478,8 @@ fn evaluate_loadout_fit(
 
     let mut value = scaling * crit_mult * dmg_mult * amp_mult * time_factor;
 
-    // Sub-DPS wearing Moonlit/Empyrean/Gusts/Flaming Clawprint provides large teamwide buff value.
+    // Sub-DPS wearing Moonlit/Empyrean/Gusts/Flaming Clawprint/Flash of Electric Reflection
+    // provides large teamwide or Outro buff value.
     if entry.profile.has_tag(ArchetypeTag::SubDps) && !entry.profile.has_tag(ArchetypeTag::MainDps)
     {
         for set in &breakdown.sonata_bonuses {
@@ -2414,6 +2491,8 @@ fn evaluate_loadout_fit(
                         | "Gusts of Welkin"
                         | "Flaming Clawprint"
                         | "Rejuvenating Glow"
+                        | "Flower of Tinged Yearning"
+                        | "Flash of Electric Reflection"
                 )
             {
                 value *= 1.18;
@@ -2453,10 +2532,25 @@ fn pad_potential_echoes(
             .recommended_secondary_sonata_id
             .as_deref()
             .is_some_and(|s| !s.trim().is_empty());
+    let use_1p_2p_2p = entry.recommended_sonata_pieces == Some(1)
+        && entry
+            .recommended_secondary_sonata_id
+            .as_deref()
+            .is_some_and(|s| !s.trim().is_empty())
+        && entry
+            .recommended_tertiary_sonata_id
+            .as_deref()
+            .is_some_and(|s| !s.trim().is_empty());
     let secondary_set = entry
         .recommended_secondary_sonata_id
         .as_deref()
         .unwrap_or(primary_set);
+    let tertiary_set = entry
+        .recommended_tertiary_sonata_id
+        .as_deref()
+        .unwrap_or(secondary_set);
+    let primary_key = normalize_sonata_key(primary_set);
+    let secondary_key = normalize_sonata_key(secondary_set);
 
     let desired_costs: [EchoCost; 5] = if entry.recommended_layout == "4-4-1-1-1" {
         [
@@ -2540,7 +2634,23 @@ fn pad_potential_echoes(
             species.push('x');
         }
 
-        let sonata_set = if use_3p_2p && result.len() >= 3 {
+        let sonata_set = if use_1p_2p_2p {
+            let cur_primary = result
+                .iter()
+                .filter(|e| normalize_sonata_key(&e.sonata_set) == primary_key)
+                .count();
+            let cur_secondary = result
+                .iter()
+                .filter(|e| normalize_sonata_key(&e.sonata_set) == secondary_key)
+                .count();
+            if cur_primary < 1 {
+                primary_set.to_string()
+            } else if cur_secondary < 2 {
+                secondary_set.to_string()
+            } else {
+                tertiary_set.to_string()
+            }
+        } else if use_3p_2p && result.len() >= 3 {
             secondary_set.to_string()
         } else {
             primary_set.to_string()
@@ -3295,6 +3405,7 @@ mod tests {
             recommended_layout: "4-3-3-1-1".to_string(),
             recommended_sonata_id: Some(sonata.to_string()),
             recommended_secondary_sonata_id: None,
+            recommended_tertiary_sonata_id: None,
             recommended_sonata_pieces: Some(5),
             recommended_substats: vec![
                 SubstatKind::CritRate,
@@ -5293,5 +5404,165 @@ mod tests {
             fallback_rec.best_team.is_some(),
             "roster with < 2 non-healers must fall back gracefully instead of returning empty"
         );
+    }
+
+    #[test]
+    fn account_solver_auto_solves_and_formats_1p_2p_2p_triple_split_loadout() {
+        let mut rebecca = make_resonator(
+            "rebecca",
+            "Rebecca",
+            Element::Electro,
+            "Sub-DPS",
+            "Pistols",
+            "shadow_of_shattered_dreams",
+            90,
+            10,
+            vec![ArchetypeTag::SubDps, ArchetypeTag::QuickswapFriendly],
+            DamageKind::Heavy,
+            34.0,
+            7.0,
+            6.0,
+            1.0,
+            false,
+            TargetedOutroRule {
+                is_teamwide: false,
+                target_element: Some(Element::Electro),
+                element_amp: 0.20,
+                target_damage_kind: Some(DamageKind::Heavy),
+                damage_kind_amp: 0.25,
+                ..TargetedOutroRule::default()
+            },
+        );
+        rebecca.recommended_sonata_pieces = Some(1);
+        rebecca.recommended_secondary_sonata_id = Some("void_thunder".to_string());
+        rebecca.recommended_tertiary_sonata_id = Some("lingering_tunes".to_string());
+
+        let echoes = vec![
+            Echo {
+                id: "adam_c4".to_string(),
+                name: "Reminiscence - Nightmare: Adam Smasher".to_string(),
+                cost: EchoCost::Cost4,
+                sonata_set: "Shadow of Shattered Dreams".to_string(),
+                main_stat_kind: MainStatKind::CritDmg,
+                main_stat_value: 0.44,
+                substats: vec![
+                    SubstatRoll {
+                        kind: SubstatKind::CritRate,
+                        value: 0.087,
+                    },
+                    SubstatRoll {
+                        kind: SubstatKind::CritDmg,
+                        value: 0.174,
+                    },
+                ],
+                locked_by_resonator: None,
+                quantity: 1,
+            },
+            Echo {
+                id: "vt_c3_a".to_string(),
+                name: "Flautist".to_string(),
+                cost: EchoCost::Cost3,
+                sonata_set: "Void Thunder".to_string(),
+                main_stat_kind: MainStatKind::ElementalDmg(Element::Electro),
+                main_stat_value: 0.30,
+                substats: vec![SubstatRoll {
+                    kind: SubstatKind::CritRate,
+                    value: 0.081,
+                }],
+                locked_by_resonator: None,
+                quantity: 1,
+            },
+            Echo {
+                id: "vt_c3_b".to_string(),
+                name: "Violet-Feathered Heron".to_string(),
+                cost: EchoCost::Cost3,
+                sonata_set: "Void Thunder".to_string(),
+                main_stat_kind: MainStatKind::ElementalDmg(Element::Electro),
+                main_stat_value: 0.30,
+                substats: vec![SubstatRoll {
+                    kind: SubstatKind::CritDmg,
+                    value: 0.162,
+                }],
+                locked_by_resonator: None,
+                quantity: 1,
+            },
+            Echo {
+                id: "lt_c1_a".to_string(),
+                name: "Zig Zag".to_string(),
+                cost: EchoCost::Cost1,
+                sonata_set: "Lingering Tunes".to_string(),
+                main_stat_kind: MainStatKind::AtkPct,
+                main_stat_value: 0.18,
+                substats: vec![SubstatRoll {
+                    kind: SubstatKind::CritRate,
+                    value: 0.081,
+                }],
+                locked_by_resonator: None,
+                quantity: 1,
+            },
+            Echo {
+                id: "lt_c1_b".to_string(),
+                name: "Whiff Whaff".to_string(),
+                cost: EchoCost::Cost1,
+                sonata_set: "Lingering Tunes".to_string(),
+                main_stat_kind: MainStatKind::AtkPct,
+                main_stat_value: 0.18,
+                substats: vec![SubstatRoll {
+                    kind: SubstatKind::CritDmg,
+                    value: 0.162,
+                }],
+                locked_by_resonator: None,
+                quantity: 1,
+            },
+        ];
+
+        let res = solve_account_teams(&AccountSolverInput {
+            resonators: vec![rebecca.clone()],
+            owned_weapons: Vec::new(),
+            reported_owned_weapon_count: None,
+            echoes,
+            constraints: AccountTeamSolverConstraints::default(),
+            initial_warnings: Vec::new(),
+        })
+        .expect("1p+2p+2p account solve should succeed");
+
+        let member = &res.best_team.expect("best team").members[0];
+        assert_eq!(member.assigned_echo_ids.len(), 5);
+        assert!(member.assigned_echo_ids.contains(&"adam_c4".to_string()));
+        assert!(
+            member
+                .assigned_sonata_summary
+                .contains("1pc Shadow of Shattered Dreams"),
+            "expected 1pc Shadow of Shattered Dreams in '{}'",
+            member.assigned_sonata_summary
+        );
+        assert!(
+            member.assigned_sonata_summary.contains("2pc Void Thunder"),
+            "expected 2pc Void Thunder in '{}'",
+            member.assigned_sonata_summary
+        );
+        assert!(
+            member
+                .assigned_sonata_summary
+                .contains("2pc Lingering Tunes"),
+            "expected 2pc Lingering Tunes in '{}'",
+            member.assigned_sonata_summary
+        );
+
+        // Also verify empty-inventory Potential DPS padding generates a valid 1p+2p+2p loadout
+        let pot_res = solve_account_teams(&AccountSolverInput {
+            resonators: vec![rebecca],
+            owned_weapons: Vec::new(),
+            reported_owned_weapon_count: None,
+            echoes: Vec::new(),
+            constraints: AccountTeamSolverConstraints {
+                sort_by: AccountTeamSortMetric::PotentialDps,
+                ..AccountTeamSolverConstraints::default()
+            },
+            initial_warnings: Vec::new(),
+        })
+        .expect("1p+2p+2p potential padding solve");
+        let pot_member = &pot_res.best_team.expect("potential team").members[0];
+        assert!(pot_member.potential_dps > 5_000.0);
     }
 }

@@ -99,6 +99,22 @@ pub struct SonataSetDefinition {
     pub element_bonus: Option<Element>,
 }
 
+impl SonataSetDefinition {
+    /// Returns `true` when this is a 1-piece Sonata set (e.g., `"Shadow of Shattered Dreams"`).
+    #[must_use]
+    pub fn is_one_piece_set(&self) -> bool {
+        self.two_piece_effect.starts_with("1-Piece Set")
+            || self.five_piece_effect.starts_with("1-Piece Set")
+    }
+
+    /// Returns `true` when this is a 3-piece Sonata set (e.g., `"Dream of the Lost"`).
+    #[must_use]
+    pub fn is_three_piece_set(&self) -> bool {
+        self.two_piece_effect.starts_with("3-Piece Set")
+            || self.five_piece_effect.starts_with("3-Piece Set")
+    }
+}
+
 fn default_scaling_stat() -> ScalingStat {
     ScalingStat::Atk
 }
@@ -164,7 +180,10 @@ pub struct ResonatorDefinition {
     /// Optional recommended secondary Sonata set ID for mixed sets (must exist in `sonata_sets.json`).
     #[serde(default)]
     pub recommended_secondary_sonata_id: Option<String>,
-    /// Optional recommended piece count for the primary Sonata set (e.g., `Some(3)` or `Some(5)`).
+    /// Optional recommended tertiary Sonata set ID for triple-split mixed sets (`1p + 2p + 2p`, must exist in `sonata_sets.json`).
+    #[serde(default)]
+    pub recommended_tertiary_sonata_id: Option<String>,
+    /// Optional recommended piece count for the primary Sonata set (e.g., `Some(1)`, `Some(3)`, or `Some(5)`).
     #[serde(default)]
     pub recommended_sonata_pieces: Option<u8>,
     /// Priority substat kinds recommended for this Resonator.
@@ -574,10 +593,30 @@ fn validate_resonators(
                 )));
             }
         }
-        if let Some(pieces) = resonator.recommended_sonata_pieces {
-            if !(2..=5).contains(&pieces) {
+        if let Some(ref tertiary_id) = resonator.recommended_tertiary_sonata_id {
+            if !sonata_ids.contains(tertiary_id.as_str()) {
                 return Err(DataError::Validation(format!(
-                    "{}.recommended_sonata_pieces must be in 2..=5 (got {pieces})",
+                    "resonator '{}': unknown recommended_tertiary_sonata_id '{tertiary_id}'",
+                    resonator.id
+                )));
+            }
+            if resonator.recommended_sonata_id.as_deref() == Some(tertiary_id.as_str()) {
+                return Err(DataError::Validation(format!(
+                    "resonator '{}': recommended_tertiary_sonata_id '{tertiary_id}' cannot equal recommended_sonata_id",
+                    resonator.id
+                )));
+            }
+            if resonator.recommended_secondary_sonata_id.as_deref() == Some(tertiary_id.as_str()) {
+                return Err(DataError::Validation(format!(
+                    "resonator '{}': recommended_tertiary_sonata_id '{tertiary_id}' cannot equal recommended_secondary_sonata_id",
+                    resonator.id
+                )));
+            }
+        }
+        if let Some(pieces) = resonator.recommended_sonata_pieces {
+            if !(1..=5).contains(&pieces) {
+                return Err(DataError::Validation(format!(
+                    "{}.recommended_sonata_pieces must be in 1..=5 (got {pieces})",
                     resonator.id
                 )));
             }
@@ -883,11 +922,11 @@ mod tests {
             StaticDataset::load_from_dir(&real_v1_dir()).expect("real data/v1 should load cleanly");
 
         assert_eq!(dataset.schema_version, "v1");
-        assert_eq!(dataset.sonata_sets.len(), 30);
+        assert_eq!(dataset.sonata_sets.len(), 36);
         assert_eq!(dataset.resonators.len(), 60);
         assert_eq!(dataset.weapons.len(), 111);
         assert_eq!(dataset.toa_floors.len(), 12);
-        assert_eq!(dataset.echoes.len(), 156);
+        assert_eq!(dataset.echoes.len(), 157);
         assert_eq!(dataset.rotation_profiles().len(), 60);
         assert!(dataset.rotation_profile("jinhsi").is_some());
         assert!(dataset.require_rotation_profile("cartethyia").is_ok());
@@ -1014,12 +1053,33 @@ mod tests {
         assert!(dataset.sonata_set("trailblazing_star").is_some());
         assert!(dataset.sonata_set("wishes_of_quiet_snowfall").is_some());
         assert!(dataset.sonata_set("reel_of_spliced_memories").is_some());
+        let shattered = dataset
+            .require_sonata_set("shadow_of_shattered_dreams")
+            .expect("shadow_of_shattered_dreams exists");
+        assert!(shattered.is_one_piece_set());
+        let adam_smasher = dataset
+            .require_echo_species("reminiscence_nightmare_adam_smasher")
+            .expect("adam smasher exists");
+        assert_eq!(adam_smasher.cost, 4);
+        assert_eq!(
+            adam_smasher.sonata_set_ids,
+            vec!["shadow_of_shattered_dreams".to_string()]
+        );
         for new_sonata_id in [
             "sound_of_true_name",
             "trailblazing_star",
             "wishes_of_quiet_snowfall",
             "reel_of_spliced_memories",
+            "heart_of_evils_purge",
+            "lamp_of_nether_road",
+            "flower_of_tinged_yearning",
+            "heart_of_sworn_vigil",
+            "flash_of_electric_reflection",
         ] {
+            assert!(
+                dataset.sonata_set(new_sonata_id).is_some(),
+                "missing sonata '{new_sonata_id}'"
+            );
             for cost in [4_u8, 3_u8, 1_u8] {
                 assert!(
                     dataset.echoes.iter().any(|e| e.cost == cost
@@ -1035,6 +1095,10 @@ mod tests {
             ("hiyuki", "wishes_of_quiet_snowfall"),
             ("lucilla", "wishes_of_quiet_snowfall"),
             ("qingxiao", "reel_of_spliced_memories"),
+            ("rebecca", "shadow_of_shattered_dreams"),
+            ("lucy", "shadow_of_shattered_dreams"),
+            ("hsin", "heart_of_sworn_vigil"),
+            ("suoming", "flash_of_electric_reflection"),
         ] {
             let res = dataset.require_resonator(res_id).expect("resonator exists");
             assert_eq!(
@@ -1043,6 +1107,26 @@ mod tests {
                 "unexpected recommended_sonata_id for '{res_id}'"
             );
         }
+        let rebecca = dataset.require_resonator("rebecca").expect("rebecca");
+        assert_eq!(rebecca.recommended_sonata_pieces, Some(1));
+        assert_eq!(
+            rebecca.recommended_secondary_sonata_id.as_deref(),
+            Some("void_thunder")
+        );
+        assert_eq!(
+            rebecca.recommended_tertiary_sonata_id.as_deref(),
+            Some("lingering_tunes")
+        );
+        let lucy = dataset.require_resonator("lucy").expect("lucy");
+        assert_eq!(lucy.recommended_sonata_pieces, Some(1));
+        assert_eq!(
+            lucy.recommended_secondary_sonata_id.as_deref(),
+            Some("celestial_light")
+        );
+        assert_eq!(
+            lucy.recommended_tertiary_sonata_id.as_deref(),
+            Some("lingering_tunes")
+        );
 
         let mornye = dataset.resonator("mornye").expect("mornye exists");
         assert_eq!(mornye.element, Element::Fusion);
@@ -1611,6 +1695,65 @@ mod tests {
                 field: "action.forte_tree",
                 ..
             }))
+        ));
+    }
+
+    #[test]
+    fn validates_tertiary_sonata_and_1p_piece_counts() {
+        // Unknown recommended_tertiary_sonata_id rejected
+        let temp_unknown = copy_v1_to_temp("bad_tertiary_unknown");
+        let mut resonators: Vec<ResonatorDefinition> = serde_json::from_str(
+            &fs::read_to_string(temp_unknown.path().join(RESONATORS_FILE))
+                .expect("read resonators"),
+        )
+        .expect("parse resonators");
+        resonators[0].recommended_tertiary_sonata_id = Some("nonexistent_tertiary".to_string());
+        fs::write(
+            temp_unknown.path().join(RESONATORS_FILE),
+            serde_json::to_string_pretty(&resonators).expect("serialize resonators"),
+        )
+        .expect("write bad tertiary");
+        assert!(matches!(
+            StaticDataset::load_from_dir(temp_unknown.path()),
+            Err(DataError::Validation(msg)) if msg.contains("recommended_tertiary_sonata_id")
+        ));
+
+        // Duplicate tertiary == secondary rejected
+        let temp_dup = copy_v1_to_temp("bad_tertiary_dup");
+        let mut resonators: Vec<ResonatorDefinition> = serde_json::from_str(
+            &fs::read_to_string(temp_dup.path().join(RESONATORS_FILE)).expect("read resonators"),
+        )
+        .expect("parse resonators");
+        let rebecca = resonators
+            .iter_mut()
+            .find(|r| r.id == "rebecca")
+            .expect("rebecca");
+        rebecca.recommended_tertiary_sonata_id = rebecca.recommended_secondary_sonata_id.clone();
+        fs::write(
+            temp_dup.path().join(RESONATORS_FILE),
+            serde_json::to_string_pretty(&resonators).expect("serialize resonators"),
+        )
+        .expect("write dup tertiary");
+        assert!(matches!(
+            StaticDataset::load_from_dir(temp_dup.path()),
+            Err(DataError::Validation(msg)) if msg.contains("cannot equal recommended_secondary_sonata_id")
+        ));
+
+        // recommended_sonata_pieces == 0 rejected
+        let temp_zero = copy_v1_to_temp("bad_pieces_zero");
+        let mut resonators: Vec<ResonatorDefinition> = serde_json::from_str(
+            &fs::read_to_string(temp_zero.path().join(RESONATORS_FILE)).expect("read resonators"),
+        )
+        .expect("parse resonators");
+        resonators[0].recommended_sonata_pieces = Some(0);
+        fs::write(
+            temp_zero.path().join(RESONATORS_FILE),
+            serde_json::to_string_pretty(&resonators).expect("serialize resonators"),
+        )
+        .expect("write zero pieces");
+        assert!(matches!(
+            StaticDataset::load_from_dir(temp_zero.path()),
+            Err(DataError::Validation(msg)) if msg.contains("recommended_sonata_pieces must be in 1..=5")
         ));
     }
 }

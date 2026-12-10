@@ -12,16 +12,18 @@ use tauri::{AppHandle, Emitter, Manager, State};
 use wuwa_capture::platform::{default_frame_source_for_target, default_ocr_engine};
 use wuwa_capture::ports::{CaptureError, Frame, FrameSource, OcrEngine};
 use wuwa_capture::roi::{
-    compute_right_sidebar_fingerprint, count_preprocessed_ink_pixels, crop_roi_rgba,
-    detect_forte_bonus_nodes, detect_frame_change, detect_resonance_chain_sequence,
-    extract_forte_screen_with_ocr, parse_equipped_by_resonator_from_ocr, parse_weapon_bag_ocr_text,
+    classify_weapon_header_rarity, compute_right_sidebar_fingerprint,
+    count_preprocessed_ink_pixels, crop_roi_rgba, detect_forte_bonus_nodes, detect_frame_change,
+    detect_resonance_chain_sequence, extract_forte_screen_with_ocr,
+    extract_selected_sidebar_portrait_signature, parse_equipped_by_resonator_from_ocr,
+    parse_weapon_bag_ocr_text, parse_weapon_bag_ocr_text_with_rarity,
     preprocess_dark_panel_for_ocr, preprocess_gold_text_on_light_bg_for_ocr, HudCalibrationProfile,
-    NormalizedRect, ParsedWeaponBagCard, BACKPACK_EQUIPPED_BY_STRIP_ROI,
+    NormalizedRect, ParsedWeaponBagCard, SidebarPortraitSignature, BACKPACK_EQUIPPED_BY_STRIP_ROI,
     RIGHT_SIDEBAR_PORTRAIT_ROI,
 };
 use wuwa_data::error::DataError;
 use wuwa_data::import::{
-    import_community_roster_json, parse_roster_screen_ocr_with_rover_nickname,
+    import_community_roster_json, parse_roster_screen_ocr_with_options,
     resonator_weapon_type_compatible, ImportItemIssue, ScannedRosterItem,
 };
 use wuwa_data::static_data::{
@@ -653,13 +655,15 @@ fn scan_roster_panel_dual_pass_with_preprocessed(
     ocr: &dyn OcrEngine,
     dataset: &StaticDataset,
     rover_nickname: Option<&str>,
+    weapon_rarity_hint: Option<u8>,
 ) -> Result<ScannedRosterItem, IpcError> {
     let pass1_ocr = ocr.read_text(preprocessed);
     let pass1_parsed = match &pass1_ocr {
-        Ok(text) => Some(parse_roster_screen_ocr_with_rover_nickname(
+        Ok(text) => Some(parse_roster_screen_ocr_with_options(
             text,
             dataset,
             rover_nickname,
+            weapon_rarity_hint,
         )),
         Err(_) => None,
     };
@@ -678,10 +682,11 @@ fn scan_roster_panel_dual_pass_with_preprocessed(
     let raw_crop = Frame::try_new(timestamp_ms, w, h, rgba.to_vec())?;
     let pass2_ocr = ocr.read_text(&raw_crop);
     let pass2_parsed = match &pass2_ocr {
-        Ok(text) => Some(parse_roster_screen_ocr_with_rover_nickname(
+        Ok(text) => Some(parse_roster_screen_ocr_with_options(
             text,
             dataset,
             rover_nickname,
+            weapon_rarity_hint,
         )),
         Err(_) => None,
     };
@@ -711,6 +716,7 @@ fn scan_roster_panel_dual_pass_with_preprocessed(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn scan_roster_panel_dual_pass(
     w: u32,
     h: u32,
@@ -719,6 +725,7 @@ fn scan_roster_panel_dual_pass(
     ocr: &dyn OcrEngine,
     dataset: &StaticDataset,
     rover_nickname: Option<&str>,
+    weapon_rarity_hint: Option<u8>,
 ) -> Result<ScannedRosterItem, IpcError> {
     let preprocessed = preprocess_dark_panel_for_ocr(w, h, rgba, 16, timestamp_ms)?;
     scan_roster_panel_dual_pass_with_preprocessed(
@@ -730,6 +737,7 @@ fn scan_roster_panel_dual_pass(
         ocr,
         dataset,
         rover_nickname,
+        weapon_rarity_hint,
     )
 }
 
@@ -808,6 +816,7 @@ pub(super) fn scan_frame_for_roster_with_mask(
         ));
     }
 
+    let left_rarity_hint = classify_weapon_header_rarity(frame, false);
     let (lw, lh, lrgba) = crop_roi_rgba(frame, profile.resonator_panel)?;
     let left_result = scan_roster_panel_dual_pass(
         lw,
@@ -817,6 +826,7 @@ pub(super) fn scan_frame_for_roster_with_mask(
         ocr,
         dataset,
         rover_nickname,
+        left_rarity_hint,
     );
 
     if let Ok(ref left_item) = left_result {
@@ -826,6 +836,7 @@ pub(super) fn scan_frame_for_roster_with_mask(
     }
 
     // Fallback: try right-side Backpack → Weapons detail panel (`echo_details_panel`).
+    let right_rarity_hint = classify_weapon_header_rarity(frame, true);
     let (rw, rh, rrgba) = crop_roi_rgba(frame, profile.echo_details_panel)?;
     let right_result = scan_roster_panel_dual_pass(
         rw,
@@ -835,6 +846,7 @@ pub(super) fn scan_frame_for_roster_with_mask(
         ocr,
         dataset,
         rover_nickname,
+        right_rarity_hint,
     );
 
     match (left_result, right_result) {
@@ -888,6 +900,7 @@ pub(super) fn merge_scanned_roster_into_build_with_sidebar(
     fallback_resonator_id: Option<&str>,
     forte_parsed_mask: Option<[bool; 5]>,
     sidebar_fp: Option<[u8; 64]>,
+    portrait_sig: Option<SidebarPortraitSignature>,
 ) -> Result<(Option<SavedResonatorBuild>, bool), IpcError> {
     let dataset = state.dataset();
     let has_resonator_fields = scanned.resonator_level.is_some()
@@ -932,10 +945,14 @@ pub(super) fn merge_scanned_roster_into_build_with_sidebar(
     }
 
     if let Some(ref id) = direct_resonator_id {
-        let fp_to_store = (scanned.source_screen == "resonator_overview")
-            .then_some(sidebar_fp)
-            .flatten();
+        let is_overview = scanned.source_screen == "resonator_overview";
+        let fp_to_store = is_overview.then_some(sidebar_fp).flatten();
         let _ = state.set_last_scanned_resonator_with_sidebar(Some(id.clone()), fp_to_store);
+        if is_overview {
+            if let Some(sig) = portrait_sig {
+                let _ = state.remember_sidebar_portrait(id, sig);
+            }
+        }
     }
 
     let resolved_resonator_id = if let Some(direct_id) = direct_resonator_id {
@@ -945,17 +962,38 @@ pub(super) fn merge_scanned_roster_into_build_with_sidebar(
         // with `last_scanned_resonator_id` or fallback to avoid overwriting a Resonator's weapon.
         None
     } else {
-        let (cand1_raw, invalidated_by_switch) =
+        let (mut cand1_raw, invalidated_by_switch) =
             state.last_scanned_resonator_for_sidebar(sidebar_fp.as_ref())?;
         if invalidated_by_switch {
-            if !scanned
-                .warnings
-                .iter()
-                .any(|w| w == SIDEBAR_SWITCH_WARNING_FR)
-            {
-                scanned.warnings.push(SIDEBAR_SWITCH_WARNING_FR.to_string());
+            // Try cross-tab right-sidebar portrait auto-learning before refusing the switch.
+            let matched_id = portrait_sig
+                .as_ref()
+                .and_then(|sig| state.match_sidebar_portrait(sig).ok().flatten())
+                .filter(|id| dataset.resonator(id).is_some());
+            if let Some(learned_id) = matched_id {
+                let _ = state
+                    .set_last_scanned_resonator_with_sidebar(Some(learned_id.clone()), sidebar_fp);
+                cand1_raw = Some(learned_id);
+            } else {
+                if !scanned
+                    .warnings
+                    .iter()
+                    .any(|w| w == SIDEBAR_SWITCH_WARNING_FR)
+                {
+                    scanned.warnings.push(SIDEBAR_SWITCH_WARNING_FR.to_string());
+                }
+                return Ok((None, true));
             }
-            return Ok((None, true));
+        } else if cand1_raw.is_none() {
+            if let Some(learned_id) = portrait_sig
+                .as_ref()
+                .and_then(|sig| state.match_sidebar_portrait(sig).ok().flatten())
+                .filter(|id| dataset.resonator(id).is_some())
+            {
+                let _ = state
+                    .set_last_scanned_resonator_with_sidebar(Some(learned_id.clone()), sidebar_fp);
+                cand1_raw = Some(learned_id);
+            }
         }
 
         let cand1 = cand1_raw
@@ -1112,6 +1150,7 @@ pub fn merge_scanned_roster_into_build_with_mask(
         &mut cloned,
         fallback_resonator_id,
         forte_parsed_mask,
+        None,
         None,
     )
     .map(|(build, _)| build)
@@ -1389,12 +1428,14 @@ pub fn scan_screen_roster_with_sources(
         rover_nickname.as_deref(),
     )?;
     let sidebar_fp = compute_right_sidebar_fingerprint(&frame);
+    let portrait_sig = extract_selected_sidebar_portrait_signature(&frame);
     let (saved_build, _) = merge_scanned_roster_into_build_with_sidebar(
         state,
         &mut scanned,
         active_resonator_id,
         forte_mask,
         sidebar_fp,
+        portrait_sig,
     )?;
     let updated = saved_build.is_some();
 
@@ -1491,6 +1532,7 @@ pub fn test_roster_capture_diagnostics_with_sources(
             engine,
             dataset,
             settings.rover_nickname.as_deref(),
+            classify_weapon_header_rarity(&frame, false),
         ) {
             Ok(item) => {
                 let raw = item
@@ -1631,6 +1673,8 @@ pub fn start_watch_and_scan_roster(
                                     )
                                 {
                                     let sidebar_fp = compute_right_sidebar_fingerprint(&curr_frame);
+                                    let portrait_sig =
+                                        extract_selected_sidebar_portrait_signature(&curr_frame);
                                     let mut invalidated_by_switch = false;
                                     let last_resonator_id = if let Some(valid_id) =
                                         scanned.resonator_id.as_deref().map(str::trim).filter(
@@ -1640,22 +1684,55 @@ pub fn start_watch_and_scan_roster(
                                             },
                                         ) {
                                         let id_owned = valid_id.to_string();
-                                        let fp_to_store = (scanned.source_screen
-                                            == "resonator_overview")
-                                            .then_some(sidebar_fp)
-                                            .flatten();
+                                        let is_overview =
+                                            scanned.source_screen == "resonator_overview";
+                                        let fp_to_store =
+                                            is_overview.then_some(sidebar_fp).flatten();
                                         let _ = app_state.set_last_scanned_resonator_with_sidebar(
                                             Some(id_owned.clone()),
                                             fp_to_store,
                                         );
+                                        if is_overview {
+                                            if let Some(sig) = portrait_sig {
+                                                let _ = app_state
+                                                    .remember_sidebar_portrait(&id_owned, sig);
+                                            }
+                                        }
                                         Some(id_owned)
                                     } else if scanned.source_screen != "backpack_weapon" {
                                         match app_state
                                             .last_scanned_resonator_for_sidebar(sidebar_fp.as_ref())
                                         {
                                             Ok((id, switched)) => {
-                                                invalidated_by_switch = switched;
-                                                id
+                                                if switched || id.is_none() {
+                                                    let matched_id = portrait_sig
+                                                        .as_ref()
+                                                        .and_then(|sig| {
+                                                            app_state
+                                                                .match_sidebar_portrait(sig)
+                                                                .ok()
+                                                                .flatten()
+                                                        })
+                                                        .filter(|rid| {
+                                                            app_state
+                                                                .dataset()
+                                                                .resonator(rid)
+                                                                .is_some()
+                                                        });
+                                                    if let Some(learned_id) = matched_id {
+                                                        let _ = app_state
+                                                            .set_last_scanned_resonator_with_sidebar(
+                                                                Some(learned_id.clone()),
+                                                                sidebar_fp,
+                                                            );
+                                                        Some(learned_id)
+                                                    } else {
+                                                        invalidated_by_switch = switched;
+                                                        id
+                                                    }
+                                                } else {
+                                                    id
+                                                }
                                             }
                                             Err(_) => None,
                                         }
@@ -1735,6 +1812,7 @@ pub fn start_watch_and_scan_roster(
                                                 last_resonator_id.as_deref(),
                                                 forte_mask,
                                                 sidebar_fp,
+                                                portrait_sig,
                                             ) {
                                                 Ok((saved_build, _)) => {
                                                     let updated = saved_build.is_some();
@@ -2048,13 +2126,30 @@ pub(super) fn scan_weapon_from_ocr_text_with_dedup(
     raw_ocr_text: &str,
     save_to_inventory: bool,
 ) -> Result<(WeaponScanResult, bool), IpcError> {
+    scan_weapon_from_ocr_text_with_dedup_and_rarity(state, raw_ocr_text, save_to_inventory, None)
+}
+
+pub(super) fn scan_weapon_from_ocr_text_with_dedup_and_rarity(
+    state: &AppState,
+    raw_ocr_text: &str,
+    save_to_inventory: bool,
+    rarity_hint: Option<u8>,
+) -> Result<(WeaponScanResult, bool), IpcError> {
     let dataset = state.dataset();
-    let known_weapon_names: Vec<&str> = dataset.weapons.iter().map(|w| w.name.as_str()).collect();
+    let known_weapons_with_rarity: Vec<(&str, u8)> = dataset
+        .weapons
+        .iter()
+        .map(|w| (w.name.as_str(), w.rarity))
+        .collect();
     let known_resonator_names: Vec<&str> =
         dataset.resonators.iter().map(|r| r.name.as_str()).collect();
 
-    let parsed =
-        parse_weapon_bag_ocr_text(raw_ocr_text, &known_weapon_names, &known_resonator_names);
+    let parsed = parse_weapon_bag_ocr_text_with_rarity(
+        raw_ocr_text,
+        &known_weapons_with_rarity,
+        &known_resonator_names,
+        rarity_hint,
+    );
 
     let matched_weapon = parsed.weapon_name.as_deref().and_then(|matched_name| {
         dataset
@@ -2368,15 +2463,21 @@ fn scan_weapon_panel_dual_pass(
     frame: &Frame,
     roi: NormalizedRect,
     ocr: &dyn OcrEngine,
-    known_weapon_names: &[&str],
+    known_weapons_with_rarity: &[(&str, u8)],
     known_resonator_names: &[&str],
+    rarity_hint: Option<u8>,
 ) -> Result<(isize, ParsedWeaponBagCard, String), IpcError> {
     let (w, h, rgba) = crop_roi_rgba(frame, roi)?;
     let preprocessed = preprocess_dark_panel_for_ocr(w, h, &rgba, 16, frame.timestamp_ms)?;
 
     let pass1_ocr = ocr.read_text(&preprocessed);
     let pass1_scored = pass1_ocr.as_ref().ok().map(|text| {
-        let parsed = parse_weapon_bag_ocr_text(text, known_weapon_names, known_resonator_names);
+        let parsed = parse_weapon_bag_ocr_text_with_rarity(
+            text,
+            known_weapons_with_rarity,
+            known_resonator_names,
+            rarity_hint,
+        );
         (score_parsed_weapon_card(&parsed), parsed, text.clone())
     });
 
@@ -2398,7 +2499,12 @@ fn scan_weapon_panel_dual_pass(
         let raw_crop = Frame::try_new(frame.timestamp_ms, w, h, rgba)?;
         let pass2_ocr = ocr.read_text(&raw_crop);
         let pass2_scored = pass2_ocr.as_ref().ok().map(|text| {
-            let parsed = parse_weapon_bag_ocr_text(text, known_weapon_names, known_resonator_names);
+            let parsed = parse_weapon_bag_ocr_text_with_rarity(
+                text,
+                known_weapons_with_rarity,
+                known_resonator_names,
+                rarity_hint,
+            );
             (score_parsed_weapon_card(&parsed), parsed, text.clone())
         });
 
@@ -2460,41 +2566,61 @@ pub(super) fn scan_frame_for_weapon_with_dedup(
     save_to_inventory: bool,
 ) -> Result<(WeaponScanResult, bool), IpcError> {
     let dataset = state.dataset();
-    let known_weapon_names: Vec<&str> = dataset.weapons.iter().map(|w| w.name.as_str()).collect();
+    let known_weapons_with_rarity: Vec<(&str, u8)> = dataset
+        .weapons
+        .iter()
+        .map(|w| (w.name.as_str(), w.rarity))
+        .collect();
     let known_resonator_names: Vec<&str> =
         dataset.resonators.iter().map(|r| r.name.as_str()).collect();
 
+    let right_rarity_hint = classify_weapon_header_rarity(frame, true);
     let right_result = scan_weapon_panel_dual_pass(
         frame,
         profile.echo_details_panel,
         ocr,
-        &known_weapon_names,
+        &known_weapons_with_rarity,
         &known_resonator_names,
+        right_rarity_hint,
     );
 
     if let Ok((_, ref right_parsed, ref right_text)) = right_result {
         if right_parsed.weapon_name.is_some() {
-            return scan_weapon_from_ocr_text_with_dedup(state, right_text, save_to_inventory);
+            return scan_weapon_from_ocr_text_with_dedup_and_rarity(
+                state,
+                right_text,
+                save_to_inventory,
+                right_rarity_hint,
+            );
         }
     }
 
     // Fallback: Character Menu → Weapon tab displays weapon details in the left-side panel.
+    let left_rarity_hint = classify_weapon_header_rarity(frame, false);
     let left_result = scan_weapon_panel_dual_pass(
         frame,
         profile.resonator_panel,
         ocr,
-        &known_weapon_names,
+        &known_weapons_with_rarity,
         &known_resonator_names,
+        left_rarity_hint,
     );
 
-    let best_text = match (right_result, left_result) {
-        (_, Ok((_, left_parsed, left_text))) if left_parsed.weapon_name.is_some() => left_text,
-        (Ok((_, _, right_text)), _) => right_text,
-        (Err(_), Ok((_, _, left_text))) => left_text,
+    let (best_text, best_rarity) = match (right_result, left_result) {
+        (_, Ok((_, left_parsed, left_text))) if left_parsed.weapon_name.is_some() => {
+            (left_text, left_rarity_hint)
+        }
+        (Ok((_, _, right_text)), _) => (right_text, right_rarity_hint),
+        (Err(_), Ok((_, _, left_text))) => (left_text, left_rarity_hint),
         (Err(right_err), Err(_)) => return Err(right_err),
     };
 
-    scan_weapon_from_ocr_text_with_dedup(state, &best_text, save_to_inventory)
+    scan_weapon_from_ocr_text_with_dedup_and_rarity(
+        state,
+        &best_text,
+        save_to_inventory,
+        best_rarity,
+    )
 }
 
 /// Pure testable helper capturing one frame, running dual-pass OCR on the right-side Backpack
@@ -2561,23 +2687,30 @@ pub fn watch_scan_weapon_frame_once(
     }
 
     let dataset = state.dataset();
-    let known_weapon_names: Vec<&str> = dataset.weapons.iter().map(|w| w.name.as_str()).collect();
+    let known_weapons_with_rarity: Vec<(&str, u8)> = dataset
+        .weapons
+        .iter()
+        .map(|w| (w.name.as_str(), w.rarity))
+        .collect();
     let known_resonator_names: Vec<&str> =
         dataset.resonators.iter().map(|r| r.name.as_str()).collect();
+    let rarity_hint = classify_weapon_header_rarity(frame, true);
 
     let (_, parsed, best_text) = scan_weapon_panel_dual_pass(
         frame,
         profile.echo_details_panel,
         ocr,
-        &known_weapon_names,
+        &known_weapons_with_rarity,
         &known_resonator_names,
+        rarity_hint,
     )?;
 
     if parsed.weapon_name.is_none() {
         return Ok(None);
     }
 
-    let (result, is_duplicate) = scan_weapon_from_ocr_text_with_dedup(state, &best_text, true)?;
+    let (result, is_duplicate) =
+        scan_weapon_from_ocr_text_with_dedup_and_rarity(state, &best_text, true, rarity_hint)?;
     if result.weapon_id.is_some() {
         Ok(Some((result, is_duplicate)))
     } else {

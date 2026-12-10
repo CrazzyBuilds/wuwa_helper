@@ -98,6 +98,8 @@ export interface OptimizerConstraints {
   required_sonata: [string, number] | null;
   secondary_sonata_set?: string | null;
   secondary_sonata_pieces?: number | null;
+  tertiary_sonata_set?: string | null;
+  tertiary_sonata_pieces?: number | null;
   min_energy_regen_bonus: number;
   resonator_id: string | null;
   top_n: number;
@@ -365,6 +367,7 @@ export interface WeaponStats {
 export interface SonataSetDefinition {
   id: string;
   name: string;
+  one_piece_effect?: string | null;
   two_piece_effect: string;
   five_piece_effect: string;
   element_bonus: Element | null;
@@ -396,6 +399,7 @@ export interface ResonatorDefinition {
   recommended_layout?: string;
   recommended_sonata_id?: string | null;
   recommended_secondary_sonata_id?: string | null;
+  recommended_tertiary_sonata_id?: string | null;
   recommended_sonata_pieces?: number | null;
   recommended_substats?: SubstatKind[];
   outro_is_teamwide?: boolean;

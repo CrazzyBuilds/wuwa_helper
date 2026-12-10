@@ -13,6 +13,7 @@ import {
   type IpcError,
   type OptimizeEchoesRequest,
   type OptimizeEchoesResponse,
+  type OptimizerConstraints,
   type RefarmSlotEstimate,
   type ResonatorDefinition,
   type ScalingStat,
@@ -46,6 +47,8 @@ import {
   getWeaponStatsForRank,
   indexEchoesById,
   isFlatSubstat,
+  isOnePieceSonataSet,
+  isThreePieceSonataSet,
 } from "../../shared/wuwaHelpers";
 
 export type OptimizerMode = "dps" | "rv";
@@ -355,8 +358,9 @@ export function EchoOptimizerPage({
   const [applyLoadoutPassives, setApplyLoadoutPassives] = useState<boolean>(true);
   const [projectUnmaxedTo25, setProjectUnmaxedTo25] = useState<boolean>(false);
   const [selectedSonata, setSelectedSonata] = useState<string>("");
-  const [sonataPieces, setSonataPieces] = useState<"2" | "3" | "5">("5");
+  const [sonataPieces, setSonataPieces] = useState<"1" | "2" | "3" | "5">("5");
   const [secondarySonata, setSecondarySonata] = useState<string>("");
+  const [tertiarySonata, setTertiarySonata] = useState<string>("");
   const [minErBonusPct, setMinErBonusPct] = useState<string>("0");
   const [topN, setTopN] = useState<string>("3");
   const [desiredSubstats, setDesiredSubstats] = useState<SubstatKind[]>([
@@ -458,7 +462,10 @@ export function EchoOptimizerPage({
   const sonataById = useMemo(() => new Map(sonataSets.map((set) => [set.id, set])), [sonataSets]);
 
   const showSecondarySonata =
-    Boolean(selectedSonata) && (sonataPieces === "2" || sonataPieces === "3");
+    Boolean(selectedSonata) &&
+    (sonataPieces === "1" || sonataPieces === "2" || sonataPieces === "3");
+
+  const showTertiarySonata = Boolean(selectedSonata) && sonataPieces === "1";
 
   const secondarySonataOptions = useMemo(
     () =>
@@ -468,12 +475,49 @@ export function EchoOptimizerPage({
     [selectedSonata, sonataSets],
   );
 
+  const tertiarySonataOptions = useMemo(
+    () =>
+      sonataSets.filter((set) => {
+        const normalized = set.name.trim().toLowerCase();
+        return (
+          normalized !== selectedSonata.trim().toLowerCase() &&
+          normalized !== secondarySonata.trim().toLowerCase()
+        );
+      }),
+    [secondarySonata, selectedSonata, sonataSets],
+  );
+
   const recommendedPrimarySonata = selectedResonator?.recommended_sonata_id
     ? (sonataById.get(selectedResonator.recommended_sonata_id) ?? null)
     : null;
   const recommendedSecondarySonata = selectedResonator?.recommended_secondary_sonata_id
     ? (sonataById.get(selectedResonator.recommended_secondary_sonata_id) ?? null)
     : null;
+  const recommendedTertiarySonata = selectedResonator?.recommended_tertiary_sonata_id
+    ? (sonataById.get(selectedResonator.recommended_tertiary_sonata_id) ?? null)
+    : null;
+
+  const recommendedSonataSummary = useMemo(() => {
+    if (!recommendedPrimarySonata || !selectedResonator) {
+      return "Libre";
+    }
+    const primaryPieces =
+      selectedResonator.recommended_sonata_pieces ??
+      (isOnePieceSonataSet(recommendedPrimarySonata) ? 1 : recommendedSecondarySonata ? 3 : 5);
+    const parts = [`${primaryPieces}p ${recommendedPrimarySonata.name}`];
+    if (recommendedSecondarySonata) {
+      parts.push(`2p ${recommendedSecondarySonata.name}`);
+    }
+    if (primaryPieces === 1 && recommendedTertiarySonata) {
+      parts.push(`2p ${recommendedTertiarySonata.name}`);
+    }
+    return parts.join(" + ");
+  }, [
+    recommendedPrimarySonata,
+    recommendedSecondarySonata,
+    recommendedTertiarySonata,
+    selectedResonator,
+  ]);
 
   const handleApplyMetaPreset = () => {
     if (!selectedResonator) {
@@ -482,16 +526,32 @@ export function EchoOptimizerPage({
     if (recommendedPrimarySonata) {
       setSelectedSonata(recommendedPrimarySonata.name);
       const pieces = selectedResonator.recommended_sonata_pieces;
-      const nextPieces: "2" | "3" | "5" = pieces === 3 ? "3" : pieces === 2 ? "2" : "5";
+      const nextPieces: "1" | "2" | "3" | "5" =
+        pieces === 1 || isOnePieceSonataSet(recommendedPrimarySonata)
+          ? "1"
+          : pieces === 3
+            ? "3"
+            : pieces === 2
+              ? "2"
+              : "5";
       setSonataPieces(nextPieces);
-      if (recommendedSecondarySonata && (nextPieces === "2" || nextPieces === "3")) {
+      if (
+        recommendedSecondarySonata &&
+        (nextPieces === "1" || nextPieces === "2" || nextPieces === "3")
+      ) {
         setSecondarySonata(recommendedSecondarySonata.name);
       } else {
         setSecondarySonata("");
       }
+      if (recommendedTertiarySonata && nextPieces === "1") {
+        setTertiarySonata(recommendedTertiarySonata.name);
+      } else {
+        setTertiarySonata("");
+      }
     } else {
       setSelectedSonata("");
       setSecondarySonata("");
+      setTertiarySonata("");
     }
 
     const erBonus = Math.max(0, Math.round((selectedResonator.recommended_er_pct ?? 120) - 100));
@@ -538,7 +598,13 @@ export function EchoOptimizerPage({
 
     const snapshotResonator = selectedResonator;
     const effectiveSecondary = showSecondarySonata && secondarySonata ? secondarySonata : null;
-    const constraints = {
+    const effectiveTertiary =
+      showTertiarySonata &&
+      tertiarySonata &&
+      tertiarySonata.toLowerCase() !== effectiveSecondary?.toLowerCase()
+        ? tertiarySonata
+        : null;
+    const constraints: OptimizerConstraints = {
       max_cost: 12,
       max_slots: 5,
       required_sonata: selectedSonata
@@ -548,6 +614,12 @@ export function EchoOptimizerPage({
         ? {
             secondary_sonata_set: effectiveSecondary,
             secondary_sonata_pieces: 2,
+          }
+        : {}),
+      ...(effectiveTertiary
+        ? {
+            tertiary_sonata_set: effectiveTertiary,
+            tertiary_sonata_pieces: 2,
           }
         : {}),
       min_energy_regen_bonus: erBonusPct / 100,
@@ -999,8 +1071,19 @@ export function EchoOptimizerPage({
                 onChange={(e) => {
                   const next = e.target.value;
                   setSelectedSonata(next);
+                  const matchedSet = sonataSets.find((s) => s.name === next);
+                  if (isOnePieceSonataSet(matchedSet)) {
+                    setSonataPieces("1");
+                  } else if (isThreePieceSonataSet(matchedSet) && sonataPieces === "1") {
+                    setSonataPieces("3");
+                  } else if (next && sonataPieces === "1") {
+                    setSonataPieces("5");
+                  }
                   if (!next || next.toLowerCase() === secondarySonata.toLowerCase()) {
                     setSecondarySonata("");
+                  }
+                  if (!next || next.toLowerCase() === tertiarySonata.toLowerCase()) {
+                    setTertiarySonata("");
                   }
                 }}
               >
@@ -1009,6 +1092,7 @@ export function EchoOptimizerPage({
                   <option key={set.id} value={set.name}>
                     {set.name}
                     {set.element_bonus ? ` (${set.element_bonus})` : ""}
+                    {isOnePieceSonataSet(set) ? " [1p]" : ""}
                   </option>
                 ))}
               </select>
@@ -1020,10 +1104,13 @@ export function EchoOptimizerPage({
                 id="opt-sonata-pieces"
                 value={sonataPieces}
                 onChange={(e) => {
-                  const nextPieces = e.target.value as "2" | "3" | "5";
+                  const nextPieces = e.target.value as "1" | "2" | "3" | "5";
                   setSonataPieces(nextPieces);
                   if (nextPieces === "5") {
                     setSecondarySonata("");
+                    setTertiarySonata("");
+                  } else if (nextPieces !== "1") {
+                    setTertiarySonata("");
                   }
                 }}
                 disabled={!selectedSonata}
@@ -1031,6 +1118,7 @@ export function EchoOptimizerPage({
                 <option value="5">5 pièces</option>
                 <option value="3">3 pièces</option>
                 <option value="2">2 pièces</option>
+                <option value="1">1 pièce (1+2+2)</option>
               </select>
             </div>
 
@@ -1040,10 +1128,38 @@ export function EchoOptimizerPage({
                 <select
                   id="opt-secondary-sonata"
                   value={secondarySonata}
-                  onChange={(e) => setSecondarySonata(e.target.value)}
+                  onChange={(e) => {
+                    const nextSecondary = e.target.value;
+                    setSecondarySonata(nextSecondary);
+                    if (
+                      nextSecondary &&
+                      nextSecondary.toLowerCase() === tertiarySonata.toLowerCase()
+                    ) {
+                      setTertiarySonata("");
+                    }
+                  }}
                 >
                   <option value="">Aucun (libre)</option>
                   {secondarySonataOptions.map((set) => (
+                    <option key={set.id} value={set.name}>
+                      {set.name}
+                      {set.element_bonus ? ` (${set.element_bonus})` : ""}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+
+            {showTertiarySonata && (
+              <div className="field">
+                <label htmlFor="opt-tertiary-sonata">3e Set Sonata (2p, optionnel)</label>
+                <select
+                  id="opt-tertiary-sonata"
+                  value={tertiarySonata}
+                  onChange={(e) => setTertiarySonata(e.target.value)}
+                >
+                  <option value="">Aucun (libre)</option>
+                  {tertiarySonataOptions.map((set) => (
                     <option key={set.id} value={set.name}>
                       {set.name}
                       {set.element_bonus ? ` (${set.element_bonus})` : ""}
@@ -1135,14 +1251,7 @@ export function EchoOptimizerPage({
 
               <div className="meta-guide-details">
                 <span>
-                  Set Sonata :{" "}
-                  <strong>
-                    {recommendedPrimarySonata
-                      ? recommendedSecondarySonata
-                        ? `${selectedResonator.recommended_sonata_pieces ?? 3}p ${recommendedPrimarySonata.name} + 2p ${recommendedSecondarySonata.name}`
-                        : `${selectedResonator.recommended_sonata_pieces ?? 5}p ${recommendedPrimarySonata.name}`
-                      : "Libre"}
-                  </strong>
+                  Set Sonata : <strong>{recommendedSonataSummary}</strong>
                 </span>
                 {selectedResonator.recommended_substats &&
                   selectedResonator.recommended_substats.length > 0 && (

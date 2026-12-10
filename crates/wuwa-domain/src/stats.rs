@@ -135,14 +135,14 @@ impl ActiveBuffs {
     }
 }
 
-/// Summary of an activated Sonata set bonus (2-piece, 3-piece, or 5-piece) on an Echo loadout.
+/// Summary of an activated Sonata set bonus (1-piece, 2-piece, 3-piece, or 5-piece) on an Echo loadout.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ActiveSetBonusSummary {
     /// Canonical display name of the Sonata set (e.g., `"Tidebreaking Courage"`).
     pub set_name: String,
     /// Number of distinct Echo species equipped belonging to this Sonata set.
     pub pieces_equipped: u8,
-    /// Activated Sonata bonus tier (`2`, `3`, or `5`).
+    /// Activated Sonata bonus tier (`1`, `2`, `3`, or `5`).
     pub tier_activated: u8,
     /// Human-readable description of the activated bonus (including conditional thresholds).
     pub description: String,
@@ -534,7 +534,14 @@ fn normalize_echo_passive_name(raw: &str) -> String {
     out
 }
 
-/// Evaluates all activated Sonata set bonuses (2p, 3p, 5p) for an Echo loadout.
+/// Returns `true` when `raw` names or identifies a 1-piece Sonata set
+/// (e.g., `"Shadow of Shattered Dreams"` / `"shadow_of_shattered_dreams"`).
+#[must_use]
+pub fn is_one_piece_sonata_set(raw: &str) -> bool {
+    normalize_sonata_key(raw) == "shadow_of_shattered_dreams"
+}
+
+/// Evaluates all activated Sonata set bonuses (1p, 2p, 3p, 5p) for an Echo loadout.
 ///
 /// Follows Wuthering Waves rules: only **distinct Echo species** (`echo.name`, case-insensitive)
 /// count toward a Sonata set's piece threshold, and elemental DMG% bonuses only apply when
@@ -1140,6 +1147,126 @@ fn evaluate_single_sonata_set(
                 return None;
             }
         }
+        "shadow_of_shattered_dreams" => {
+            if pieces >= 1 {
+                buffs.basic_dmg_bonus = 0.35;
+                buffs.heavy_dmg_bonus = 0.35;
+                (
+                    "Shadow of Shattered Dreams",
+                    1,
+                    "1p: +35% Basic Attack DMG, +35% Heavy Attack DMG (Hack - Shifting)"
+                        .to_string(),
+                )
+            } else {
+                return None;
+            }
+        }
+        "heart_of_evils_purge" => {
+            if pieces >= 5 {
+                buffs.crit_dmg = 0.20;
+                if element == Element::Aero {
+                    buffs.elemental_dmg_bonus = 0.40;
+                }
+                (
+                    "Heart of Evil's Purge",
+                    5,
+                    "5p: +40% Aero DMG (+10% 2p + 30% Tune Strain), +20% Crit DMG".to_string(),
+                )
+            } else if pieces >= 2 {
+                if element == Element::Aero {
+                    buffs.elemental_dmg_bonus = 0.10;
+                }
+                ("Heart of Evil's Purge", 2, "2p: +10% Aero DMG".to_string())
+            } else {
+                return None;
+            }
+        }
+        "lamp_of_nether_road" => {
+            if pieces >= 5 {
+                buffs.hp_pct = 0.10;
+                buffs.crit_rate = 0.20;
+                if element == Element::Fusion {
+                    buffs.elemental_dmg_bonus = 0.15;
+                }
+                (
+                    "Lamp of Nether Road",
+                    5,
+                    "5p: +10% HP, +20% Crit Rate (4 stacks Bouclier), +15% Fusion DMG".to_string(),
+                )
+            } else if pieces >= 2 {
+                buffs.hp_pct = 0.10;
+                ("Lamp of Nether Road", 2, "2p: +10% HP".to_string())
+            } else {
+                return None;
+            }
+        }
+        "flower_of_tinged_yearning" => {
+            if pieces >= 5 {
+                buffs.atk_pct = 0.10;
+                (
+                    "Flower of Tinged Yearning",
+                    5,
+                    "5p: +10% Healing Bonus, +10% ATK équipe (+15% bonus Unison)".to_string(),
+                )
+            } else if pieces >= 2 {
+                (
+                    "Flower of Tinged Yearning",
+                    2,
+                    "2p: +10% Healing Bonus".to_string(),
+                )
+            } else {
+                return None;
+            }
+        }
+        "heart_of_sworn_vigil" => {
+            if pieces >= 5 {
+                buffs.crit_rate = 0.20;
+                if element == Element::Electro {
+                    buffs.elemental_dmg_bonus = 0.35;
+                }
+                (
+                    "Heart of Sworn Vigil",
+                    5,
+                    "5p: +35% Electro DMG (+10% 2p + 25% Electro Flare/Unison), +20% Crit Rate"
+                        .to_string(),
+                )
+            } else if pieces >= 2 {
+                if element == Element::Electro {
+                    buffs.elemental_dmg_bonus = 0.10;
+                }
+                (
+                    "Heart of Sworn Vigil",
+                    2,
+                    "2p: +10% Electro DMG".to_string(),
+                )
+            } else {
+                return None;
+            }
+        }
+        "flash_of_electric_reflection" => {
+            if pieces >= 5 {
+                if element == Element::Electro {
+                    buffs.elemental_dmg_bonus = 0.20;
+                }
+                (
+                    "Flash of Electric Reflection",
+                    5,
+                    "5p: +20% Electro DMG (+10% 2p + 10% Electro Flare) + Outro (+25% Electro DMG entrant)"
+                        .to_string(),
+                )
+            } else if pieces >= 2 {
+                if element == Element::Electro {
+                    buffs.elemental_dmg_bonus = 0.10;
+                }
+                (
+                    "Flash of Electric Reflection",
+                    2,
+                    "2p: +10% Electro DMG".to_string(),
+                )
+            } else {
+                return None;
+            }
+        }
         _ => return None,
     };
 
@@ -1323,6 +1450,10 @@ pub fn evaluate_main_slot_echo_passive(
             }
             buffs.echo_dmg_bonus = 0.20;
             "+12% Fusion DMG, +20% Echo Skill DMG".to_string()
+        }
+        "reminiscence nightmare adam smasher" | "nightmare adam smasher" | "adam smasher" => {
+            buffs.crit_rate = 0.15;
+            "+15% Crit Rate (Main-Slot Adam Smasher)".to_string()
         }
         _ => return None,
     };
@@ -3071,6 +3202,216 @@ mod tests {
         assert!(approx_eq(
             rsm_5p.combined_buffs.elemental_dmg_bonus,
             0.20,
+            1e-9
+        ));
+    }
+
+    #[test]
+    fn sonata_1p_plus_2p_plus_2p_and_adam_smasher_main_slot_passive() {
+        assert!(is_one_piece_sonata_set("Shadow of Shattered Dreams"));
+        assert!(is_one_piece_sonata_set("shadow_of_shattered_dreams"));
+        assert!(!is_one_piece_sonata_set("Dream of the Lost"));
+        assert!(!is_one_piece_sonata_set("Void Thunder"));
+
+        let adam = test_echo(
+            "adam-c4",
+            "Reminiscence - Nightmare: Adam Smasher",
+            EchoCost::Cost4,
+            "Shadow of Shattered Dreams",
+        );
+        let vt1 = test_echo("vt-c3-a", "Flautist", EchoCost::Cost3, "Void Thunder");
+        let vt2 = test_echo(
+            "vt-c3-b",
+            "Violet-Feathered Heron",
+            EchoCost::Cost3,
+            "Void Thunder",
+        );
+        let lt1 = test_echo("lt-c1-a", "Zig Zag", EchoCost::Cost1, "Lingering Tunes");
+        let lt2 = test_echo("lt-c1-b", "Whiff Whaff", EchoCost::Cost1, "Lingering Tunes");
+
+        let loadout = [&adam, &vt1, &vt2, &lt1, &lt2];
+        let breakdown = evaluate_echo_loadout_passives(&loadout, Element::Electro, 1.0, None);
+
+        assert_eq!(breakdown.sonata_bonuses.len(), 3);
+        let shattered = breakdown
+            .sonata_bonuses
+            .iter()
+            .find(|s| s.set_name == "Shadow of Shattered Dreams")
+            .expect("1p Shadow of Shattered Dreams active");
+        assert_eq!(shattered.tier_activated, 1);
+        assert_eq!(shattered.pieces_equipped, 1);
+        assert!(approx_eq(shattered.buffs.basic_dmg_bonus, 0.35, 1e-9));
+        assert!(approx_eq(shattered.buffs.heavy_dmg_bonus, 0.35, 1e-9));
+
+        let vt = breakdown
+            .sonata_bonuses
+            .iter()
+            .find(|s| s.set_name == "Void Thunder")
+            .expect("2p Void Thunder active");
+        assert_eq!(vt.tier_activated, 2);
+        assert!(approx_eq(vt.buffs.elemental_dmg_bonus, 0.10, 1e-9));
+
+        let lt = breakdown
+            .sonata_bonuses
+            .iter()
+            .find(|s| s.set_name == "Lingering Tunes")
+            .expect("2p Lingering Tunes active");
+        assert_eq!(lt.tier_activated, 2);
+        assert!(approx_eq(lt.buffs.atk_pct, 0.10, 1e-9));
+
+        let main = breakdown
+            .main_slot_passive
+            .as_ref()
+            .expect("Adam Smasher main-slot passive active");
+        assert!(approx_eq(main.buffs.crit_rate, 0.15, 1e-9));
+
+        // Combined totals: +35% Basic, +35% Heavy, +10% Electro, +10% ATK, +15% Crit Rate
+        assert!(approx_eq(
+            breakdown.combined_buffs.basic_dmg_bonus,
+            0.35,
+            1e-9
+        ));
+        assert!(approx_eq(
+            breakdown.combined_buffs.heavy_dmg_bonus,
+            0.35,
+            1e-9
+        ));
+        assert!(approx_eq(
+            breakdown.combined_buffs.elemental_dmg_bonus,
+            0.10,
+            1e-9
+        ));
+        assert!(approx_eq(breakdown.combined_buffs.atk_pct, 0.10, 1e-9));
+        assert!(approx_eq(breakdown.combined_buffs.crit_rate, 0.15, 1e-9));
+    }
+
+    #[test]
+    fn sonata_3_5_to_3_8_five_new_5p_sets_exact_buffs_and_element_gating() {
+        let mk_five = |set_name: &str| -> Vec<Echo> {
+            ["Alpha", "Beta", "Gamma", "Delta", "Epsilon"]
+                .into_iter()
+                .enumerate()
+                .map(|(idx, species)| {
+                    test_echo(
+                        &format!("s35_{set_name}_{idx}"),
+                        species,
+                        if idx == 0 {
+                            EchoCost::Cost4
+                        } else if idx <= 2 {
+                            EchoCost::Cost3
+                        } else {
+                            EchoCost::Cost1
+                        },
+                        set_name,
+                    )
+                })
+                .collect()
+        };
+
+        // 1. Heart of Evil's Purge (Aero): 2p +10% Aero; 5p +40% Aero, +20% Crit DMG
+        let hoep = mk_five("Heart of Evil's Purge");
+        let hoep_2p =
+            evaluate_echo_loadout_passives(&[&hoep[0], &hoep[1]], Element::Aero, 1.0, None);
+        assert_eq!(hoep_2p.sonata_bonuses[0].tier_activated, 2);
+        assert!(approx_eq(
+            hoep_2p.combined_buffs.elemental_dmg_bonus,
+            0.10,
+            1e-9
+        ));
+        let hoep_refs: Vec<&Echo> = hoep.iter().collect();
+        let hoep_5p = evaluate_echo_loadout_passives(&hoep_refs, Element::Aero, 1.0, None);
+        assert_eq!(hoep_5p.sonata_bonuses[0].tier_activated, 5);
+        assert!(approx_eq(
+            hoep_5p.combined_buffs.elemental_dmg_bonus,
+            0.40,
+            1e-9
+        ));
+        assert!(approx_eq(hoep_5p.combined_buffs.crit_dmg, 0.20, 1e-9));
+        let hoep_off = evaluate_echo_loadout_passives(&hoep_refs, Element::Electro, 1.0, None);
+        assert!(approx_eq(
+            hoep_off.combined_buffs.elemental_dmg_bonus,
+            0.0,
+            1e-9
+        ));
+        assert!(approx_eq(hoep_off.combined_buffs.crit_dmg, 0.20, 1e-9));
+
+        // 2. Lamp of Nether Road (Fusion): 2p +10% HP; 5p +10% HP, +20% Crit Rate, +15% Fusion
+        let lnr = mk_five("Lamp of Nether Road");
+        let lnr_2p =
+            evaluate_echo_loadout_passives(&[&lnr[0], &lnr[1]], Element::Fusion, 1.0, None);
+        assert!(approx_eq(lnr_2p.combined_buffs.hp_pct, 0.10, 1e-9));
+        let lnr_refs: Vec<&Echo> = lnr.iter().collect();
+        let lnr_5p = evaluate_echo_loadout_passives(&lnr_refs, Element::Fusion, 1.0, None);
+        assert!(approx_eq(lnr_5p.combined_buffs.hp_pct, 0.10, 1e-9));
+        assert!(approx_eq(lnr_5p.combined_buffs.crit_rate, 0.20, 1e-9));
+        assert!(approx_eq(
+            lnr_5p.combined_buffs.elemental_dmg_bonus,
+            0.15,
+            1e-9
+        ));
+        let lnr_off = evaluate_echo_loadout_passives(&lnr_refs, Element::Glacio, 1.0, None);
+        assert!(approx_eq(
+            lnr_off.combined_buffs.elemental_dmg_bonus,
+            0.0,
+            1e-9
+        ));
+        assert!(approx_eq(lnr_off.combined_buffs.crit_rate, 0.20, 1e-9));
+
+        // 3. Flower of Tinged Yearning (Healer): 2p Healing Bonus; 5p +10% ATK self (+ teamwide in theorycraft)
+        let fty = mk_five("Flower of Tinged Yearning");
+        let fty_2p =
+            evaluate_echo_loadout_passives(&[&fty[0], &fty[1]], Element::Spectro, 1.0, None);
+        assert_eq!(fty_2p.sonata_bonuses[0].tier_activated, 2);
+        assert!(approx_eq(fty_2p.combined_buffs.atk_pct, 0.0, 1e-9));
+        let fty_refs: Vec<&Echo> = fty.iter().collect();
+        let fty_5p = evaluate_echo_loadout_passives(&fty_refs, Element::Spectro, 1.0, None);
+        assert_eq!(fty_5p.sonata_bonuses[0].tier_activated, 5);
+        assert!(approx_eq(fty_5p.combined_buffs.atk_pct, 0.10, 1e-9));
+
+        // 4. Heart of Sworn Vigil (Electro): 2p +10% Electro; 5p +35% Electro, +20% Crit Rate
+        let hsv = mk_five("Heart of Sworn Vigil");
+        let hsv_2p =
+            evaluate_echo_loadout_passives(&[&hsv[0], &hsv[1]], Element::Electro, 1.0, None);
+        assert!(approx_eq(
+            hsv_2p.combined_buffs.elemental_dmg_bonus,
+            0.10,
+            1e-9
+        ));
+        let hsv_refs: Vec<&Echo> = hsv.iter().collect();
+        let hsv_5p = evaluate_echo_loadout_passives(&hsv_refs, Element::Electro, 1.0, None);
+        assert!(approx_eq(
+            hsv_5p.combined_buffs.elemental_dmg_bonus,
+            0.35,
+            1e-9
+        ));
+        assert!(approx_eq(hsv_5p.combined_buffs.crit_rate, 0.20, 1e-9));
+        let hsv_off = evaluate_echo_loadout_passives(&hsv_refs, Element::Havoc, 1.0, None);
+        assert!(approx_eq(
+            hsv_off.combined_buffs.elemental_dmg_bonus,
+            0.0,
+            1e-9
+        ));
+
+        // 5. Flash of Electric Reflection (Electro): 2p +10% Electro; 5p +20% Electro self (+ Outro in theorycraft)
+        let fer = mk_five("Flash of Electric Reflection");
+        let fer_2p =
+            evaluate_echo_loadout_passives(&[&fer[0], &fer[1]], Element::Electro, 1.0, None);
+        assert!(approx_eq(
+            fer_2p.combined_buffs.elemental_dmg_bonus,
+            0.10,
+            1e-9
+        ));
+        let fer_refs: Vec<&Echo> = fer.iter().collect();
+        let fer_5p = evaluate_echo_loadout_passives(&fer_refs, Element::Electro, 1.0, None);
+        assert!(approx_eq(
+            fer_5p.combined_buffs.elemental_dmg_bonus,
+            0.20,
+            1e-9
+        ));
+        let fer_off = evaluate_echo_loadout_passives(&fer_refs, Element::Aero, 1.0, None);
+        assert!(approx_eq(
+            fer_off.combined_buffs.elemental_dmg_bonus,
+            0.0,
             1e-9
         ));
     }
