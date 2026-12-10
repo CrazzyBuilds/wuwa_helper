@@ -4,210 +4,240 @@
     "name": "Celestial Light",
     "two_piece_effect": "Spectro DMG +10%.",
     "five_piece_effect": "Spectro DMG +30% for 15s after releasing Intro Skill.",
-    "element_bonus": "Spectro"
+    "element_bonus": "Spectro",
+    "farm_source": "tacet_field_or_gateways"
   },
   {
     "id": "freezing_frost",
     "name": "Freezing Frost",
     "two_piece_effect": "Glacio DMG +10%.",
     "five_piece_effect": "Glacio DMG +10% after releasing Basic Attack or Heavy Attack, stacking up to 3 times for 15s.",
-    "element_bonus": "Glacio"
+    "element_bonus": "Glacio",
+    "farm_source": "tacet_field_or_gateways"
   },
   {
     "id": "molten_rift",
     "name": "Molten Rift",
     "two_piece_effect": "Fusion DMG +10%.",
     "five_piece_effect": "Fusion DMG +30% for 15s after releasing Resonance Skill.",
-    "element_bonus": "Fusion"
+    "element_bonus": "Fusion",
+    "farm_source": "tacet_field_or_gateways"
   },
   {
     "id": "void_thunder",
     "name": "Void Thunder",
     "two_piece_effect": "Electro DMG +10%.",
     "five_piece_effect": "Electro DMG +15% after releasing Heavy Attack or Resonance Skill, stacking up to 2 times for 15s.",
-    "element_bonus": "Electro"
+    "element_bonus": "Electro",
+    "farm_source": "tacet_field_or_gateways"
   },
   {
     "id": "sierra_gale",
     "name": "Sierra Gale",
     "two_piece_effect": "Aero DMG +10%.",
     "five_piece_effect": "Aero DMG +30% for 15s after releasing Intro Skill.",
-    "element_bonus": "Aero"
+    "element_bonus": "Aero",
+    "farm_source": "tacet_field_or_gateways"
   },
   {
     "id": "sun_sinking_eclipse",
     "name": "Sun-sinking Eclipse",
     "two_piece_effect": "Havoc DMG +10%.",
     "five_piece_effect": "Havoc DMG +7.5% after releasing Basic Attack or Heavy Attack, stacking up to 4 times for 15s.",
-    "element_bonus": "Havoc"
+    "element_bonus": "Havoc",
+    "farm_source": "tacet_field_or_gateways"
   },
   {
     "id": "moonlit_clouds",
     "name": "Moonlit Clouds",
     "two_piece_effect": "Energy Regen +10%.",
     "five_piece_effect": "Upon using Outro Skill, increases the ATK of the next Resonator by 22.5% for 15s.",
-    "element_bonus": null
+    "element_bonus": null,
+    "farm_source": "tacet_field_or_gateways"
   },
   {
     "id": "rejuvenating_glow",
     "name": "Rejuvenating Glow",
     "two_piece_effect": "Healing Bonus +10%.",
     "five_piece_effect": "Increases the ATK of all party members by 15% for 30s upon healing allies.",
-    "element_bonus": null
+    "element_bonus": null,
+    "farm_source": "tacet_field_or_gateways"
   },
   {
     "id": "lingering_tunes",
     "name": "Lingering Tunes",
     "two_piece_effect": "ATK +10%.",
     "five_piece_effect": "While on the field, ATK increases by 5% every 1.5s, stacking up to 4 times. Outro Skill DMG increases by 60%.",
-    "element_bonus": null
+    "element_bonus": null,
+    "farm_source": "tacet_field_or_gateways"
   },
   {
     "id": "eternal_radiance",
     "name": "Eternal Radiance",
     "two_piece_effect": "Spectro DMG +10%.",
     "five_piece_effect": "Inflicting Spectro Frazzle increases Crit Rate by 20% for 15s; hitting enemies with 10 stacks grants 15% Spectro DMG Bonus for 15s.",
-    "element_bonus": "Spectro"
+    "element_bonus": "Spectro",
+    "farm_source": "tacet_field_or_gateways"
   },
   {
     "id": "frosty_resolve",
     "name": "Frosty Resolve",
     "two_piece_effect": "Resonance Skill DMG +12%.",
     "five_piece_effect": "Casting Resonance Skill grants 22.5% Glacio DMG Bonus for 15s; casting Resonance Liberation increases Resonance Skill DMG by 18% for 5s, stacking up to 2 times.",
-    "element_bonus": "Glacio"
+    "element_bonus": "Glacio",
+    "farm_source": "tacet_field_or_gateways"
   },
   {
     "id": "empyrean_anthem",
     "name": "Empyrean Anthem",
     "two_piece_effect": "Energy Regen +10%.",
     "five_piece_effect": "Increases the Resonator's Coordinated Attack DMG by 80%. Upon a critical hit of Coordinated Attack, increases the active Resonator's ATK by 20% for 4s.",
-    "element_bonus": null
+    "element_bonus": null,
+    "farm_source": "tacet_field_or_gateways"
   },
   {
     "id": "dream_of_the_lost",
     "name": "Dream of the Lost",
     "two_piece_effect": "3-Piece Set (no 2-piece bonus).",
     "five_piece_effect": "3-Piece Set: Holding 0 Resonance Energy increases Crit. Rate by 20% and grants 35% Echo Skill DMG Bonus.",
-    "element_bonus": null
+    "element_bonus": null,
+    "farm_source": "nightmare_nest"
   },
   {
     "id": "tidebreaking_courage",
     "name": "Tidebreaking Courage",
     "two_piece_effect": "Energy Regen +10%.",
     "five_piece_effect": "Increases the Resonator's ATK by 15%. Reaching 250% Energy Regen increases all Attribute DMG by 30% for the Resonator.",
-    "element_bonus": null
+    "element_bonus": null,
+    "farm_source": "tacet_field_or_gateways"
   },
   {
     "id": "midnight_veil",
     "name": "Midnight Veil",
     "two_piece_effect": "Havoc DMG +10%.",
     "five_piece_effect": "Triggering Outro Skill deals an additional 480% Havoc DMG to surrounding enemies (considered Outro Skill DMG) and grants the incoming Resonator 15% Havoc DMG Bonus for 15s.",
-    "element_bonus": "Havoc"
+    "element_bonus": "Havoc",
+    "farm_source": "tacet_field_or_gateways"
   },
   {
     "id": "gusts_of_welkin",
     "name": "Gusts of Welkin",
     "two_piece_effect": "Aero DMG +10%.",
     "five_piece_effect": "Inflicting Aero Erosion upon enemies increases Aero DMG for all Resonators in the team by 15%, and for the Resonator triggering this effect by an additional 15%, lasting for 20s.",
-    "element_bonus": "Aero"
+    "element_bonus": "Aero",
+    "farm_source": "tacet_field_or_gateways"
   },
   {
     "id": "windward_pilgrimage",
     "name": "Windward Pilgrimage",
     "two_piece_effect": "Aero DMG +10%.",
     "five_piece_effect": "Hitting a target with Aero Erosion increases Crit. Rate by 10% and grants 30% Aero DMG Bonus, lasting for 10s.",
-    "element_bonus": "Aero"
+    "element_bonus": "Aero",
+    "farm_source": "tacet_field_or_gateways"
   },
   {
     "id": "crown_of_valor",
     "name": "Crown of Valor",
     "two_piece_effect": "3-Piece Set (no 2-piece bonus).",
     "five_piece_effect": "3-Piece Set: Upon gaining a Shield, increases ATK by 6% and Crit. DMG by 4% for 4s, stacking up to 5 times (up to +30% ATK & +20% Crit. DMG).",
-    "element_bonus": null
+    "element_bonus": null,
+    "farm_source": "nightmare_nest"
   },
   {
     "id": "flaming_clawprint",
     "name": "Flaming Clawprint",
     "two_piece_effect": "Fusion DMG +10%.",
     "five_piece_effect": "Casting Resonance Liberation grants all Resonators in the team 15% Fusion DMG Bonus and the caster 20% Resonance Liberation DMG Bonus for 35s.",
-    "element_bonus": "Fusion"
+    "element_bonus": "Fusion",
+    "farm_source": "tacet_field_or_gateways"
   },
   {
     "id": "law_of_harmony",
     "name": "Law of Harmony",
     "two_piece_effect": "3-Piece Set (no 2-piece bonus).",
     "five_piece_effect": "3-Piece Set: Casting an Echo Skill grants 30% Heavy Attack DMG Bonus to the caster for 4s and 4% Echo Skill DMG Bonus to all team members for 30s (up to 4 stacks, +16%).",
-    "element_bonus": null
+    "element_bonus": null,
+    "farm_source": "nightmare_nest"
   },
   {
     "id": "flamewings_shadow",
     "name": "Flamewing's Shadow",
     "two_piece_effect": "3-Piece Set (no 2-piece bonus).",
     "five_piece_effect": "3-Piece Set: Dealing Echo Skill / Heavy Attack DMG grants +20% Crit. Rate for Heavy / Echo DMG for 6s; when both are active, grants +16% Fusion DMG Bonus.",
-    "element_bonus": "Fusion"
+    "element_bonus": "Fusion",
+    "farm_source": "nightmare_nest"
   },
   {
     "id": "thread_of_severed_fate",
     "name": "Thread of Severed Fate",
     "two_piece_effect": "3-Piece Set (no 2-piece bonus).",
     "five_piece_effect": "3-Piece Set: Inflicting Havoc Bane increases ATK by 20% and grants 30% Resonance Liberation DMG Bonus for 5s.",
-    "element_bonus": "Havoc"
+    "element_bonus": "Havoc",
+    "farm_source": "nightmare_nest"
   },
   {
     "id": "pact_of_neonlight_leap",
     "name": "Pact of Neonlight Leap",
     "two_piece_effect": "Spectro DMG +10%.",
     "five_piece_effect": "Upon casting Outro Skill, grants the incoming Resonator bonus ATK% scaling with Tune Break Boost (up to +22.5% ATK).",
-    "element_bonus": "Spectro"
+    "element_bonus": "Spectro",
+    "farm_source": "nightmare_nest"
   },
   {
     "id": "halo_of_starry_radiance",
     "name": "Halo of Starry Radiance",
     "two_piece_effect": "Healing Bonus +10%.",
     "five_piece_effect": "Upon healing team members, increases all party members' ATK% scaling with Off-Tune Buildup Rate (up to +15% ATK).",
-    "element_bonus": null
+    "element_bonus": null,
+    "farm_source": "nightmare_nest"
   },
   {
     "id": "rite_of_gilded_revelation",
     "name": "Rite of Gilded Revelation",
     "two_piece_effect": "Spectro DMG +10%.",
     "five_piece_effect": "Basic Attack hits grant stacking Spectro DMG Bonus (up to +30%) and empower Basic Attack & Resonance Liberation DMG.",
-    "element_bonus": "Spectro"
+    "element_bonus": "Spectro",
+    "farm_source": "nightmare_nest"
   },
   {
     "id": "song_of_feathered_trace",
     "name": "Song of Feathered Trace",
     "two_piece_effect": "Energy Regen +10%.",
     "five_piece_effect": "Upon inflicting Havoc Bane, gain Crit. Rate and Heavy Attack DMG Bonus increase. Upon inflicting Glacio Chafe, grant ATK increase for Resonators in the team.",
-    "element_bonus": null
+    "element_bonus": null,
+    "farm_source": "nightmare_nest"
   },
   {
     "id": "sound_of_true_name",
     "name": "Sound of True Name",
     "two_piece_effect": "Aero DMG +10%.",
     "five_piece_effect": "Dealing Echo Skill DMG increases the Resonator's Echo Skill Crit. Rate by 20% and Aero DMG by 15% for 5s.",
-    "element_bonus": "Aero"
+    "element_bonus": "Aero",
+    "farm_source": "nightmare_nest"
   },
   {
     "id": "trailblazing_star",
     "name": "Trailblazing Star",
     "two_piece_effect": "Fusion DMG +10%.",
     "five_piece_effect": "Inflicting Fusion Burst or Tune Rupture - Shifting increases Crit. Rate by 20% and Fusion DMG by 20% for 8s.",
-    "element_bonus": "Fusion"
+    "element_bonus": "Fusion",
+    "farm_source": "nightmare_nest"
   },
   {
     "id": "wishes_of_quiet_snowfall",
     "name": "Wishes of Quiet Snowfall",
     "two_piece_effect": "Glacio DMG +10%.",
     "five_piece_effect": "Inflicting Glacio Chafe increases Glacio DMG by 10% for 15s and grants Snowfall: Liberation DMG grants +25% Crit. Rate, or Outro grants +25% Glacio DMG to the incoming Resonator.",
-    "element_bonus": "Glacio"
+    "element_bonus": "Glacio",
+    "farm_source": "nightmare_nest"
   },
   {
     "id": "reel_of_spliced_memories",
     "name": "Reel of Spliced Memories",
     "two_piece_effect": "ATK +10%.",
     "five_piece_effect": "Triggering Tune Rupture - Shifting or Tune Strain - Shifting increases team Tune Break Boost by 20 for 30s.",
-    "element_bonus": null
+    "element_bonus": null,
+    "farm_source": "nightmare_nest"
   },
   {
     "id": "shadow_of_shattered_dreams",
@@ -215,41 +245,47 @@
     "one_piece_effect": "1-Piece Set: Inflicting Hack - Shifting on the target grants 35% Basic Attack DMG Bonus and 35% Heavy Attack DMG Bonus for 15s.",
     "two_piece_effect": "1-Piece Set (no 2-piece bonus).",
     "five_piece_effect": "1-Piece Set: Inflicting Hack - Shifting on the target grants 35% Basic Attack DMG Bonus and 35% Heavy Attack DMG Bonus for 15s.",
-    "element_bonus": null
+    "element_bonus": null,
+    "farm_source": "nightmare_boss"
   },
   {
     "id": "heart_of_evils_purge",
     "name": "Heart of Evil's Purge",
     "two_piece_effect": "Aero DMG +10%.",
     "five_piece_effect": "Inflicting Tune Strain - Shifting increases Crit. DMG by 20% and Aero DMG Bonus by 30% for 15s.",
-    "element_bonus": "Aero"
+    "element_bonus": "Aero",
+    "farm_source": "nightmare_nest"
   },
   {
     "id": "lamp_of_nether_road",
     "name": "Lamp of Nether Road",
     "two_piece_effect": "HP +10%.",
     "five_piece_effect": "Upon gaining a Shield, gain 5% Crit. Rate for 5s, stacking up to 4 times (max +20% Crit. Rate). At max stacks, gain 15% Fusion DMG Bonus.",
-    "element_bonus": "Fusion"
+    "element_bonus": "Fusion",
+    "farm_source": "nightmare_nest"
   },
   {
     "id": "flower_of_tinged_yearning",
     "name": "Flower of Tinged Yearning",
     "two_piece_effect": "Healing Bonus +10%.",
     "five_piece_effect": "Healing a Resonator in the team increases the ATK of all Resonators in the team by 10% for 30s. While active, gaining Unison or triggering Unison Response further increases team ATK by 15%.",
-    "element_bonus": null
+    "element_bonus": null,
+    "farm_source": "nightmare_nest"
   },
   {
     "id": "heart_of_sworn_vigil",
     "name": "Heart of Sworn Vigil",
     "two_piece_effect": "Electro DMG +10%.",
     "five_piece_effect": "Inflicting Electro Flare, obtaining Unison, or triggering Unison Response grants +20% Crit. Rate and +25% Electro DMG Bonus for 30s.",
-    "element_bonus": "Electro"
+    "element_bonus": "Electro",
+    "farm_source": "nightmare_nest"
   },
   {
     "id": "flash_of_electric_reflection",
     "name": "Flash of Electric Reflection",
     "two_piece_effect": "Electro DMG +10%.",
     "five_piece_effect": "Inflicting Electro Flare grants +10% Electro DMG Bonus for 15s; while active, casting Outro Skill grants the incoming Resonator +25% Electro DMG Bonus for 15s.",
-    "element_bonus": "Electro"
+    "element_bonus": "Electro",
+    "farm_source": "nightmare_nest"
   }
 ]

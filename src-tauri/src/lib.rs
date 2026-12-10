@@ -187,6 +187,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             commands::optimize_echoes_dps,
             commands::optimize_team_echoes,
             commands::advise_echo_tuning,
+            commands::compare_echo_upgrade_strategies,
             commands::evaluate_waveplate_priority,
             commands::recommend_account_teams,
             commands::generate_account_roadmap,

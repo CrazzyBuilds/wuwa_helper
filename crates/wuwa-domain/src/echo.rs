@@ -3121,6 +3121,784 @@ pub fn triage_echo_inventory(
     }
 }
 
+/// Primary farming source for obtaining `+0` Echoes of a given Sonata set or Cost tier.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EchoFarmSource {
+    /// 2.5–3.8 Nightmare Nest daily wave farm (0 WP, ~2 min/day, abundant `+0` Echoes).
+    NightmareNest,
+    /// Infinite 0-WP Overlord / Calamity / Nightmare boss loop (all Cost-4 Echoes & 1-piece sets).
+    NightmareBoss,
+    /// 1.x–2.4 Tacet Field or Thousand Gateways domain farm (60 WP / run).
+    TacetFieldOrGateways,
+    /// Targeted 0-WP overworld mob farming route.
+    OverworldRoute,
+}
+
+impl EchoFarmSource {
+    /// Parses a canonical `snake_case` farm source string from `sonata_sets.json`.
+    #[must_use]
+    pub fn from_str_key(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "nightmare_nest" => Some(Self::NightmareNest),
+            "nightmare_boss" => Some(Self::NightmareBoss),
+            "tacet_field_or_gateways" => Some(Self::TacetFieldOrGateways),
+            "overworld_route" => Some(Self::OverworldRoute),
+            _ => None,
+        }
+    }
+}
+
+/// Relative difficulty of acquiring a matching `+0` Echo (right Sonata + right Main Stat).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EchoFarmDifficulty {
+    /// 0-WP Nightmare Boss or Nightmare Nest (~0.9–1.8 min per matching `+0`).
+    VeryEasy,
+    /// Common Cost-1 or non-elemental Cost-3 Tacet Field drops (~1.5 min / ~22 WP per matching `+0`).
+    Easy,
+    /// Moderate overworld route or mid-rarity drops (~3.0 min per matching `+0`).
+    Moderate,
+    /// Rare legacy Cost-3 Elemental DMG% or long overworld routes (~3.5–6.0 min / ~45 WP per matching `+0`).
+    Hard,
+}
+
+/// Echo leveling & tuning cutoff strategy evaluated by the exact 5-cutoff Markov DP simulator.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EchoUpgradePolicy {
+    /// Automatically selects the optimal concrete policy per slot based on farm difficulty & stock.
+    #[default]
+    Auto,
+    /// Cut at `+5` without an early hit (minimal EXP/Tuners, highest `+0` Echo consumption).
+    UltraEcoPlus5,
+    /// Cut at `+10` without an early Crit / useful hit (strong EXP/Tuner savings for Boss/Nest).
+    EcoPlus10,
+    /// Keep `+10` if Crit or useful substat, then cut at `+15` without Crit (balanced default).
+    BalancedPlus15,
+    /// Push through `+20` and only prune mathematically impossible states (best for rare Cost-3 Elemental).
+    FastPlus20,
+    /// Never stop early — roll every `+0` Echo straight to `+25` (minimum `+0` pieces, highest EXP/Tuner cost).
+    RushPlus25,
+}
+
+impl EchoUpgradePolicy {
+    /// The 5 concrete (non-`Auto`) cutoff policies in ascending resource-intensity order.
+    pub const CONCRETE_POLICIES: [Self; 5] = [
+        Self::UltraEcoPlus5,
+        Self::EcoPlus10,
+        Self::BalancedPlus15,
+        Self::FastPlus20,
+        Self::RushPlus25,
+    ];
+
+    /// Concise French display label for UI tables and badges.
+    #[must_use]
+    pub const fn label_fr(self) -> &'static str {
+        match self {
+            Self::Auto => "Auto (adaptatif)",
+            Self::UltraEcoPlus5 => "Ultra-Éco (+5)",
+            Self::EcoPlus10 => "Éco (+10)",
+            Self::BalancedPlus15 => "Équilibré (+15)",
+            Self::FastPlus20 => "Rapide (+20)",
+            Self::RushPlus25 => "Rush (+25)",
+        }
+    }
+
+    /// Short cutoff level label (`"Auto"`, `"+5"`, `"+10"`, `"+15"`, `"+20"`, `"+25"`).
+    #[must_use]
+    pub const fn cutoff_label(self) -> &'static str {
+        match self {
+            Self::Auto => "Auto",
+            Self::UltraEcoPlus5 => "+5",
+            Self::EcoPlus10 => "+10",
+            Self::BalancedPlus15 => "+15",
+            Self::FastPlus20 => "+20",
+            Self::RushPlus25 => "+25",
+        }
+    }
+
+    /// Concise French stopping rule describing when to recycle an Echo under this policy & goal.
+    #[must_use]
+    pub const fn tuning_rule_fr(self, goal: EchoUpgradeGoal) -> &'static str {
+        match (self, goal) {
+            (Self::Auto, _) => {
+                "Sélection automatique selon la source de farm (Boss/Nid/Tacet) et votre stock EXP/Tuners."
+            }
+            (Self::UltraEcoPlus5, EchoUpgradeGoal::DoubleCrit) => {
+                "+5 : garder uniquement si Crit (sinon recycler). +15 : garder si ≥1 Crit. Couper si objectif impossible."
+            }
+            (Self::UltraEcoPlus5, EchoUpgradeGoal::DoubleCritPlusOne) => {
+                "+5 : garder uniquement si Crit (sinon recycler). +15 : garder si ≥1 Crit et objectif atteignable."
+            }
+            (Self::UltraEcoPlus5, EchoUpgradeGoal::ThreeUseful) => {
+                "+5 : garder uniquement si substat utile (sinon recycler). +15 : garder si ≥2 substats utiles."
+            }
+            (Self::EcoPlus10, EchoUpgradeGoal::DoubleCrit) => {
+                "+10 : garder uniquement si ≥1 Crit (sinon recycler). +15 : continuer tant que le Double Crit reste atteignable."
+            }
+            (Self::EcoPlus10, EchoUpgradeGoal::DoubleCritPlusOne) => {
+                "+10 : garder uniquement si ≥1 Crit (sinon recycler). +15 : continuer si ≥1 Crit et objectif atteignable."
+            }
+            (Self::EcoPlus10, EchoUpgradeGoal::ThreeUseful) => {
+                "+10 : garder si ≥1 substat utile (sinon recycler). +15 : garder si ≥2 substats utiles."
+            }
+            (Self::BalancedPlus15, EchoUpgradeGoal::DoubleCrit | EchoUpgradeGoal::DoubleCritPlusOne) => {
+                "+10 : garder si Crit ou substat utile. +15 : couper si 0 Crit. Toujours couper si objectif impossible."
+            }
+            (Self::BalancedPlus15, EchoUpgradeGoal::ThreeUseful) => {
+                "+10 : garder si ≥1 substat utile (sinon recycler). +15/+20 : continuer tant que ≥3 utiles reste atteignable."
+            }
+            (Self::FastPlus20, EchoUpgradeGoal::DoubleCrit) => {
+                "Pousser jusqu'à +20/+25 : recycler uniquement à +20 si 0 Crit (Double Crit mathématiquement impossible)."
+            }
+            (Self::FastPlus20, EchoUpgradeGoal::DoubleCritPlusOne) => {
+                "Pousser jusqu'à +20/+25 : recycler uniquement quand Double Crit + 1 utile devient mathématiquement impossible."
+            }
+            (Self::FastPlus20, EchoUpgradeGoal::ThreeUseful) => {
+                "Pousser jusqu'à +20/+25 : recycler uniquement quand atteindre 3 substats utiles devient impossible."
+            }
+            (Self::RushPlus25, _) => {
+                "Monter chaque pièce +0 directement jusqu'à +25 sans jamais couper avant la fin."
+            }
+        }
+    }
+}
+
+/// Substat completion goal evaluated by [`compare_echo_upgrade_strategies`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EchoUpgradeGoal {
+    /// Both `CritRate` and `CritDmg` unlocked among the 5 substats.
+    #[default]
+    DoubleCrit,
+    /// Both `CritRate` and `CritDmg` plus at least 1 other desired substat.
+    DoubleCritPlusOne,
+    /// At least 3 desired substats unlocked (ideal for Healers / Supports such as Shorekeeper & Verina).
+    ThreeUseful,
+}
+
+fn default_other_desired_count() -> usize {
+    3
+}
+
+fn default_farm_difficulty() -> EchoFarmDifficulty {
+    EchoFarmDifficulty::Moderate
+}
+
+fn default_minutes_per_plus0() -> f64 {
+    2.0
+}
+
+/// Input parameters for the exact 5-cutoff Markov Echo upgrade strategy comparison.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct EchoStrategyComparisonInput {
+    /// Target substat completion criterion (`double_crit`, `double_crit_plus_one`, or `three_useful`).
+    #[serde(default)]
+    pub goal: EchoUpgradeGoal,
+    /// Number of other desired substats besides Crit Rate & Crit DMG (`0..=11`, default `3`).
+    #[serde(default = "default_other_desired_count")]
+    pub other_desired_count: usize,
+    /// Optional explicit total count of useful substats for `ThreeUseful` (`3..=13`; defaults to `(2 + other_desired_count).clamp(3, 13)`).
+    #[serde(default)]
+    pub useful_substat_count: Option<usize>,
+    /// Acquisition difficulty of a matching `+0` Echo for this slot.
+    #[serde(default = "default_farm_difficulty")]
+    pub farm_difficulty: EchoFarmDifficulty,
+    /// Estimated real-time minutes to farm one matching `+0` Echo.
+    #[serde(default = "default_minutes_per_plus0")]
+    pub minutes_per_good_plus0: f64,
+    /// Estimated Waveplates spent to acquire one matching `+0` Echo (`0` for Boss / Nightmare Nest).
+    #[serde(default)]
+    pub waveplates_per_good_plus0: u32,
+    /// Available Echo EXP in raw EXP points (e.g., `premium_tubes * 5_000`).
+    #[serde(default)]
+    pub stock_echo_exp: u64,
+    /// Available Premium Tuners.
+    #[serde(default)]
+    pub stock_tuners: u64,
+    /// Number of compatible `+0` Echoes already owned in inventory for this slot.
+    #[serde(default)]
+    pub owned_plus0_count: u32,
+}
+
+impl Default for EchoStrategyComparisonInput {
+    fn default() -> Self {
+        Self {
+            goal: EchoUpgradeGoal::DoubleCrit,
+            other_desired_count: default_other_desired_count(),
+            useful_substat_count: None,
+            farm_difficulty: default_farm_difficulty(),
+            minutes_per_good_plus0: default_minutes_per_plus0(),
+            waveplates_per_good_plus0: 0,
+            stock_echo_exp: 0,
+            stock_tuners: 0,
+            owned_plus0_count: 0,
+        }
+    }
+}
+
+/// Exact analytical expected-cost metrics for one concrete upgrade cutoff policy (`+5`..`+25`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct EchoStrategyComparisonRow {
+    /// Concrete cutoff policy evaluated.
+    pub policy: EchoUpgradePolicy,
+    /// Concise French display label (e.g., `"Éco (+10)"`).
+    pub label_fr: String,
+    /// Short cutoff level badge (e.g., `"+5"`, `"+10"`, `"+15"`, `"+20"`, `"+25"`).
+    pub cutoff_label: String,
+    /// Concise French stopping rule for this policy and goal.
+    pub rule_fr: String,
+    /// Exact probability (`0.0..=100.0`) that a single `+0` Echo finishes and satisfies the goal.
+    pub success_probability_pct: f64,
+    /// Expected number of `+0` Echoes rolled per kept Echo (`1 / p_succ`, rounded to 2 decimals).
+    pub expected_echoes_needed: f64,
+    /// Expected net Echo EXP consumed per finished Echo (after 75% salvage refund on failed pieces).
+    pub expected_net_echo_exp: u64,
+    /// Expected net Premium Sealed Tubes (`ceil(expected_net_echo_exp / 5_000)`).
+    pub expected_net_premium_tubes: u64,
+    /// Expected net Premium Tuners consumed per finished Echo (after 30% salvage refund on failed pieces).
+    pub expected_net_tuners: u64,
+    /// Expected Waveplates spent acquiring the required `+0` Echoes.
+    pub expected_waveplates: u32,
+    /// Expected real-time minutes spent acquiring the required `+0` Echoes (rounded to 1 decimal).
+    pub expected_farm_minutes: f64,
+    /// Whether this row matches the active `Auto` recommendation.
+    pub is_recommended: bool,
+}
+
+/// Complete side-by-side comparison across all 5 concrete cutoff policies plus the `Auto` recommendation.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct EchoStrategyComparisonReport {
+    /// Target substat completion goal evaluated.
+    pub goal: EchoUpgradeGoal,
+    /// Farm difficulty used for `Auto` policy selection.
+    pub farm_difficulty: EchoFarmDifficulty,
+    /// Concrete policy selected by [`recommend_auto_policy`].
+    pub recommended_policy: EchoUpgradePolicy,
+    /// Concise French rationale explaining why `recommended_policy` was selected.
+    pub recommendation_reason_fr: String,
+    /// Ordered comparison rows for the 5 concrete policies (`+5`, `+10`, `+15`, `+20`, `+25`).
+    pub rows: Vec<EchoStrategyComparisonRow>,
+}
+
+fn round_1dp_non_negative(value: f64) -> f64 {
+    if !value.is_finite() || value <= 0.0 {
+        return 0.0;
+    }
+    (value * 10.0).round() / 10.0
+}
+
+fn infer_sonata_farm_source_from_name(sonata_name: &str) -> EchoFarmSource {
+    match normalize_sonata_key(sonata_name).as_str() {
+        "shadowofshattereddreams" => EchoFarmSource::NightmareBoss,
+        "dreamofthelost"
+        | "crownofvalor"
+        | "lawofharmony"
+        | "flamewingsshadow"
+        | "threadofseveredfate"
+        | "pactofneonlightleap"
+        | "haloofstarryradiance"
+        | "riteofgildedrevelation"
+        | "songoffeatheredtrace"
+        | "soundoftruename"
+        | "trailblazingstar"
+        | "wishesofquietsnowfall"
+        | "reelofsplicedmemories"
+        | "heartofevilspurge"
+        | "lampofnetherroad"
+        | "floweroftingedyearning"
+        | "heartofswornvigil"
+        | "flashofelectricreflection" => EchoFarmSource::NightmareNest,
+        _ => EchoFarmSource::TacetFieldOrGateways,
+    }
+}
+
+/// Classifies the acquisition source, difficulty, real-time minutes, and Waveplates per matching
+/// `+0` Echo for a target `(sonata_name, cost, main_stat)` slot.
+///
+/// Returns `(source, difficulty, minutes_per_good_plus0, waveplates_per_good_plus0)`:
+/// - Any `Cost4` Echo -> `(NightmareBoss, VeryEasy, 1.8, 0)` (0-WP boss loop, 1/2 pity, ~1/6 main stat).
+/// - `NightmareNest` sets (`Cost3`/`Cost1`) -> `(NightmareNest, VeryEasy, 0.9, 0)` (0-WP daily nest waves).
+/// - `TacetFieldOrGateways` `Cost3` Elemental DMG% -> `(TacetFieldOrGateways, Hard, 3.5, 45)`
+///   (specific 1/10 main stat across a 2-set Tacet Field / Thousand Gateways drop pool).
+/// - `TacetFieldOrGateways` `Cost3` ER/ATK/HP/DEF or `Cost1` -> `(TacetFieldOrGateways, Easy, 1.5, 22)`.
+/// - `OverworldRoute` `Cost3` Elemental DMG% -> `(OverworldRoute, Hard, 6.0, 0)`,
+///   other `OverworldRoute` -> `(OverworldRoute, Moderate, 3.0, 0)`.
+#[must_use]
+pub fn classify_slot_farm_source(
+    sonata_name: &str,
+    cost: EchoCost,
+    main_stat: &MainStatKind,
+    sonata_farm_source: Option<EchoFarmSource>,
+) -> (EchoFarmSource, EchoFarmDifficulty, f64, u32) {
+    if cost == EchoCost::Cost4 {
+        return (
+            EchoFarmSource::NightmareBoss,
+            EchoFarmDifficulty::VeryEasy,
+            1.8,
+            0,
+        );
+    }
+
+    let resolved_source =
+        sonata_farm_source.unwrap_or_else(|| infer_sonata_farm_source_from_name(sonata_name));
+
+    match resolved_source {
+        EchoFarmSource::NightmareNest => (
+            EchoFarmSource::NightmareNest,
+            EchoFarmDifficulty::VeryEasy,
+            0.9,
+            0,
+        ),
+        EchoFarmSource::NightmareBoss => (
+            EchoFarmSource::NightmareBoss,
+            EchoFarmDifficulty::VeryEasy,
+            1.8,
+            0,
+        ),
+        EchoFarmSource::TacetFieldOrGateways => {
+            if cost == EchoCost::Cost3 && matches!(main_stat, MainStatKind::ElementalDmg(_)) {
+                (
+                    EchoFarmSource::TacetFieldOrGateways,
+                    EchoFarmDifficulty::Hard,
+                    3.5,
+                    45,
+                )
+            } else {
+                (
+                    EchoFarmSource::TacetFieldOrGateways,
+                    EchoFarmDifficulty::Easy,
+                    1.5,
+                    22,
+                )
+            }
+        }
+        EchoFarmSource::OverworldRoute => {
+            if cost == EchoCost::Cost3 && matches!(main_stat, MainStatKind::ElementalDmg(_)) {
+                (
+                    EchoFarmSource::OverworldRoute,
+                    EchoFarmDifficulty::Hard,
+                    6.0,
+                    0,
+                )
+            } else {
+                (
+                    EchoFarmSource::OverworldRoute,
+                    EchoFarmDifficulty::Moderate,
+                    3.0,
+                    0,
+                )
+            }
+        }
+    }
+}
+
+/// Recommends the optimal concrete [`EchoUpgradePolicy`] for `Auto` mode based on `+0` acquisition
+/// difficulty, available Echo EXP (raw EXP points), available Premium Tuners, and owned `+0` stock.
+///
+/// Never returns `Auto` or blindly `RushPlus25` (pruning mathematically impossible `+20` states in
+/// `FastPlus20` is strictly free savings at identical Echo count).
+#[must_use]
+pub fn recommend_auto_policy(
+    farm_difficulty: EchoFarmDifficulty,
+    stock_echo_exp: u64,
+    stock_tuners: u64,
+    owned_plus0_count: u32,
+) -> EchoUpgradePolicy {
+    if stock_tuners < 150 || stock_echo_exp < 250_000 {
+        if farm_difficulty == EchoFarmDifficulty::VeryEasy || owned_plus0_count >= 6 {
+            EchoUpgradePolicy::UltraEcoPlus5
+        } else {
+            EchoUpgradePolicy::EcoPlus10
+        }
+    } else if stock_tuners >= 500 && stock_echo_exp >= 1_000_000 {
+        match farm_difficulty {
+            EchoFarmDifficulty::VeryEasy => EchoUpgradePolicy::BalancedPlus15,
+            EchoFarmDifficulty::Easy | EchoFarmDifficulty::Moderate | EchoFarmDifficulty::Hard => {
+                EchoUpgradePolicy::FastPlus20
+            }
+        }
+    } else {
+        match farm_difficulty {
+            EchoFarmDifficulty::VeryEasy => EchoUpgradePolicy::EcoPlus10,
+            EchoFarmDifficulty::Easy | EchoFarmDifficulty::Moderate => {
+                EchoUpgradePolicy::BalancedPlus15
+            }
+            EchoFarmDifficulty::Hard => EchoUpgradePolicy::FastPlus20,
+        }
+    }
+}
+
+fn auto_recommendation_reason_fr(
+    policy: EchoUpgradePolicy,
+    farm_difficulty: EchoFarmDifficulty,
+    stock_echo_exp: u64,
+    stock_tuners: u64,
+    owned_plus0_count: u32,
+) -> String {
+    let low_stock = stock_tuners < 150 || stock_echo_exp < 250_000;
+    let abundant_stock = stock_tuners >= 500 && stock_echo_exp >= 1_000_000;
+    match policy {
+        EchoUpgradePolicy::UltraEcoPlus5 => {
+            if owned_plus0_count >= 6 && farm_difficulty != EchoFarmDifficulty::VeryEasy {
+                format!(
+                    "Stock EXP/Tuners serré avec ×{owned_plus0_count} pièces +0 déjà en sac → couper dès +5 maximise chaque Tube Or et Tuner."
+                )
+            } else {
+                "Source gratuite/abondante (Boss ou Nid) + stock EXP/Tuners serré → couper dès +5 économise un maximum de ressources.".to_string()
+            }
+        }
+        EchoUpgradePolicy::EcoPlus10 => {
+            if low_stock {
+                "Stock EXP/Tuners limité → couper à +10 sécurise les ressources sans gaspiller trop de pièces +0.".to_string()
+            } else {
+                "Source gratuite/abondante (Boss ou Nid) + stock modéré → couper à +10 offre le meilleur compromis EXP / temps de farm.".to_string()
+            }
+        }
+        EchoUpgradePolicy::BalancedPlus15 => {
+            if abundant_stock {
+                "Réserve EXP/Tuners abondante sur une source gratuite (Boss/Nid) → palier +15 accélère le build sans brûler inutilement le stock.".to_string()
+            } else {
+                "Source Tacet Field / Overworld modérée + stock intermédiaire → palier +15 équilibre EXP, Tuners et Waveplates.".to_string()
+            }
+        }
+        EchoUpgradePolicy::FastPlus20 => {
+            if farm_difficulty == EchoFarmDifficulty::Hard {
+                "Pièce rare (Cost 3 Élément Tacet Field / route longue) → pousser jusqu'à +20 en coupant uniquement les états impossibles économise les pièces +0.".to_string()
+            } else {
+                "Stock EXP/Tuners abondant → pousser jusqu'à +20 (coupure uniquement si impossible) minimise le nombre de pièces +0 nécessaires.".to_string()
+            }
+        }
+        EchoUpgradePolicy::Auto | EchoUpgradePolicy::RushPlus25 => {
+            "Stratégie sélectionnée selon votre stock et la source de farm.".to_string()
+        }
+    }
+}
+
+/// Evaluates the exact hypergeometric Markov chain over the 13-substat pool without replacement
+/// for a single concrete [`EchoUpgradePolicy`] (treating `Auto` via [`recommend_auto_policy`]).
+#[must_use]
+pub fn evaluate_echo_upgrade_strategy_row(
+    input: &EchoStrategyComparisonInput,
+    policy: EchoUpgradePolicy,
+    is_recommended: bool,
+) -> EchoStrategyComparisonRow {
+    let concrete = if policy == EchoUpgradePolicy::Auto {
+        recommend_auto_policy(
+            input.farm_difficulty,
+            input.stock_echo_exp,
+            input.stock_tuners,
+            input.owned_plus0_count,
+        )
+    } else {
+        policy
+    };
+
+    let (p_succ, fail_at) = match input.goal {
+        EchoUpgradeGoal::ThreeUseful => {
+            let useful_total = input
+                .useful_substat_count
+                .unwrap_or_else(|| (2 + input.other_desired_count).clamp(3, TOTAL_SUBSTAT_POOL))
+                .min(TOTAL_SUBSTAT_POOL);
+            markov_dp_three_useful(concrete, useful_total)
+        }
+        EchoUpgradeGoal::DoubleCrit | EchoUpgradeGoal::DoubleCritPlusOne => {
+            let other_desired = input.other_desired_count.min(TOTAL_SUBSTAT_POOL - 2);
+            markov_dp_crit_goal(concrete, input.goal, other_desired)
+        }
+    };
+
+    let min_per_plus0 = if input.minutes_per_good_plus0.is_finite() {
+        input.minutes_per_good_plus0.max(0.0)
+    } else {
+        0.0
+    };
+
+    if p_succ <= 1e-12 {
+        return EchoStrategyComparisonRow {
+            policy: concrete,
+            label_fr: concrete.label_fr().to_string(),
+            cutoff_label: concrete.cutoff_label().to_string(),
+            rule_fr: concrete.tuning_rule_fr(input.goal).to_string(),
+            success_probability_pct: 0.0,
+            expected_echoes_needed: 0.0,
+            expected_net_echo_exp: 0,
+            expected_net_premium_tubes: 0,
+            expected_net_tuners: 0,
+            expected_waveplates: 0,
+            expected_farm_minutes: 0.0,
+            is_recommended,
+        };
+    }
+
+    // Salvage refund on failed Echoes: 75% EXP refunded (25% net EXP lost) & 30% Tuners refunded
+    // (70% net Tuners lost). Kept +25 Echoes pay 100% of +25 EXP (142,600) and Tuners (50).
+    let mut e_exp_per_attempt = p_succ * f64::from(MAX_ECHO_EXP);
+    let mut e_tuners_per_attempt = p_succ * f64::from((MAX_ECHO_SUBSTATS as u32) * TUNERS_PER_SLOT);
+
+    for step in 1..=MAX_ECHO_SUBSTATS {
+        let cum_exp = CUMULATIVE_ECHO_EXP[step];
+        let cum_tuners = (step as u32) * TUNERS_PER_SLOT;
+        let net_fail_exp = (f64::from(cum_exp) * 0.25).round();
+        let net_fail_tuners = (f64::from(cum_tuners) * 0.70).round();
+        e_exp_per_attempt += fail_at[step] * net_fail_exp;
+        e_tuners_per_attempt += fail_at[step] * net_fail_tuners;
+    }
+
+    // Exact Wald's identity for geometric trials until first kept Echo.
+    let expected_echoes_raw = 1.0 / p_succ;
+    let expected_net_echo_exp = (e_exp_per_attempt / p_succ).round().max(0.0) as u64;
+    let expected_net_premium_tubes = expected_net_echo_exp.div_ceil(u64::from(PREMIUM_TUBE_EXP));
+    let expected_net_tuners = (e_tuners_per_attempt / p_succ).round().max(0.0) as u64;
+    let expected_waveplates = (expected_echoes_raw * f64::from(input.waveplates_per_good_plus0))
+        .round()
+        .max(0.0) as u32;
+    let expected_farm_minutes = round_1dp_non_negative(expected_echoes_raw * min_per_plus0);
+
+    EchoStrategyComparisonRow {
+        policy: concrete,
+        label_fr: concrete.label_fr().to_string(),
+        cutoff_label: concrete.cutoff_label().to_string(),
+        rule_fr: concrete.tuning_rule_fr(input.goal).to_string(),
+        success_probability_pct: round_two_decimals((p_succ * 100.0).clamp(0.0, 100.0)),
+        expected_echoes_needed: round_two_decimals(expected_echoes_raw),
+        expected_net_echo_exp,
+        expected_net_premium_tubes,
+        expected_net_tuners,
+        expected_waveplates,
+        expected_farm_minutes,
+        is_recommended,
+    }
+}
+
+/// Exact hypergeometric Markov DP for `DoubleCrit` and `DoubleCritPlusOne`.
+/// Tracks `(crit_hits in 0..=2, other_desired_hits in 0..=5)` over the 13-substat pool.
+fn markov_dp_crit_goal(
+    policy: EchoUpgradePolicy,
+    goal: EchoUpgradeGoal,
+    other_desired_total: usize,
+) -> (f64, [f64; MAX_ECHO_SUBSTATS + 1]) {
+    let mut dist = [[0.0_f64; MAX_ECHO_SUBSTATS + 1]; 3];
+    dist[0][0] = 1.0;
+    let mut fail_at = [0.0_f64; MAX_ECHO_SUBSTATS + 1];
+    let junk_total = TOTAL_SUBSTAT_POOL - 2 - other_desired_total;
+
+    for (step, fail_slot) in fail_at.iter_mut().enumerate().skip(1) {
+        let mut next = [[0.0_f64; MAX_ECHO_SUBSTATS + 1]; 3];
+        let prev_step = step - 1;
+        let remaining_pool = (TOTAL_SUBSTAT_POOL - prev_step) as f64;
+
+        for (c, row) in dist.iter().enumerate() {
+            for (o, &prob) in row.iter().enumerate() {
+                if prob <= 0.0 || c + o > prev_step {
+                    continue;
+                }
+                let junk_drawn = prev_step - c - o;
+                if junk_drawn > junk_total {
+                    continue;
+                }
+                let rem_crit = 2 - c;
+                let rem_other = other_desired_total.saturating_sub(o);
+                let rem_junk = junk_total - junk_drawn;
+
+                if rem_crit > 0 && c < 2 {
+                    next[c + 1][o] += prob * (rem_crit as f64) / remaining_pool;
+                }
+                if rem_other > 0 && o < MAX_ECHO_SUBSTATS {
+                    next[c][o + 1] += prob * (rem_other as f64) / remaining_pool;
+                }
+                if rem_junk > 0 {
+                    next[c][o] += prob * (rem_junk as f64) / remaining_pool;
+                }
+            }
+        }
+
+        if step == MAX_ECHO_SUBSTATS {
+            dist = next;
+            break;
+        }
+
+        let remaining_rolls = MAX_ECHO_SUBSTATS - step;
+        let mut kept = [[0.0_f64; MAX_ECHO_SUBSTATS + 1]; 3];
+        for (c, row) in next.iter().enumerate() {
+            for (o, &prob) in row.iter().enumerate() {
+                if prob <= 0.0 {
+                    continue;
+                }
+                let reachable = match goal {
+                    EchoUpgradeGoal::DoubleCrit => c + remaining_rolls >= 2,
+                    EchoUpgradeGoal::DoubleCritPlusOne => {
+                        let need_c = 2 - c;
+                        let need_o = usize::from(o == 0);
+                        other_desired_total >= 1 && (need_c + need_o <= remaining_rolls)
+                    }
+                    EchoUpgradeGoal::ThreeUseful => true,
+                };
+
+                let keep_rolling = match policy {
+                    EchoUpgradePolicy::RushPlus25 => true,
+                    EchoUpgradePolicy::FastPlus20 => reachable,
+                    EchoUpgradePolicy::BalancedPlus15 => {
+                        reachable && !(step == 2 && c == 0 && o == 0) && !(step == 3 && c == 0)
+                    }
+                    EchoUpgradePolicy::EcoPlus10 => {
+                        reachable && !(step == 2 && c == 0) && !(step == 3 && c == 0)
+                    }
+                    EchoUpgradePolicy::UltraEcoPlus5 => {
+                        reachable && !(step == 1 && c == 0) && !(step == 3 && c == 0)
+                    }
+                    EchoUpgradePolicy::Auto => reachable,
+                };
+
+                if keep_rolling {
+                    kept[c][o] += prob;
+                } else {
+                    *fail_slot += prob;
+                }
+            }
+        }
+        dist = kept;
+    }
+
+    let mut p_succ = 0.0_f64;
+    for (c, row) in dist.iter().enumerate() {
+        for (o, &prob) in row.iter().enumerate() {
+            if prob <= 0.0 {
+                continue;
+            }
+            let satisfied = match goal {
+                EchoUpgradeGoal::DoubleCrit => c == 2,
+                EchoUpgradeGoal::DoubleCritPlusOne => c == 2 && o >= 1,
+                EchoUpgradeGoal::ThreeUseful => c + o >= 3,
+            };
+            if satisfied {
+                p_succ += prob;
+            } else {
+                fail_at[MAX_ECHO_SUBSTATS] += prob;
+            }
+        }
+    }
+
+    (p_succ, fail_at)
+}
+
+/// Exact hypergeometric Markov DP for `ThreeUseful` (tracking `useful_hits in 0..=5` out of `U`).
+fn markov_dp_three_useful(
+    policy: EchoUpgradePolicy,
+    useful_total: usize,
+) -> (f64, [f64; MAX_ECHO_SUBSTATS + 1]) {
+    let mut dist = [0.0_f64; MAX_ECHO_SUBSTATS + 1];
+    dist[0] = 1.0;
+    let mut fail_at = [0.0_f64; MAX_ECHO_SUBSTATS + 1];
+    let junk_total = TOTAL_SUBSTAT_POOL.saturating_sub(useful_total);
+
+    for (step, fail_slot) in fail_at.iter_mut().enumerate().skip(1) {
+        let mut next = [0.0_f64; MAX_ECHO_SUBSTATS + 1];
+        let prev_step = step - 1;
+        let remaining_pool = (TOTAL_SUBSTAT_POOL - prev_step) as f64;
+
+        for (u, &prob) in dist.iter().enumerate() {
+            if prob <= 0.0 || u > prev_step {
+                continue;
+            }
+            let junk_drawn = prev_step - u;
+            if junk_drawn > junk_total {
+                continue;
+            }
+            let rem_useful = useful_total.saturating_sub(u);
+            let rem_junk = junk_total - junk_drawn;
+
+            if rem_useful > 0 && u < MAX_ECHO_SUBSTATS {
+                next[u + 1] += prob * (rem_useful as f64) / remaining_pool;
+            }
+            if rem_junk > 0 {
+                next[u] += prob * (rem_junk as f64) / remaining_pool;
+            }
+        }
+
+        if step == MAX_ECHO_SUBSTATS {
+            dist = next;
+            break;
+        }
+
+        let remaining_rolls = MAX_ECHO_SUBSTATS - step;
+        let mut kept = [0.0_f64; MAX_ECHO_SUBSTATS + 1];
+        for (u, &prob) in next.iter().enumerate() {
+            if prob <= 0.0 {
+                continue;
+            }
+            let reachable = useful_total >= 3 && (u + remaining_rolls >= 3);
+            let keep_rolling = match policy {
+                EchoUpgradePolicy::RushPlus25 => true,
+                EchoUpgradePolicy::FastPlus20 => reachable,
+                EchoUpgradePolicy::BalancedPlus15 => reachable && !(step == 2 && u == 0),
+                EchoUpgradePolicy::EcoPlus10 => {
+                    reachable && !(step == 2 && u == 0) && !(step == 3 && u < 2)
+                }
+                EchoUpgradePolicy::UltraEcoPlus5 => {
+                    reachable && !(step == 1 && u == 0) && !(step == 3 && u < 2)
+                }
+                EchoUpgradePolicy::Auto => reachable,
+            };
+
+            if keep_rolling {
+                kept[u] += prob;
+            } else {
+                *fail_slot += prob;
+            }
+        }
+        dist = kept;
+    }
+
+    let mut p_succ = 0.0_f64;
+    for (u, &prob) in dist.iter().enumerate() {
+        if u >= 3 {
+            p_succ += prob;
+        } else {
+            fail_at[MAX_ECHO_SUBSTATS] += prob;
+        }
+    }
+
+    (p_succ, fail_at)
+}
+
+/// Computes an exact analytical comparison across all 5 concrete Echo upgrade cutoff strategies
+/// (`+5`, `+10`, `+15`, `+20`, `+25`) plus the adaptive `Auto` recommendation.
+#[must_use]
+pub fn compare_echo_upgrade_strategies(
+    input: &EchoStrategyComparisonInput,
+) -> EchoStrategyComparisonReport {
+    let recommended_policy = recommend_auto_policy(
+        input.farm_difficulty,
+        input.stock_echo_exp,
+        input.stock_tuners,
+        input.owned_plus0_count,
+    );
+    let recommendation_reason_fr = auto_recommendation_reason_fr(
+        recommended_policy,
+        input.farm_difficulty,
+        input.stock_echo_exp,
+        input.stock_tuners,
+        input.owned_plus0_count,
+    );
+
+    let rows = EchoUpgradePolicy::CONCRETE_POLICIES
+        .into_iter()
+        .map(|policy| {
+            evaluate_echo_upgrade_strategy_row(input, policy, policy == recommended_policy)
+        })
+        .collect();
+
+    EchoStrategyComparisonReport {
+        goal: input.goal,
+        farm_difficulty: input.farm_difficulty,
+        recommended_policy,
+        recommendation_reason_fr,
+        rows,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::time::Instant;
@@ -6210,5 +6988,238 @@ mod tests {
                 .count(),
             2
         );
+    }
+
+    #[test]
+    fn markov_double_crit_exact_hypergeometric_and_strict_monotonicity() {
+        let input = EchoStrategyComparisonInput {
+            goal: EchoUpgradeGoal::DoubleCrit,
+            other_desired_count: 3,
+            useful_substat_count: None,
+            farm_difficulty: EchoFarmDifficulty::Hard,
+            minutes_per_good_plus0: 3.5,
+            waveplates_per_good_plus0: 45,
+            stock_echo_exp: 400_000,
+            stock_tuners: 250,
+            owned_plus0_count: 0,
+        };
+        let report = compare_echo_upgrade_strategies(&input);
+        assert_eq!(report.rows.len(), 5);
+        assert_eq!(report.recommended_policy, EchoUpgradePolicy::FastPlus20);
+
+        // Exact hypergeometric probability: C(2,2) * C(11,3) / C(13,5) = 165 / 1287 ≈ 12.8205%
+        let exact_p = (comb(2, 2) * comb(11, 3)) as f64 / comb(13, 5) as f64;
+        assert!((exact_p - (165.0 / 1287.0)).abs() < 1e-12);
+        let rush = &report.rows[4];
+        let fast = &report.rows[3];
+        assert_eq!(rush.policy, EchoUpgradePolicy::RushPlus25);
+        assert_eq!(fast.policy, EchoUpgradePolicy::FastPlus20);
+        assert!((rush.success_probability_pct - 12.82).abs() < 1e-6);
+        assert!((rush.expected_echoes_needed - 7.80).abs() < 1e-6);
+        // FastPlus20 prunes only mathematically impossible states -> identical p_succ & echoes,
+        // strictly lower EXP and Tuners!
+        assert!((fast.success_probability_pct - rush.success_probability_pct).abs() < 1e-6);
+        assert!((fast.expected_echoes_needed - rush.expected_echoes_needed).abs() < 1e-6);
+
+        // Strict monotonicity in net EXP and net Tuners: +5 < +10 < +15 < +20 < +25
+        for pair in report.rows.windows(2) {
+            assert!(
+                pair[0].expected_net_echo_exp < pair[1].expected_net_echo_exp,
+                "expected net EXP to strictly increase: {:?} ({}) vs {:?} ({})",
+                pair[0].policy,
+                pair[0].expected_net_echo_exp,
+                pair[1].policy,
+                pair[1].expected_net_echo_exp
+            );
+            assert!(
+                pair[0].expected_net_tuners < pair[1].expected_net_tuners,
+                "expected net Tuners to strictly increase: {:?} ({}) vs {:?} ({})",
+                pair[0].policy,
+                pair[0].expected_net_tuners,
+                pair[1].policy,
+                pair[1].expected_net_tuners
+            );
+        }
+
+        // Strict reverse monotonicity in expected_echoes_needed from +5 down to +20, then == +25
+        assert!(report.rows[0].expected_echoes_needed > report.rows[1].expected_echoes_needed);
+        assert!(report.rows[1].expected_echoes_needed > report.rows[2].expected_echoes_needed);
+        assert!(report.rows[2].expected_echoes_needed > report.rows[3].expected_echoes_needed);
+        assert!(
+            (report.rows[3].expected_echoes_needed - report.rows[4].expected_echoes_needed).abs()
+                < 1e-6
+        );
+    }
+
+    #[test]
+    fn markov_double_crit_plus_one_and_three_useful_conservation_and_ordering() {
+        for goal in [
+            EchoUpgradeGoal::DoubleCritPlusOne,
+            EchoUpgradeGoal::ThreeUseful,
+        ] {
+            let input = EchoStrategyComparisonInput {
+                goal,
+                other_desired_count: 3,
+                useful_substat_count: Some(4),
+                farm_difficulty: EchoFarmDifficulty::Moderate,
+                minutes_per_good_plus0: 2.0,
+                waveplates_per_good_plus0: 22,
+                stock_echo_exp: 500_000,
+                stock_tuners: 300,
+                owned_plus0_count: 0,
+            };
+            let report = compare_echo_upgrade_strategies(&input);
+            assert_eq!(report.rows.len(), 5);
+            for pair in report.rows.windows(2) {
+                assert!(
+                    pair[0].expected_net_echo_exp < pair[1].expected_net_echo_exp,
+                    "goal {:?}: EXP should strictly increase from {:?} to {:?}",
+                    goal,
+                    pair[0].policy,
+                    pair[1].policy
+                );
+                assert!(
+                    pair[0].expected_echoes_needed >= pair[1].expected_echoes_needed,
+                    "goal {:?}: echoes should decrease from {:?} to {:?}",
+                    goal,
+                    pair[0].policy,
+                    pair[1].policy
+                );
+            }
+            // Verify probability conservation (p_succ + sum(fail_at) == 1.0) on every policy
+            for policy in EchoUpgradePolicy::CONCRETE_POLICIES {
+                let (p_succ, fail_at) = match goal {
+                    EchoUpgradeGoal::ThreeUseful => markov_dp_three_useful(policy, 4),
+                    _ => markov_dp_crit_goal(policy, goal, 3),
+                };
+                let total_prob: f64 = p_succ + fail_at.iter().sum::<f64>();
+                assert!(
+                    (total_prob - 1.0).abs() < 1e-12,
+                    "probability conservation violated for {:?}/{:?}: {}",
+                    goal,
+                    policy,
+                    total_prob
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn recommend_auto_policy_adapts_to_stock_and_farm_difficulty() {
+        // Low stock + VeryEasy (Boss/Nest) -> UltraEcoPlus5
+        assert_eq!(
+            recommend_auto_policy(EchoFarmDifficulty::VeryEasy, 100_000, 80, 0),
+            EchoUpgradePolicy::UltraEcoPlus5
+        );
+        // Low stock + Hard but >= 6 owned +0 -> UltraEcoPlus5
+        assert_eq!(
+            recommend_auto_policy(EchoFarmDifficulty::Hard, 100_000, 80, 6),
+            EchoUpgradePolicy::UltraEcoPlus5
+        );
+        // Low stock + Hard with few owned +0 -> EcoPlus10
+        assert_eq!(
+            recommend_auto_policy(EchoFarmDifficulty::Hard, 100_000, 80, 2),
+            EchoUpgradePolicy::EcoPlus10
+        );
+        // Moderate stock -> VeryEasy: EcoPlus10, Easy/Moderate: BalancedPlus15, Hard: FastPlus20
+        assert_eq!(
+            recommend_auto_policy(EchoFarmDifficulty::VeryEasy, 400_000, 250, 0),
+            EchoUpgradePolicy::EcoPlus10
+        );
+        assert_eq!(
+            recommend_auto_policy(EchoFarmDifficulty::Easy, 400_000, 250, 0),
+            EchoUpgradePolicy::BalancedPlus15
+        );
+        assert_eq!(
+            recommend_auto_policy(EchoFarmDifficulty::Moderate, 400_000, 250, 0),
+            EchoUpgradePolicy::BalancedPlus15
+        );
+        assert_eq!(
+            recommend_auto_policy(EchoFarmDifficulty::Hard, 400_000, 250, 0),
+            EchoUpgradePolicy::FastPlus20
+        );
+        // Abundant stock -> VeryEasy: BalancedPlus15, others: FastPlus20 (never RushPlus25)
+        assert_eq!(
+            recommend_auto_policy(EchoFarmDifficulty::VeryEasy, 1_500_000, 800, 0),
+            EchoUpgradePolicy::BalancedPlus15
+        );
+        assert_eq!(
+            recommend_auto_policy(EchoFarmDifficulty::Hard, 1_500_000, 800, 0),
+            EchoUpgradePolicy::FastPlus20
+        );
+    }
+
+    #[test]
+    fn classify_slot_farm_source_covers_boss_nest_tacet_and_overworld() {
+        // Any Cost-4 is NightmareBoss / VeryEasy / 0 WP
+        let (src, diff, mins, wp) = classify_slot_farm_source(
+            "Celestial Light",
+            EchoCost::Cost4,
+            &MainStatKind::CritRate,
+            Some(EchoFarmSource::TacetFieldOrGateways),
+        );
+        assert_eq!(src, EchoFarmSource::NightmareBoss);
+        assert_eq!(diff, EchoFarmDifficulty::VeryEasy);
+        assert!((mins - 1.8).abs() < 1e-6);
+        assert_eq!(wp, 0);
+
+        // Nightmare Nest Cost-3 Elemental is still VeryEasy / 0 WP
+        let (src, diff, mins, wp) = classify_slot_farm_source(
+            "Dream of the Lost",
+            EchoCost::Cost3,
+            &MainStatKind::ElementalDmg(Element::Havoc),
+            Some(EchoFarmSource::NightmareNest),
+        );
+        assert_eq!(src, EchoFarmSource::NightmareNest);
+        assert_eq!(diff, EchoFarmDifficulty::VeryEasy);
+        assert!((mins - 0.9).abs() < 1e-6);
+        assert_eq!(wp, 0);
+
+        // Legacy Tacet Field Cost-3 Elemental is Hard / 45 WP
+        let (src, diff, mins, wp) = classify_slot_farm_source(
+            "Sun-sinking Eclipse",
+            EchoCost::Cost3,
+            &MainStatKind::ElementalDmg(Element::Havoc),
+            Some(EchoFarmSource::TacetFieldOrGateways),
+        );
+        assert_eq!(src, EchoFarmSource::TacetFieldOrGateways);
+        assert_eq!(diff, EchoFarmDifficulty::Hard);
+        assert!((mins - 3.5).abs() < 1e-6);
+        assert_eq!(wp, 45);
+
+        // Legacy Tacet Field Cost-1 ATK% is Easy / 22 WP
+        let (src, diff, mins, wp) = classify_slot_farm_source(
+            "Sun-sinking Eclipse",
+            EchoCost::Cost1,
+            &MainStatKind::AtkPct,
+            Some(EchoFarmSource::TacetFieldOrGateways),
+        );
+        assert_eq!(src, EchoFarmSource::TacetFieldOrGateways);
+        assert_eq!(diff, EchoFarmDifficulty::Easy);
+        assert!((mins - 1.5).abs() < 1e-6);
+        assert_eq!(wp, 22);
+
+        // Overworld Route Cost-3 Elemental -> Hard 6.0 min 0 WP; Cost-1 -> Moderate 3.0 min 0 WP
+        let (src, diff, mins, wp) = classify_slot_farm_source(
+            "Celestial Light",
+            EchoCost::Cost3,
+            &MainStatKind::ElementalDmg(Element::Spectro),
+            Some(EchoFarmSource::OverworldRoute),
+        );
+        assert_eq!(src, EchoFarmSource::OverworldRoute);
+        assert_eq!(diff, EchoFarmDifficulty::Hard);
+        assert!((mins - 6.0).abs() < 1e-6);
+        assert_eq!(wp, 0);
+
+        let (src, diff, mins, wp) = classify_slot_farm_source(
+            "Celestial Light",
+            EchoCost::Cost1,
+            &MainStatKind::AtkPct,
+            Some(EchoFarmSource::OverworldRoute),
+        );
+        assert_eq!(src, EchoFarmSource::OverworldRoute);
+        assert_eq!(diff, EchoFarmDifficulty::Moderate);
+        assert!((mins - 3.0).abs() < 1e-6);
+        assert_eq!(wp, 0);
     }
 }

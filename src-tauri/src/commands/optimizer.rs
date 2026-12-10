@@ -18,10 +18,12 @@ use wuwa_domain::account_solver::{
 };
 use wuwa_domain::damage::{calculate_direct_hit, DamageResult, DirectHitInput};
 use wuwa_domain::echo::{
-    analyze_weak_links, canonical_lv25_main_stat_value, evaluate_echo_tuning_advice,
-    normalize_species_key, optimize_echoes, Echo, EchoTuningAdvice, EchoTuningAdviceInput,
-    OptimizerConstraints, ScoredLoadout, SubstatKind, SubstatRoll, TuningStrategyProfile,
-    WeakLinkReport,
+    analyze_weak_links, canonical_lv25_main_stat_value,
+    compare_echo_upgrade_strategies as compare_echo_upgrade_strategies_domain,
+    evaluate_echo_tuning_advice, normalize_sonata_key, normalize_species_key, optimize_echoes,
+    Echo, EchoStrategyComparisonInput, EchoStrategyComparisonReport, EchoTuningAdvice,
+    EchoTuningAdviceInput, EchoUpgradePolicy, OptimizerConstraints, ScoredLoadout, SubstatKind,
+    SubstatRoll, TuningStrategyProfile, WeakLinkReport,
 };
 use wuwa_domain::model::{
     DamageKind, Element, EnemyProfile, ResonatorStats, ScalingStat, WeaponStats,
@@ -1526,6 +1528,8 @@ pub struct AccountRoadmapRequest {
     pub gear_sharing_policy: GearSharingPolicy,
     /// Echo stopping-criteria strictness profile (`"resource_saver"`, `"balanced"`, or `"min_max"`).
     pub stopping_profile: EchoStoppingProfile,
+    /// Echo upgrade cutoff policy (`"auto"`, `"ultra_eco_plus5"`, `"eco_plus10"`, `"balanced_plus15"`, `"fast_plus20"`, `"rush_plus25"`).
+    pub echo_upgrade_policy: EchoUpgradePolicy,
     /// Target disjoint team count (`None` = Auto max viable up to 4; `Some(k)` clamped `1..=6`).
     pub target_team_count: Option<usize>,
     /// Target clear DPS baseline before safety margin (default `38_000.0`, must be `> 0.0`).
@@ -1546,6 +1550,7 @@ impl Default for AccountRoadmapRequest {
             rotation_style: RotationStyle::Standard,
             gear_sharing_policy: GearSharingPolicy::ToaSwapBetweenTeams,
             stopping_profile: EchoStoppingProfile::Balanced,
+            echo_upgrade_policy: EchoUpgradePolicy::Auto,
             target_team_count: None,
             target_clear_dps: 38_000.0,
             safety_margin_pct: 15.0,
@@ -1579,6 +1584,14 @@ pub fn generate_account_roadmap_impl(
     let (data, storage_resources) = load_account_solver_data(state)?;
     let domain_resources = convert_storage_resources_to_domain(storage_resources);
 
+    let mut sonata_farm_sources = HashMap::new();
+    for set in &state.dataset().sonata_sets {
+        if let Some(src) = set.echo_farm_source() {
+            sonata_farm_sources.insert(normalize_sonata_key(&set.id), src);
+            sonata_farm_sources.insert(normalize_sonata_key(&set.name), src);
+        }
+    }
+
     let domain_input = AccountRoadmapInput {
         resonators: data.resonators,
         owned_weapons: data.owned_weapons,
@@ -1590,6 +1603,8 @@ pub fn generate_account_roadmap_impl(
         rotation_style: request.rotation_style,
         gear_sharing_policy: request.gear_sharing_policy,
         stopping_profile: request.stopping_profile,
+        echo_upgrade_policy: request.echo_upgrade_policy,
+        sonata_farm_sources,
         target_team_count: request.target_team_count.map(|k| k.clamp(1, 6)),
         target_clear_dps: request.target_clear_dps,
         safety_margin_pct: request.safety_margin_pct.clamp(0.0, 100.0),
@@ -1607,4 +1622,26 @@ pub fn generate_account_roadmap(
     request: AccountRoadmapRequest,
 ) -> Result<AccountRoadmapReport, IpcError> {
     generate_account_roadmap_impl(state.inner(), request)
+}
+
+/// Pure implementation comparing all 5 concrete Echo upgrade cutoff policies (`+5`..`+25`)
+/// plus the adaptive `Auto` recommendation for a single Echo slot configuration.
+pub fn compare_echo_upgrade_strategies_impl(
+    input: EchoStrategyComparisonInput,
+) -> Result<EchoStrategyComparisonReport, IpcError> {
+    if !input.minutes_per_good_plus0.is_finite() || input.minutes_per_good_plus0 < 0.0 {
+        return Err(IpcError::invalid_input(format!(
+            "minutes_per_good_plus0 must be finite and >= 0.0 (got {})",
+            input.minutes_per_good_plus0
+        )));
+    }
+    Ok(compare_echo_upgrade_strategies_domain(&input))
+}
+
+/// Tauri command wrapper for exact 5-cutoff Markov Echo upgrade strategy comparison.
+#[tauri::command]
+pub fn compare_echo_upgrade_strategies(
+    input: EchoStrategyComparisonInput,
+) -> Result<EchoStrategyComparisonReport, IpcError> {
+    compare_echo_upgrade_strategies_impl(input)
 }

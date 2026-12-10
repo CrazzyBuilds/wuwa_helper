@@ -9,6 +9,7 @@ import {
   type CompareWeaponsRequest,
   DEFAULT_HUD_ROIS,
   type DpsOptimizeEchoesRequest,
+  type EchoStrategyComparisonInput,
   type EchoTuningAdviceInput,
   type EstimateRefarmRequest,
   type KeyboardLayout,
@@ -35,6 +36,7 @@ import {
   type WaveplatePriorityRequest,
   adviseEchoTuning,
   analyzeCombatRun,
+  compareEchoUpgradeStrategies,
   compareWeaponsAb,
   deleteCombatRun,
   deleteCustomStageBuff,
@@ -1104,6 +1106,41 @@ describe("Phase 2 typed Tauri IPC client helpers", () => {
     expect(calls).toEqual([
       { cmd: "import_account_from_video_or_folder", args: { request: offlineReq } },
       { cmd: "recommend_account_teams", args: { request: teamReqWithFloor } },
+    ]);
+  });
+
+  it("dispatches Lot 35B compareEchoUpgradeStrategies and echo_upgrade_policy on generateAccountRoadmap", async () => {
+    const calls: Array<{ cmd: string; args?: Record<string, unknown> }> = [];
+    const invoker: CommandInvoker = async <T>(cmd: string, args?: Record<string, unknown>) => {
+      calls.push({ cmd, args });
+      return {} as T;
+    };
+
+    const compareInput: EchoStrategyComparisonInput = {
+      goal: "double_crit",
+      other_desired_count: 3,
+      farm_difficulty: "easy",
+      minutes_per_good_plus0: 1.5,
+      waveplates_per_good_plus0: 0,
+      stock_echo_exp: 1_200_000,
+      stock_tuners: 1_800,
+      owned_plus0_count: 4,
+    };
+
+    const roadmapReq: AccountRoadmapRequest = {
+      mode: "toa_multi_team",
+      rotation_style: "standard",
+      gear_sharing_policy: "toa_swap_between_teams",
+      stopping_profile: "balanced",
+      echo_upgrade_policy: "eco_plus10",
+    };
+
+    await compareEchoUpgradeStrategies(compareInput, invoker);
+    await generateAccountRoadmap(roadmapReq, invoker);
+
+    expect(calls).toEqual([
+      { cmd: "compare_echo_upgrade_strategies", args: { input: compareInput } },
+      { cmd: "generate_account_roadmap", args: { request: roadmapReq } },
     ]);
   });
 });

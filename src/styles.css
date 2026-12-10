@@ -7410,6 +7410,275 @@ textarea:focus-visible,
   gap: 8px;
 }
 
+/* Lot 35B — Echo Farming Plan & 5-Cutoff Strategy Comparator */
+.echo-farm-header-badges {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.echo-farm-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+  gap: 10px;
+  margin-top: 12px;
+}
+
+.echo-farm-kpi-sub {
+  font-size: 0.75rem;
+  color: var(--text-muted);
+  line-height: 1.3;
+}
+
+.echo-farm-subsection {
+  margin-top: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.echo-farm-subsection .subsection-title {
+  margin: 0;
+}
+
+.echo-strategy-table .echo-strategy-name-cell {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.echo-strategy-rule-cell {
+  min-width: 240px;
+  font-size: 0.79rem;
+  color: var(--text-muted);
+  line-height: 1.35;
+}
+
+.echo-strategy-row--active {
+  background: rgba(56, 189, 248, 0.08);
+}
+
+.echo-strategy-row--recommended {
+  background: rgba(250, 204, 21, 0.05);
+}
+
+.echo-strategy-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 0.69rem;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.echo-strategy-badge--recommended {
+  background: var(--warn-bg);
+  border: 1px solid var(--warn-border);
+  color: var(--warn-text);
+}
+
+.echo-strategy-badge--active {
+  background: rgba(56, 189, 248, 0.16);
+  border: 1px solid rgba(56, 189, 248, 0.5);
+  color: #7dd3fc;
+}
+
+.echo-farm-empty-state {
+  padding: 14px 16px;
+  border-radius: 10px;
+  background: var(--badge-bg);
+  border: 1px solid var(--badge-border);
+  color: var(--badge-text);
+  font-size: 0.88rem;
+  font-weight: 600;
+}
+
+.echo-farm-groups-list {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.echo-farm-group-card {
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: rgba(11, 17, 30, 0.78);
+  border: 1px solid var(--border-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.echo-farm-group-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 12px;
+}
+
+.echo-farm-group-title-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.echo-farm-group-title {
+  margin: 0;
+  font-size: 0.94rem;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+.echo-farm-group-totals {
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.echo-farm-group-subtitle {
+  margin: 0;
+  font-size: 0.8rem;
+  color: var(--text-muted);
+  line-height: 1.35;
+}
+
+.echo-farm-wp-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 0.71rem;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.echo-farm-wp-badge--free {
+  background: var(--badge-bg);
+  border: 1px solid var(--badge-border);
+  color: var(--badge-text);
+}
+
+.echo-farm-wp-badge--paid {
+  background: var(--warn-bg);
+  border: 1px solid var(--warn-border);
+  color: var(--warn-text);
+}
+
+.echo-farm-slot-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.echo-farm-slot-row {
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--bg-input);
+  border: 1px solid rgba(36, 48, 71, 0.85);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.echo-farm-slot-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 10px;
+}
+
+.echo-farm-slot-identity,
+.echo-farm-slot-badges {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.echo-farm-slot-set {
+  font-size: 0.82rem;
+  color: var(--text-muted);
+}
+
+.echo-farm-slot-set strong {
+  color: var(--text-primary);
+}
+
+.echo-difficulty-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 0.71rem;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.echo-difficulty-badge--very_easy {
+  background: var(--badge-bg);
+  border: 1px solid var(--badge-border);
+  color: var(--badge-text);
+}
+
+.echo-difficulty-badge--easy {
+  background: rgba(56, 189, 248, 0.14);
+  border: 1px solid rgba(56, 189, 248, 0.45);
+  color: #7dd3fc;
+}
+
+.echo-difficulty-badge--moderate {
+  background: var(--warn-bg);
+  border: 1px solid var(--warn-border);
+  color: var(--warn-text);
+}
+
+.echo-difficulty-badge--hard {
+  background: var(--error-bg);
+  border: 1px solid var(--error-border);
+  color: var(--error-text);
+}
+
+.echo-cutoff-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 0.71rem;
+  font-weight: 700;
+  white-space: nowrap;
+  background: rgba(250, 204, 21, 0.12);
+  border: 1px solid rgba(250, 204, 21, 0.42);
+  color: #fde047;
+}
+
+.echo-farm-slot-rule {
+  margin: 0;
+  font-size: 0.79rem;
+  color: var(--text-primary);
+  line-height: 1.38;
+}
+
+.echo-farm-slot-metrics {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 14px;
+  font-size: 0.76rem;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.echo-farm-slot-metrics strong {
+  color: var(--text-primary);
+}
+
 @media (max-width: 720px) {
   .offline-import-grid {
     grid-template-columns: 1fr;

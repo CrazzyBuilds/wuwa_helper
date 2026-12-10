@@ -7979,6 +7979,244 @@ fn generate_account_roadmap_ipc_defaults_validation_and_end_to_end_modes() {
 }
 
 #[test]
+fn echo_farming_plan_and_upgrade_strategy_ipc_end_to_end() {
+    use wuwa_data::storage::{AccountResources, ResourceInventoryMode};
+    use wuwa_domain::account_roadmap::{AccountRoadmapMode, EchoStoppingProfile};
+    use wuwa_domain::account_solver::GearSharingPolicy;
+    use wuwa_domain::echo::{
+        EchoFarmDifficulty, EchoFarmSource, EchoStrategyComparisonInput, EchoUpgradeGoal,
+        EchoUpgradePolicy,
+    };
+
+    // 1. Standalone compare_echo_upgrade_strategies validation & exact Markov DP
+    let bad = compare_echo_upgrade_strategies_impl(EchoStrategyComparisonInput {
+        minutes_per_good_plus0: -1.0,
+        ..EchoStrategyComparisonInput::default()
+    })
+    .expect_err("negative minutes must fail");
+    assert_eq!(bad.code, "INVALID_INPUT");
+
+    let cmp = compare_echo_upgrade_strategies_impl(EchoStrategyComparisonInput {
+        goal: EchoUpgradeGoal::DoubleCrit,
+        other_desired_count: 3,
+        useful_substat_count: None,
+        farm_difficulty: EchoFarmDifficulty::VeryEasy,
+        minutes_per_good_plus0: 0.9,
+        waveplates_per_good_plus0: 0,
+        stock_echo_exp: 100_000,
+        stock_tuners: 90,
+        owned_plus0_count: 0,
+    })
+    .expect("valid strategy comparison");
+    assert_eq!(cmp.recommended_policy, EchoUpgradePolicy::UltraEcoPlus5);
+    assert_eq!(cmp.rows.len(), 5);
+    assert!((cmp.rows[4].success_probability_pct - 12.82).abs() < 1e-6);
+    assert!((cmp.rows[4].expected_echoes_needed - 7.80).abs() < 1e-6);
+    for pair in cmp.rows.windows(2) {
+        assert!(pair[0].expected_net_echo_exp < pair[1].expected_net_echo_exp);
+        assert!(pair[0].expected_net_tuners < pair[1].expected_net_tuners);
+    }
+
+    // 2. Full roadmap IPC with real v1 static dataset (verifies sonata_sets.json farm_source wiring!)
+    let state = test_state();
+    assert_eq!(
+        state
+            .dataset()
+            .sonata_set("dream_of_the_lost")
+            .and_then(|s| s.echo_farm_source()),
+        Some(EchoFarmSource::NightmareNest)
+    );
+    assert_eq!(
+        state
+            .dataset()
+            .sonata_set("shadow_of_shattered_dreams")
+            .and_then(|s| s.echo_farm_source()),
+        Some(EchoFarmSource::NightmareBoss)
+    );
+    assert_eq!(
+        state
+            .dataset()
+            .sonata_set("sun_sinking_eclipse")
+            .and_then(|s| s.echo_farm_source()),
+        Some(EchoFarmSource::TacetFieldOrGateways)
+    );
+
+    // Seed Phrolova (Nightmare Nest: Dream of the Lost) + Camellya (Tacet Field: Sun-sinking Eclipse)
+    for (rid, wid) in [
+        ("phrolova", "lethean_elegy"),
+        ("camellya", "red_spring"),
+        ("verina", "variation"),
+    ] {
+        upsert_resonator_build_impl(
+            &state,
+            &SavedResonatorBuild {
+                id: format!("lot35_build_{rid}"),
+                resonator_id: rid.to_string(),
+                level: 90,
+                weapon_id: Some(wid.to_string()),
+                weapon_level: 90,
+                weapon_rank: 1,
+                sequence_node: 0,
+                forte_levels: [10; 5],
+                forte_bonus_nodes_unlocked: 10,
+                updated_at: String::new(),
+            },
+        )
+        .expect("seed build");
+    }
+
+    // Seed stock resources: 100 Premium Sealed Tubes (= 500,000 Echo EXP) + 350 Tuners
+    save_account_resources_impl(
+        &state,
+        AccountResources {
+            mode: ResourceInventoryMode::Quick,
+            echo_exp: 100,
+            premium_tuners: 350,
+            ..AccountResources::default()
+        },
+    )
+    .expect("seed resources");
+
+    // Seed 6x +0 Havoc Cost-3 Sun-sinking Eclipse stock for Camellya -> tune_owned_stock group
+    upsert_echo_impl(
+        &state,
+        &Echo {
+            id: "lot35_stock_havoc_c3".to_string(),
+            name: "Havoc Dreadmane".to_string(),
+            cost: EchoCost::Cost3,
+            sonata_set: "Sun-sinking Eclipse".to_string(),
+            main_stat_kind: MainStatKind::ElementalDmg(Element::Havoc),
+            main_stat_value: 0.060,
+            substats: vec![],
+            locked_by_resonator: None,
+            quantity: 6,
+        },
+    )
+    .expect("seed +0 stock");
+
+    let roadmap = generate_account_roadmap_impl(
+        &state,
+        AccountRoadmapRequest {
+            mode: AccountRoadmapMode::FocusTeam,
+            focus_member_ids: vec![
+                "phrolova".to_string(),
+                "camellya".to_string(),
+                "verina".to_string(),
+            ],
+            gear_sharing_policy: GearSharingPolicy::StrictNoShare,
+            stopping_profile: EchoStoppingProfile::Balanced,
+            echo_upgrade_policy: EchoUpgradePolicy::Auto,
+            ..AccountRoadmapRequest::default()
+        },
+    )
+    .expect("roadmap with echo farming plan");
+
+    let plan = &roadmap.echo_farming_plan;
+    assert_eq!(plan.selected_policy, EchoUpgradePolicy::Auto);
+    assert_eq!(plan.strategy_overview.len(), 5);
+    assert_eq!(plan.stock_echo_exp_available, 500_000);
+    assert_eq!(plan.stock_tuners_available, 350);
+    assert!(plan.total_slots_to_farm >= 10);
+
+    let keys: Vec<&str> = plan
+        .routine_groups
+        .iter()
+        .map(|g| g.group_key.as_str())
+        .collect();
+    assert!(keys.contains(&"tune_owned_stock"));
+    assert!(keys.contains(&"nightmare_nest"));
+    assert!(keys.contains(&"nightmare_boss"));
+    assert!(keys.contains(&"tacet_field_gateways"));
+
+    // Explicit policy override (UltraEcoPlus5) lowers total expected net EXP vs RushPlus25!
+    let ultra = generate_account_roadmap_impl(
+        &state,
+        AccountRoadmapRequest {
+            mode: AccountRoadmapMode::FocusTeam,
+            focus_member_ids: vec![
+                "phrolova".to_string(),
+                "camellya".to_string(),
+                "verina".to_string(),
+            ],
+            gear_sharing_policy: GearSharingPolicy::StrictNoShare,
+            stopping_profile: EchoStoppingProfile::Balanced,
+            echo_upgrade_policy: EchoUpgradePolicy::UltraEcoPlus5,
+            ..AccountRoadmapRequest::default()
+        },
+    )
+    .expect("ultra eco roadmap");
+    let rush = generate_account_roadmap_impl(
+        &state,
+        AccountRoadmapRequest {
+            mode: AccountRoadmapMode::FocusTeam,
+            focus_member_ids: vec![
+                "phrolova".to_string(),
+                "camellya".to_string(),
+                "verina".to_string(),
+            ],
+            gear_sharing_policy: GearSharingPolicy::StrictNoShare,
+            stopping_profile: EchoStoppingProfile::Balanced,
+            echo_upgrade_policy: EchoUpgradePolicy::RushPlus25,
+            ..AccountRoadmapRequest::default()
+        },
+    )
+    .expect("rush roadmap");
+    assert_eq!(
+        ultra.echo_farming_plan.selected_policy,
+        EchoUpgradePolicy::UltraEcoPlus5
+    );
+    assert!(
+        ultra.echo_farming_plan.total_expected_net_echo_exp
+            < rush.echo_farming_plan.total_expected_net_echo_exp
+    );
+    assert!(
+        ultra.echo_farming_plan.total_expected_plus0_echoes
+            > rush.echo_farming_plan.total_expected_plus0_echoes
+    );
+
+    // Verify exact JSON field names and enum serialization on echo_farming_plan
+    assert_eq!(
+        serde_json::to_value(EchoUpgradePolicy::UltraEcoPlus5).unwrap(),
+        "ultra_eco_plus5"
+    );
+    assert_eq!(
+        serde_json::to_value(EchoUpgradePolicy::EcoPlus10).unwrap(),
+        "eco_plus10"
+    );
+    assert_eq!(
+        serde_json::to_value(EchoUpgradePolicy::BalancedPlus15).unwrap(),
+        "balanced_plus15"
+    );
+    assert_eq!(
+        serde_json::to_value(EchoUpgradePolicy::FastPlus20).unwrap(),
+        "fast_plus20"
+    );
+    assert_eq!(
+        serde_json::to_value(EchoUpgradePolicy::RushPlus25).unwrap(),
+        "rush_plus25"
+    );
+    assert_eq!(
+        serde_json::to_value(EchoFarmSource::TacetFieldOrGateways).unwrap(),
+        "tacet_field_or_gateways"
+    );
+    assert_eq!(
+        serde_json::to_value(EchoFarmDifficulty::VeryEasy).unwrap(),
+        "very_easy"
+    );
+    assert_eq!(
+        serde_json::to_value(EchoUpgradeGoal::DoubleCritPlusOne).unwrap(),
+        "double_crit_plus_one"
+    );
+    let json = serde_json::to_value(&roadmap.echo_farming_plan).expect("serialize plan");
+    assert_eq!(json["selected_policy"], "auto");
+    assert!(json["strategy_overview"].is_array());
+    assert!(json["routine_groups"].is_array());
+    assert!(json["total_slots_to_farm"].is_number());
+    assert!(json["stock_echo_exp_coverage_pct"].is_number());
+    assert!(json["stock_tuners_coverage_pct"].is_number());
+}
+
+#[test]
 fn real_weapon_screenshots_ocr_verification() {
     use image::codecs::png::PngEncoder;
     use image::{ExtendedColorType, ImageEncoder};

@@ -371,6 +371,7 @@ export interface SonataSetDefinition {
   two_piece_effect: string;
   five_piece_effect: string;
   element_bonus: Element | null;
+  farm_source?: EchoFarmSource | null;
 }
 
 export type WeaponType = "Broadblade" | "Sword" | "Pistols" | "Gauntlets" | "Rectifier";
@@ -850,6 +851,20 @@ export interface OfflineBoxImportReport {
 
 export type AccountRoadmapMode = "focus_team" | "toa_multi_team" | "global_account";
 export type EchoStoppingProfile = "resource_saver" | "balanced" | "min_max";
+export type EchoUpgradePolicy =
+  | "auto"
+  | "ultra_eco_plus5"
+  | "eco_plus10"
+  | "balanced_plus15"
+  | "fast_plus20"
+  | "rush_plus25";
+export type EchoFarmSource =
+  | "nightmare_nest"
+  | "nightmare_boss"
+  | "tacet_field_or_gateways"
+  | "overworld_route";
+export type EchoFarmDifficulty = "very_easy" | "easy" | "moderate" | "hard";
+export type EchoUpgradeGoal = "double_crit" | "double_crit_plus_one" | "three_useful";
 export type RoadmapActionKind =
   | "weapon_level"
   | "forte_skill"
@@ -859,12 +874,99 @@ export type RoadmapActionKind =
   | "echo_refarm";
 export type EchoSlotVerdict = "sufficient_stop" | "tune_owned_stock" | "refarm_priority";
 
+export interface EchoStrategyComparisonInput {
+  goal?: EchoUpgradeGoal;
+  other_desired_count?: number;
+  useful_substat_count?: number | null;
+  farm_difficulty?: EchoFarmDifficulty;
+  minutes_per_good_plus0?: number;
+  waveplates_per_good_plus0?: number;
+  stock_echo_exp?: number;
+  stock_tuners?: number;
+  owned_plus0_count?: number;
+}
+
+export interface EchoStrategyComparisonRow {
+  policy: EchoUpgradePolicy;
+  label_fr: string;
+  cutoff_label: string;
+  rule_fr: string;
+  success_probability_pct: number;
+  expected_echoes_needed: number;
+  expected_net_echo_exp: number;
+  expected_net_premium_tubes: number;
+  expected_net_tuners: number;
+  expected_waveplates: number;
+  expected_farm_minutes: number;
+  is_recommended: boolean;
+}
+
+export interface EchoStrategyComparisonReport {
+  goal: EchoUpgradeGoal;
+  farm_difficulty: EchoFarmDifficulty;
+  recommended_policy: EchoUpgradePolicy;
+  recommendation_reason_fr: string;
+  rows: EchoStrategyComparisonRow[];
+}
+
+export interface EchoFarmSlotPlan {
+  resonator_id: string;
+  resonator_name: string;
+  team_index: number;
+  slot_index: number;
+  cost: EchoCost;
+  sonata_set: string;
+  target_main_stat: MainStatKind;
+  current_rv_pct: number;
+  verdict: EchoSlotVerdict;
+  farm_source: EchoFarmSource;
+  farm_difficulty: EchoFarmDifficulty;
+  upgrade_goal: EchoUpgradeGoal;
+  recommended_policy: EchoUpgradePolicy;
+  tuning_rule_fr: string;
+  owned_plus0_count: number;
+  expected_echoes_needed: number;
+  expected_net_echo_exp: number;
+  expected_net_tuners: number;
+  expected_waveplates: number;
+  expected_farm_minutes: number;
+  marginal_team_dps_pct_per_1000_wp: number;
+}
+
+export interface EchoFarmRoutineGroup {
+  group_key: string;
+  title_fr: string;
+  subtitle_fr: string;
+  waveplates_label: string;
+  total_expected_plus0_echoes: number;
+  total_expected_waveplates: number;
+  total_expected_farm_minutes: number;
+  slots: EchoFarmSlotPlan[];
+}
+
+export interface EchoFarmingPlanReport {
+  selected_policy: EchoUpgradePolicy;
+  strategy_overview: EchoStrategyComparisonRow[];
+  routine_groups: EchoFarmRoutineGroup[];
+  total_slots_to_farm: number;
+  total_expected_plus0_echoes: number;
+  total_expected_net_echo_exp: number;
+  total_expected_net_tuners: number;
+  total_expected_waveplates: number;
+  total_expected_farm_minutes: number;
+  stock_echo_exp_available: number;
+  stock_tuners_available: number;
+  stock_echo_exp_coverage_pct: number;
+  stock_tuners_coverage_pct: number;
+}
+
 export interface AccountRoadmapRequest {
   mode?: AccountRoadmapMode;
   focus_member_ids?: string[];
   rotation_style?: RotationStyle;
   gear_sharing_policy?: GearSharingPolicy;
   stopping_profile?: EchoStoppingProfile;
+  echo_upgrade_policy?: EchoUpgradePolicy;
   target_team_count?: number | null;
   target_clear_dps?: number;
   safety_margin_pct?: number;
@@ -955,6 +1057,7 @@ export interface AccountRoadmapReport {
   total_net_waveplates: number;
   total_estimated_days: number;
   shopping_list: RoadmapMaterialRequirement;
+  echo_farming_plan?: EchoFarmingPlanReport;
   warnings: string[];
 }
 
@@ -1816,6 +1919,17 @@ export function generateAccountRoadmap(
   invoker?: CommandInvoker,
 ): Promise<AccountRoadmapReport> {
   return invokeCommand<AccountRoadmapReport>("generate_account_roadmap", { request }, invoker);
+}
+
+export function compareEchoUpgradeStrategies(
+  input: EchoStrategyComparisonInput,
+  invoker?: CommandInvoker,
+): Promise<EchoStrategyComparisonReport> {
+  return invokeCommand<EchoStrategyComparisonReport>(
+    "compare_echo_upgrade_strategies",
+    { input },
+    invoker,
+  );
 }
 
 export function listTeams(invoker?: CommandInvoker): Promise<SavedTeam[]> {

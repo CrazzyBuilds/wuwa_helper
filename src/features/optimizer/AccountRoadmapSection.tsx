@@ -4,9 +4,12 @@ import {
   type AccountRoadmapMode,
   type AccountRoadmapReport,
   type AccountRoadmapRequest,
+  type EchoFarmDifficulty,
   type EchoSlotDiagnostic,
   type EchoSlotVerdict,
   type EchoStoppingProfile,
+  type EchoUpgradeGoal,
+  type EchoUpgradePolicy,
   type GearSharingPolicy,
   type IpcError,
   type RoadmapActionKind,
@@ -20,7 +23,7 @@ import {
   listTeams,
   parseIpcError,
 } from "../../shared/ipc";
-import { formatNumber } from "../../shared/wuwaHelpers";
+import { formatEchoCost, formatMainStatKind, formatNumber } from "../../shared/wuwaHelpers";
 
 export interface AccountRoadmapSectionProps {
   catalog?: StaticCatalogResponse | null;
@@ -51,6 +54,37 @@ const STOPPING_PROFILES: ReadonlyArray<{ value: EchoStoppingProfile; label: stri
   { value: "balanced", label: "Équilibré (< 0,5 % / 1000 WP)" },
   { value: "min_max", label: "Min-Max (< 0,25 % / 1000 WP)" },
 ];
+
+const ECHO_UPGRADE_POLICIES: ReadonlyArray<{ value: EchoUpgradePolicy; label: string }> = [
+  { value: "auto", label: "Auto (Stock + Source)" },
+  { value: "ultra_eco_plus5", label: "Gros farm · Cutoff +5" },
+  { value: "eco_plus10", label: "Économe · Cutoff +10" },
+  { value: "balanced_plus15", label: "Équilibré · Cutoff +10/+15" },
+  { value: "fast_plus20", label: "Rapide · Cutoff +20" },
+  { value: "rush_plus25", label: "Rush · +25 direct" },
+];
+
+const POLICY_CUTOFF_LABELS: Record<EchoUpgradePolicy, string> = {
+  auto: "Auto",
+  ultra_eco_plus5: "+5",
+  eco_plus10: "+10",
+  balanced_plus15: "+15",
+  fast_plus20: "+20",
+  rush_plus25: "+25",
+};
+
+const FARM_DIFFICULTY_LABELS: Record<EchoFarmDifficulty, string> = {
+  very_easy: "Très facile",
+  easy: "Facile",
+  moderate: "Modéré",
+  hard: "Difficile",
+};
+
+const UPGRADE_GOAL_LABELS: Record<EchoUpgradeGoal, string> = {
+  double_crit: "Double Crit",
+  double_crit_plus_one: "Double Crit + 1",
+  three_useful: "3+ utiles",
+};
 
 const ACTION_KIND_LABELS: Record<RoadmapActionKind, string> = {
   weapon_level: "Arme",
@@ -85,6 +119,21 @@ function formatRoadmapModeLabel(mode: AccountRoadmapMode): string {
 
 function formatStoppingProfileLabel(profile: EchoStoppingProfile): string {
   return STOPPING_PROFILES.find((opt) => opt.value === profile)?.label ?? profile;
+}
+
+function formatEchoUpgradePolicyLabel(policy: EchoUpgradePolicy): string {
+  return ECHO_UPGRADE_POLICIES.find((opt) => opt.value === policy)?.label ?? policy;
+}
+
+function formatFarmMinutes(minutes: number): string {
+  const safe = Number.isFinite(minutes) && minutes > 0 ? minutes : 0;
+  const rounded = Math.round(safe);
+  if (rounded < 60) {
+    return `~${rounded} min`;
+  }
+  const hours = Math.floor(rounded / 60);
+  const rem = rounded % 60;
+  return `~${rounded} min (${hours}h${String(rem).padStart(2, "0")})`;
 }
 
 function formatEchoVerdictMarkdown(diag: EchoSlotDiagnostic): string {
@@ -181,6 +230,36 @@ export function formatAccountRoadmapMarkdown(report: AccountRoadmapReport): stri
       lines.push(
         `${action.rank}. **[#${action.rank} · ${kindLabel}] ${action.resonator_name} (${action.team_name})** — ${action.title} (${action.current_state} → ${action.target_state}) : **${formatSignedPct(action.team_dps_gain_pct)} DPS** (+${formatNumber(action.team_dps_gain, 0)} DPS), **${formatNumber(action.net_waveplates, 0)} WP nettes** (~${action.estimated_days.toFixed(1)} j), ROI **${formatSignedPct(action.roi_pct_per_100_wp)} / 100 WP**`,
       );
+    }
+  }
+
+  if (report.echo_farming_plan) {
+    const plan = report.echo_farming_plan;
+    lines.push("");
+    lines.push("## Plan de Farm & d'Upgrade d'Échos");
+    lines.push("");
+    lines.push(
+      `- **Stratégie** : ${formatEchoUpgradePolicyLabel(plan.selected_policy)} · **Slots à farmer** : ${plan.total_slots_to_farm} (~${plan.total_expected_plus0_echoes.toFixed(1)} Échos +0)`,
+    );
+    lines.push(
+      `- **Budget estimé vs Stock** : ${formatNumber(plan.total_expected_net_echo_exp, 0)} EXP (${plan.stock_echo_exp_coverage_pct.toFixed(0)}% couvert) · ${formatNumber(plan.total_expected_net_tuners, 0)} Tuners (${plan.stock_tuners_coverage_pct.toFixed(0)}% couvert) · ${formatNumber(plan.total_expected_waveplates, 0)} WP · ${formatFarmMinutes(plan.total_expected_farm_minutes)}`,
+    );
+    if (plan.total_slots_to_farm === 0) {
+      lines.push("_Tous vos slots d'Échos sont déjà « Suffisant ✓ » selon votre seuil d'arrêt !_");
+    } else {
+      for (const group of plan.routine_groups) {
+        lines.push("");
+        lines.push(
+          `### ${group.title_fr} (${group.waveplates_label} · ~${group.total_expected_plus0_echoes.toFixed(1)} +0 · ${formatNumber(group.total_expected_waveplates, 0)} WP · ${formatFarmMinutes(group.total_expected_farm_minutes)})`,
+        );
+        for (const slot of group.slots) {
+          const stockPart =
+            slot.owned_plus0_count > 0 ? ` · Stock +0 ×${slot.owned_plus0_count}` : "";
+          lines.push(
+            `- **${slot.resonator_name} (T${slot.team_index} · #${slot.slot_index})** — ${formatEchoCost(slot.cost)} ${slot.sonata_set} (${formatMainStatKind(slot.target_main_stat)}) · ${FARM_DIFFICULTY_LABELS[slot.farm_difficulty]} · Cutoff **${POLICY_CUTOFF_LABELS[slot.recommended_policy]}**${stockPart} : ${slot.tuning_rule_fr}`,
+          );
+        }
+      }
     }
   }
 
@@ -317,6 +396,7 @@ export function AccountRoadmapSection({
   const [gearSharingPolicy, setGearSharingPolicy] =
     useState<GearSharingPolicy>("toa_swap_between_teams");
   const [stoppingProfile, setStoppingProfile] = useState<EchoStoppingProfile>("balanced");
+  const [echoUpgradePolicy, setEchoUpgradePolicy] = useState<EchoUpgradePolicy>("auto");
   const [verdictFilter, setVerdictFilter] = useState<VerdictFilter>("all");
 
   const [report, setReport] = useState<AccountRoadmapReport | null>(null);
@@ -399,6 +479,7 @@ export function AccountRoadmapSection({
       rotation_style: rotationStyle,
       gear_sharing_policy: gearSharingPolicy,
       stopping_profile: stoppingProfile,
+      echo_upgrade_policy: echoUpgradePolicy,
     };
     if (mode === "focus_team") {
       if (
@@ -414,6 +495,7 @@ export function AccountRoadmapSection({
     return req;
   }, [
     customFocusTeam,
+    echoUpgradePolicy,
     gearSharingPolicy,
     mode,
     rotationStyle,
@@ -637,7 +719,7 @@ export function AccountRoadmapSection({
           </fieldset>
 
           {/* Profil d'arrêt Échos */}
-          <fieldset className="recommender-control-group roadmap-control-wide">
+          <fieldset className="recommender-control-group">
             <legend className="kv-label">Profil d'arrêt Échos (rendements décroissants)</legend>
             <div className="recommender-toggle-row">
               {STOPPING_PROFILES.map((opt) => (
@@ -654,6 +736,23 @@ export function AccountRoadmapSection({
               ))}
             </div>
           </fieldset>
+
+          {/* Stratégie d'upgrade Échos (cutoff +5..+25) */}
+          <div className="field recommender-select-field">
+            <label htmlFor="roadmap-echo-upgrade-policy-select">Stratégie d'upgrade Échos</label>
+            <select
+              id="roadmap-echo-upgrade-policy-select"
+              data-testid="roadmap-echo-upgrade-policy-select"
+              value={echoUpgradePolicy}
+              onChange={(e) => setEchoUpgradePolicy(e.target.value as EchoUpgradePolicy)}
+            >
+              {ECHO_UPGRADE_POLICIES.map((opt) => (
+                <option key={opt.value} value={opt.value}>
+                  {opt.label}
+                </option>
+              ))}
+            </select>
+          </div>
         </div>
 
         {report && report.warnings.length > 0 && (
@@ -950,7 +1049,295 @@ export function AccountRoadmapSection({
             )}
           </section>
 
-          {/* Vue 3 — Diagnostic Échos & Critères d'Arrêt */}
+          {/* Vue 3 — Plan de Farm & d'Upgrade d'Échos */}
+          {report.echo_farming_plan && (
+            <section
+              className="card card-wide"
+              aria-labelledby="echo-farming-plan-heading"
+              data-testid="echo-farming-plan-section"
+            >
+              <div className="section-header-row">
+                <div>
+                  <h3 id="echo-farming-plan-heading" className="card-title">
+                    Plan de Farm &amp; d'Upgrade d'Échos
+                  </h3>
+                  <p className="card-description">
+                    Compare les 5 stratégies de cutoff (+5 à +25) sur vos slots non-suffisants et
+                    regroupe vos routines de farm par source (0 WP d'abord).
+                  </p>
+                </div>
+                <div className="echo-farm-header-badges">
+                  <span className="badge-sonata" data-testid="echo-farm-active-policy-badge">
+                    Stratégie :{" "}
+                    {formatEchoUpgradePolicyLabel(report.echo_farming_plan.selected_policy)}
+                  </span>
+                  {echoUpgradePolicy !== "auto" && (
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      data-testid="echo-strategy-reset-auto-btn"
+                      onClick={() => setEchoUpgradePolicy("auto")}
+                    >
+                      Revenir en Auto
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {/* KPI strip Budget vs Stock */}
+              <div className="echo-farm-kpi-grid" data-testid="echo-farm-kpi-strip">
+                <div className="roadmap-material-box" data-testid="echo-farm-kpi-slots">
+                  <span className="kv-label">Slots à farmer</span>
+                  <strong>{report.echo_farming_plan.total_slots_to_farm}</strong>
+                  <span className="echo-farm-kpi-sub">
+                    ~{report.echo_farming_plan.total_expected_plus0_echoes.toFixed(1)} Échos +0
+                    moyens
+                  </span>
+                </div>
+                <div className="roadmap-material-box" data-testid="echo-farm-kpi-exp">
+                  <span className="kv-label">Echo EXP net</span>
+                  <strong>
+                    {formatNumber(report.echo_farming_plan.total_expected_net_echo_exp, 0)} EXP
+                  </strong>
+                  <span className="echo-farm-kpi-sub">
+                    {report.echo_farming_plan.stock_echo_exp_coverage_pct.toFixed(0)}% couvert par
+                    stock ({formatNumber(report.echo_farming_plan.stock_echo_exp_available, 0)} EXP)
+                  </span>
+                </div>
+                <div className="roadmap-material-box" data-testid="echo-farm-kpi-tuners">
+                  <span className="kv-label">Tuners nets</span>
+                  <strong>
+                    {formatNumber(report.echo_farming_plan.total_expected_net_tuners, 0)} Tuners
+                  </strong>
+                  <span className="echo-farm-kpi-sub">
+                    {report.echo_farming_plan.stock_tuners_coverage_pct.toFixed(0)}% couvert par
+                    stock ({formatNumber(report.echo_farming_plan.stock_tuners_available, 0)})
+                  </span>
+                </div>
+                <div className="roadmap-material-box" data-testid="echo-farm-kpi-wp-time">
+                  <span className="kv-label">Waveplates &amp; Temps</span>
+                  <strong>
+                    {formatNumber(report.echo_farming_plan.total_expected_waveplates, 0)} WP
+                  </strong>
+                  <span className="echo-farm-kpi-sub">
+                    {formatFarmMinutes(report.echo_farming_plan.total_expected_farm_minutes)} estimé
+                  </span>
+                </div>
+              </div>
+
+              {/* Tableau comparatif des 5 stratégies (+5 .. +25) */}
+              {report.echo_farming_plan.strategy_overview.length > 0 && (
+                <div className="echo-farm-subsection">
+                  <h4 className="subsection-title">
+                    Comparateur des 5 stratégies d'upgrade (+5 à +25)
+                  </h4>
+                  <div className="echo-table-wrap">
+                    <table
+                      className="echo-table echo-strategy-table"
+                      data-testid="echo-strategy-comparison-table"
+                    >
+                      <thead>
+                        <tr>
+                          <th>Stratégie</th>
+                          <th>Règle d'arrêt</th>
+                          <th>Échos +0</th>
+                          <th>Tubes EXP (nets)</th>
+                          <th>Tuners (nets)</th>
+                          <th>WP / Temps</th>
+                          <th>Action</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {report.echo_farming_plan.strategy_overview.map((row) => {
+                          const isSelected =
+                            report.echo_farming_plan?.selected_policy === row.policy;
+                          return (
+                            <tr
+                              key={row.policy}
+                              className={`echo-row ${
+                                isSelected
+                                  ? "echo-strategy-row--active"
+                                  : row.is_recommended
+                                    ? "echo-strategy-row--recommended"
+                                    : ""
+                              }`}
+                              data-testid={`echo-strategy-row-${row.policy}`}
+                            >
+                              <td>
+                                <div className="echo-strategy-name-cell">
+                                  <strong>{row.label_fr}</strong>
+                                  <span className="badge-cost">{row.cutoff_label}</span>
+                                  {row.is_recommended && (
+                                    <span
+                                      className="echo-strategy-badge echo-strategy-badge--recommended"
+                                      data-testid={`echo-strategy-recommended-${row.policy}`}
+                                    >
+                                      Recommandé
+                                    </span>
+                                  )}
+                                  {isSelected && (
+                                    <span
+                                      className="echo-strategy-badge echo-strategy-badge--active"
+                                      data-testid={`echo-strategy-active-${row.policy}`}
+                                    >
+                                      Actif
+                                    </span>
+                                  )}
+                                </div>
+                              </td>
+                              <td className="echo-strategy-rule-cell">{row.rule_fr}</td>
+                              <td className="roadmap-num-cell">
+                                <strong>{row.expected_echoes_needed.toFixed(1)}</strong>
+                              </td>
+                              <td className="roadmap-num-cell">
+                                <strong>{formatNumber(row.expected_net_premium_tubes, 0)}</strong>
+                                <div className="text-muted roadmap-diag-sub">
+                                  {formatNumber(row.expected_net_echo_exp, 0)} EXP
+                                </div>
+                              </td>
+                              <td className="roadmap-num-cell">
+                                <strong>{formatNumber(row.expected_net_tuners, 0)}</strong>
+                              </td>
+                              <td className="roadmap-num-cell">
+                                <div>
+                                  <strong>{formatNumber(row.expected_waveplates, 0)} WP</strong>
+                                </div>
+                                <div className="text-muted roadmap-diag-sub">
+                                  {formatFarmMinutes(row.expected_farm_minutes)}
+                                </div>
+                              </td>
+                              <td className="roadmap-num-cell">
+                                <button
+                                  type="button"
+                                  className={`btn btn-sm ${isSelected ? "btn-primary" : ""}`}
+                                  aria-pressed={isSelected}
+                                  data-testid={`echo-strategy-select-${row.policy}`}
+                                  onClick={() => setEchoUpgradePolicy(row.policy)}
+                                >
+                                  {isSelected ? "Actif ✓" : "Choisir"}
+                                </button>
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              )}
+
+              {/* Routines de farm groupées par source */}
+              <div className="echo-farm-subsection" data-testid="echo-farm-routine-groups">
+                <h4 className="subsection-title">Routines de farm groupées par source</h4>
+                {report.echo_farming_plan.total_slots_to_farm === 0 ? (
+                  <div className="echo-farm-empty-state" data-testid="echo-farm-plan-empty">
+                    Tous vos slots d'Échos sont déjà « Suffisant ✓ » selon votre seuil d'arrêt !
+                  </div>
+                ) : (
+                  <div className="echo-farm-groups-list">
+                    {report.echo_farming_plan.routine_groups.map((group) => {
+                      const isZeroWp = group.total_expected_waveplates === 0;
+                      return (
+                        <article
+                          key={group.group_key}
+                          className="echo-farm-group-card"
+                          data-testid={`echo-farm-group-${group.group_key}`}
+                        >
+                          <div className="echo-farm-group-header">
+                            <div className="echo-farm-group-title-row">
+                              <h5 className="echo-farm-group-title">{group.title_fr}</h5>
+                              <span
+                                className={`echo-farm-wp-badge ${
+                                  isZeroWp ? "echo-farm-wp-badge--free" : "echo-farm-wp-badge--paid"
+                                }`}
+                              >
+                                {group.waveplates_label}
+                              </span>
+                            </div>
+                            <span className="echo-farm-group-totals">
+                              ~{group.total_expected_plus0_echoes.toFixed(1)} +0 ·{" "}
+                              {formatNumber(group.total_expected_waveplates, 0)} WP ·{" "}
+                              {formatFarmMinutes(group.total_expected_farm_minutes)}
+                            </span>
+                          </div>
+                          <p className="echo-farm-group-subtitle">{group.subtitle_fr}</p>
+
+                          <div className="echo-farm-slot-list">
+                            {group.slots.map((slot) => (
+                              <div
+                                key={`${group.group_key}-${slot.resonator_id}-${slot.team_index}-${slot.slot_index}`}
+                                className="echo-farm-slot-row"
+                                data-testid={`echo-farm-slot-${slot.resonator_id}-${slot.slot_index}`}
+                              >
+                                <div className="echo-farm-slot-top">
+                                  <div className="echo-farm-slot-identity">
+                                    <strong>{slot.resonator_name}</strong>
+                                    <span className="badge-sonata">
+                                      T{slot.team_index} · #{slot.slot_index}
+                                    </span>
+                                    <span className="badge-cost">{formatEchoCost(slot.cost)}</span>
+                                    <span className="echo-farm-slot-set">
+                                      {slot.sonata_set} ·{" "}
+                                      <strong>{formatMainStatKind(slot.target_main_stat)}</strong>
+                                    </span>
+                                  </div>
+                                  <div className="echo-farm-slot-badges">
+                                    <span
+                                      className={`echo-difficulty-badge echo-difficulty-badge--${slot.farm_difficulty}`}
+                                      data-testid={`echo-farm-difficulty-${slot.resonator_id}-${slot.slot_index}`}
+                                    >
+                                      {FARM_DIFFICULTY_LABELS[slot.farm_difficulty]}
+                                    </span>
+                                    <span
+                                      className="echo-cutoff-badge"
+                                      title={`Objectif : ${UPGRADE_GOAL_LABELS[slot.upgrade_goal]}`}
+                                      data-testid={`echo-farm-cutoff-${slot.resonator_id}-${slot.slot_index}`}
+                                    >
+                                      Cutoff {POLICY_CUTOFF_LABELS[slot.recommended_policy]}
+                                    </span>
+                                    {slot.owned_plus0_count > 0 && (
+                                      <span className="badge-echo-quantity">
+                                        Stock +0 ×{slot.owned_plus0_count}
+                                      </span>
+                                    )}
+                                  </div>
+                                </div>
+
+                                <p className="echo-farm-slot-rule">{slot.tuning_rule_fr}</p>
+
+                                <div className="echo-farm-slot-metrics">
+                                  <span>
+                                    <strong>~{slot.expected_echoes_needed.toFixed(1)}</strong> +0
+                                  </span>
+                                  <span>
+                                    <strong>{formatNumber(slot.expected_net_echo_exp, 0)}</strong>{" "}
+                                    EXP
+                                  </span>
+                                  <span>
+                                    <strong>{formatNumber(slot.expected_net_tuners, 0)}</strong>{" "}
+                                    Tuners
+                                  </span>
+                                  {slot.expected_waveplates > 0 && (
+                                    <span>
+                                      <strong>{formatNumber(slot.expected_waveplates, 0)}</strong>{" "}
+                                      WP
+                                    </span>
+                                  )}
+                                  <span>{formatFarmMinutes(slot.expected_farm_minutes)}</span>
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                        </article>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            </section>
+          )}
+
+          {/* Vue 4 — Diagnostic Échos & Critères d'Arrêt */}
           <section
             className="card card-wide"
             aria-labelledby="roadmap-echo-diag-heading"

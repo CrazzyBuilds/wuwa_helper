@@ -9,6 +9,12 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const VALID_ELEMENTS = new Set(["Glacio", "Fusion", "Electro", "Aero", "Spectro", "Havoc"]);
+const VALID_SONATA_FARM_SOURCES = new Set([
+  "nightmare_nest",
+  "nightmare_boss",
+  "tacet_field_or_gateways",
+  "overworld_route",
+]);
 const VALID_WEAPON_TYPES = new Set(["Broadblade", "Sword", "Pistols", "Gauntlets", "Rectifier"]);
 const VALID_ECHO_COSTS = new Set([1, 3, 4]);
 const VALID_SCALING_STATS = new Set(["Atk", "Hp", "Def"]);
@@ -182,6 +188,16 @@ function validateSonataSets(sets) {
       addError(
         file,
         `${id}: 'element_bonus' must be null or a valid Element (got ${JSON.stringify(set.element_bonus)})`,
+      );
+    }
+    if (
+      set.farm_source !== undefined &&
+      set.farm_source !== null &&
+      !VALID_SONATA_FARM_SOURCES.has(set.farm_source)
+    ) {
+      addError(
+        file,
+        `${id}: 'farm_source' must be one of nightmare_nest/nightmare_boss/tacet_field_or_gateways/overworld_route when present (got ${JSON.stringify(set.farm_source)})`,
       );
     }
   }

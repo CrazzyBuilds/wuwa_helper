@@ -18,9 +18,11 @@ use crate::account_solver::{
     AccountTeamSortMetric, AccountWeaponCandidate, GearSharingPolicy, RecommendedTeamSummary,
 };
 use crate::echo::{
-    canonical_lv25_main_stat_value, default_desired_substats_for, evaluate_echo_tuning_advice,
-    normalize_sonata_key, Echo, EchoCost, EchoTuningAdviceInput, MainStatKind, SubstatKind,
-    SubstatRoll, TuningStrategyProfile,
+    canonical_lv25_main_stat_value, classify_slot_farm_source, default_desired_substats_for,
+    evaluate_echo_tuning_advice, evaluate_echo_upgrade_strategy_row, normalize_sonata_key,
+    recommend_auto_policy, Echo, EchoCost, EchoFarmDifficulty, EchoFarmSource,
+    EchoStrategyComparisonInput, EchoStrategyComparisonRow, EchoTuningAdviceInput, EchoUpgradeGoal,
+    EchoUpgradePolicy, MainStatKind, SubstatKind, SubstatRoll, TuningStrategyProfile,
 };
 use crate::error::DomainError;
 use crate::model::{DamageKind, Element, EnemyProfile, ScalingStat};
@@ -242,6 +244,12 @@ pub struct AccountRoadmapInput {
     /// Echo stopping-criteria profile (`ResourceSaver`, `Balanced`, or `MinMax`).
     #[serde(default)]
     pub stopping_profile: EchoStoppingProfile,
+    /// Echo upgrade cutoff strategy (`Auto`, `UltraEcoPlus5`, `EcoPlus10`, `BalancedPlus15`, `FastPlus20`, `RushPlus25`).
+    #[serde(default)]
+    pub echo_upgrade_policy: EchoUpgradePolicy,
+    /// Optional Sonata set farm source mapping keyed by Sonata ID or display name.
+    #[serde(default)]
+    pub sonata_farm_sources: HashMap<String, EchoFarmSource>,
     /// Target disjoint team count (`None` = Auto max viable up to 4; `Some(k)` clamped `1..=6`).
     #[serde(default)]
     pub target_team_count: Option<usize>,
@@ -382,6 +390,125 @@ pub struct RoadmapTeamReadiness {
     pub recommended_next_focus: String,
 }
 
+/// Concrete farming and tuning plan for one non-sufficient Echo slot in the active roadmap.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct EchoFarmSlotPlan {
+    /// Target Resonator ID.
+    pub resonator_id: String,
+    /// Target Resonator display name.
+    pub resonator_name: String,
+    /// 1-based index of the team inside `AccountRoadmapReport::teams`.
+    pub team_index: usize,
+    /// 1-based Echo slot index (`1..=5`).
+    pub slot_index: usize,
+    /// Echo cost tier (`Cost4`, `Cost3`, `Cost1`).
+    pub cost: EchoCost,
+    /// Target Sonata set name or canonical ID.
+    pub sonata_set: String,
+    /// Target primary main stat for this slot.
+    pub target_main_stat: MainStatKind,
+    /// Current Roll Value percentage (`0.0..=100.0`, `0.0` when slot is empty).
+    pub current_rv_pct: f64,
+    /// Stopping-criteria verdict (`tune_owned_stock` or `refarm_priority`).
+    pub verdict: EchoSlotVerdict,
+    /// Classified Echo acquisition source.
+    pub farm_source: EchoFarmSource,
+    /// Classified acquisition difficulty for a matching `+0` Echo.
+    pub farm_difficulty: EchoFarmDifficulty,
+    /// Target substat completion goal for this slot.
+    pub upgrade_goal: EchoUpgradeGoal,
+    /// Concrete cutoff policy applied to this slot (explicit user choice or `Auto` selection).
+    pub recommended_policy: EchoUpgradePolicy,
+    /// Concise French tuning rule for this slot's policy and goal.
+    pub tuning_rule_fr: String,
+    /// Quantity of compatible `+0` Echoes already owned in inventory.
+    pub owned_plus0_count: u32,
+    /// Expected number of `+0` Echoes needed to finish this slot under `recommended_policy`.
+    pub expected_echoes_needed: f64,
+    /// Expected net Echo EXP consumed (after 75% salvage refund on failed pieces).
+    pub expected_net_echo_exp: u64,
+    /// Expected net Premium Tuners consumed (after 30% salvage refund on failed pieces).
+    pub expected_net_tuners: u64,
+    /// Expected Waveplates spent farming missing `+0` Echoes (`0` for `tune_owned_stock`, Boss, and Nightmare Nest).
+    pub expected_waveplates: u32,
+    /// Expected real-time minutes spent farming missing `+0` Echoes.
+    pub expected_farm_minutes: f64,
+    /// Marginal Team DPS gain percentage per 1,000 Waveplates for this slot.
+    pub marginal_team_dps_pct_per_1000_wp: f64,
+}
+
+/// One actionable farming routine grouping slots sharing the same acquisition cadence.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct EchoFarmRoutineGroup {
+    /// Stable group key (`"tune_owned_stock"`, `"nightmare_nest"`, `"nightmare_boss"`, `"tacet_field_gateways"`, `"overworld_route"`).
+    pub group_key: String,
+    /// Concise French group title.
+    pub title_fr: String,
+    /// Concise French subtitle explaining the routine and recommended cutoff approach.
+    pub subtitle_fr: String,
+    /// Short Waveplate badge label (e.g., `"0 WP"`, `"60 WP / run"`).
+    pub waveplates_label: String,
+    /// Sum of `expected_echoes_needed` across all slots in this group.
+    pub total_expected_plus0_echoes: f64,
+    /// Sum of `expected_waveplates` across all slots in this group.
+    pub total_expected_waveplates: u32,
+    /// Sum of `expected_farm_minutes` across all slots in this group.
+    pub total_expected_farm_minutes: f64,
+    /// Ordered Echo slots belonging to this routine group.
+    pub slots: Vec<EchoFarmSlotPlan>,
+}
+
+/// Complete Echo farming plan & 5-cutoff strategy simulator aggregated across all non-sufficient
+/// Echo slots of the active account roadmap.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct EchoFarmingPlanReport {
+    /// Upgrade policy requested by the user (`auto` or one of the 5 concrete cutoff policies).
+    pub selected_policy: EchoUpgradePolicy,
+    /// Side-by-side comparison of all 5 concrete cutoff policies aggregated over all active slots.
+    pub strategy_overview: Vec<EchoStrategyComparisonRow>,
+    /// Non-sufficient Echo slots grouped into actionable farming routines (0-WP routines first).
+    pub routine_groups: Vec<EchoFarmRoutineGroup>,
+    /// Total count of non-sufficient Echo slots (`TuneOwnedStock` + `RefarmPriority`).
+    pub total_slots_to_farm: usize,
+    /// Total expected `+0` Echoes needed across all slots under `selected_policy`.
+    pub total_expected_plus0_echoes: f64,
+    /// Total expected net Echo EXP needed across all slots under `selected_policy`.
+    pub total_expected_net_echo_exp: u64,
+    /// Total expected net Premium Tuners needed across all slots under `selected_policy`.
+    pub total_expected_net_tuners: u64,
+    /// Total expected Waveplates to acquire missing `+0` Echoes under `selected_policy`.
+    pub total_expected_waveplates: u32,
+    /// Total expected real-time farming minutes under `selected_policy`.
+    pub total_expected_farm_minutes: f64,
+    /// Player's available Echo EXP stock in raw EXP (`resources.echo_exp * 5_000`).
+    pub stock_echo_exp_available: u64,
+    /// Player's available Premium Tuners stock (`resources.premium_tuners`).
+    pub stock_tuners_available: u64,
+    /// Percentage of `total_expected_net_echo_exp` covered by current stock (`0.0..=100.0`).
+    pub stock_echo_exp_coverage_pct: f64,
+    /// Percentage of `total_expected_net_tuners` covered by current stock (`0.0..=100.0`).
+    pub stock_tuners_coverage_pct: f64,
+}
+
+/// Internal slot metadata captured during Echo slot evaluation to construct [`EchoFarmingPlanReport`].
+#[derive(Debug, Clone)]
+struct PendingEchoFarmSlot {
+    resonator_id: String,
+    resonator_name: String,
+    team_index: usize,
+    slot_index: usize,
+    cost: EchoCost,
+    sonata_set: String,
+    sonata_key: String,
+    target_main_stat: MainStatKind,
+    current_rv_pct: f64,
+    verdict: EchoSlotVerdict,
+    is_pure_support: bool,
+    desired_substats: Vec<SubstatKind>,
+    owned_plus0_count: u32,
+    marginal_team_dps_pct_per_1000_wp: f64,
+}
+
 /// Complete multi-mode Account Roadmap report returned to the UI and IPC callers.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AccountRoadmapReport {
@@ -419,6 +546,8 @@ pub struct AccountRoadmapReport {
     pub total_estimated_days: f64,
     /// Consolidated shopping list summing `materials_missing` across all actions.
     pub shopping_list: RoadmapMaterialRequirement,
+    /// Full account Echo farming plan & 5-cutoff Markov strategy simulator across all non-sufficient slots.
+    pub echo_farming_plan: EchoFarmingPlanReport,
     /// Non-fatal informational notes and warnings in French.
     pub warnings: Vec<String>,
 }
@@ -536,10 +665,12 @@ pub fn generate_account_roadmap(
     // 2. Evaluate all candidate upgrades and 5-slot Echo diagnostics per selected team.
     let mut candidate_actions: Vec<CandidateAction> = Vec::new();
     let mut echo_diagnostics: Vec<EchoSlotDiagnostic> = Vec::new();
+    let mut pending_echo_farm_slots: Vec<PendingEchoFarmSlot> = Vec::new();
     let mut team_readiness_base: Vec<RoadmapTeamReadiness> =
         Vec::with_capacity(selected_teams.len());
 
-    for team in &selected_teams {
+    for (team_zero, team) in selected_teams.iter().enumerate() {
+        let team_index = team_zero + 1;
         let readiness_pct = ((team.current_dps / target_ready_dps) * 100.0).clamp(0.0, 100.0);
         let is_ready = team.current_dps + 1e-6 >= target_ready_dps;
 
@@ -644,6 +775,7 @@ pub fn generate_account_roadmap(
             // 2e. 5-Slot Echo Diagnostics & Stopping Criteria
             evaluate_member_echo_slots(
                 team,
+                team_index,
                 is_ready,
                 readiness_pct,
                 entry,
@@ -658,6 +790,7 @@ pub fn generate_account_roadmap(
                 input,
                 stopping_threshold,
                 &mut echo_diagnostics,
+                &mut pending_echo_farm_slots,
                 &mut candidate_actions,
             )?;
         }
@@ -729,6 +862,7 @@ pub fn generate_account_roadmap(
         round_two_decimals(actions.iter().map(|a| a.gross_waveplates).sum());
     let total_net_waveplates = round_two_decimals(actions.iter().map(|a| a.net_waveplates).sum());
     let total_estimated_days = round_two_decimals(total_net_waveplates / WAVEPLATES_PER_DAY);
+    let echo_farming_plan = build_echo_farming_plan(&pending_echo_farm_slots, input);
 
     Ok(AccountRoadmapReport {
         mode: input.mode,
@@ -748,6 +882,7 @@ pub fn generate_account_roadmap(
         total_net_waveplates,
         total_estimated_days,
         shopping_list,
+        echo_farming_plan,
         warnings,
     })
 }
@@ -777,6 +912,7 @@ fn empty_report(
         total_net_waveplates: 0.0,
         total_estimated_days: 0.0,
         shopping_list: RoadmapMaterialRequirement::default(),
+        echo_farming_plan: build_echo_farming_plan(&[], input),
         warnings,
     }
 }
@@ -1306,6 +1442,7 @@ fn evaluate_forte_bonus_nodes_upgrade(
 #[allow(clippy::too_many_arguments)]
 fn evaluate_member_echo_slots(
     team: &RecommendedTeamSummary,
+    team_index: usize,
     team_is_ready: bool,
     team_readiness_pct: f64,
     entry: &AccountResonatorEntry,
@@ -1320,6 +1457,7 @@ fn evaluate_member_echo_slots(
     input: &AccountRoadmapInput,
     stopping_threshold: f64,
     diagnostics_out: &mut Vec<EchoSlotDiagnostic>,
+    pending_farm_slots_out: &mut Vec<PendingEchoFarmSlot>,
     actions_out: &mut Vec<CandidateAction>,
 ) -> Result<(), DomainError> {
     let desired_substats = if entry.recommended_substats.is_empty() {
@@ -1649,6 +1787,25 @@ fn evaluate_member_echo_slots(
                     });
                 }
             }
+        }
+
+        if verdict != EchoSlotVerdict::SufficientStop {
+            pending_farm_slots_out.push(PendingEchoFarmSlot {
+                resonator_id: entry.resonator_lvl90.id.clone(),
+                resonator_name: entry.resonator_lvl90.name.clone(),
+                team_index,
+                slot_index,
+                cost: slot_cost,
+                sonata_set: slot_sonata_display.clone(),
+                sonata_key: slot_sonata_key,
+                target_main_stat: replacement.main_stat_kind,
+                current_rv_pct: roll_value_pct,
+                verdict,
+                is_pure_support,
+                desired_substats: desired_substats.clone(),
+                owned_plus0_count: matching_plus0_stock_count,
+                marginal_team_dps_pct_per_1000_wp: marginal_per_1000_wp,
+            });
         }
 
         diagnostics_out.push(EchoSlotDiagnostic {
@@ -2293,6 +2450,349 @@ fn round_two_decimals(value: f64) -> f64 {
     (value * 100.0).round() / 100.0
 }
 
+fn round_one_decimal(value: f64) -> f64 {
+    if !value.is_finite() || value <= 0.0 {
+        return 0.0;
+    }
+    (value * 10.0).round() / 10.0
+}
+
+const PREMIUM_TUBE_ECHO_EXP: u64 = 5_000;
+
+fn build_echo_farming_plan(
+    pending_slots: &[PendingEchoFarmSlot],
+    input: &AccountRoadmapInput,
+) -> EchoFarmingPlanReport {
+    let stock_echo_exp_available = input
+        .resources
+        .echo_exp
+        .saturating_mul(PREMIUM_TUBE_ECHO_EXP);
+    let stock_tuners_available = input.resources.premium_tuners;
+
+    let normalized_sources: HashMap<String, EchoFarmSource> = input
+        .sonata_farm_sources
+        .iter()
+        .map(|(k, &v)| (normalize_sonata_key(k), v))
+        .collect();
+
+    let mut tune_owned_slots: Vec<EchoFarmSlotPlan> = Vec::new();
+    let mut nightmare_nest_slots: Vec<EchoFarmSlotPlan> = Vec::new();
+    let mut nightmare_boss_slots: Vec<EchoFarmSlotPlan> = Vec::new();
+    let mut tacet_field_slots: Vec<EchoFarmSlotPlan> = Vec::new();
+    let mut overworld_slots: Vec<EchoFarmSlotPlan> = Vec::new();
+
+    // Aggregators across all 5 concrete policies for `strategy_overview`.
+    let mut ov_p_succ_sum = [0.0_f64; 5];
+    let mut ov_echoes_sum = [0.0_f64; 5];
+    let mut ov_exp_sum = [0_u64; 5];
+    let mut ov_tuners_sum = [0_u64; 5];
+    let mut ov_wp_sum = [0_u32; 5];
+    let mut ov_mins_sum = [0.0_f64; 5];
+    let mut policy_votes = [0usize; 5];
+
+    let mut total_expected_plus0_echoes = 0.0_f64;
+    let mut total_expected_net_echo_exp = 0_u64;
+    let mut total_expected_net_tuners = 0_u64;
+    let mut total_expected_waveplates = 0_u32;
+    let mut total_expected_farm_minutes = 0.0_f64;
+
+    for slot in pending_slots {
+        let sonata_src = normalized_sources.get(&slot.sonata_key).copied();
+        let (farm_source, farm_difficulty, min_per_plus0, wp_per_plus0) = classify_slot_farm_source(
+            &slot.sonata_set,
+            slot.cost,
+            &slot.target_main_stat,
+            sonata_src,
+        );
+
+        let upgrade_goal = if slot.is_pure_support {
+            EchoUpgradeGoal::ThreeUseful
+        } else if input.stopping_profile == EchoStoppingProfile::MinMax {
+            EchoUpgradeGoal::DoubleCritPlusOne
+        } else {
+            EchoUpgradeGoal::DoubleCrit
+        };
+
+        let distinct_desired: HashSet<SubstatKind> =
+            slot.desired_substats.iter().copied().collect();
+        let other_desired_count = distinct_desired
+            .iter()
+            .filter(|k| !matches!(k, SubstatKind::CritRate | SubstatKind::CritDmg))
+            .count()
+            .clamp(1, 11);
+        let useful_substat_count = distinct_desired.len().clamp(3, 13);
+
+        let recommended_policy = if input.echo_upgrade_policy == EchoUpgradePolicy::Auto {
+            recommend_auto_policy(
+                farm_difficulty,
+                stock_echo_exp_available,
+                stock_tuners_available,
+                slot.owned_plus0_count,
+            )
+        } else {
+            input.echo_upgrade_policy
+        };
+
+        if let Some(vote_idx) = EchoUpgradePolicy::CONCRETE_POLICIES
+            .iter()
+            .position(|&p| p == recommended_policy)
+        {
+            policy_votes[vote_idx] += 1;
+        }
+
+        let comp_input = EchoStrategyComparisonInput {
+            goal: upgrade_goal,
+            other_desired_count,
+            useful_substat_count: Some(useful_substat_count),
+            farm_difficulty,
+            minutes_per_good_plus0: min_per_plus0,
+            waveplates_per_good_plus0: wp_per_plus0,
+            stock_echo_exp: stock_echo_exp_available,
+            stock_tuners: stock_tuners_available,
+            owned_plus0_count: slot.owned_plus0_count,
+        };
+
+        let mut active_row_opt = None;
+        for (idx, &concrete_pol) in EchoUpgradePolicy::CONCRETE_POLICIES.iter().enumerate() {
+            let row = evaluate_echo_upgrade_strategy_row(
+                &comp_input,
+                concrete_pol,
+                concrete_pol == recommended_policy,
+            );
+            let (slot_wp, slot_mins) = if slot.verdict == EchoSlotVerdict::TuneOwnedStock {
+                (0_u32, 0.0_f64)
+            } else {
+                let missing_plus0 =
+                    (row.expected_echoes_needed - f64::from(slot.owned_plus0_count)).max(0.0);
+                let wp = (missing_plus0 * f64::from(wp_per_plus0)).round().max(0.0) as u32;
+                let mins = round_one_decimal(missing_plus0 * min_per_plus0);
+                (wp, mins)
+            };
+
+            ov_p_succ_sum[idx] += row.success_probability_pct;
+            ov_echoes_sum[idx] += row.expected_echoes_needed;
+            ov_exp_sum[idx] = ov_exp_sum[idx].saturating_add(row.expected_net_echo_exp);
+            ov_tuners_sum[idx] = ov_tuners_sum[idx].saturating_add(row.expected_net_tuners);
+            ov_wp_sum[idx] = ov_wp_sum[idx].saturating_add(slot_wp);
+            ov_mins_sum[idx] += slot_mins;
+
+            if concrete_pol == recommended_policy {
+                active_row_opt = Some((row, slot_wp, slot_mins));
+            }
+        }
+
+        let (active_row, slot_wp, slot_mins) = active_row_opt.unwrap_or_else(|| {
+            let fallback_row =
+                evaluate_echo_upgrade_strategy_row(&comp_input, recommended_policy, true);
+            (fallback_row, 0, 0.0)
+        });
+
+        total_expected_plus0_echoes += active_row.expected_echoes_needed;
+        total_expected_net_echo_exp =
+            total_expected_net_echo_exp.saturating_add(active_row.expected_net_echo_exp);
+        total_expected_net_tuners =
+            total_expected_net_tuners.saturating_add(active_row.expected_net_tuners);
+        total_expected_waveplates = total_expected_waveplates.saturating_add(slot_wp);
+        total_expected_farm_minutes += slot_mins;
+
+        let slot_plan = EchoFarmSlotPlan {
+            resonator_id: slot.resonator_id.clone(),
+            resonator_name: slot.resonator_name.clone(),
+            team_index: slot.team_index,
+            slot_index: slot.slot_index,
+            cost: slot.cost,
+            sonata_set: slot.sonata_set.clone(),
+            target_main_stat: slot.target_main_stat,
+            current_rv_pct: slot.current_rv_pct,
+            verdict: slot.verdict,
+            farm_source,
+            farm_difficulty,
+            upgrade_goal,
+            recommended_policy,
+            tuning_rule_fr: recommended_policy.tuning_rule_fr(upgrade_goal).to_string(),
+            owned_plus0_count: slot.owned_plus0_count,
+            expected_echoes_needed: active_row.expected_echoes_needed,
+            expected_net_echo_exp: active_row.expected_net_echo_exp,
+            expected_net_tuners: active_row.expected_net_tuners,
+            expected_waveplates: slot_wp,
+            expected_farm_minutes: slot_mins,
+            marginal_team_dps_pct_per_1000_wp: slot.marginal_team_dps_pct_per_1000_wp,
+        };
+
+        if slot.verdict == EchoSlotVerdict::TuneOwnedStock {
+            tune_owned_slots.push(slot_plan);
+        } else {
+            match farm_source {
+                EchoFarmSource::NightmareNest => nightmare_nest_slots.push(slot_plan),
+                EchoFarmSource::NightmareBoss => nightmare_boss_slots.push(slot_plan),
+                EchoFarmSource::TacetFieldOrGateways => tacet_field_slots.push(slot_plan),
+                EchoFarmSource::OverworldRoute => overworld_slots.push(slot_plan),
+            }
+        }
+    }
+
+    let overview_recommended_policy = if input.echo_upgrade_policy != EchoUpgradePolicy::Auto {
+        input.echo_upgrade_policy
+    } else if pending_slots.is_empty() {
+        recommend_auto_policy(
+            EchoFarmDifficulty::Moderate,
+            stock_echo_exp_available,
+            stock_tuners_available,
+            0,
+        )
+    } else {
+        let mut best_idx = 0usize;
+        for idx in 1..5 {
+            if policy_votes[idx] > policy_votes[best_idx] {
+                best_idx = idx;
+            }
+        }
+        EchoUpgradePolicy::CONCRETE_POLICIES[best_idx]
+    };
+
+    let overview_goal = if input.stopping_profile == EchoStoppingProfile::MinMax {
+        EchoUpgradeGoal::DoubleCritPlusOne
+    } else {
+        EchoUpgradeGoal::DoubleCrit
+    };
+    let slot_count_f = pending_slots.len() as f64;
+    let strategy_overview: Vec<EchoStrategyComparisonRow> = EchoUpgradePolicy::CONCRETE_POLICIES
+        .into_iter()
+        .enumerate()
+        .map(|(idx, policy)| {
+            let avg_p_succ = if pending_slots.is_empty() {
+                evaluate_echo_upgrade_strategy_row(
+                    &EchoStrategyComparisonInput {
+                        goal: overview_goal,
+                        ..EchoStrategyComparisonInput::default()
+                    },
+                    policy,
+                    false,
+                )
+                .success_probability_pct
+            } else {
+                round_two_decimals(ov_p_succ_sum[idx] / slot_count_f)
+            };
+            EchoStrategyComparisonRow {
+                policy,
+                label_fr: policy.label_fr().to_string(),
+                cutoff_label: policy.cutoff_label().to_string(),
+                rule_fr: policy.tuning_rule_fr(overview_goal).to_string(),
+                success_probability_pct: avg_p_succ,
+                expected_echoes_needed: round_two_decimals(ov_echoes_sum[idx]),
+                expected_net_echo_exp: ov_exp_sum[idx],
+                expected_net_premium_tubes: ov_exp_sum[idx].div_ceil(PREMIUM_TUBE_ECHO_EXP),
+                expected_net_tuners: ov_tuners_sum[idx],
+                expected_waveplates: ov_wp_sum[idx],
+                expected_farm_minutes: round_one_decimal(ov_mins_sum[idx]),
+                is_recommended: policy == overview_recommended_policy,
+            }
+        })
+        .collect();
+
+    let mut routine_groups: Vec<EchoFarmRoutineGroup> = Vec::new();
+    let specs: [(&str, &str, &str, &str, Vec<EchoFarmSlotPlan>); 5] = [
+        (
+            "tune_owned_stock",
+            "Stock +0 à tuner en priorité",
+            "Pièces +0 déjà dans votre sac avec de bonnes chances d'upgrade — à tester avant tout farm.",
+            "0 WP",
+            tune_owned_slots,
+        ),
+        (
+            "nightmare_nest",
+            "Nids de Cauchemar (2.5–3.8)",
+            "Routine quotidienne gratuite (~2 min/jour) : vagues rapides, abondance d'Échos +0 (couper tôt à +5/+10).",
+            "0 WP",
+            nightmare_nest_slots,
+        ),
+        (
+            "nightmare_boss",
+            "Boss Cost 4 / Cauchemar",
+            "Boucle boss gratuite (pity 1/2 drop, ~1,8 min par +0 utile) — couper tôt à +5/+10 pour économiser EXP et Tuners.",
+            "0 WP",
+            nightmare_boss_slots,
+        ),
+        (
+            "tacet_field_gateways",
+            "Tacet Fields & Thousand Gateways",
+            "Sets 1.x–2.4 consommants des Waveplates (Cost 3 Élément rare → pousser +15/+20 pour ménager les pièces +0).",
+            "60 WP / run",
+            tacet_field_slots,
+        ),
+        (
+            "overworld_route",
+            "Route Overworld (0 WP)",
+            "Farm ciblé sur la carte sans Waveplates (trajet plus long → éviter les coupures trop agressives).",
+            "0 WP",
+            overworld_slots,
+        ),
+    ];
+
+    for (group_key, title_fr, subtitle_fr, waveplates_label, mut slots) in specs {
+        if slots.is_empty() {
+            continue;
+        }
+        slots.sort_by(|a, b| {
+            b.marginal_team_dps_pct_per_1000_wp
+                .total_cmp(&a.marginal_team_dps_pct_per_1000_wp)
+                .then_with(|| a.team_index.cmp(&b.team_index))
+                .then_with(|| a.resonator_id.cmp(&b.resonator_id))
+                .then_with(|| a.slot_index.cmp(&b.slot_index))
+        });
+        let group_echoes = round_two_decimals(slots.iter().map(|s| s.expected_echoes_needed).sum());
+        let group_wp = slots
+            .iter()
+            .map(|s| s.expected_waveplates)
+            .fold(0_u32, u32::saturating_add);
+        let group_mins = round_one_decimal(slots.iter().map(|s| s.expected_farm_minutes).sum());
+
+        routine_groups.push(EchoFarmRoutineGroup {
+            group_key: group_key.to_string(),
+            title_fr: title_fr.to_string(),
+            subtitle_fr: subtitle_fr.to_string(),
+            waveplates_label: waveplates_label.to_string(),
+            total_expected_plus0_echoes: group_echoes,
+            total_expected_waveplates: group_wp,
+            total_expected_farm_minutes: group_mins,
+            slots,
+        });
+    }
+
+    let stock_echo_exp_coverage_pct = if total_expected_net_echo_exp == 0 {
+        100.0
+    } else {
+        round_two_decimals(
+            ((stock_echo_exp_available as f64 / total_expected_net_echo_exp as f64) * 100.0)
+                .clamp(0.0, 100.0),
+        )
+    };
+    let stock_tuners_coverage_pct = if total_expected_net_tuners == 0 {
+        100.0
+    } else {
+        round_two_decimals(
+            ((stock_tuners_available as f64 / total_expected_net_tuners as f64) * 100.0)
+                .clamp(0.0, 100.0),
+        )
+    };
+
+    EchoFarmingPlanReport {
+        selected_policy: input.echo_upgrade_policy,
+        strategy_overview,
+        routine_groups,
+        total_slots_to_farm: pending_slots.len(),
+        total_expected_plus0_echoes: round_two_decimals(total_expected_plus0_echoes),
+        total_expected_net_echo_exp,
+        total_expected_net_tuners,
+        total_expected_waveplates,
+        total_expected_farm_minutes: round_one_decimal(total_expected_farm_minutes),
+        stock_echo_exp_available,
+        stock_tuners_available,
+        stock_echo_exp_coverage_pct,
+        stock_tuners_coverage_pct,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2680,6 +3180,8 @@ mod tests {
                 rotation_style: RotationStyle::Standard,
                 gear_sharing_policy: GearSharingPolicy::ToaSwapBetweenTeams,
                 stopping_profile: profile,
+                echo_upgrade_policy: EchoUpgradePolicy::Auto,
+                sonata_farm_sources: HashMap::new(),
                 target_team_count: Some(1),
                 target_clear_dps: 38_000.0,
                 safety_margin_pct: 15.0,
@@ -2820,6 +3322,8 @@ mod tests {
             rotation_style: RotationStyle::Standard,
             gear_sharing_policy: GearSharingPolicy::ToaSwapBetweenTeams,
             stopping_profile: EchoStoppingProfile::Balanced,
+            echo_upgrade_policy: EchoUpgradePolicy::Auto,
+            sonata_farm_sources: HashMap::new(),
             target_team_count: Some(1),
             target_clear_dps: 38_000.0,
             safety_margin_pct: 15.0,
@@ -3104,6 +3608,8 @@ mod tests {
             rotation_style: RotationStyle::Standard,
             gear_sharing_policy: GearSharingPolicy::StrictNoShare,
             stopping_profile: EchoStoppingProfile::Balanced,
+            echo_upgrade_policy: EchoUpgradePolicy::Auto,
+            sonata_farm_sources: HashMap::new(),
             target_team_count: Some(2),
             target_clear_dps: 22_000.0,
             safety_margin_pct: 15.0, // target_ready_dps = 25_300
@@ -3210,6 +3716,8 @@ mod tests {
                 rotation_style: RotationStyle::Standard,
                 gear_sharing_policy: GearSharingPolicy::ToaSwapBetweenTeams,
                 stopping_profile: EchoStoppingProfile::Balanced,
+                echo_upgrade_policy: EchoUpgradePolicy::Auto,
+                sonata_farm_sources: HashMap::new(),
                 target_team_count: Some(1),
                 target_clear_dps: 38_000.0,
                 safety_margin_pct: 15.0,
@@ -3338,6 +3846,8 @@ mod tests {
             rotation_style: RotationStyle::Standard,
             gear_sharing_policy: GearSharingPolicy::ToaSwapBetweenTeams,
             stopping_profile: EchoStoppingProfile::Balanced,
+            echo_upgrade_policy: EchoUpgradePolicy::Auto,
+            sonata_farm_sources: HashMap::new(),
             target_team_count: None,
             target_clear_dps: 38_000.0,
             safety_margin_pct: 15.0,
@@ -3354,5 +3864,201 @@ mod tests {
             .echo_diagnostics
             .iter()
             .all(|diag| diag.resonator_id != "res_a"));
+    }
+
+    #[test]
+    fn echo_farming_plan_groups_routines_and_computes_stock_coverage() {
+        // Team with a Nightmare Nest carry (Phrolova on Dream of the Lost) + a legacy Tacet Field
+        // sub-DPS (Sun-sinking Eclipse) so all 4 routine groups appear:
+        // tune_owned_stock, nightmare_nest, nightmare_boss, tacet_field_gateways!
+        let nest_carry = make_resonator(
+            "phro_plan",
+            "Phrolova",
+            Element::Havoc,
+            "Main DPS",
+            "Rectifier",
+            90,
+            [10; 5],
+            10,
+            "Dream of the Lost",
+            vec![ArchetypeTag::MainDps],
+            55.0,
+            25.0,
+            100.0,
+            TargetedOutroRule::default(),
+        );
+        let legacy_sub = make_resonator(
+            "havoc_sub",
+            "Danjin",
+            Element::Havoc,
+            "Sub-DPS",
+            "Sword",
+            90,
+            [10; 5],
+            10,
+            "Sun-sinking Eclipse",
+            vec![ArchetypeTag::SubDps],
+            32.0,
+            18.0,
+            100.0,
+            TargetedOutroRule::default(),
+        );
+
+        let weapons = vec![
+            make_weapon(
+                Some("w_phro"),
+                "lethean_elegy",
+                "Lethean Elegy",
+                "Rectifier",
+                90,
+                0.243,
+                0.0,
+            ),
+            make_weapon(
+                Some("w_sub"),
+                "emerald_of_genesis",
+                "Emerald of Genesis",
+                "Sword",
+                90,
+                0.243,
+                0.0,
+            ),
+        ];
+
+        let trash_subs = vec![SubstatRoll {
+            kind: SubstatKind::FlatDef,
+            value: 40.0,
+        }];
+        let mut echoes = make_5pc_echoes(
+            "phro",
+            "Dream of the Lost",
+            Element::Havoc,
+            trash_subs.clone(),
+            Some("phro_plan"),
+        );
+        echoes.extend(make_5pc_echoes(
+            "danjin",
+            "Sun-sinking Eclipse",
+            Element::Havoc,
+            trash_subs,
+            Some("havoc_sub"),
+        ));
+        // Add 6x +0 Cost-1 Dream of the Lost stock -> triggers tune_owned_stock for Cost-1 slots
+        // while Cost-3 stays in nightmare_nest and Cost-4 goes to nightmare_boss!
+        echoes.push(Echo {
+            id: "stock_nest_c1".to_string(),
+            name: "Nest_C1_Stock".to_string(),
+            cost: EchoCost::Cost1,
+            sonata_set: "Dream of the Lost".to_string(),
+            main_stat_kind: MainStatKind::AtkPct,
+            main_stat_value: 0.036,
+            substats: vec![],
+            locked_by_resonator: None,
+            quantity: 6,
+        });
+
+        let mut sonata_farm_sources = HashMap::new();
+        sonata_farm_sources.insert(
+            "dream_of_the_lost".to_string(),
+            EchoFarmSource::NightmareNest,
+        );
+        sonata_farm_sources.insert(
+            "sun_sinking_eclipse".to_string(),
+            EchoFarmSource::TacetFieldOrGateways,
+        );
+
+        // Moderate stock: 80 Premium Sealed Tubes (= 400,000 Echo EXP) & 300 Tuners.
+        let report = generate_account_roadmap(&AccountRoadmapInput {
+            resonators: vec![nest_carry, legacy_sub],
+            owned_weapons: weapons,
+            reported_owned_weapon_count: Some(2),
+            echoes,
+            resources: AccountResourceStock {
+                echo_exp: 80,
+                premium_tuners: 300,
+                ..AccountResourceStock::default()
+            },
+            mode: AccountRoadmapMode::FocusTeam,
+            focus_member_ids: vec!["phro_plan".to_string(), "havoc_sub".to_string()],
+            rotation_style: RotationStyle::Standard,
+            gear_sharing_policy: GearSharingPolicy::StrictNoShare,
+            stopping_profile: EchoStoppingProfile::Balanced,
+            echo_upgrade_policy: EchoUpgradePolicy::Auto,
+            sonata_farm_sources,
+            target_team_count: Some(1),
+            target_clear_dps: 38_000.0,
+            safety_margin_pct: 15.0,
+            enemy: EnemyProfile::standard(100, 0.10),
+            initial_warnings: Vec::new(),
+        })
+        .expect("roadmap with echo farming plan");
+
+        let plan = &report.echo_farming_plan;
+        assert_eq!(plan.selected_policy, EchoUpgradePolicy::Auto);
+        assert_eq!(plan.strategy_overview.len(), 5);
+        assert_eq!(
+            plan.total_slots_to_farm,
+            report.tune_stock_echo_count + report.refarm_echo_count
+        );
+        assert!(plan.total_slots_to_farm >= 8);
+
+        let group_keys: Vec<&str> = plan
+            .routine_groups
+            .iter()
+            .map(|g| g.group_key.as_str())
+            .collect();
+        assert!(
+            group_keys.contains(&"tune_owned_stock"),
+            "expected tune_owned_stock group, got {group_keys:?}"
+        );
+        assert!(
+            group_keys.contains(&"nightmare_nest"),
+            "expected nightmare_nest group, got {group_keys:?}"
+        );
+        assert!(
+            group_keys.contains(&"nightmare_boss"),
+            "expected nightmare_boss group, got {group_keys:?}"
+        );
+        assert!(
+            group_keys.contains(&"tacet_field_gateways"),
+            "expected tacet_field_gateways group, got {group_keys:?}"
+        );
+
+        // Verify Auto picks EcoPlus10 for NightmareBoss/NightmareNest under moderate stock,
+        // and FastPlus20 for Hard legacy Cost-3 Elemental!
+        let nest_group = plan
+            .routine_groups
+            .iter()
+            .find(|g| g.group_key == "nightmare_nest")
+            .unwrap();
+        assert_eq!(nest_group.total_expected_waveplates, 0);
+        assert!(nest_group
+            .slots
+            .iter()
+            .all(|s| s.recommended_policy == EchoUpgradePolicy::EcoPlus10));
+
+        let tacet_group = plan
+            .routine_groups
+            .iter()
+            .find(|g| g.group_key == "tacet_field_gateways")
+            .unwrap();
+        assert!(tacet_group.total_expected_waveplates > 0);
+        let hard_c3 = tacet_group
+            .slots
+            .iter()
+            .find(|s| s.cost == EchoCost::Cost3 && s.farm_difficulty == EchoFarmDifficulty::Hard)
+            .expect("expected Hard Cost-3 Elemental slot in Tacet Field group");
+        assert_eq!(hard_c3.recommended_policy, EchoUpgradePolicy::FastPlus20);
+
+        // Verify stock coverage percentages match available stock / total expected!
+        assert_eq!(plan.stock_echo_exp_available, 400_000);
+        assert_eq!(plan.stock_tuners_available, 300);
+        assert!(plan.stock_echo_exp_coverage_pct > 0.0 && plan.stock_echo_exp_coverage_pct < 100.0);
+        assert!(plan.stock_tuners_coverage_pct > 0.0 && plan.stock_tuners_coverage_pct < 100.0);
+
+        // Verify strategy_overview EXP is strictly monotonic across the 5 concrete policies!
+        for pair in plan.strategy_overview.windows(2) {
+            assert!(pair[0].expected_net_echo_exp < pair[1].expected_net_echo_exp);
+        }
     }
 }

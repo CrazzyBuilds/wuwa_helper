@@ -8,7 +8,7 @@ use std::path::Path;
 
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
-use wuwa_domain::echo::{EchoCost, SubstatKind};
+use wuwa_domain::echo::{EchoCost, EchoFarmSource, SubstatKind};
 use wuwa_domain::error::DomainError;
 use wuwa_domain::model::{DamageKind, Element, ResonatorStats, ScalingStat, WeaponStats};
 use wuwa_domain::stats::ActiveBuffs;
@@ -97,6 +97,9 @@ pub struct SonataSetDefinition {
     pub five_piece_effect: String,
     /// Primary element boosted by this Sonata set, if element-specific.
     pub element_bonus: Option<Element>,
+    /// Primary farming source for `+0` Echoes of this set (`"nightmare_nest"`, `"nightmare_boss"`, `"tacet_field_or_gateways"`, `"overworld_route"`).
+    #[serde(default)]
+    pub farm_source: Option<String>,
 }
 
 impl SonataSetDefinition {
@@ -112,6 +115,14 @@ impl SonataSetDefinition {
     pub fn is_three_piece_set(&self) -> bool {
         self.two_piece_effect.starts_with("3-Piece Set")
             || self.five_piece_effect.starts_with("3-Piece Set")
+    }
+
+    /// Parses the optional `farm_source` metadata string into [`EchoFarmSource`].
+    #[must_use]
+    pub fn echo_farm_source(&self) -> Option<EchoFarmSource> {
+        self.farm_source
+            .as_deref()
+            .and_then(EchoFarmSource::from_str_key)
     }
 }
 
@@ -544,6 +555,14 @@ fn validate_sonata_sets(sets: &[SonataSetDefinition]) -> Result<(), DataError> {
         validate_non_empty(&set.id, "name", &set.name)?;
         validate_non_empty(&set.id, "two_piece_effect", &set.two_piece_effect)?;
         validate_non_empty(&set.id, "five_piece_effect", &set.five_piece_effect)?;
+        if let Some(ref raw_source) = set.farm_source {
+            if EchoFarmSource::from_str_key(raw_source).is_none() {
+                return Err(DataError::Validation(format!(
+                    "sonata_set '{}': invalid farm_source '{raw_source}' (expected nightmare_nest, nightmare_boss, tacet_field_or_gateways, or overworld_route)",
+                    set.id
+                )));
+            }
+        }
     }
     Ok(())
 }

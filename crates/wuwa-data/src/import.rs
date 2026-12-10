@@ -8065,6 +8065,7 @@ QHP 8.6%
                 two_piece_effect: "Glacio DMG +10%.".to_string(),
                 five_piece_effect: "Glacio DMG +30%.".to_string(),
                 element_bonus: Some(Element::Glacio),
+                farm_source: None,
             });
 
         let ocr = r#"

@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 import type {
   AccountRoadmapReport,
   AccountRoadmapRequest,
+  EchoFarmingPlanReport,
   SavedResonatorBuild,
   SavedTeam,
   StaticCatalogResponse,
@@ -264,6 +265,205 @@ const SAMPLE_REPORT: AccountRoadmapReport = {
   warnings: ["Stock de Crystal Solvents non consommé automatiquement."],
 };
 
+const SAMPLE_ECHO_FARMING_PLAN: EchoFarmingPlanReport = {
+  selected_policy: "auto",
+  strategy_overview: [
+    {
+      policy: "ultra_eco_plus5",
+      label_fr: "Gros farm (+5)",
+      cutoff_label: "+5",
+      rule_fr: "+5 : garder uniquement si Crit (sinon recycler). +15 : garder si ≥1 Crit.",
+      success_probability_pct: 5.1,
+      expected_echoes_needed: 46.2,
+      expected_net_echo_exp: 680_000,
+      expected_net_premium_tubes: 136,
+      expected_net_tuners: 510,
+      expected_waveplates: 480,
+      expected_farm_minutes: 95.0,
+      is_recommended: false,
+    },
+    {
+      policy: "eco_plus10",
+      label_fr: "Économe (+10)",
+      cutoff_label: "+10",
+      rule_fr:
+        "+10 : garder uniquement si ≥1 Crit (sinon recycler). +15 : continuer si Double Crit atteignable.",
+      success_probability_pct: 9.4,
+      expected_echoes_needed: 31.5,
+      expected_net_echo_exp: 820_000,
+      expected_net_premium_tubes: 164,
+      expected_net_tuners: 620,
+      expected_waveplates: 360,
+      expected_farm_minutes: 62.0,
+      is_recommended: true,
+    },
+    {
+      policy: "balanced_plus15",
+      label_fr: "Équilibré (+10/+15)",
+      cutoff_label: "+15",
+      rule_fr: "+10 : garder si Crit ou substat utile. +15 : couper si 0 Crit.",
+      success_probability_pct: 12.6,
+      expected_echoes_needed: 24.0,
+      expected_net_echo_exp: 990_000,
+      expected_net_premium_tubes: 198,
+      expected_net_tuners: 790,
+      expected_waveplates: 300,
+      expected_farm_minutes: 48.0,
+      is_recommended: false,
+    },
+    {
+      policy: "fast_plus20",
+      label_fr: "Rapide (+20)",
+      cutoff_label: "+20",
+      rule_fr: "Pousser jusqu'à +20/+25 : recycler uniquement à +20 si 0 Crit.",
+      success_probability_pct: 15.1,
+      expected_echoes_needed: 19.8,
+      expected_net_echo_exp: 1_250_000,
+      expected_net_premium_tubes: 250,
+      expected_net_tuners: 1_040,
+      expected_waveplates: 240,
+      expected_farm_minutes: 39.0,
+      is_recommended: false,
+    },
+    {
+      policy: "rush_plus25",
+      label_fr: "Rush (+25 direct)",
+      cutoff_label: "+25",
+      rule_fr: "Monter chaque pièce +0 directement jusqu'à +25 sans jamais couper avant la fin.",
+      success_probability_pct: 15.8,
+      expected_echoes_needed: 18.5,
+      expected_net_echo_exp: 1_540_000,
+      expected_net_premium_tubes: 308,
+      expected_net_tuners: 1_310,
+      expected_waveplates: 240,
+      expected_farm_minutes: 36.0,
+      is_recommended: false,
+    },
+  ],
+  routine_groups: [
+    {
+      group_key: "tune_owned_stock",
+      title_fr: "Stock +0 à tuner",
+      subtitle_fr:
+        "Échos +0 déjà dans votre sac : tunez-les en priorité avant toute dépense de WP.",
+      waveplates_label: "0 WP",
+      total_expected_plus0_echoes: 8.5,
+      total_expected_waveplates: 0,
+      total_expected_farm_minutes: 0,
+      slots: [
+        {
+          resonator_id: "camellya",
+          resonator_name: "Camellya",
+          team_index: 2,
+          slot_index: 2,
+          cost: "Cost3",
+          sonata_set: "Havoc Eclipse",
+          target_main_stat: { ElementalDmg: "Havoc" },
+          current_rv_pct: 46.0,
+          verdict: "tune_owned_stock",
+          farm_source: "tacet_field_or_gateways",
+          farm_difficulty: "hard",
+          upgrade_goal: "double_crit",
+          recommended_policy: "balanced_plus15",
+          tuning_rule_fr: "+10 : garder si Crit ou substat utile. +15 : couper si 0 Crit.",
+          owned_plus0_count: 4,
+          expected_echoes_needed: 8.5,
+          expected_net_echo_exp: 310_000,
+          expected_net_tuners: 260,
+          expected_waveplates: 0,
+          expected_farm_minutes: 0,
+          marginal_team_dps_pct_per_1000_wp: 1.85,
+        },
+      ],
+    },
+    {
+      group_key: "nightmare_nest",
+      title_fr: "Nids Cauchemar (0 WP)",
+      subtitle_fr: "Farm quotidien gratuit (36 drops / jour, 0 WP) : idéal pour cutoff +5 ou +10.",
+      waveplates_label: "0 WP",
+      total_expected_plus0_echoes: 12.0,
+      total_expected_waveplates: 0,
+      total_expected_farm_minutes: 18.0,
+      slots: [
+        {
+          resonator_id: "phrolova",
+          resonator_name: "Phrolova",
+          team_index: 1,
+          slot_index: 4,
+          cost: "Cost1",
+          sonata_set: "Dream of the Lost",
+          target_main_stat: "AtkPct",
+          current_rv_pct: 38.0,
+          verdict: "refarm_priority",
+          farm_source: "nightmare_nest",
+          farm_difficulty: "very_easy",
+          upgrade_goal: "double_crit",
+          recommended_policy: "ultra_eco_plus5",
+          tuning_rule_fr:
+            "+5 : garder uniquement si Crit (sinon recycler). +15 : garder si ≥1 Crit.",
+          owned_plus0_count: 0,
+          expected_echoes_needed: 12.0,
+          expected_net_echo_exp: 220_000,
+          expected_net_tuners: 180,
+          expected_waveplates: 0,
+          expected_farm_minutes: 18.0,
+          marginal_team_dps_pct_per_1000_wp: 1.42,
+        },
+      ],
+    },
+    {
+      group_key: "tacet_field_gateways",
+      title_fr: "Champs Tacets / Mille Portes (60 WP)",
+      subtitle_fr:
+        "Source payante en Waveplates : visez des cutoffs +10/+15 pour économiser les +0.",
+      waveplates_label: "60 WP / run",
+      total_expected_plus0_echoes: 11.0,
+      total_expected_waveplates: 360,
+      total_expected_farm_minutes: 24.0,
+      slots: [
+        {
+          resonator_id: "sanhua",
+          resonator_name: "Sanhua",
+          team_index: 2,
+          slot_index: 4,
+          cost: "Cost1",
+          sonata_set: "Moonlit Clouds",
+          target_main_stat: "AtkPct",
+          current_rv_pct: 32.0,
+          verdict: "refarm_priority",
+          farm_source: "tacet_field_or_gateways",
+          farm_difficulty: "moderate",
+          upgrade_goal: "double_crit",
+          recommended_policy: "eco_plus10",
+          tuning_rule_fr: "+10 : garder uniquement si ≥1 Crit (sinon recycler).",
+          owned_plus0_count: 0,
+          expected_echoes_needed: 11.0,
+          expected_net_echo_exp: 290_000,
+          expected_net_tuners: 180,
+          expected_waveplates: 360,
+          expected_farm_minutes: 24.0,
+          marginal_team_dps_pct_per_1000_wp: 1.12,
+        },
+      ],
+    },
+  ],
+  total_slots_to_farm: 3,
+  total_expected_plus0_echoes: 31.5,
+  total_expected_net_echo_exp: 820_000,
+  total_expected_net_tuners: 620,
+  total_expected_waveplates: 360,
+  total_expected_farm_minutes: 42.0,
+  stock_echo_exp_available: 615_000,
+  stock_tuners_available: 496,
+  stock_echo_exp_coverage_pct: 75.0,
+  stock_tuners_coverage_pct: 80.0,
+};
+
+const SAMPLE_REPORT_WITH_FARMING_PLAN: AccountRoadmapReport = {
+  ...SAMPLE_REPORT,
+  echo_farming_plan: SAMPLE_ECHO_FARMING_PLAN,
+};
+
 describe("AccountRoadmapSection", () => {
   it("renders Team Readiness cards, Net Shopping List, ranked Actions, and Echo Diagnostics", async () => {
     const mockGenerate = vi
@@ -376,6 +576,7 @@ describe("AccountRoadmapSection", () => {
       rotation_style: "standard",
       gear_sharing_policy: "toa_swap_between_teams",
       stopping_profile: "balanced",
+      echo_upgrade_policy: "auto",
     });
 
     // Switch to Focus 1 Team (defaults to Meilleure team auto -> no focus_member_ids)
@@ -388,6 +589,7 @@ describe("AccountRoadmapSection", () => {
       rotation_style: "standard",
       gear_sharing_policy: "toa_swap_between_teams",
       stopping_profile: "balanced",
+      echo_upgrade_policy: "auto",
     });
 
     // Select a saved team in Focus 1 Team selector
@@ -401,6 +603,7 @@ describe("AccountRoadmapSection", () => {
       rotation_style: "standard",
       gear_sharing_policy: "toa_swap_between_teams",
       stopping_profile: "balanced",
+      echo_upgrade_policy: "auto",
     });
 
     // Switch to Compte Global (focus_member_ids no longer sent)
@@ -413,6 +616,7 @@ describe("AccountRoadmapSection", () => {
       rotation_style: "standard",
       gear_sharing_policy: "toa_swap_between_teams",
       stopping_profile: "balanced",
+      echo_upgrade_policy: "auto",
     });
 
     // Switch stopping profile to Économe (resource_saver)
@@ -425,6 +629,7 @@ describe("AccountRoadmapSection", () => {
       rotation_style: "standard",
       gear_sharing_policy: "toa_swap_between_teams",
       stopping_profile: "resource_saver",
+      echo_upgrade_policy: "auto",
     });
 
     // Switch stopping profile to Min-Max (min_max) + Quickswap + Strict
@@ -445,6 +650,7 @@ describe("AccountRoadmapSection", () => {
       rotation_style: "quickswap",
       gear_sharing_policy: "strict_no_share",
       stopping_profile: "min_max",
+      echo_upgrade_policy: "auto",
     });
 
     // Switch back to ToA Multi-Teams
@@ -457,6 +663,7 @@ describe("AccountRoadmapSection", () => {
       rotation_style: "quickswap",
       gear_sharing_policy: "strict_no_share",
       stopping_profile: "min_max",
+      echo_upgrade_policy: "auto",
     });
   });
 
@@ -574,6 +781,7 @@ describe("AccountRoadmapSection", () => {
         rotation_style: "standard",
         gear_sharing_policy: "toa_swap_between_teams",
         stopping_profile: "balanced",
+        echo_upgrade_policy: "auto",
       });
     });
 
@@ -600,6 +808,7 @@ describe("AccountRoadmapSection", () => {
         rotation_style: "standard",
         gear_sharing_policy: "toa_swap_between_teams",
         stopping_profile: "balanced",
+        echo_upgrade_policy: "auto",
       });
     });
     expect(focusSelect.selectedOptions[0]?.textContent).toContain("Cartethyia Aero Erosion");
@@ -688,5 +897,188 @@ describe("AccountRoadmapSection", () => {
         title: "Roadmap copiée (Markdown)",
       }),
     );
+  });
+
+  it("renders Echo Farming Plan KPIs, 5-strategy comparison table, grouped routines, and updates echo_upgrade_policy via select and table action", async () => {
+    const user = userEvent.setup();
+    const mockGenerate = vi
+      .fn<(request: AccountRoadmapRequest) => Promise<AccountRoadmapReport>>()
+      .mockImplementation(async (request) => ({
+        ...SAMPLE_REPORT_WITH_FARMING_PLAN,
+        echo_farming_plan: {
+          ...SAMPLE_ECHO_FARMING_PLAN,
+          selected_policy: request.echo_upgrade_policy ?? "auto",
+        },
+      }));
+
+    render(
+      <AccountRoadmapSection
+        catalog={SAMPLE_CATALOG}
+        savedBuilds={SAMPLE_SAVED_BUILDS}
+        savedTeams={SAMPLE_SAVED_TEAMS}
+        onGenerateAccountRoadmap={mockGenerate}
+      />,
+    );
+
+    // Initial request sends echo_upgrade_policy: "auto"
+    await waitFor(() => {
+      expect(mockGenerate).toHaveBeenCalledTimes(1);
+    });
+    expect(mockGenerate).toHaveBeenLastCalledWith(
+      expect.objectContaining({ echo_upgrade_policy: "auto" }),
+    );
+
+    const farmSection = await screen.findByTestId("echo-farming-plan-section");
+
+    // KPI strip with stock coverage
+    expect(within(farmSection).getByTestId("echo-farm-kpi-slots")).toHaveTextContent("3");
+    expect(within(farmSection).getByTestId("echo-farm-kpi-slots")).toHaveTextContent("~31.5");
+    expect(within(farmSection).getByTestId("echo-farm-kpi-exp")).toHaveTextContent(
+      /820[\s\u202f,]?000 EXP/,
+    );
+    expect(within(farmSection).getByTestId("echo-farm-kpi-exp")).toHaveTextContent(
+      "75% couvert par stock",
+    );
+    expect(within(farmSection).getByTestId("echo-farm-kpi-tuners")).toHaveTextContent("620 Tuners");
+    expect(within(farmSection).getByTestId("echo-farm-kpi-tuners")).toHaveTextContent(
+      "80% couvert par stock",
+    );
+    expect(within(farmSection).getByTestId("echo-farm-kpi-wp-time")).toHaveTextContent("360 WP");
+    expect(within(farmSection).getByTestId("echo-farm-kpi-wp-time")).toHaveTextContent("~42 min");
+
+    // 5 strategy comparison rows (+5..+25) + Recommandé badge
+    const table = within(farmSection).getByTestId("echo-strategy-comparison-table");
+    expect(within(table).getByTestId("echo-strategy-row-ultra_eco_plus5")).toHaveTextContent("+5");
+    expect(within(table).getByTestId("echo-strategy-row-eco_plus10")).toHaveTextContent("+10");
+    expect(within(table).getByTestId("echo-strategy-recommended-eco_plus10")).toHaveTextContent(
+      "Recommandé",
+    );
+    expect(within(table).getByTestId("echo-strategy-row-balanced_plus15")).toHaveTextContent("+15");
+    expect(within(table).getByTestId("echo-strategy-row-fast_plus20")).toHaveTextContent("+20");
+    expect(within(table).getByTestId("echo-strategy-row-rush_plus25")).toHaveTextContent("+25");
+
+    // Grouped farm routines (tune_owned_stock, nightmare_nest, tacet_field_gateways)
+    const groupsContainer = within(farmSection).getByTestId("echo-farm-routine-groups");
+    const stockGroup = within(groupsContainer).getByTestId("echo-farm-group-tune_owned_stock");
+    expect(stockGroup).toHaveTextContent("Stock +0 à tuner");
+    expect(stockGroup).toHaveTextContent("0 WP");
+    expect(within(stockGroup).getByTestId("echo-farm-slot-camellya-2")).toHaveTextContent(
+      "Havoc Eclipse",
+    );
+    expect(within(stockGroup).getByTestId("echo-farm-slot-camellya-2")).toHaveTextContent(
+      "Havoc DMG",
+    );
+    expect(within(stockGroup).getByTestId("echo-farm-difficulty-camellya-2")).toHaveTextContent(
+      "Difficile",
+    );
+    expect(within(stockGroup).getByTestId("echo-farm-slot-camellya-2")).toHaveTextContent(
+      "Stock +0 ×4",
+    );
+    expect(within(stockGroup).getByTestId("echo-farm-slot-camellya-2")).toHaveTextContent(
+      "+10 : garder si Crit ou substat utile. +15 : couper si 0 Crit.",
+    );
+
+    const nestGroup = within(groupsContainer).getByTestId("echo-farm-group-nightmare_nest");
+    expect(nestGroup).toHaveTextContent("Nids Cauchemar (0 WP)");
+    expect(within(nestGroup).getByTestId("echo-farm-difficulty-phrolova-4")).toHaveTextContent(
+      "Très facile",
+    );
+    expect(within(nestGroup).getByTestId("echo-farm-cutoff-phrolova-4")).toHaveTextContent(
+      "Cutoff +5",
+    );
+
+    const tacetGroup = within(groupsContainer).getByTestId("echo-farm-group-tacet_field_gateways");
+    expect(tacetGroup).toHaveTextContent("Champs Tacets / Mille Portes (60 WP)");
+    expect(tacetGroup).toHaveTextContent("60 WP / run");
+    expect(within(tacetGroup).getByTestId("echo-farm-difficulty-sanhua-4")).toHaveTextContent(
+      "Modéré",
+    );
+    expect(within(tacetGroup).getByTestId("echo-farm-slot-sanhua-4")).toHaveTextContent(
+      "+10 : garder uniquement si ≥1 Crit (sinon recycler).",
+    );
+
+    // Switch strategy via the <select>
+    const policySelect = screen.getByTestId("roadmap-echo-upgrade-policy-select");
+    await user.selectOptions(policySelect, "ultra_eco_plus5");
+    await waitFor(() => {
+      expect(mockGenerate).toHaveBeenCalledTimes(2);
+    });
+    expect(mockGenerate).toHaveBeenLastCalledWith(
+      expect.objectContaining({ echo_upgrade_policy: "ultra_eco_plus5" }),
+    );
+    expect(await screen.findByTestId("echo-strategy-active-ultra_eco_plus5")).toHaveTextContent(
+      "Actif",
+    );
+
+    // Switch strategy by clicking a row action button in the 5-strategy comparison table
+    await user.click(screen.getByTestId("echo-strategy-select-fast_plus20"));
+    await waitFor(() => {
+      expect(mockGenerate).toHaveBeenCalledTimes(3);
+    });
+    expect(mockGenerate).toHaveBeenLastCalledWith(
+      expect.objectContaining({ echo_upgrade_policy: "fast_plus20" }),
+    );
+    expect((policySelect as HTMLSelectElement).value).toBe("fast_plus20");
+    expect(await screen.findByTestId("echo-strategy-active-fast_plus20")).toHaveTextContent(
+      "Actif",
+    );
+
+    // Reset back to Auto
+    await user.click(screen.getByTestId("echo-strategy-reset-auto-btn"));
+    await waitFor(() => {
+      expect(mockGenerate).toHaveBeenCalledTimes(4);
+    });
+    expect(mockGenerate).toHaveBeenLastCalledWith(
+      expect.objectContaining({ echo_upgrade_policy: "auto" }),
+    );
+  });
+
+  it("renders positive empty state when total_slots_to_farm is 0 and formats Echo Farming Plan in Markdown export", async () => {
+    const emptyPlanReport: AccountRoadmapReport = {
+      ...SAMPLE_REPORT,
+      echo_farming_plan: {
+        ...SAMPLE_ECHO_FARMING_PLAN,
+        routine_groups: [],
+        total_slots_to_farm: 0,
+        total_expected_plus0_echoes: 0,
+        total_expected_net_echo_exp: 0,
+        total_expected_net_tuners: 0,
+        total_expected_waveplates: 0,
+        total_expected_farm_minutes: 0,
+        stock_echo_exp_coverage_pct: 100,
+        stock_tuners_coverage_pct: 100,
+      },
+    };
+
+    const mockGenerate = vi
+      .fn<(request: AccountRoadmapRequest) => Promise<AccountRoadmapReport>>()
+      .mockResolvedValue(emptyPlanReport);
+
+    render(
+      <AccountRoadmapSection
+        catalog={SAMPLE_CATALOG}
+        savedBuilds={SAMPLE_SAVED_BUILDS}
+        savedTeams={SAMPLE_SAVED_TEAMS}
+        onGenerateAccountRoadmap={mockGenerate}
+      />,
+    );
+
+    expect(await screen.findByTestId("echo-farm-plan-empty")).toHaveTextContent(
+      "Tous vos slots d'Échos sont déjà « Suffisant ✓ » selon votre seuil d'arrêt !",
+    );
+
+    // Markdown export includes Echo Farming Plan section with policy, stock coverage %, and routine groups
+    const markdown = formatAccountRoadmapMarkdown(SAMPLE_REPORT_WITH_FARMING_PLAN);
+    expect(markdown).toContain("## Plan de Farm & d'Upgrade d'Échos");
+    expect(markdown).toContain("Auto (Stock + Source)");
+    expect(markdown).toContain("75% couvert");
+    expect(markdown).toContain("80% couvert");
+    expect(markdown).toContain("### Stock +0 à tuner");
+    expect(markdown).toContain("### Nids Cauchemar (0 WP)");
+    expect(markdown).toContain("### Champs Tacets / Mille Portes (60 WP)");
+    expect(markdown).toContain("Camellya (T2 · #2)");
+    expect(markdown).toContain("Havoc DMG");
+    expect(markdown).toContain("Cutoff **+15**");
+    expect(markdown).toContain("+10 : garder si Crit ou substat utile. +15 : couper si 0 Crit.");
   });
 });
