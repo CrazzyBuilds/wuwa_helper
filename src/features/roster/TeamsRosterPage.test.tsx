@@ -2761,9 +2761,9 @@ describe("TeamsRosterPage", () => {
     // Default sub-tab remains "roster"
     expect(screen.getByTestId("roster-subtab-roster")).toHaveAttribute("aria-selected", "true");
 
-    // Switch to Armes & Ressources sub-tab
+    // Switch to Armes & Import Vidéo sub-tab
     const accountTab = screen.getByTestId("roster-subtab-account");
-    expect(accountTab).toHaveTextContent("Armes & Ressources");
+    expect(accountTab).toHaveTextContent("Armes & Import Vidéo");
     await user.click(accountTab);
 
     expect(accountTab).toHaveAttribute("aria-selected", "true");
@@ -2936,7 +2936,7 @@ describe("TeamsRosterPage", () => {
     await screen.findByTestId("build-card-phrolova");
 
     const recommenderTab = screen.getByTestId("roster-subtab-recommender");
-    expect(recommenderTab).toHaveTextContent("Recommandations Teams");
+    expect(recommenderTab).toHaveTextContent("Meilleures Teams");
     await user.click(recommenderTab);
 
     expect(recommenderTab).toHaveAttribute("aria-selected", "true");

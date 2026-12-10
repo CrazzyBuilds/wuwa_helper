@@ -1,6 +1,8 @@
 import { listen } from "@tauri-apps/api/event";
 import { type ChangeEvent, type FormEvent, useCallback, useEffect, useMemo, useState } from "react";
 import type { NotifyToastFn } from "../../shared/DashboardToastStack";
+import { ItemAssetIcon, useLocalAssets } from "../../shared/LocalAssetsContext";
+import { NavIcon, RarityBadge, WeaponTypeIcon } from "../../shared/WuWaIcons";
 import {
   type AccountResources,
   type FullProfileImportSummary,
@@ -377,6 +379,21 @@ export function AccountInventorySection({
 }: AccountInventorySectionProps) {
   const catalogWeapons = catalog?.weapons ?? [];
   const catalogResonators = catalog?.resonators ?? [];
+  const {
+    status: localAssetsStatus,
+    loading: localAssetsLoading,
+    error: localAssetsError,
+    setDirectory: setLocalAssetsDirectory,
+  } = useLocalAssets();
+
+  const [localAssetsDirInput, setLocalAssetsDirInput] = useState<string>(
+    () => localAssetsStatus.dir ?? "",
+  );
+  const [localAssetsActionError, setLocalAssetsActionError] = useState<string | null>(null);
+
+  useEffect(() => {
+    setLocalAssetsDirInput(localAssetsStatus.dir ?? "");
+  }, [localAssetsStatus.dir]);
 
   const weaponById = useMemo(
     () => new Map(catalogWeapons.map((weapon) => [weapon.id, weapon])),
@@ -955,6 +972,48 @@ export function AccountInventorySection({
     }
   };
 
+  const handleApplyLocalAssetsDir = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    setLocalAssetsActionError(null);
+    const trimmed = localAssetsDirInput.trim();
+    try {
+      const next = await setLocalAssetsDirectory(trimmed || null);
+      const totalFound =
+        next.counts.resonators + next.counts.weapons + next.counts.echoes + next.counts.sonatas;
+      onNotify?.({
+        tone: trimmed && !next.exists ? "info" : "success",
+        title: trimmed ? "Pack d'assets local mis à jour" : "Pack d'assets local effacé",
+        detail: trimmed
+          ? next.exists
+            ? `${totalFound} asset(s) détecté(s)`
+            : "Dossier introuvable — vérifiez le chemin"
+          : "Retour aux monogrammes & icônes SVG intégrés",
+      });
+    } catch (err) {
+      setLocalAssetsActionError(parseIpcError(err).message);
+    }
+  };
+
+  const handleClearLocalAssetsDir = async () => {
+    setLocalAssetsActionError(null);
+    try {
+      await setLocalAssetsDirectory(null);
+      setLocalAssetsDirInput("");
+      onNotify?.({
+        tone: "info",
+        title: "Pack d'assets local effacé",
+      });
+    } catch (err) {
+      setLocalAssetsActionError(parseIpcError(err).message);
+    }
+  };
+
+  const totalLocalAssetsCount =
+    localAssetsStatus.counts.resonators +
+    localAssetsStatus.counts.weapons +
+    localAssetsStatus.counts.echoes +
+    localAssetsStatus.counts.sonatas;
+
   const resourceModeLabel = resources.mode === "detailed" ? "Détaillé" : "Rapide";
 
   return (
@@ -1087,38 +1146,126 @@ export function AccountInventorySection({
           </div>
         )}
 
-        <details className="expert-drawer field-spaced">
-          <summary>Restaurer une sauvegarde complète (.json)</summary>
-          <form className="page-stack field-spaced" onSubmit={(e) => void handleImportProfile(e)}>
-            <div className="field">
-              <label htmlFor="account-profile-file">Fichier JSON de sauvegarde</label>
-              <input
-                id="account-profile-file"
-                type="file"
-                accept=".json,application/json"
-                onChange={(e) => void handleProfileFileSelect(e)}
-              />
-            </div>
-            <div className="field">
-              <label htmlFor="account-profile-json">Contenu JSON du profil</label>
-              <textarea
-                id="account-profile-json"
-                rows={3}
-                value={profileImportText}
-                placeholder='{"schema_version":"wuwa_helper_profile_v1", ...}'
-                onChange={(e) => setProfileImportText(e.target.value)}
-              />
-            </div>
-            <div className="action-group">
-              <button
-                type="submit"
-                className="btn btn-sm btn-primary"
-                disabled={isImportingProfile}
+        <details className="ux-drawer field-spaced" data-testid="local-assets-drawer">
+          <summary className="ux-drawer-summary">
+            <span className="ux-drawer-title">
+              <NavIcon kind="folder" size={15} />
+              <span>Pack d'assets local (optionnel — portraits &amp; icônes)</span>
+            </span>
+            <span className="ux-drawer-badge" data-testid="local-assets-summary-badge">
+              {localAssetsStatus.dir
+                ? localAssetsStatus.exists
+                  ? `${totalLocalAssetsCount} asset(s)`
+                  : "Dossier introuvable"
+                : "Optionnel"}
+            </span>
+          </summary>
+
+          <div className="ux-drawer-body local-assets-drawer-body">
+            <form className="local-assets-form" onSubmit={(e) => void handleApplyLocalAssetsDir(e)}>
+              <div className="field local-assets-path-field">
+                <label htmlFor="local-assets-dir-input">Dossier du pack d'assets local</label>
+                <input
+                  id="local-assets-dir-input"
+                  data-testid="local-assets-dir-input"
+                  type="text"
+                  placeholder="C:\Users\...\wuwa-assets"
+                  value={localAssetsDirInput}
+                  onChange={(e) => setLocalAssetsDirInput(e.target.value)}
+                />
+              </div>
+              <div className="action-group">
+                <button
+                  type="submit"
+                  className="btn btn-sm btn-primary"
+                  data-testid="local-assets-apply-btn"
+                  disabled={localAssetsLoading}
+                >
+                  {localAssetsLoading ? "Analyse..." : "Appliquer"}
+                </button>
+                {localAssetsStatus.dir && (
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    data-testid="local-assets-clear-btn"
+                    onClick={() => void handleClearLocalAssetsDir()}
+                    disabled={localAssetsLoading}
+                  >
+                    Effacer
+                  </button>
+                )}
+              </div>
+            </form>
+
+            <div className="local-assets-status-row">
+              <span
+                className={`local-assets-status-pill ${
+                  localAssetsStatus.dir && localAssetsStatus.exists
+                    ? "local-assets-status-pill--ok"
+                    : localAssetsStatus.dir && !localAssetsStatus.exists
+                      ? "local-assets-status-pill--warn"
+                      : ""
+                }`.trim()}
+                data-testid="local-assets-status-pill"
               >
-                {isImportingProfile ? "Importation..." : "Importer profil JSON"}
-              </button>
+                {localAssetsStatus.counts.resonators} persos · {localAssetsStatus.counts.weapons}{" "}
+                armes · {localAssetsStatus.counts.echoes} Échos · {localAssetsStatus.counts.sonatas}{" "}
+                Sonatas
+                {localAssetsStatus.dir && !localAssetsStatus.exists ? " (dossier introuvable)" : ""}
+              </span>
             </div>
-          </form>
+
+            {(localAssetsActionError || localAssetsError) && (
+              <div className="error-banner" role="alert" data-testid="local-assets-error">
+                <span>{localAssetsActionError ?? localAssetsError}</span>
+              </div>
+            )}
+
+            <p className="text-muted local-assets-hint">
+              Structure attendue : <code>resonators/&lt;id&gt;.png</code> ·{" "}
+              <code>weapons/&lt;id&gt;.png</code> · <code>echoes/&lt;id&gt;.png</code> ·{" "}
+              <code>sonatas/&lt;id&gt;.png</code>
+            </p>
+          </div>
+        </details>
+
+        <details className="ux-drawer field-spaced">
+          <summary className="ux-drawer-summary">
+            <span className="ux-drawer-title">⚙ Restaurer une sauvegarde complète (.json)</span>
+            <span className="ux-drawer-badge">Backup</span>
+          </summary>
+          <div className="ux-drawer-body">
+            <form className="page-stack" onSubmit={(e) => void handleImportProfile(e)}>
+              <div className="field">
+                <label htmlFor="account-profile-file">Fichier JSON de sauvegarde</label>
+                <input
+                  id="account-profile-file"
+                  type="file"
+                  accept=".json,application/json"
+                  onChange={(e) => void handleProfileFileSelect(e)}
+                />
+              </div>
+              <div className="field">
+                <label htmlFor="account-profile-json">Contenu JSON du profil</label>
+                <textarea
+                  id="account-profile-json"
+                  rows={3}
+                  value={profileImportText}
+                  placeholder='{"schema_version":"wuwa_helper_profile_v1", ...}'
+                  onChange={(e) => setProfileImportText(e.target.value)}
+                />
+              </div>
+              <div className="action-group">
+                <button
+                  type="submit"
+                  className="btn btn-sm btn-primary"
+                  disabled={isImportingProfile}
+                >
+                  {isImportingProfile ? "Importation..." : "Importer profil JSON"}
+                </button>
+              </div>
+            </form>
+          </div>
         </details>
       </section>
 
@@ -1572,13 +1719,29 @@ export function AccountInventorySection({
                   data-testid={`owned-weapon-card-${weapon.id}`}
                 >
                   <div className="roster-card-header">
-                    <div>
-                      <h3 className="echo-card-title">{weaponName}</h3>
-                      <div className="badge-row">
-                        <span className="badge-cost">Lv.{weapon.level}</span>
-                        <span className="badge-sonata">R{weapon.rank}</span>
-                        {def?.weapon_type && <span className="badge-cost">{def.weapon_type}</span>}
-                        {def?.rarity && <span className="badge-cost">{def.rarity}★</span>}
+                    <div className="weapon-card-head">
+                      <ItemAssetIcon
+                        category="weapons"
+                        itemId={weapon.weapon_id}
+                        alt={weaponName}
+                        size={28}
+                        fallback={<WeaponTypeIcon weaponType={def?.weapon_type ?? ""} size={20} />}
+                      />
+                      <div>
+                        <div className="weapon-row-main">
+                          <h3 className="echo-card-title">{weaponName}</h3>
+                          {def?.rarity && <RarityBadge rarity={def.rarity} compact />}
+                        </div>
+                        <div className="badge-row">
+                          <span className="badge-cost">Lv.{weapon.level}</span>
+                          <span className="badge-sonata">R{weapon.rank}</span>
+                          {def?.weapon_type && (
+                            <span className="badge-cost badge-icon-inline">
+                              <WeaponTypeIcon weaponType={def.weapon_type} size={12} />
+                              <span>{def.weapon_type}</span>
+                            </span>
+                          )}
+                        </div>
                       </div>
                     </div>
                   </div>

@@ -141,10 +141,10 @@ describe("App tabbed dashboard shell", () => {
       />,
     );
 
-    const tabInventory = screen.getByRole("tab", { name: "Échos" });
-    const tabTeams = screen.getByRole("tab", { name: "Persos & Équipes" });
-    const tabOptimizer = screen.getByRole("tab", { name: "Optimiseur" });
-    const tabTelemetry = screen.getByRole("tab", { name: "Runs ToA / WhiWa" });
+    const tabInventory = screen.getByRole("tab", { name: "Ma Box" });
+    const tabTeams = screen.getByRole("tab", { name: "Mes Équipes" });
+    const tabOptimizer = screen.getByRole("tab", { name: "Plan & Farm" });
+    const tabTelemetry = screen.getByRole("tab", { name: "Combat Live" });
 
     expect(tabInventory).toHaveAttribute("aria-selected", "true");
     expect(await screen.findByText(/Inventaire d'Échos/)).toBeInTheDocument();
@@ -155,10 +155,14 @@ describe("App tabbed dashboard shell", () => {
 
     await user.click(tabOptimizer);
     expect(tabOptimizer).toHaveAttribute("aria-selected", "true");
-    expect(await screen.findByTestId("optimizer-subtab-echoes")).toHaveAttribute(
+    expect(await screen.findByTestId("optimizer-subtab-roadmap")).toHaveAttribute(
       "aria-selected",
       "true",
     );
+    expect(await screen.findByTestId("account-roadmap-section")).toBeInTheDocument();
+
+    await user.click(screen.getByTestId("optimizer-subtab-echoes"));
+    expect(screen.getByTestId("optimizer-subtab-echoes")).toHaveAttribute("aria-selected", "true");
     expect(await screen.findByText(/Optimiseur combinatoire d'Échos/)).toBeInTheDocument();
 
     await user.click(screen.getByTestId("optimizer-subtab-comparator"));
@@ -195,7 +199,7 @@ describe("App tabbed dashboard shell", () => {
       />,
     );
 
-    expect(screen.getByRole("tab", { name: "Optimiseur" })).toHaveAttribute(
+    expect(screen.getByRole("tab", { name: "Plan & Farm" })).toHaveAttribute(
       "aria-selected",
       "true",
     );
@@ -217,7 +221,7 @@ describe("App tabbed dashboard shell", () => {
       />,
     );
 
-    expect(screen.getByRole("tab", { name: "Optimiseur" })).toHaveAttribute(
+    expect(screen.getByRole("tab", { name: "Plan & Farm" })).toHaveAttribute(
       "aria-selected",
       "true",
     );
@@ -287,7 +291,7 @@ describe("App tabbed dashboard shell", () => {
     });
     await user.click(sendButton);
 
-    expect(screen.getByRole("tab", { name: "Runs ToA / WhiWa" })).toHaveAttribute(
+    expect(screen.getByRole("tab", { name: "Combat Live" })).toHaveAttribute(
       "aria-selected",
       "true",
     );
@@ -520,9 +524,10 @@ describe("App tabbed dashboard shell", () => {
     expect(await screen.findByTestId("tab-badge-telemetry")).toHaveTextContent("3");
 
     // Accessible names remain seamlessly matchable by both exact and regex queries
-    expect(screen.getByRole("tab", { name: /^Échos$/i })).toBeInTheDocument();
-    expect(screen.getByRole("tab", { name: /^Persos & Équipes$/i })).toBeInTheDocument();
-    expect(screen.getByRole("tab", { name: /^Runs ToA \/ WhiWa$/i })).toBeInTheDocument();
+    expect(screen.getByRole("tab", { name: /^Ma Box$/i })).toBeInTheDocument();
+    expect(screen.getByRole("tab", { name: /^Mes Équipes$/i })).toBeInTheDocument();
+    expect(screen.getByRole("tab", { name: /^Plan & Farm$/i })).toBeInTheDocument();
+    expect(screen.getByRole("tab", { name: /^Combat Live$/i })).toBeInTheDocument();
   });
 
   it("shows unified bottom-right toast notifications on actions and dismisses them manually", async () => {
@@ -599,29 +604,29 @@ describe("App tabbed dashboard shell", () => {
     );
 
     const banner = await screen.findByTestId("quickstart-banner");
-    expect(banner).toHaveTextContent("Démarrage rapide");
-    expect(screen.getByTestId("quickstart-progress-pill")).toHaveTextContent("0 / 3 étapes");
-    expect(screen.getByTestId("quickstart-step-echoes")).toHaveTextContent(
-      "2 / 5 échos — F10 ou Watch & Scan",
-    );
+    expect(banner).toHaveAttribute("aria-label", "Démarrage rapide");
+    expect(screen.getByTestId("quickstart-progress-pill")).toHaveTextContent("0/3");
+    expect(screen.getByTestId("quickstart-step-echoes")).toHaveTextContent("1. Box & Échos");
+    expect(screen.getByTestId("quickstart-step-echoes")).toHaveTextContent("2/5");
+    expect(screen.getByTestId("quickstart-next-cta")).toHaveTextContent("Scanner Échos (F10) →");
 
-    // Step 2 switches to Persos & Équipes
+    // Step 2 switches to Mes Équipes
     await user.click(screen.getByTestId("quickstart-step-builds"));
-    expect(screen.getByRole("tab", { name: "Persos & Équipes" })).toHaveAttribute(
+    expect(screen.getByRole("tab", { name: "Mes Équipes" })).toHaveAttribute(
       "aria-selected",
       "true",
     );
 
-    // Step 3 switches to Runs ToA / WhiWa
+    // Step 3 switches to Combat Live
     await user.click(screen.getByTestId("quickstart-step-runs"));
-    expect(screen.getByRole("tab", { name: "Runs ToA / WhiWa" })).toHaveAttribute(
+    expect(screen.getByRole("tab", { name: "Combat Live" })).toHaveAttribute(
       "aria-selected",
       "true",
     );
 
-    // Step 1 navigates back to Échos and opens the scan sub-tab
+    // Step 1 navigates back to Ma Box and opens the scan sub-tab
     await user.click(screen.getByTestId("quickstart-step-echoes"));
-    expect(screen.getByRole("tab", { name: "Échos" })).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByRole("tab", { name: "Ma Box" })).toHaveAttribute("aria-selected", "true");
     expect(await screen.findByTestId("inventory-subtab-scan")).toHaveAttribute(
       "aria-selected",
       "true",
@@ -713,10 +718,10 @@ describe("App tabbed dashboard shell", () => {
       />,
     );
 
-    const tabInventory = screen.getByRole("tab", { name: "Échos" });
-    const tabTeams = screen.getByRole("tab", { name: "Persos & Équipes" });
-    const tabOptimizer = screen.getByRole("tab", { name: "Optimiseur" });
-    const tabTelemetry = screen.getByRole("tab", { name: "Runs ToA / WhiWa" });
+    const tabInventory = screen.getByRole("tab", { name: "Ma Box" });
+    const tabTeams = screen.getByRole("tab", { name: "Mes Équipes" });
+    const tabOptimizer = screen.getByRole("tab", { name: "Plan & Farm" });
+    const tabTelemetry = screen.getByRole("tab", { name: "Combat Live" });
 
     expect(tabInventory).toHaveAttribute("title", "Alt+1");
     expect(tabTeams).toHaveAttribute("title", "Alt+2");
@@ -776,11 +781,41 @@ describe("App tabbed dashboard shell", () => {
     expect(openRosterBtn).toHaveTextContent("Scanner Persos & Armes →");
     await user.click(openRosterBtn);
 
-    expect(screen.getByRole("tab", { name: "Persos & Équipes" })).toHaveAttribute(
+    expect(screen.getByRole("tab", { name: "Mes Équipes" })).toHaveAttribute(
       "aria-selected",
       "true",
     );
     const scannerDetails = await screen.findByTestId("roster-scanner-details");
     expect(scannerDetails).toHaveAttribute("open");
+  });
+
+  it("provides compact ? Raccourcis header popover and guided 4-step icons", () => {
+    render(
+      <App
+        catalog={EMPTY_CATALOG}
+        onListEchoes={vi.fn<() => Promise<Echo[]>>().mockResolvedValue([])}
+        onListResonatorBuilds={vi.fn<() => Promise<SavedResonatorBuild[]>>().mockResolvedValue([])}
+        onListTeams={vi.fn<() => Promise<SavedTeam[]>>().mockResolvedValue([])}
+        onListCombatRuns={vi
+          .fn<(limit: number) => Promise<CombatRunRecord[]>>()
+          .mockResolvedValue([])}
+      />,
+    );
+
+    const popover = screen.getByTestId("header-hotkey-popover");
+    expect(popover).not.toHaveAttribute("open");
+    expect(popover).toHaveTextContent("? Raccourcis");
+    expect(
+      screen.getByRole("tab", { name: "Ma Box" }).querySelector('[data-icon="nav-box"]'),
+    ).toBeTruthy();
+    expect(
+      screen.getByRole("tab", { name: "Mes Équipes" }).querySelector('[data-icon="nav-teams"]'),
+    ).toBeTruthy();
+    expect(
+      screen.getByRole("tab", { name: "Plan & Farm" }).querySelector('[data-icon="nav-plan"]'),
+    ).toBeTruthy();
+    expect(
+      screen.getByRole("tab", { name: "Combat Live" }).querySelector('[data-icon="nav-combat"]'),
+    ).toBeTruthy();
   });
 });

@@ -7684,3 +7684,632 @@ textarea:focus-visible,
     grid-template-columns: 1fr;
   }
 }
+
+/* ============================================================================
+ * Lot 36A: Vector SVG Icon Kit, Resonator Avatars, Rarity & Echo Cost Badges
+ * ============================================================================ */
+
+.wuwa-icon {
+  display: inline-block;
+  flex-shrink: 0;
+  vertical-align: middle;
+}
+
+.wuwa-avatar {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  border-radius: 50%;
+  background: radial-gradient(
+    circle at 30% 28%,
+    color-mix(in srgb, var(--avatar-elem-color, #38bdf8) 38%, #1e293b) 0%,
+    #0f172a 78%
+  );
+  border: 2px solid var(--border-subtle);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.35);
+  user-select: none;
+}
+
+.wuwa-avatar--rarity-5 {
+  border-color: #f3cf6b;
+  box-shadow: 0 0 0 1px rgba(243, 207, 107, 0.25), 0 2px 10px rgba(243, 207, 107, 0.2);
+}
+
+.wuwa-avatar--rarity-4 {
+  border-color: #c084fc;
+  box-shadow: 0 0 0 1px rgba(192, 132, 252, 0.25), 0 2px 8px rgba(168, 85, 247, 0.2);
+}
+
+.wuwa-avatar-img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  border-radius: 50%;
+  display: block;
+}
+
+.wuwa-avatar-monogram {
+  font-weight: 800;
+  letter-spacing: 0.03em;
+  line-height: 1;
+  color: var(--text-primary);
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.65);
+}
+
+.wuwa-avatar-pip {
+  position: absolute;
+  right: -3px;
+  bottom: -3px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 2px;
+  border-radius: 50%;
+  background: #0b0f17;
+  border: 1px solid rgba(148, 163, 184, 0.38);
+  line-height: 0;
+}
+
+.wuwa-item-asset-img {
+  display: inline-block;
+  flex-shrink: 0;
+  object-fit: contain;
+  border-radius: 4px;
+  vertical-align: middle;
+}
+
+.wuwa-item-asset-fallback {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  vertical-align: middle;
+}
+
+.rarity-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 0.72rem;
+  font-weight: 800;
+  line-height: 1.2;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+  border: 1px solid transparent;
+}
+
+.rarity-badge--compact {
+  padding: 1px 5px;
+  font-size: 0.66rem;
+}
+
+.rarity-badge--5 {
+  background: rgba(243, 207, 107, 0.16);
+  border-color: rgba(243, 207, 107, 0.55);
+  color: #f3cf6b;
+}
+
+.rarity-badge--4 {
+  background: rgba(192, 132, 252, 0.16);
+  border-color: rgba(192, 132, 252, 0.52);
+  color: #d8b4fe;
+}
+
+.rarity-badge--3 {
+  background: rgba(56, 189, 248, 0.15);
+  border-color: rgba(56, 189, 248, 0.45);
+  color: #7dd3fc;
+}
+
+.rarity-badge--2 {
+  background: rgba(52, 211, 153, 0.15);
+  border-color: rgba(52, 211, 153, 0.45);
+  color: #6ee7b7;
+}
+
+.rarity-badge--1 {
+  background: rgba(148, 163, 184, 0.14);
+  border-color: rgba(148, 163, 184, 0.38);
+  color: var(--text-muted);
+}
+
+.cost-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 0.71rem;
+  font-weight: 800;
+  line-height: 1.25;
+  letter-spacing: 0.03em;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+  border: 1px solid transparent;
+}
+
+.cost-badge--4 {
+  background: rgba(243, 207, 107, 0.14);
+  border-color: rgba(243, 207, 107, 0.48);
+  color: #f3cf6b;
+}
+
+.cost-badge--3 {
+  background: rgba(168, 126, 247, 0.16);
+  border-color: rgba(168, 126, 247, 0.48);
+  color: #c4b5fd;
+}
+
+.cost-badge--1 {
+  background: rgba(56, 189, 248, 0.12);
+  border-color: rgba(56, 189, 248, 0.36);
+  color: #7dd3fc;
+}
+
+/* ============================================================================
+ * Lot 36B: Guided 4-Step Flow, Progressive Disclosure Drawers & Local Assets UI
+ * ============================================================================ */
+
+:root {
+  --gold-accent: #f3cf6b;
+  --gold-accent-strong: #eab308;
+  --gold-bg: rgba(243, 207, 107, 0.14);
+  --gold-border: rgba(243, 207, 107, 0.45);
+  --glass-surface: rgba(15, 22, 37, 0.78);
+}
+
+.btn-gold {
+  background: linear-gradient(135deg, #f3cf6b 0%, #d9a441 100%);
+  border-color: rgba(243, 207, 107, 0.75);
+  color: #141008;
+  font-weight: 700;
+}
+
+.btn-gold:hover:not(:disabled) {
+  background: linear-gradient(135deg, #f8dc88 0%, #eab308 100%);
+  border-color: #f8dc88;
+}
+
+.btn-ghost {
+  background: transparent;
+  border-color: transparent;
+  color: var(--text-muted);
+}
+
+.btn-ghost:hover:not(:disabled) {
+  color: var(--text-primary);
+  background: rgba(148, 163, 184, 0.1);
+  border-color: rgba(148, 163, 184, 0.25);
+}
+
+/* Header Overlay Pill & Hotkey Popover */
+.header-overlay-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  border-radius: 10px;
+  background: rgba(14, 20, 32, 0.86);
+  border: 1px solid var(--border-subtle);
+}
+
+.header-overlay-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border-color: transparent;
+  background: transparent;
+}
+
+.header-overlay-btn:hover:not(:disabled) {
+  background: rgba(56, 189, 248, 0.1);
+  border-color: rgba(56, 189, 248, 0.35);
+}
+
+.header-hotkey-popover {
+  position: relative;
+}
+
+.header-hotkey-trigger {
+  list-style: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text-muted);
+  user-select: none;
+}
+
+.header-hotkey-trigger::-webkit-details-marker {
+  display: none;
+}
+
+.header-hotkey-popover[open] .header-hotkey-trigger {
+  color: var(--gold-accent);
+  border-color: var(--gold-border);
+  background: var(--gold-bg);
+}
+
+.header-hotkey-panel {
+  position: absolute;
+  top: calc(100% + 8px);
+  right: 0;
+  z-index: 60;
+  min-width: 268px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: rgba(12, 18, 30, 0.96);
+  border: 1px solid rgba(243, 207, 107, 0.35);
+  box-shadow: 0 18px 42px rgba(0, 0, 0, 0.55);
+  backdrop-filter: blur(10px);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.header-hotkey-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 0.8rem;
+  color: var(--text-primary);
+}
+
+.header-hotkey-row kbd {
+  padding: 2px 7px;
+  border-radius: 6px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-input);
+  color: var(--gold-accent);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 0.75rem;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.header-hotkey-row--muted {
+  padding-top: 6px;
+  border-top: 1px solid rgba(36, 48, 71, 0.8);
+  color: var(--text-muted);
+}
+
+/* 4-Step Tab Indicators & Sub-Tab Primary/Advanced Divider */
+.tab-step-num {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 999px;
+  font-size: 0.72rem;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+  background: rgba(148, 163, 184, 0.16);
+  border: 1px solid rgba(148, 163, 184, 0.32);
+  color: var(--text-muted);
+  flex-shrink: 0;
+}
+
+.tab-button-active .tab-step-num {
+  background: rgba(4, 19, 28, 0.24);
+  border-color: rgba(4, 19, 28, 0.45);
+  color: #04131c;
+}
+
+.subtab-divider {
+  width: 1px;
+  height: 20px;
+  margin: 0 4px;
+  background: rgba(148, 163, 184, 0.28);
+  align-self: center;
+  flex-shrink: 0;
+}
+
+.subtab-button--secondary {
+  color: rgba(148, 163, 184, 0.82);
+  font-weight: 500;
+}
+
+/* Compact 1-Line Guided Flow Stepper (QuickStartBanner) */
+.quickstart-banner--compact {
+  padding: 10px 14px;
+  margin-bottom: 16px;
+  border-radius: 12px;
+  background: linear-gradient(90deg, rgba(243, 207, 107, 0.08) 0%, rgba(18, 24, 38, 0.92) 45%);
+  border: 1px solid rgba(243, 207, 107, 0.28);
+  max-width: 1240px;
+}
+
+.quickstart-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 14px;
+}
+
+.quickstart-bar-left {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.quickstart-steps-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.quickstart-pill {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border-subtle);
+  background: rgba(14, 20, 32, 0.86);
+  color: var(--text-primary);
+  font-size: 0.78rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: border-color 120ms ease, background-color 120ms ease;
+}
+
+.quickstart-pill:hover {
+  border-color: var(--gold-border);
+  background: rgba(243, 207, 107, 0.1);
+}
+
+.quickstart-pill--done {
+  border-color: var(--badge-border);
+  background: rgba(16, 185, 129, 0.1);
+  color: var(--badge-text);
+}
+
+.quickstart-pill-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 17px;
+  height: 17px;
+  border-radius: 999px;
+  font-size: 0.68rem;
+  font-weight: 800;
+  background: rgba(148, 163, 184, 0.2);
+  color: var(--text-primary);
+}
+
+.quickstart-pill-badge--done {
+  background: var(--badge-text);
+  color: #04131c;
+}
+
+.quickstart-pill-meta {
+  font-size: 0.72rem;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.quickstart-sep {
+  color: rgba(148, 163, 184, 0.5);
+  font-size: 0.78rem;
+  user-select: none;
+}
+
+.quickstart-collapsed-label {
+  font-size: 0.82rem;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+/* Progressive Disclosure Drawers (.ux-drawer) */
+.ux-drawer {
+  border-radius: 12px;
+  border: 1px solid rgba(36, 48, 71, 0.9);
+  background: var(--glass-surface);
+  backdrop-filter: blur(6px);
+  max-width: 1240px;
+  transition: border-color 140ms ease, background-color 140ms ease;
+}
+
+.ux-drawer:hover {
+  border-color: rgba(243, 207, 107, 0.34);
+}
+
+.ux-drawer[open] {
+  border-color: rgba(243, 207, 107, 0.42);
+  background: rgba(15, 22, 37, 0.92);
+}
+
+.ux-drawer-summary {
+  list-style: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 11px 16px;
+  cursor: pointer;
+  user-select: none;
+}
+
+.ux-drawer-summary::-webkit-details-marker {
+  display: none;
+}
+
+.ux-drawer-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.86rem;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.ux-drawer-title::before {
+  content: "▸";
+  display: inline-block;
+  font-size: 0.76rem;
+  color: var(--gold-accent);
+  transition: transform 140ms ease;
+}
+
+.ux-drawer[open] > .ux-drawer-summary .ux-drawer-title::before {
+  transform: rotate(90deg);
+}
+
+.ux-drawer-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 9px;
+  border-radius: 999px;
+  font-size: 0.7rem;
+  font-weight: 700;
+  color: var(--text-muted);
+  background: rgba(148, 163, 184, 0.12);
+  border: 1px solid rgba(148, 163, 184, 0.24);
+  white-space: nowrap;
+}
+
+.ux-drawer-body {
+  padding: 4px 16px 16px;
+  border-top: 1px solid rgba(36, 48, 71, 0.72);
+}
+
+/* Local Asset Pack Settings Drawer */
+.local-assets-drawer-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-top: 12px;
+}
+
+.local-assets-form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 10px;
+}
+
+.local-assets-path-field {
+  flex: 1 1 320px;
+  min-width: 220px;
+}
+
+.local-assets-status-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.local-assets-status-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 10px;
+  border-radius: 999px;
+  font-size: 0.76rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  background: rgba(148, 163, 184, 0.12);
+  border: 1px solid rgba(148, 163, 184, 0.28);
+  color: var(--text-muted);
+}
+
+.local-assets-status-pill--ok {
+  background: var(--badge-bg);
+  border-color: var(--badge-border);
+  color: var(--badge-text);
+}
+
+.local-assets-status-pill--warn {
+  background: var(--warn-bg);
+  border-color: var(--warn-border);
+  color: var(--warn-text);
+}
+
+.local-assets-hint {
+  margin: 0;
+  font-size: 0.78rem;
+  line-height: 1.4;
+}
+
+/* Inline Icon & Avatar Alignment Across All 4 Hubs */
+.badge-icon-inline,
+.elem-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.substat-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.weapon-card-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.weapon-row-main {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.resonator-card-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.resonator-card-head-text {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+}
+
+.resonator-card-title-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+}
+
+.saved-team-card-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.saved-team-avatars {
+  display: inline-flex;
+  align-items: center;
+}
+
+.saved-team-avatars .wuwa-avatar + .wuwa-avatar {
+  margin-left: -8px;
+}
+
+.telemetry-debug-demo-body {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding-top: 10px;
+}

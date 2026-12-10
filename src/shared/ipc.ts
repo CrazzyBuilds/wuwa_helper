@@ -1651,6 +1651,22 @@ export interface StartLiveTelemetryRequest {
   record_debug_bundle?: boolean;
 }
 
+export type LocalAssetsCategory = "resonators" | "weapons" | "echoes" | "sonatas";
+
+export interface LocalAssetsCounts {
+  resonators: number;
+  weapons: number;
+  echoes: number;
+  sonatas: number;
+}
+
+export interface LocalAssetsStatus {
+  dir: string | null;
+  exists: boolean;
+  counts: LocalAssetsCounts;
+  available_keys: string[];
+}
+
 export const OVERLAY_LOCK_CHANGED_EVENT = "overlay://lock-changed";
 export const TELEMETRY_OVERLAY_TICK_EVENT = "telemetry://overlay-tick";
 export const TELEMETRY_RUN_COMPLETED_EVENT = "telemetry://run-completed";
@@ -2261,4 +2277,27 @@ export async function getRuntimeStatus(invoker?: CommandInvoker): Promise<Runtim
   } catch {
     return { ...DEFAULT_RUNTIME_STATUS };
   }
+}
+
+export function getLocalAssetsStatus(invoker?: CommandInvoker): Promise<LocalAssetsStatus> {
+  return invokeCommand<LocalAssetsStatus>("get_local_assets_status", undefined, invoker);
+}
+
+export function setLocalAssetsDir(
+  dir: string | null,
+  invoker?: CommandInvoker,
+): Promise<LocalAssetsStatus> {
+  return invokeCommand<LocalAssetsStatus>("set_local_assets_dir", { dir }, invoker);
+}
+
+export function readLocalAssetDataUrl(
+  category: LocalAssetsCategory,
+  assetId: string,
+  invoker?: CommandInvoker,
+): Promise<string | null> {
+  return invokeCommand<string | null>(
+    "read_local_asset_data_url",
+    { category, asset_id: assetId },
+    invoker,
+  );
 }

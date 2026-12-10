@@ -56,6 +56,7 @@ import {
   getCaptureSettings,
   getCombatRunReport,
   getKeyboardLayout,
+  getLocalAssetsStatus,
   getOverlaySettings,
   getOverlayState,
   getRuntimeStatus,
@@ -75,6 +76,7 @@ import {
   optimizeEchoesDps,
   optimizeTeamEchoes,
   parseDiscordCardOcr,
+  readLocalAssetDataUrl,
   recommendAccountTeams,
   resetToaCycle,
   runDemoTelemetrySimulation,
@@ -86,6 +88,7 @@ import {
   scanScreenRosterOnce,
   scanScreenWeaponOnce,
   setKeyboardLayout,
+  setLocalAssetsDir,
   setOverlayLocked,
   startLiveTelemetry,
   startWatchAndScanEchoes,
@@ -1141,6 +1144,34 @@ describe("Phase 2 typed Tauri IPC client helpers", () => {
     expect(calls).toEqual([
       { cmd: "compare_echo_upgrade_strategies", args: { input: compareInput } },
       { cmd: "generate_account_roadmap", args: { request: roadmapReq } },
+    ]);
+  });
+
+  it("dispatches Lot 36A local asset pack commands with exact names and argument keys", async () => {
+    const calls: Array<{ cmd: string; args?: Record<string, unknown> }> = [];
+    const invoker: CommandInvoker = async <T>(cmd: string, args?: Record<string, unknown>) => {
+      calls.push({ cmd, args });
+      return {} as T;
+    };
+
+    await getLocalAssetsStatus(invoker);
+    await setLocalAssetsDir("C:\\WuWaAssets", invoker);
+    await setLocalAssetsDir(null, invoker);
+    await readLocalAssetDataUrl("resonators", "phrolova", invoker);
+    await readLocalAssetDataUrl("weapons", "lethean_elegy", invoker);
+
+    expect(calls).toEqual([
+      { cmd: "get_local_assets_status", args: undefined },
+      { cmd: "set_local_assets_dir", args: { dir: "C:\\WuWaAssets" } },
+      { cmd: "set_local_assets_dir", args: { dir: null } },
+      {
+        cmd: "read_local_asset_data_url",
+        args: { category: "resonators", asset_id: "phrolova" },
+      },
+      {
+        cmd: "read_local_asset_data_url",
+        args: { category: "weapons", asset_id: "lethean_elegy" },
+      },
     ]);
   });
 });

@@ -52,6 +52,12 @@ export function QuickStartBanner({
 
   const completedCount = Number(step1Done) + Number(step2Done) + Number(step3Done);
 
+  const nextAction = !step1Done
+    ? { label: `Scanner Échos (${hotkeys.scan_echo}) →`, onClick: onOpenEchoScan }
+    : !step2Done
+      ? { label: "Configurer mes Persos →", onClick: onOpenTeams }
+      : { label: "Lancer un Run →", onClick: onOpenTelemetry };
+
   const handleDismiss = () => {
     writeQuickStartDismissed();
     setDismissed(true);
@@ -59,22 +65,107 @@ export function QuickStartBanner({
 
   return (
     <section
-      className="quickstart-banner"
+      className="quickstart-banner quickstart-banner--compact"
       aria-label="Démarrage rapide"
       data-testid="quickstart-banner"
     >
-      <div className="quickstart-header">
-        <div className="quickstart-title-group">
-          <h2 className="quickstart-title">Démarrage rapide</h2>
+      <div className="quickstart-bar">
+        <div className="quickstart-bar-left">
           <span className="quickstart-progress-pill" data-testid="quickstart-progress-pill">
-            {completedCount} / 3 étapes
+            {completedCount}/3
           </span>
+
+          {!collapsed && (
+            <div className="quickstart-steps-row" data-testid="quickstart-steps">
+              <button
+                type="button"
+                className={`quickstart-pill ${step1Done ? "quickstart-pill--done" : ""}`}
+                data-testid="quickstart-step-echoes"
+                title={
+                  step1Done
+                    ? `${echoCount} échos enregistrés`
+                    : `${echoCount}/5 échos — ${hotkeys.scan_echo} ou Watch & Scan`
+                }
+                onClick={onOpenEchoScan}
+              >
+                <span
+                  className={`quickstart-pill-badge ${step1Done ? "quickstart-pill-badge--done" : ""}`}
+                >
+                  {step1Done ? "✓" : "1"}
+                </span>
+                <span>1. Box &amp; Échos</span>
+                <span className="quickstart-pill-meta">
+                  {step1Done ? `${echoCount}` : `${echoCount}/5`}
+                </span>
+              </button>
+
+              <span className="quickstart-sep" aria-hidden="true">
+                →
+              </span>
+
+              <button
+                type="button"
+                className={`quickstart-pill ${step2Done ? "quickstart-pill--done" : ""}`}
+                data-testid="quickstart-step-builds"
+                title={
+                  step2Done
+                    ? `${buildsCount} build(s) enregistré(s)`
+                    : "Watch & Scan passif ou import vidéo"
+                }
+                onClick={onOpenTeams}
+              >
+                <span
+                  className={`quickstart-pill-badge ${step2Done ? "quickstart-pill-badge--done" : ""}`}
+                >
+                  {step2Done ? "✓" : "2"}
+                </span>
+                <span>2. Persos &amp; Équipes</span>
+                {step2Done && <span className="quickstart-pill-meta">{buildsCount}</span>}
+              </button>
+
+              <span className="quickstart-sep" aria-hidden="true">
+                →
+              </span>
+
+              <button
+                type="button"
+                className={`quickstart-pill ${step3Done ? "quickstart-pill--done" : ""}`}
+                data-testid="quickstart-step-runs"
+                title={
+                  step3Done
+                    ? `${runsCount} run(s) analysé(s)`
+                    : `Auto-Run 0-Touch + Overlay ${hotkeys.toggle_overlay}/${hotkeys.toggle_overlay_lock}`
+                }
+                onClick={onOpenTelemetry}
+              >
+                <span
+                  className={`quickstart-pill-badge ${step3Done ? "quickstart-pill-badge--done" : ""}`}
+                >
+                  {step3Done ? "✓" : "3"}
+                </span>
+                <span>3. Runs Combat</span>
+                {step3Done && <span className="quickstart-pill-meta">{runsCount}</span>}
+              </button>
+            </div>
+          )}
+
+          {collapsed && <span className="quickstart-collapsed-label">Guide de démarrage</span>}
         </div>
 
         <div className="quickstart-controls">
+          {!collapsed && (
+            <button
+              type="button"
+              className="btn btn-sm btn-gold"
+              data-testid="quickstart-next-cta"
+              onClick={nextAction.onClick}
+            >
+              {nextAction.label}
+            </button>
+          )}
           <button
             type="button"
-            className="btn btn-sm"
+            className="btn btn-sm btn-ghost"
             aria-expanded={!collapsed}
             data-testid="toggle-quickstart-btn"
             onClick={() => setCollapsed((prev) => !prev)}
@@ -83,90 +174,14 @@ export function QuickStartBanner({
           </button>
           <button
             type="button"
-            className="btn btn-sm"
+            className="btn btn-sm btn-ghost"
             data-testid="dismiss-quickstart-btn"
             onClick={handleDismiss}
           >
-            Masquer définitivement
+            Masquer
           </button>
         </div>
       </div>
-
-      {!collapsed && (
-        <div className="quickstart-grid" data-testid="quickstart-steps">
-          <button
-            type="button"
-            className={`quickstart-step ${step1Done ? "quickstart-step--done" : ""}`}
-            data-testid="quickstart-step-echoes"
-            onClick={onOpenEchoScan}
-          >
-            <div className="quickstart-step-top">
-              <span
-                className={`quickstart-step-badge ${step1Done ? "quickstart-step-badge--done" : ""}`}
-              >
-                {step1Done ? "✓ Terminé" : "1"}
-              </span>
-              <span className="quickstart-step-arrow" aria-hidden="true">
-                →
-              </span>
-            </div>
-            <span className="quickstart-step-title">1. Échos — Scanner ou Importer</span>
-            <span className="quickstart-step-desc">
-              {step1Done
-                ? `✓ ${echoCount} échos enregistrés`
-                : `${echoCount} / 5 échos — ${hotkeys.scan_echo} ou Watch & Scan`}
-            </span>
-          </button>
-
-          <button
-            type="button"
-            className={`quickstart-step ${step2Done ? "quickstart-step--done" : ""}`}
-            data-testid="quickstart-step-builds"
-            onClick={onOpenTeams}
-          >
-            <div className="quickstart-step-top">
-              <span
-                className={`quickstart-step-badge ${step2Done ? "quickstart-step-badge--done" : ""}`}
-              >
-                {step2Done ? "✓ Terminé" : "2"}
-              </span>
-              <span className="quickstart-step-arrow" aria-hidden="true">
-                →
-              </span>
-            </div>
-            <span className="quickstart-step-title">2. Persos &amp; Équipes</span>
-            <span className="quickstart-step-desc">
-              {step2Done
-                ? `✓ ${buildsCount} ${buildsCount === 1 ? "build enregistré" : "builds enregistrés"}`
-                : "Watch & Scan passif ou import JSON"}
-            </span>
-          </button>
-
-          <button
-            type="button"
-            className={`quickstart-step ${step3Done ? "quickstart-step--done" : ""}`}
-            data-testid="quickstart-step-runs"
-            onClick={onOpenTelemetry}
-          >
-            <div className="quickstart-step-top">
-              <span
-                className={`quickstart-step-badge ${step3Done ? "quickstart-step-badge--done" : ""}`}
-              >
-                {step3Done ? "✓ Terminé" : "3"}
-              </span>
-              <span className="quickstart-step-arrow" aria-hidden="true">
-                →
-              </span>
-            </div>
-            <span className="quickstart-step-title">3. Runs ToA / WhiWa</span>
-            <span className="quickstart-step-desc">
-              {step3Done
-                ? `✓ ${runsCount} ${runsCount === 1 ? "run analysé" : "runs analysés"}`
-                : `Auto-Run 0-Touch + Overlay ${hotkeys.toggle_overlay}/${hotkeys.toggle_overlay_lock}`}
-            </span>
-          </button>
-        </div>
-      )}
     </section>
   );
 }

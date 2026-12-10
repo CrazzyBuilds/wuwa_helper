@@ -163,7 +163,7 @@ describe("DamagePreview and App multi-window routing", () => {
       />,
     );
 
-    expect(screen.getByRole("tab", { name: "Optimiseur" })).toHaveAttribute(
+    expect(screen.getByRole("tab", { name: "Plan & Farm" })).toHaveAttribute(
       "aria-selected",
       "true",
     );

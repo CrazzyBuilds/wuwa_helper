@@ -10,6 +10,7 @@ import {
   useState,
 } from "react";
 import type { NotifyToastFn } from "../../shared/DashboardToastStack";
+import { EchoCostBadge, ElementIcon, NavIcon, SubstatIcon } from "../../shared/WuWaIcons";
 import {
   type Echo,
   type EchoCaptureDiagnosticsResult,
@@ -1814,25 +1815,25 @@ export function EchoInventoryPage({
                           </td>
 
                           <td className="echo-cost-cell">
-                            <span className={`badge-cost badge-${echo.cost.toLowerCase()}`}>
-                              {formatEchoCost(echo.cost)}
-                            </span>
+                            <EchoCostBadge cost={echo.cost} />
                           </td>
 
                           <td className="echo-sonata-cell">
                             <span
-                              className={`badge-sonata ${sonataElemClass}`.trim()}
+                              className={`badge-sonata badge-icon-inline ${sonataElemClass}`.trim()}
                               data-testid={`echo-sonata-pill-${echo.id}`}
                             >
+                              {sonataElem && <ElementIcon element={sonataElem} size={13} />}
                               {echo.sonata_set}
                             </span>
                           </td>
 
                           <td className="echo-mainstat-cell">
                             <span
-                              className={`echo-main-stat-pill ${mainStatElemClass}`.trim()}
+                              className={`echo-main-stat-pill badge-icon-inline ${mainStatElemClass}`.trim()}
                               data-testid={`echo-mainstat-pill-${echo.id}`}
                             >
+                              {mainStatElem && <ElementIcon element={mainStatElem} size={13} />}
                               {formatMainStat(echo.main_stat_kind, echo.main_stat_value)}
                             </span>
                           </td>
@@ -1861,6 +1862,7 @@ export function EchoInventoryPage({
                                         isCritSubstat(roll.kind) ? "substat-pill--crit" : ""
                                       }`.trim()}
                                     >
+                                      <SubstatIcon kind={roll.kind} size={12} />
                                       {formatSubstatRoll(roll)}
                                     </span>
                                   ))
@@ -1941,6 +1943,7 @@ export function EchoInventoryPage({
           >
             <div className="scan-hub-header">
               <div className="scan-hub-title-group">
+                <NavIcon kind="scan" size={18} />
                 <h2 id="scan-hub-heading" className="card-title">
                   Centre de Scan 0-Touch
                 </h2>
@@ -1952,21 +1955,26 @@ export function EchoInventoryPage({
             </div>
 
             <div className="scan-hub-grid">
-              <div className="scan-hub-lane">
+              <div className="scan-hub-lane" data-testid="passive-scanner-bar">
                 <div className="scan-hub-lane-head">
-                  <strong>Échos</strong>
-                  {isWatchScanning && <span className="badge-zero-touch">Watch actif</span>}
+                  <strong>Scanner Échos (Watch &amp; Scan / F10)</strong>
+                  <div className="passive-scanner-badges">
+                    {isWatchScanning && (
+                      <span className="badge-zero-touch" data-testid="watch-scan-active-badge">
+                        Écoute active
+                      </span>
+                    )}
+                    {(isWatchScanning ||
+                      watchScanStats.saved > 0 ||
+                      watchScanStats.duplicates > 0) && (
+                      <span className="watch-scan-counters" data-testid="watch-scan-counters">
+                        {watchScanStats.saved} ajoutés · {watchScanStats.duplicates} doublons
+                        ignorés
+                      </span>
+                    )}
+                  </div>
                 </div>
                 <div className="action-group">
-                  <button
-                    type="button"
-                    className="btn btn-sm"
-                    data-testid="scan-hub-echo-f10-btn"
-                    onClick={() => void handleScanScreenOnce()}
-                    disabled={isScanningScreen}
-                  >
-                    {isScanningScreen ? "Scan..." : "Scanner Écho (F10)"}
-                  </button>
                   <button
                     type="button"
                     className={`btn btn-sm ${isWatchScanning ? "btn-danger" : "btn-primary"}`}
@@ -1977,10 +1985,28 @@ export function EchoInventoryPage({
                     {isTogglingWatchScan
                       ? "Basculement..."
                       : isWatchScanning
-                        ? "Arrêter Watch Échos"
-                        : "Watch & Scan Échos"}
+                        ? "Arrêter Watch & Scan Passif"
+                        : "Watch & Scan Passif"}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    data-testid="scan-hub-echo-f10-btn"
+                    onClick={() => void handleScanScreenOnce()}
+                    disabled={isScanningScreen}
+                  >
+                    {isScanningScreen ? "Scan écran..." : "Scanner l'écran maintenant (F10)"}
                   </button>
                 </div>
+                <label className="telemetry-checkbox-label" htmlFor="passive-scanner-auto-import">
+                  <input
+                    id="passive-scanner-auto-import"
+                    type="checkbox"
+                    checked={autoImportScanned}
+                    onChange={(e) => setAutoImportScanned(e.target.checked)}
+                  />
+                  <span>Import auto vers l'inventaire (F10 / Watch &amp; Scan)</span>
+                </label>
               </div>
 
               <div className="scan-hub-lane scan-hub-lane--roster">
@@ -2001,56 +2027,102 @@ export function EchoInventoryPage({
                 </div>
               </div>
             </div>
-          </section>
 
-          <section className="card card-wide" aria-labelledby="passive-scanner-heading">
-            <h2 id="passive-scanner-heading" className="card-title">
-              Scanner Échos (F10, Watch &amp; Aperçu OCR)
-            </h2>
-            <p className="card-description">
-              Watch &amp; Scan Passif ou <code>F10</code> sur un Écho en jeu (ROI configurable dans{" "}
-              <strong>Runs ToA / WhiWa → Réglages &amp; Overlay</strong>).
-            </p>
+            {ocrError && (
+              <div className="error-banner field-spaced" role="alert">
+                <span className="error-code">{ocrError.code}</span>
+                <span>{ocrError.message}</span>
+              </div>
+            )}
 
-            <div className="passive-scanner-bar" data-testid="passive-scanner-bar">
-              <div className="passive-scanner-header">
-                <strong>Scanner Passif In-Game (0-Touch)</strong>
-                <div className="passive-scanner-badges">
-                  {isWatchScanning && (
-                    <span className="badge-zero-touch" data-testid="watch-scan-active-badge">
-                      Écoute active
-                    </span>
-                  )}
-                  {(isWatchScanning ||
-                    watchScanStats.saved > 0 ||
-                    watchScanStats.duplicates > 0) && (
-                    <span className="watch-scan-counters" data-testid="watch-scan-counters">
-                      {watchScanStats.saved} ajoutés · {watchScanStats.duplicates} doublons ignorés
-                    </span>
-                  )}
+            {parsedCard && (
+              <div className="info-box field-spaced" data-testid="discord-ocr-preview">
+                <div className="kv-grid">
+                  <div>
+                    <span className="kv-label">Résonateur</span>
+                    <strong>
+                      {parsedCard.resonator_name ?? "Inconnu"}
+                      {parsedCard.resonator_level !== null
+                        ? ` Lv.${parsedCard.resonator_level}`
+                        : ""}
+                    </strong>
+                  </div>
+                  <div>
+                    <span className="kv-label">Arme</span>
+                    <strong>
+                      {parsedCard.weapon_name ?? "Inconnue"}
+                      {parsedCard.weapon_rank !== null ? ` R${parsedCard.weapon_rank}` : ""}
+                    </strong>
+                  </div>
+                  <div>
+                    <span className="kv-label">Échos détectés</span>
+                    <strong>{parsedCard.echoes.length}</strong>
+                  </div>
+                </div>
+
+                {parsedCard.echoes.length > 0 && (
+                  <ul className="compact-list">
+                    {parsedCard.echoes.map((echo) => {
+                      const qty = getEchoQuantity(echo);
+                      return (
+                        <li key={echo.id}>
+                          <strong>{echo.name}</strong>
+                          {qty > 1 ? ` ×${qty}` : ""} ({formatEchoCost(echo.cost)} ·{" "}
+                          {echo.sonata_set} ·{" "}
+                          {formatMainStat(echo.main_stat_kind, echo.main_stat_value)}
+                          {echo.substats.length > 0
+                            ? ` · ${echo.substats.map(formatPreviewSubstat).join(", ")}`
+                            : ""}
+                          )
+                        </li>
+                      );
+                    })}
+                  </ul>
+                )}
+
+                {parsedCard.warnings.length > 0 && (
+                  <div className="warning-list">
+                    <strong>Avertissements OCR :</strong>
+                    <ul>
+                      {buildUniqueWarningItems(parsedCard.warnings).map((item) => (
+                        <li key={item.key}>{item.text}</li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+
+                {parsedCard.raw_ocr_text && (
+                  <details className="ocr-debug-details" data-testid="ocr-raw-text-details">
+                    <summary>Texte OCR brut lu par Windows</summary>
+                    <pre>{parsedCard.raw_ocr_text}</pre>
+                  </details>
+                )}
+
+                <div className="form-footer">
+                  <button
+                    type="button"
+                    className="btn btn-primary"
+                    onClick={() => void handleImportParsedCardEchoes()}
+                    disabled={isImportingOcr || parsedCard.echoes.length === 0}
+                  >
+                    {isImportingOcr ? "Import en cours..." : "Importer ces échos"}
+                  </button>
                 </div>
               </div>
+            )}
+          </section>
+
+          <details className="ux-drawer" data-testid="echo-diag-drawer">
+            <summary className="ux-drawer-summary">
+              <span className="ux-drawer-title">Diagnostic capture OCR Écho</span>
+              <span className="ux-drawer-badge">Avancé</span>
+            </summary>
+            <div className="ux-drawer-body">
+              <p className="card-description">
+                Vérifiez le découpage ROI et le texte OCR brut lu sur votre écran (ROI configurable
+                dans <strong>Combat Live → Réglages &amp; Overlay</strong>).
+              </p>
               <div className="action-group">
-                <button
-                  type="button"
-                  className="btn btn-sm"
-                  onClick={() => void handleScanScreenOnce()}
-                  disabled={isScanningScreen}
-                >
-                  {isScanningScreen ? "Scan écran..." : "Scanner l'écran maintenant (F10)"}
-                </button>
-                <button
-                  type="button"
-                  className={`btn btn-sm ${isWatchScanning ? "btn-danger" : "btn-primary"}`}
-                  onClick={() => void handleToggleWatchAndScan()}
-                  disabled={isTogglingWatchScan}
-                >
-                  {isTogglingWatchScan
-                    ? "Basculement..."
-                    : isWatchScanning
-                      ? "Arrêter Watch & Scan Passif"
-                      : "Watch & Scan Passif"}
-                </button>
                 <button
                   type="button"
                   className="btn btn-sm"
@@ -2060,25 +2132,23 @@ export function EchoInventoryPage({
                   {isTestingEchoDiag ? "Capture diagnostic..." : "Aperçu OCR Écho (Diagnostic)"}
                 </button>
               </div>
-              <label className="telemetry-checkbox-label" htmlFor="passive-scanner-auto-import">
-                <input
-                  id="passive-scanner-auto-import"
-                  type="checkbox"
-                  checked={autoImportScanned}
-                  onChange={(e) => setAutoImportScanned(e.target.checked)}
-                />
-                <span>Import auto vers l'inventaire (F10 / Watch &amp; Scan)</span>
-              </label>
 
               {echoDiagError && (
-                <div className="error-banner" role="alert" data-testid="echo-capture-diag-error">
+                <div
+                  className="error-banner field-spaced"
+                  role="alert"
+                  data-testid="echo-capture-diag-error"
+                >
                   <span className="error-code">{echoDiagError.code}</span>
                   <span>{echoDiagError.message}</span>
                 </div>
               )}
 
               {echoDiag && (
-                <div className="capture-diagnostics-card" data-testid="echo-capture-diag-preview">
+                <div
+                  className="capture-diagnostics-card field-spaced"
+                  data-testid="echo-capture-diag-preview"
+                >
                   <div className="capture-diagnostics-header">
                     <strong>Diagnostic visuel OCR Écho</strong>
                     <div className="action-group">
@@ -2195,13 +2265,16 @@ export function EchoInventoryPage({
                 </div>
               )}
             </div>
-          </section>
+          </details>
 
-          <div className="two-col-grid">
-            <section className="card" aria-labelledby="discord-ocr-heading">
-              <h2 id="discord-ocr-heading" className="card-title">
-                Import Discord (/create) &amp; Lot PNG
-              </h2>
+          <details className="ux-drawer" data-testid="discord-ocr-drawer">
+            <summary className="ux-drawer-summary">
+              <span className="ux-drawer-title">
+                Coller texte OCR Discord (/create) &amp; Lot PNG
+              </span>
+              <span className="ux-drawer-badge">Import manuel</span>
+            </summary>
+            <div className="ux-drawer-body">
               <p className="card-description">
                 Captures PNG/JPEG/WebP ou texte d'une carte Discord <code>/create</code>.
               </p>
@@ -2266,101 +2339,21 @@ export function EchoInventoryPage({
                   />
                 </div>
 
-                {ocrError && (
-                  <div className="error-banner" role="alert">
-                    <span className="error-code">{ocrError.code}</span>
-                    <span>{ocrError.message}</span>
-                  </div>
-                )}
-
                 <div className="form-footer">
                   <button type="submit" className="btn" disabled={isParsingOcr}>
                     {isParsingOcr ? "Analyse..." : "Analyser la carte Discord"}
                   </button>
                 </div>
               </form>
+            </div>
+          </details>
 
-              {parsedCard && (
-                <div className="info-box" data-testid="discord-ocr-preview">
-                  <div className="kv-grid">
-                    <div>
-                      <span className="kv-label">Résonateur</span>
-                      <strong>
-                        {parsedCard.resonator_name ?? "Inconnu"}
-                        {parsedCard.resonator_level !== null
-                          ? ` Lv.${parsedCard.resonator_level}`
-                          : ""}
-                      </strong>
-                    </div>
-                    <div>
-                      <span className="kv-label">Arme</span>
-                      <strong>
-                        {parsedCard.weapon_name ?? "Inconnue"}
-                        {parsedCard.weapon_rank !== null ? ` R${parsedCard.weapon_rank}` : ""}
-                      </strong>
-                    </div>
-                    <div>
-                      <span className="kv-label">Échos détectés</span>
-                      <strong>{parsedCard.echoes.length}</strong>
-                    </div>
-                  </div>
-
-                  {parsedCard.echoes.length > 0 && (
-                    <ul className="compact-list">
-                      {parsedCard.echoes.map((echo) => {
-                        const qty = getEchoQuantity(echo);
-                        return (
-                          <li key={echo.id}>
-                            <strong>{echo.name}</strong>
-                            {qty > 1 ? ` ×${qty}` : ""} ({formatEchoCost(echo.cost)} ·{" "}
-                            {echo.sonata_set} ·{" "}
-                            {formatMainStat(echo.main_stat_kind, echo.main_stat_value)}
-                            {echo.substats.length > 0
-                              ? ` · ${echo.substats.map(formatPreviewSubstat).join(", ")}`
-                              : ""}
-                            )
-                          </li>
-                        );
-                      })}
-                    </ul>
-                  )}
-
-                  {parsedCard.warnings.length > 0 && (
-                    <div className="warning-list">
-                      <strong>Avertissements OCR :</strong>
-                      <ul>
-                        {buildUniqueWarningItems(parsedCard.warnings).map((item) => (
-                          <li key={item.key}>{item.text}</li>
-                        ))}
-                      </ul>
-                    </div>
-                  )}
-
-                  {parsedCard.raw_ocr_text && (
-                    <details className="ocr-debug-details" data-testid="ocr-raw-text-details">
-                      <summary>Texte OCR brut lu par Windows</summary>
-                      <pre>{parsedCard.raw_ocr_text}</pre>
-                    </details>
-                  )}
-
-                  <div className="form-footer">
-                    <button
-                      type="button"
-                      className="btn btn-primary"
-                      onClick={() => void handleImportParsedCardEchoes()}
-                      disabled={isImportingOcr || parsedCard.echoes.length === 0}
-                    >
-                      {isImportingOcr ? "Import en cours..." : "Importer ces échos"}
-                    </button>
-                  </div>
-                </div>
-              )}
-            </section>
-
-            <section className="card" aria-labelledby="json-import-heading">
-              <h2 id="json-import-heading" className="card-title">
-                Import JSON (Natif / Communauté)
-              </h2>
+          <details className="ux-drawer" data-testid="json-import-drawer">
+            <summary className="ux-drawer-summary">
+              <span className="ux-drawer-title">Import JSON d'Échos (Natif / Communauté)</span>
+              <span className="ux-drawer-badge">JSON</span>
+            </summary>
+            <div className="ux-drawer-body">
               <p className="card-description">
                 Compatible <code>wuwa_helper_v1</code>, <code>WuWa_Inventory_Kamera</code> et{" "}
                 <code>FrequencyManager</code>.
@@ -2434,157 +2427,156 @@ export function EchoInventoryPage({
                   </button>
                 </div>
               </form>
-            </section>
-          </div>
-
-          <section
-            className="card card-wide"
-            aria-labelledby="full-profile-backup-heading"
-            data-testid="full-profile-backup-section"
-          >
-            <div className="section-header-row">
-              <div>
-                <h2 id="full-profile-backup-heading" className="card-title">
-                  Backup Profil Complet &amp; Export JSON
-                </h2>
-                <p className="card-description">
-                  Exportez vos Échos ou sauvegardez/restaurez votre profil{" "}
-                  <code>wuwa_helper_profile_v1</code>.
-                </p>
-              </div>
-
-              <div className="action-group">
-                <button
-                  type="button"
-                  className="btn"
-                  onClick={() => void handleExportJson()}
-                  disabled={isExporting}
-                >
-                  {isExporting ? "Export..." : "Exporter JSON"}
-                </button>
-                <button
-                  type="button"
-                  className="btn"
-                  data-testid="copy-exported-json-btn"
-                  onClick={() => void handleCopyExportedJson()}
-                  disabled={isCopyingJson}
-                >
-                  {isCopyingJson ? "Copie..." : "Copier JSON"}
-                </button>
-                <button
-                  type="button"
-                  className="btn"
-                  onClick={() => void handleExportFullProfile()}
-                  disabled={isExportingProfile}
-                >
-                  {isExportingProfile ? "Export profil..." : "Exporter profil complet"}
-                </button>
-              </div>
             </div>
+          </details>
 
-            {exportedJson && (
-              <div className="export-preview">
-                <div className="export-preview-header">
-                  <span>
-                    Aperçu de l'export JSON
-                    {exportCopyFeedback ? ` — ${exportCopyFeedback}` : ""}
-                  </span>
-                  <div className="action-group">
-                    <button
-                      type="button"
-                      className="btn btn-sm"
-                      onClick={() => void handleCopyExportedJson()}
-                      disabled={isCopyingJson}
-                    >
-                      Copier
-                    </button>
-                    <button
-                      type="button"
-                      className="btn btn-sm"
-                      onClick={() => {
-                        setExportedJson(null);
-                        setExportCopyFeedback(null);
-                      }}
-                    >
-                      Fermer
-                    </button>
-                  </div>
+          <details className="ux-drawer" data-testid="full-profile-backup-drawer">
+            <summary className="ux-drawer-summary">
+              <span className="ux-drawer-title">Backup / Restauration profil complet JSON</span>
+              <span className="ux-drawer-badge">Export &amp; Backup</span>
+            </summary>
+            <div className="ux-drawer-body" data-testid="full-profile-backup-section">
+              <div className="section-header-row">
+                <div>
+                  <p className="card-description">
+                    Exportez vos Échos ou sauvegardez/restaurez votre profil{" "}
+                    <code>wuwa_helper_profile_v1</code>.
+                  </p>
                 </div>
-                <textarea
-                  readOnly
-                  rows={8}
-                  aria-label="Aperçu sélectionnable de l'export JSON"
-                  className="code-preview export-json-textarea"
-                  data-testid="exported-json-preview"
-                  value={exportedJson}
-                  onFocus={(e) => e.currentTarget.select()}
-                />
-              </div>
-            )}
 
-            <form onSubmit={handleImportFullProfile} className="field-spaced">
-              <div className="field">
-                <label htmlFor="profile-import-file">Charger un fichier de profil (.json)</label>
-                <input
-                  id="profile-import-file"
-                  type="file"
-                  accept=".json,application/json"
-                  onChange={(e) => void handleProfileFileChange(e)}
-                />
-              </div>
-
-              <div className="field field-spaced">
-                <label htmlFor="profile-import-textarea">Payload JSON de profil complet</label>
-                <textarea
-                  id="profile-import-textarea"
-                  rows={4}
-                  placeholder='{"schema_version":"wuwa_helper_profile_v1","echoes":[...],...}'
-                  value={profileJson}
-                  onChange={(e) => setProfileJson(e.target.value)}
-                />
-              </div>
-
-              {profileError && (
-                <div className="error-banner" role="alert" data-testid="profile-import-error">
-                  <span className="error-code">{profileError.code}</span>
-                  <span>{profileError.message}</span>
+                <div className="action-group">
+                  <button
+                    type="button"
+                    className="btn"
+                    onClick={() => void handleExportJson()}
+                    disabled={isExporting}
+                  >
+                    {isExporting ? "Export..." : "Exporter JSON"}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn"
+                    data-testid="copy-exported-json-btn"
+                    onClick={() => void handleCopyExportedJson()}
+                    disabled={isCopyingJson}
+                  >
+                    {isCopyingJson ? "Copie..." : "Copier JSON"}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn"
+                    onClick={() => void handleExportFullProfile()}
+                    disabled={isExportingProfile}
+                  >
+                    {isExportingProfile ? "Export profil..." : "Exporter profil complet"}
+                  </button>
                 </div>
-              )}
+              </div>
 
-              {profileImportSummary && (
-                <div className="info-box" data-testid="profile-import-summary">
-                  <div className="info-box-row">
-                    <strong>Profil restauré :</strong>
-                    <span>{profileImportSummary.imported_echoes} écho(s)</span>
-                    <span>· {profileImportSummary.imported_builds} build(s)</span>
-                    <span>· {profileImportSummary.imported_teams} équipe(s)</span>
-                    {(profileImportSummary.imported_stage_buffs ?? 0) > 0 && (
-                      <span>· {profileImportSummary.imported_stage_buffs} preset(s) buff</span>
-                    )}
-                    {profileImportSummary.settings_restored && (
-                      <span className="badge-zero-touch">Paramètres restaurés</span>
-                    )}
-                  </div>
-                  {profileImportSummary.warnings.length > 0 && (
-                    <div className="warning-list">
-                      <strong>Avertissements :</strong>
-                      <ul>
-                        {buildUniqueWarningItems(profileImportSummary.warnings).map((item) => (
-                          <li key={item.key}>{item.text}</li>
-                        ))}
-                      </ul>
+              {exportedJson && (
+                <div className="export-preview">
+                  <div className="export-preview-header">
+                    <span>
+                      Aperçu de l'export JSON
+                      {exportCopyFeedback ? ` — ${exportCopyFeedback}` : ""}
+                    </span>
+                    <div className="action-group">
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        onClick={() => void handleCopyExportedJson()}
+                        disabled={isCopyingJson}
+                      >
+                        Copier
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        onClick={() => {
+                          setExportedJson(null);
+                          setExportCopyFeedback(null);
+                        }}
+                      >
+                        Fermer
+                      </button>
                     </div>
-                  )}
+                  </div>
+                  <textarea
+                    readOnly
+                    rows={8}
+                    aria-label="Aperçu sélectionnable de l'export JSON"
+                    className="code-preview export-json-textarea"
+                    data-testid="exported-json-preview"
+                    value={exportedJson}
+                    onFocus={(e) => e.currentTarget.select()}
+                  />
                 </div>
               )}
 
-              <div className="form-footer">
-                <button type="submit" className="btn btn-primary" disabled={isImportingProfile}>
-                  {isImportingProfile ? "Restauration..." : "Importer profil complet"}
-                </button>
-              </div>
-            </form>
-          </section>
+              <form onSubmit={handleImportFullProfile} className="field-spaced">
+                <div className="field">
+                  <label htmlFor="profile-import-file">Charger un fichier de profil (.json)</label>
+                  <input
+                    id="profile-import-file"
+                    type="file"
+                    accept=".json,application/json"
+                    onChange={(e) => void handleProfileFileChange(e)}
+                  />
+                </div>
+
+                <div className="field field-spaced">
+                  <label htmlFor="profile-import-textarea">Payload JSON de profil complet</label>
+                  <textarea
+                    id="profile-import-textarea"
+                    rows={4}
+                    placeholder='{"schema_version":"wuwa_helper_profile_v1","echoes":[...],...}'
+                    value={profileJson}
+                    onChange={(e) => setProfileJson(e.target.value)}
+                  />
+                </div>
+
+                {profileError && (
+                  <div className="error-banner" role="alert" data-testid="profile-import-error">
+                    <span className="error-code">{profileError.code}</span>
+                    <span>{profileError.message}</span>
+                  </div>
+                )}
+
+                {profileImportSummary && (
+                  <div className="info-box" data-testid="profile-import-summary">
+                    <div className="info-box-row">
+                      <strong>Profil restauré :</strong>
+                      <span>{profileImportSummary.imported_echoes} écho(s)</span>
+                      <span>· {profileImportSummary.imported_builds} build(s)</span>
+                      <span>· {profileImportSummary.imported_teams} équipe(s)</span>
+                      {(profileImportSummary.imported_stage_buffs ?? 0) > 0 && (
+                        <span>· {profileImportSummary.imported_stage_buffs} preset(s) buff</span>
+                      )}
+                      {profileImportSummary.settings_restored && (
+                        <span className="badge-zero-touch">Paramètres restaurés</span>
+                      )}
+                    </div>
+                    {profileImportSummary.warnings.length > 0 && (
+                      <div className="warning-list">
+                        <strong>Avertissements :</strong>
+                        <ul>
+                          {buildUniqueWarningItems(profileImportSummary.warnings).map((item) => (
+                            <li key={item.key}>{item.text}</li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                <div className="form-footer">
+                  <button type="submit" className="btn btn-primary" disabled={isImportingProfile}>
+                    {isImportingProfile ? "Restauration..." : "Importer profil complet"}
+                  </button>
+                </div>
+              </form>
+            </div>
+          </details>
         </div>
       )}
 

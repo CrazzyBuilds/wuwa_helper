@@ -2788,4 +2788,25 @@ describe("TelemetryPage", () => {
     });
     expect(copyBtn).toHaveTextContent("Copié !");
   });
+
+  it("collapses secondary debug/demo, capture/overlay, and ROI calibration drawers by default", async () => {
+    const user = userEvent.setup();
+    render(
+      <TelemetryPage
+        catalog={SAMPLE_CATALOG}
+        onGetCaptureCapabilities={vi.fn().mockResolvedValue(WINDOWS_CAPABILITIES)}
+        onListCombatRuns={vi.fn().mockResolvedValue([])}
+        onListTeams={vi.fn().mockResolvedValue([])}
+      />,
+    );
+
+    expect(screen.getByTestId("telemetry-debug-demo-drawer")).not.toHaveAttribute("open");
+    expect(screen.getByTestId("telemetry-advanced-params")).not.toHaveAttribute("open");
+
+    await user.click(screen.getByTestId("telemetry-subtab-settings"));
+    expect(await screen.findByTestId("telemetry-capture-overlay-drawer")).not.toHaveAttribute(
+      "open",
+    );
+    expect(screen.getByTestId("telemetry-calibration-diag-drawer")).not.toHaveAttribute("open");
+  });
 });

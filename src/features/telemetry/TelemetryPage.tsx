@@ -1,6 +1,7 @@
 import { listen } from "@tauri-apps/api/event";
 import { type ChangeEvent, useCallback, useEffect, useRef, useState } from "react";
 import type { NotifyToastFn } from "../../shared/DashboardToastStack";
+import { NavIcon } from "../../shared/WuWaIcons";
 import {
   type CaptureDiagnosticsResult,
   type CaptureSettings,
@@ -2069,7 +2070,7 @@ export function TelemetryPage({
             {!isLiveRunning ? (
               <button
                 type="button"
-                className="btn"
+                className="btn btn-primary"
                 onClick={() => void handleStartLive()}
                 disabled={isStartingLive || captureUnavailableOnPlatform}
                 title={
@@ -2090,15 +2091,6 @@ export function TelemetryPage({
                 {isStartingLive ? "Analyse..." : "Arrêter & Analyser"}
               </button>
             )}
-
-            <button
-              type="button"
-              className="btn btn-primary"
-              onClick={() => void handleRunDemoSimulation()}
-              disabled={isRunningDemo}
-            >
-              {isRunningDemo ? "Simulation..." : "Lancer Simulation Démo ToA"}
-            </button>
           </div>
         </div>
 
@@ -2112,17 +2104,6 @@ export function TelemetryPage({
                 onChange={(e) => setAutoMode(e.target.checked)}
               />
               <span>Mode Automatique (Auto-Start / Auto-Pause / Auto-Reset / Auto-Stop)</span>
-            </label>
-
-            <label className="telemetry-checkbox-label" htmlFor="telemetry-record-debug-bundle">
-              <input
-                id="telemetry-record-debug-bundle"
-                type="checkbox"
-                data-testid="record-debug-bundle-checkbox"
-                checked={recordDebugBundle}
-                onChange={(e) => setRecordDebugBundle(e.target.checked)}
-              />
-              <span>Enregistrer bundle calibration (2 fps + inputs 50 Hz)</span>
             </label>
           </div>
 
@@ -2157,10 +2138,49 @@ export function TelemetryPage({
           </div>
         )}
 
-        <details className="telemetry-advanced-params" data-testid="telemetry-advanced-params">
-          <summary>
-            Paramètres avancés du run ({formatNumber(Number(theoreticalDpsInput) || 0, 0)} DPS ·{" "}
-            {targetRotationInput}s · {member1} / {member2} / {member3})
+        <details
+          className="ux-drawer telemetry-advanced-params"
+          data-testid="telemetry-debug-demo-drawer"
+        >
+          <summary className="ux-drawer-summary">
+            <span className="ux-drawer-title">
+              <NavIcon kind="settings" size={14} />
+              <span>Enregistreur Debug &amp; Mode Démo</span>
+            </span>
+            <span className="ux-drawer-badge">Avancé</span>
+          </summary>
+          <div className="ux-drawer-body telemetry-debug-demo-body">
+            <label className="telemetry-checkbox-label" htmlFor="telemetry-record-debug-bundle">
+              <input
+                id="telemetry-record-debug-bundle"
+                type="checkbox"
+                data-testid="record-debug-bundle-checkbox"
+                checked={recordDebugBundle}
+                onChange={(e) => setRecordDebugBundle(e.target.checked)}
+              />
+              <span>Enregistrer bundle calibration (2 fps + inputs 50 Hz)</span>
+            </label>
+
+            <button
+              type="button"
+              className="btn btn-sm"
+              onClick={() => void handleRunDemoSimulation()}
+              disabled={isRunningDemo}
+            >
+              {isRunningDemo ? "Simulation..." : "Lancer Simulation Démo ToA"}
+            </button>
+          </div>
+        </details>
+
+        <details
+          className="ux-drawer telemetry-advanced-params"
+          data-testid="telemetry-advanced-params"
+        >
+          <summary className="ux-drawer-summary">
+            <span className="ux-drawer-title">
+              Paramètres avancés du run ({formatNumber(Number(theoreticalDpsInput) || 0, 0)} DPS ·{" "}
+              {targetRotationInput}s · {member1} / {member2} / {member3})
+            </span>
           </summary>
           <div className="form-grid telemetry-advanced-params-grid">
             <div className="field">
@@ -3266,1108 +3286,1155 @@ export function TelemetryPage({
           role="tabpanel"
           aria-labelledby="telemetry-subtab-settings"
           className="page-stack"
+          data-testid="capture-settings-panel"
         >
-          <section
-            className="card card-wide"
-            aria-labelledby="capture-settings-heading"
-            data-testid="capture-settings-panel"
-          >
-            <div className="section-header-row">
-              <div>
-                <h2 id="capture-settings-heading" className="card-title">
-                  Paramètres Capture, Écran, Clavier &amp; Raccourcis
-                </h2>
-                <p className="card-description">
-                  Cible DXGI, ratio HUD, clavier, calibration ROI et test OCR Timer / WhiWa.
-                </p>
-              </div>
-              {capabilities?.notes && <span className="text-muted">{capabilities.notes}</span>}
-              {!capabilities && capabilitiesHint && (
-                <span className="text-muted">{capabilitiesHint}</span>
-              )}
-            </div>
+          <details className="ux-drawer" data-testid="telemetry-capture-overlay-drawer">
+            <summary className="ux-drawer-summary">
+              <span className="ux-drawer-title">
+                <NavIcon kind="settings" size={15} />
+                <span>
+                  Source de capture, Clavier AZERTY/QWERTY, Raccourcis F7–F10 &amp; Apparence
+                  Overlay
+                </span>
+              </span>
+              <span className="ux-drawer-badge">
+                {hudProfile} · {keyboardLayout}
+              </span>
+            </summary>
 
-            <div className="capture-settings-body">
-              <div className="capture-health-card" data-testid="capture-health-card">
-                <div className="capture-health-header">
+            <div className="ux-drawer-body page-stack">
+              <section className="card card-wide" aria-labelledby="capture-settings-heading">
+                <div className="section-header-row">
                   <div>
-                    <strong className="capture-health-title">
-                      Diagnostic Capture &amp; OCR (4 zones)
-                    </strong>
-                    <span className="text-muted capture-health-subtitle">
-                      Vérifie en 1 clic l'écran, le Timer ToA / WhiWa, le Score WhiWa et l'OCR Écho
-                      / Perso.
-                    </span>
+                    <h2 id="capture-settings-heading" className="card-title">
+                      Paramètres Capture, Écran, Clavier &amp; Raccourcis
+                    </h2>
+                    <p className="card-description">
+                      Cible DXGI, ratio HUD, clavier et raccourcis globaux F7–F10.
+                    </p>
                   </div>
-                  <div className="action-group">
+                  {capabilities?.notes && <span className="text-muted">{capabilities.notes}</span>}
+                  {!capabilities && capabilitiesHint && (
+                    <span className="text-muted">{capabilitiesHint}</span>
+                  )}
+                </div>
+
+                <div className="capture-settings-body">
+                  <div className="capture-settings-row">
+                    <div className="field capture-target-field">
+                      <label htmlFor="capture-target-select">Source de capture</label>
+                      <div className="capture-target-input-row">
+                        <select
+                          id="capture-target-select"
+                          value={captureTarget}
+                          onChange={(e) => setCaptureTarget(e.target.value)}
+                        >
+                          <option value="auto">Auto (Wuthering Waves / Écran principal)</option>
+                          {captureTargets.map((target) => (
+                            <option key={target.id} value={target.id}>
+                              {target.kind === "monitor"
+                                ? `Écran : ${target.title} (${target.width}×${target.height}${target.is_primary ? " · Principal" : ""})`
+                                : `Fenêtre : ${target.title} (${target.width}×${target.height})`}
+                            </option>
+                          ))}
+                          {captureTarget !== "auto" &&
+                            !captureTargets.some((target) => target.id === captureTarget) && (
+                              <option value={captureTarget}>
+                                Cible enregistrée ({captureTarget})
+                              </option>
+                            )}
+                        </select>
+                        <button
+                          type="button"
+                          className="btn btn-sm"
+                          onClick={() => void refreshCaptureTargets()}
+                          disabled={isLoadingTargets}
+                        >
+                          {isLoadingTargets ? "..." : "Actualiser"}
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="field">
+                      <label htmlFor="capture-hud-profile">Profil HUD</label>
+                      <select
+                        id="capture-hud-profile"
+                        value={hudProfile}
+                        onChange={(e) =>
+                          handleHudProfileChange(e.target.value === "21:9" ? "21:9" : "16:9")
+                        }
+                      >
+                        <option value="16:9">16:9 (1920×1080 / 2560×1440)</option>
+                        <option value="21:9">21:9 Ultrawide</option>
+                      </select>
+                    </div>
+
+                    <div className="field">
+                      <label htmlFor="telemetry-keyboard-layout">Clavier</label>
+                      <select
+                        id="telemetry-keyboard-layout"
+                        value={keyboardLayout}
+                        onChange={(e) =>
+                          void handleKeyboardLayoutChange(e.target.value as KeyboardLayout)
+                        }
+                      >
+                        <option value="Azerty">AZERTY (A = Écho, E = Skill, R = Ult)</option>
+                        <option value="Qwerty">QWERTY (Q = Écho, E = Skill, R = Ult)</option>
+                      </select>
+                    </div>
+                  </div>
+
+                  <div className="capture-hotkeys-section">
+                    <div className="capture-hotkeys-header">
+                      <span className="capture-hotkeys-title">Raccourcis globaux</span>
+                      <span className="text-muted">
+                        Exemples : <code>F7</code>, <code>Ctrl+Shift+F7</code>, <code>Alt+F8</code>
+                      </span>
+                    </div>
+                    <div className="capture-hotkeys-grid">
+                      <div className="field">
+                        <label htmlFor="hotkey-toggle-run">Run</label>
+                        <input
+                          id="hotkey-toggle-run"
+                          type="text"
+                          value={hotkeysForm.toggle_run}
+                          placeholder="F7"
+                          onChange={(e) =>
+                            setHotkeysForm((prev) => ({ ...prev, toggle_run: e.target.value }))
+                          }
+                        />
+                      </div>
+                      <div className="field">
+                        <label htmlFor="hotkey-toggle-overlay">Overlay</label>
+                        <input
+                          id="hotkey-toggle-overlay"
+                          type="text"
+                          value={hotkeysForm.toggle_overlay}
+                          placeholder="F8"
+                          onChange={(e) =>
+                            setHotkeysForm((prev) => ({ ...prev, toggle_overlay: e.target.value }))
+                          }
+                        />
+                      </div>
+                      <div className="field">
+                        <label htmlFor="hotkey-toggle-overlay-lock">Déplacer Overlay</label>
+                        <input
+                          id="hotkey-toggle-overlay-lock"
+                          type="text"
+                          value={hotkeysForm.toggle_overlay_lock}
+                          placeholder="F9"
+                          onChange={(e) =>
+                            setHotkeysForm((prev) => ({
+                              ...prev,
+                              toggle_overlay_lock: e.target.value,
+                            }))
+                          }
+                        />
+                      </div>
+                      <div className="field">
+                        <label htmlFor="hotkey-scan-echo">Scan Écho</label>
+                        <input
+                          id="hotkey-scan-echo"
+                          type="text"
+                          value={hotkeysForm.scan_echo}
+                          placeholder="F10"
+                          onChange={(e) =>
+                            setHotkeysForm((prev) => ({ ...prev, scan_echo: e.target.value }))
+                          }
+                        />
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="capture-settings-actions">
                     <button
                       type="button"
                       className="btn btn-primary btn-sm"
-                      data-testid="run-all-capture-diagnostics-btn"
-                      onClick={() => void handleRunAllCaptureDiagnostics()}
-                      disabled={isRunningAllDiag || isTestingCapture || isDiagnosingImage}
+                      onClick={() => void handleSaveCaptureSettings()}
+                      disabled={isSavingSettings}
                     >
-                      {isRunningAllDiag ? "Diagnostic en cours..." : "Diagnostic Tout-en-Un"}
-                    </button>
-                    <button
-                      type="button"
-                      className="btn btn-sm"
-                      data-testid="diagnose-image-btn"
-                      onClick={() => diagnoseImageInputRef.current?.click()}
-                      disabled={isDiagnosingImage || isRunningAllDiag || isTestingCapture}
-                    >
-                      {isDiagnosingImage ? "Analyse de l'image..." : "Tester sur une image"}
-                    </button>
-                    <input
-                      ref={diagnoseImageInputRef}
-                      type="file"
-                      accept="image/png,image/jpeg,image/webp"
-                      data-testid="diagnose-image-file-input"
-                      style={{ display: "none" }}
-                      onChange={(e) => void handleDiagnoseImageFileChange(e)}
-                    />
-                    {hasAnyCaptureDiag && (
-                      <button
-                        type="button"
-                        className="btn btn-sm"
-                        data-testid="copy-all-in-one-diag-btn"
-                        onClick={() => void handleCopyAllInOneDiagnostics()}
-                      >
-                        {copyDiagStatus === "copied"
-                          ? "Diagnostic copié !"
-                          : "Copier le diagnostic (Markdown)"}
-                      </button>
-                    )}
-                  </div>
-                </div>
-
-                {copyDiagError && (
-                  <div
-                    className="warning-banner"
-                    role="alert"
-                    data-testid="copy-all-in-one-diag-error"
-                  >
-                    {copyDiagError}
-                  </div>
-                )}
-
-                {hasAnyCaptureDiag && (
-                  <>
-                    {offlineImageLabel && (
-                      <div className="badge-row">
-                        <span className="badge-sonata" data-testid="diag-offline-image-badge">
-                          Test hors-jeu sur image : {offlineImageLabel}
-                        </span>
-                      </div>
-                    )}
-                    <div className="capture-health-strip" data-testid="capture-health-strip">
-                      <div
-                        className={`capture-health-pill capture-health-pill--${captureHealthPills.screen.tone}`}
-                        data-testid="health-pill-screen"
-                      >
-                        <span className="capture-health-pill-label">Capture Écran</span>
-                        <strong className="capture-health-pill-value">
-                          {captureHealthPills.screen.text}
-                        </strong>
-                      </div>
-
-                      <div
-                        className={`capture-health-pill capture-health-pill--${captureHealthPills.timer.tone}`}
-                        data-testid="health-pill-timer"
-                      >
-                        <span className="capture-health-pill-label">Timer ToA / WhiWa</span>
-                        <strong className="capture-health-pill-value">
-                          {captureHealthPills.timer.text}
-                        </strong>
-                      </div>
-
-                      <div
-                        className={`capture-health-pill capture-health-pill--${captureHealthPills.whiwa.tone}`}
-                        data-testid="health-pill-whiwa"
-                      >
-                        <span className="capture-health-pill-label">Score WhiWa</span>
-                        <strong className="capture-health-pill-value">
-                          {captureHealthPills.whiwa.text}
-                        </strong>
-                      </div>
-
-                      <div
-                        className={`capture-health-pill capture-health-pill--${captureHealthPills.ocr.tone}`}
-                        data-testid="health-pill-ocr"
-                      >
-                        <span className="capture-health-pill-label">Écho / Perso OCR</span>
-                        <strong className="capture-health-pill-value">
-                          {captureHealthPills.ocr.text}
-                        </strong>
-                      </div>
-
-                      <div
-                        className={`capture-health-pill capture-health-pill--${captureHealthPills.bossHp.tone}`}
-                        data-testid="diag-boss-hp"
-                      >
-                        <span className="capture-health-pill-label">PV Boss</span>
-                        <strong className="capture-health-pill-value">
-                          {captureHealthPills.bossHp.text}
-                        </strong>
-                      </div>
-
-                      <div
-                        className={`capture-health-pill capture-health-pill--${captureHealthPills.concerto.tone}`}
-                        data-testid="diag-concerto"
-                      >
-                        <span className="capture-health-pill-label">Concerto</span>
-                        <strong className="capture-health-pill-value">
-                          {captureHealthPills.concerto.text}
-                        </strong>
-                      </div>
-
-                      <div
-                        className={`capture-health-pill capture-health-pill--${captureHealthPills.activeSlot.tone}`}
-                        data-testid="diag-active-slot"
-                      >
-                        <span className="capture-health-pill-label">Slot actif</span>
-                        <strong className="capture-health-pill-value">
-                          {captureHealthPills.activeSlot.text}
-                        </strong>
-                      </div>
-
-                      <div
-                        className={`capture-health-pill capture-health-pill--${captureHealthPills.resonanceChain.tone}`}
-                        data-testid="diag-resonance-chain"
-                      >
-                        <span className="capture-health-pill-label">Chaîne S0–S6</span>
-                        <strong className="capture-health-pill-value">
-                          {captureHealthPills.resonanceChain.text}
-                        </strong>
-                      </div>
-
-                      <div
-                        className={`capture-health-pill capture-health-pill--${captureHealthPills.forte.tone}`}
-                        data-testid="diag-forte"
-                      >
-                        <span className="capture-health-pill-label">Forte</span>
-                        <strong className="capture-health-pill-value">
-                          {captureHealthPills.forte.text}
-                        </strong>
-                      </div>
-                    </div>
-
-                    {hasRunAllDiag && (
-                      <details
-                        className="expert-drawer"
-                        open={allDiagDrawerOpen}
-                        onToggle={(e) => setAllDiagDrawerOpen(e.currentTarget.open)}
-                        data-testid="all-capture-previews-drawer"
-                      >
-                        <summary className="expert-drawer-summary">
-                          <span className="expert-drawer-title">
-                            Aperçus B&amp;W des 4 zones OCR (Timer · WhiWa · Écho · Perso)
-                          </span>
-                        </summary>
-                        <div className="expert-drawer-body">
-                          <div className="capture-health-thumbs">
-                            <figure className="capture-diagnostics-figure">
-                              <figcaption>Timer B&amp;W</figcaption>
-                              {captureDiag?.timer_bw_png_base64 ? (
-                                <img
-                                  src={captureDiag.timer_bw_png_base64}
-                                  alt="Aperçu B&W zone Timer"
-                                  className="capture-diagnostics-img capture-diagnostics-img--thumb"
-                                  data-testid="all-diag-timer-bw-img"
-                                />
-                              ) : (
-                                <span className="text-muted capture-thumb-empty">
-                                  Non disponible
-                                </span>
-                              )}
-                            </figure>
-                            <figure className="capture-diagnostics-figure">
-                              <figcaption>Score WhiWa B&amp;W</figcaption>
-                              {captureDiag?.whiwa_score_bw_png_base64 ? (
-                                <img
-                                  src={captureDiag.whiwa_score_bw_png_base64}
-                                  alt="Aperçu B&W zone Score WhiWa"
-                                  className="capture-diagnostics-img capture-diagnostics-img--thumb"
-                                  data-testid="all-diag-whiwa-bw-img"
-                                />
-                              ) : (
-                                <span className="text-muted capture-thumb-empty">
-                                  Non disponible
-                                </span>
-                              )}
-                            </figure>
-                            <figure className="capture-diagnostics-figure">
-                              <figcaption>Écho B&amp;W</figcaption>
-                              {echoCaptureDiag?.echo_preprocessed_png_base64 ? (
-                                <img
-                                  src={echoCaptureDiag.echo_preprocessed_png_base64}
-                                  alt="Aperçu B&W panneau Écho"
-                                  className="capture-diagnostics-img capture-diagnostics-img--thumb"
-                                  data-testid="all-diag-echo-bw-img"
-                                />
-                              ) : (
-                                <span className="text-muted capture-thumb-empty">
-                                  Non disponible
-                                </span>
-                              )}
-                            </figure>
-                            <figure className="capture-diagnostics-figure">
-                              <figcaption>Perso / Arme B&amp;W</figcaption>
-                              {rosterCaptureDiag?.preprocessed_png_base64 ? (
-                                <img
-                                  src={rosterCaptureDiag.preprocessed_png_base64}
-                                  alt="Aperçu B&W panneau Perso / Arme"
-                                  className="capture-diagnostics-img capture-diagnostics-img--thumb"
-                                  data-testid="all-diag-roster-bw-img"
-                                />
-                              ) : (
-                                <span className="text-muted capture-thumb-empty">
-                                  Non disponible
-                                </span>
-                              )}
-                            </figure>
-                          </div>
-                        </div>
-                      </details>
-                    )}
-                  </>
-                )}
-              </div>
-
-              <div className="capture-settings-row">
-                <div className="field capture-target-field">
-                  <label htmlFor="capture-target-select">Source de capture</label>
-                  <div className="capture-target-input-row">
-                    <select
-                      id="capture-target-select"
-                      value={captureTarget}
-                      onChange={(e) => setCaptureTarget(e.target.value)}
-                    >
-                      <option value="auto">Auto (Wuthering Waves / Écran principal)</option>
-                      {captureTargets.map((target) => (
-                        <option key={target.id} value={target.id}>
-                          {target.kind === "monitor"
-                            ? `Écran : ${target.title} (${target.width}×${target.height}${target.is_primary ? " · Principal" : ""})`
-                            : `Fenêtre : ${target.title} (${target.width}×${target.height})`}
-                        </option>
-                      ))}
-                      {captureTarget !== "auto" &&
-                        !captureTargets.some((target) => target.id === captureTarget) && (
-                          <option value={captureTarget}>Cible enregistrée ({captureTarget})</option>
-                        )}
-                    </select>
-                    <button
-                      type="button"
-                      className="btn btn-sm"
-                      onClick={() => void refreshCaptureTargets()}
-                      disabled={isLoadingTargets}
-                    >
-                      {isLoadingTargets ? "..." : "Actualiser"}
+                      {isSavingSettings ? "Enregistrement..." : "Enregistrer les paramètres"}
                     </button>
                   </div>
-                </div>
 
-                <div className="field">
-                  <label htmlFor="capture-hud-profile">Profil HUD</label>
-                  <select
-                    id="capture-hud-profile"
-                    value={hudProfile}
-                    onChange={(e) =>
-                      handleHudProfileChange(e.target.value === "21:9" ? "21:9" : "16:9")
-                    }
-                  >
-                    <option value="16:9">16:9 (1920×1080 / 2560×1440)</option>
-                    <option value="21:9">21:9 Ultrawide</option>
-                  </select>
-                </div>
-
-                <div className="field">
-                  <label htmlFor="telemetry-keyboard-layout">Clavier</label>
-                  <select
-                    id="telemetry-keyboard-layout"
-                    value={keyboardLayout}
-                    onChange={(e) =>
-                      void handleKeyboardLayoutChange(e.target.value as KeyboardLayout)
-                    }
-                  >
-                    <option value="Azerty">AZERTY (A = Écho, E = Skill, R = Ult)</option>
-                    <option value="Qwerty">QWERTY (Q = Écho, E = Skill, R = Ult)</option>
-                  </select>
-                </div>
-              </div>
-
-              <div className="capture-hotkeys-section">
-                <div className="capture-hotkeys-header">
-                  <span className="capture-hotkeys-title">Raccourcis globaux</span>
-                  <span className="text-muted">
-                    Exemples : <code>F7</code>, <code>Ctrl+Shift+F7</code>, <code>Alt+F8</code>
-                  </span>
-                </div>
-                <div className="capture-hotkeys-grid">
-                  <div className="field">
-                    <label htmlFor="hotkey-toggle-run">Run</label>
-                    <input
-                      id="hotkey-toggle-run"
-                      type="text"
-                      value={hotkeysForm.toggle_run}
-                      placeholder="F7"
-                      onChange={(e) =>
-                        setHotkeysForm((prev) => ({ ...prev, toggle_run: e.target.value }))
-                      }
-                    />
-                  </div>
-                  <div className="field">
-                    <label htmlFor="hotkey-toggle-overlay">Overlay</label>
-                    <input
-                      id="hotkey-toggle-overlay"
-                      type="text"
-                      value={hotkeysForm.toggle_overlay}
-                      placeholder="F8"
-                      onChange={(e) =>
-                        setHotkeysForm((prev) => ({ ...prev, toggle_overlay: e.target.value }))
-                      }
-                    />
-                  </div>
-                  <div className="field">
-                    <label htmlFor="hotkey-toggle-overlay-lock">Déplacer Overlay</label>
-                    <input
-                      id="hotkey-toggle-overlay-lock"
-                      type="text"
-                      value={hotkeysForm.toggle_overlay_lock}
-                      placeholder="F9"
-                      onChange={(e) =>
-                        setHotkeysForm((prev) => ({
-                          ...prev,
-                          toggle_overlay_lock: e.target.value,
-                        }))
-                      }
-                    />
-                  </div>
-                  <div className="field">
-                    <label htmlFor="hotkey-scan-echo">Scan Écho</label>
-                    <input
-                      id="hotkey-scan-echo"
-                      type="text"
-                      value={hotkeysForm.scan_echo}
-                      placeholder="F10"
-                      onChange={(e) =>
-                        setHotkeysForm((prev) => ({ ...prev, scan_echo: e.target.value }))
-                      }
-                    />
-                  </div>
-                </div>
-              </div>
-
-              <div className="roi-calibration-section" data-testid="capture-roi-calibration">
-                <div className="capture-hotkeys-header">
-                  <span className="capture-hotkeys-title">
-                    Presets ROI (1 clic) &amp; Calibration
-                  </span>
-                  <div className="action-group">
-                    <button
-                      type="button"
-                      className={`btn btn-sm ${hudProfile === "16:9" ? "btn-primary" : ""}`}
-                      onClick={() => handleHudProfileChange("16:9")}
-                      data-testid="roi-preset-16-9-btn"
-                    >
-                      16:9
-                    </button>
-                    <button
-                      type="button"
-                      className={`btn btn-sm ${hudProfile === "21:9" ? "btn-primary" : ""}`}
-                      onClick={() => handleHudProfileChange("21:9")}
-                      data-testid="roi-preset-21-9-btn"
-                    >
-                      21:9
-                    </button>
-                    <button
-                      type="button"
-                      className="btn btn-sm"
-                      onClick={handleResetRoiDefaults}
-                      data-testid="reset-roi-defaults-btn"
-                    >
-                      Réinitialiser les ROI par défaut
-                    </button>
-                  </div>
-                </div>
-
-                <details className="expert-drawer" data-testid="manual-roi-calibration-drawer">
-                  <summary className="expert-drawer-summary">
-                    <span className="expert-drawer-title">
-                      Calibration manuelle des zones ROI (Avancé)
-                    </span>
-                    <span className="badge-sonata">
-                      {anyRoiCustomized ? "Personnalisé" : `Défaut ${hudProfile}`}
-                    </span>
-                  </summary>
-                  <div className="expert-drawer-body roi-calibration-drawer-body">
-                    <div className="roi-calibration-group">
-                      <div className="roi-calibration-group-header">
-                        <span className="roi-calibration-group-label">Timer ROI (%)</span>
-                        <span className="text-muted">
-                          {timerRoiCustomized ? "Surcharge personnalisée" : `Défaut ${hudProfile}`}
-                        </span>
-                      </div>
-                      <div className="roi-calibration-grid">
-                        <div className="field">
-                          <label htmlFor="roi-timer-x">Timer X (%)</label>
-                          <input
-                            id="roi-timer-x"
-                            type="number"
-                            min={0}
-                            max={99}
-                            step="0.5"
-                            value={timerRoiDraft.x}
-                            onChange={(e) => handleTimerRoiFieldChange("x", e.target.value)}
-                          />
-                        </div>
-                        <div className="field">
-                          <label htmlFor="roi-timer-y">Timer Y (%)</label>
-                          <input
-                            id="roi-timer-y"
-                            type="number"
-                            min={0}
-                            max={99}
-                            step="0.5"
-                            value={timerRoiDraft.y}
-                            onChange={(e) => handleTimerRoiFieldChange("y", e.target.value)}
-                          />
-                        </div>
-                        <div className="field">
-                          <label htmlFor="roi-timer-w">Timer Largeur (%)</label>
-                          <input
-                            id="roi-timer-w"
-                            type="number"
-                            min={1}
-                            max={100}
-                            step="0.5"
-                            value={timerRoiDraft.w}
-                            onChange={(e) => handleTimerRoiFieldChange("w", e.target.value)}
-                          />
-                        </div>
-                        <div className="field">
-                          <label htmlFor="roi-timer-h">Timer Hauteur (%)</label>
-                          <input
-                            id="roi-timer-h"
-                            type="number"
-                            min={1}
-                            max={100}
-                            step="0.5"
-                            value={timerRoiDraft.h}
-                            onChange={(e) => handleTimerRoiFieldChange("h", e.target.value)}
-                          />
-                        </div>
-                      </div>
-                    </div>
-
-                    <div className="roi-calibration-group">
-                      <div className="roi-calibration-group-header">
-                        <span className="roi-calibration-group-label">Panneau Écho ROI (%)</span>
-                        <span className="text-muted">
-                          {echoRoiCustomized ? "Surcharge personnalisée" : `Défaut ${hudProfile}`}
-                        </span>
-                      </div>
-                      <div className="roi-calibration-grid">
-                        <div className="field">
-                          <label htmlFor="roi-echo-x">Écho X (%)</label>
-                          <input
-                            id="roi-echo-x"
-                            type="number"
-                            min={0}
-                            max={99}
-                            step="0.5"
-                            value={echoRoiDraft.x}
-                            onChange={(e) => handleEchoRoiFieldChange("x", e.target.value)}
-                          />
-                        </div>
-                        <div className="field">
-                          <label htmlFor="roi-echo-y">Écho Y (%)</label>
-                          <input
-                            id="roi-echo-y"
-                            type="number"
-                            min={0}
-                            max={99}
-                            step="0.5"
-                            value={echoRoiDraft.y}
-                            onChange={(e) => handleEchoRoiFieldChange("y", e.target.value)}
-                          />
-                        </div>
-                        <div className="field">
-                          <label htmlFor="roi-echo-w">Écho Largeur (%)</label>
-                          <input
-                            id="roi-echo-w"
-                            type="number"
-                            min={1}
-                            max={100}
-                            step="0.5"
-                            value={echoRoiDraft.w}
-                            onChange={(e) => handleEchoRoiFieldChange("w", e.target.value)}
-                          />
-                        </div>
-                        <div className="field">
-                          <label htmlFor="roi-echo-h">Écho Hauteur (%)</label>
-                          <input
-                            id="roi-echo-h"
-                            type="number"
-                            min={1}
-                            max={100}
-                            step="0.5"
-                            value={echoRoiDraft.h}
-                            onChange={(e) => handleEchoRoiFieldChange("h", e.target.value)}
-                          />
-                        </div>
-                      </div>
-                    </div>
-
-                    <div className="roi-calibration-group">
-                      <div className="roi-calibration-group-header">
-                        <span className="roi-calibration-group-label">Score WhiWa ROI (%)</span>
-                        <span className="text-muted">
-                          {whiwaRoiCustomized ? "Surcharge personnalisée" : `Défaut ${hudProfile}`}
-                        </span>
-                      </div>
-                      <div className="roi-calibration-grid">
-                        <div className="field">
-                          <label htmlFor="roi-whiwa-x">WhiWa X (%)</label>
-                          <input
-                            id="roi-whiwa-x"
-                            type="number"
-                            min={0}
-                            max={99}
-                            step="0.5"
-                            value={whiwaRoiDraft.x}
-                            onChange={(e) => handleWhiwaRoiFieldChange("x", e.target.value)}
-                          />
-                        </div>
-                        <div className="field">
-                          <label htmlFor="roi-whiwa-y">WhiWa Y (%)</label>
-                          <input
-                            id="roi-whiwa-y"
-                            type="number"
-                            min={0}
-                            max={99}
-                            step="0.5"
-                            value={whiwaRoiDraft.y}
-                            onChange={(e) => handleWhiwaRoiFieldChange("y", e.target.value)}
-                          />
-                        </div>
-                        <div className="field">
-                          <label htmlFor="roi-whiwa-w">WhiWa Largeur (%)</label>
-                          <input
-                            id="roi-whiwa-w"
-                            type="number"
-                            min={1}
-                            max={100}
-                            step="0.5"
-                            value={whiwaRoiDraft.w}
-                            onChange={(e) => handleWhiwaRoiFieldChange("w", e.target.value)}
-                          />
-                        </div>
-                        <div className="field">
-                          <label htmlFor="roi-whiwa-h">WhiWa Hauteur (%)</label>
-                          <input
-                            id="roi-whiwa-h"
-                            type="number"
-                            min={1}
-                            max={100}
-                            step="0.5"
-                            value={whiwaRoiDraft.h}
-                            onChange={(e) => handleWhiwaRoiFieldChange("h", e.target.value)}
-                          />
-                        </div>
-                      </div>
-                    </div>
-
-                    <div className="roi-calibration-group">
-                      <div className="roi-calibration-group-header">
-                        <span className="roi-calibration-group-label">
-                          Panneau Perso / Arme ROI (%)
-                        </span>
-                        <span className="text-muted">
-                          {resonatorRoiCustomized
-                            ? "Surcharge personnalisée"
-                            : `Défaut ${hudProfile}`}
-                        </span>
-                      </div>
-                      <div className="roi-calibration-grid">
-                        <div className="field">
-                          <label htmlFor="roi-resonator-x">Perso X (%)</label>
-                          <input
-                            id="roi-resonator-x"
-                            type="number"
-                            min={0}
-                            max={99}
-                            step="0.5"
-                            value={resonatorRoiDraft.x}
-                            onChange={(e) => handleResonatorRoiFieldChange("x", e.target.value)}
-                          />
-                        </div>
-                        <div className="field">
-                          <label htmlFor="roi-resonator-y">Perso Y (%)</label>
-                          <input
-                            id="roi-resonator-y"
-                            type="number"
-                            min={0}
-                            max={99}
-                            step="0.5"
-                            value={resonatorRoiDraft.y}
-                            onChange={(e) => handleResonatorRoiFieldChange("y", e.target.value)}
-                          />
-                        </div>
-                        <div className="field">
-                          <label htmlFor="roi-resonator-w">Perso Largeur (%)</label>
-                          <input
-                            id="roi-resonator-w"
-                            type="number"
-                            min={1}
-                            max={100}
-                            step="0.5"
-                            value={resonatorRoiDraft.w}
-                            onChange={(e) => handleResonatorRoiFieldChange("w", e.target.value)}
-                          />
-                        </div>
-                        <div className="field">
-                          <label htmlFor="roi-resonator-h">Perso Hauteur (%)</label>
-                          <input
-                            id="roi-resonator-h"
-                            type="number"
-                            min={1}
-                            max={100}
-                            step="0.5"
-                            value={resonatorRoiDraft.h}
-                            onChange={(e) => handleResonatorRoiFieldChange("h", e.target.value)}
-                          />
-                        </div>
-                      </div>
-                    </div>
-                  </div>
-                </details>
-              </div>
-
-              <div className="capture-settings-actions">
-                <button
-                  type="button"
-                  className="btn btn-primary btn-sm"
-                  onClick={() => void handleSaveCaptureSettings()}
-                  disabled={isSavingSettings}
-                >
-                  {isSavingSettings ? "Enregistrement..." : "Enregistrer les paramètres"}
-                </button>
-                <button
-                  type="button"
-                  className="btn btn-sm"
-                  onClick={() => void handleTestCaptureDiagnostics()}
-                  disabled={isTestingCapture}
-                >
-                  {isTestingCapture ? "Capture en cours..." : "Tester la capture (Aperçu Timer)"}
-                </button>
-              </div>
-
-              {settingsSuccess && (
-                <div
-                  className="success-banner"
-                  aria-live="polite"
-                  data-testid="capture-settings-success"
-                >
-                  {settingsSuccess}
-                </div>
-              )}
-
-              {settingsError && (
-                <div className="error-banner" role="alert" data-testid="capture-settings-error">
-                  <span className="error-code">{settingsError.code}</span>
-                  <span>{settingsError.message}</span>
-                </div>
-              )}
-
-              {captureDiagError && (
-                <div className="error-banner" role="alert" data-testid="capture-diagnostics-error">
-                  <span className="error-code">{captureDiagError.code}</span>
-                  <span>{captureDiagError.message}</span>
-                </div>
-              )}
-
-              {captureDiag && (
-                <div className="capture-diagnostics-card" data-testid="capture-diagnostics-preview">
-                  <div className="capture-diagnostics-header">
-                    <strong>Diagnostic visuel de capture</strong>
-                    <span className="text-muted">
-                      Cible : <code>{captureDiag.capture_target}</code> · HUD{" "}
-                      <code>{captureDiag.hud_profile}</code>
-                      {captureDiag.timer_roi && (
-                        <>
-                          {" "}
-                          · ROI{" "}
-                          <code>
-                            X {formatRoiPercent(captureDiag.timer_roi.x)}% · Y{" "}
-                            {formatRoiPercent(captureDiag.timer_roi.y)}% ·{" "}
-                            {formatRoiPercent(captureDiag.timer_roi.w)}%×
-                            {formatRoiPercent(captureDiag.timer_roi.h)}%
-                          </code>
-                        </>
-                      )}
-                    </span>
-                  </div>
-
-                  {captureDiag.is_likely_black_frame && (
+                  {settingsSuccess && (
                     <div
-                      className="warning-banner"
-                      role="alert"
-                      data-testid="capture-black-frame-warning"
+                      className="success-banner"
+                      aria-live="polite"
+                      data-testid="capture-settings-success"
                     >
-                      ⚠️ Écran noir détecté ! Vérifiez que le jeu tourne en mode Fenêtré sans bordure
-                      (Borderless) ou sélectionnez directement votre Écran dans « Source de capture
-                      ».
+                      {settingsSuccess}
                     </div>
                   )}
 
-                  <div className="capture-diagnostics-metrics">
-                    <div className="capture-diagnostics-metric">
-                      <span className="telemetry-live-metric-label">Résolution</span>
-                      <strong data-testid="diag-resolution">
-                        {captureDiag.frame_width}×{captureDiag.frame_height}
-                      </strong>
+                  {settingsError && (
+                    <div className="error-banner" role="alert" data-testid="capture-settings-error">
+                      <span className="error-code">{settingsError.code}</span>
+                      <span>{settingsError.message}</span>
                     </div>
-                    <div className="capture-diagnostics-metric">
-                      <span className="telemetry-live-metric-label">Luminosité moyenne</span>
-                      <strong data-testid="diag-brightness">
-                        {captureDiag.mean_brightness.toFixed(1)} / 255
-                      </strong>
-                    </div>
-                    <div className="capture-diagnostics-metric">
-                      <span className="telemetry-live-metric-label">OCR Timer brut</span>
-                      <strong data-testid="diag-raw-timer-ocr">
-                        {captureDiag.raw_timer_ocr?.trim()
-                          ? `"${captureDiag.raw_timer_ocr.trim()}"`
-                          : "vide"}
-                      </strong>
-                    </div>
-                    <div className="capture-diagnostics-metric">
-                      <span className="telemetry-live-metric-label">Timer parsé</span>
-                      <strong data-testid="diag-parsed-timer">
-                        {formatStageTimer(captureDiag.parsed_timer_secs)}
-                      </strong>
-                    </div>
-                    {(captureDiag.raw_whiwa_score_ocr !== undefined ||
-                      captureDiag.parsed_whiwa_score !== undefined ||
-                      captureDiag.whiwa_score_crop_png_base64) && (
-                      <>
-                        <div className="capture-diagnostics-metric">
-                          <span className="telemetry-live-metric-label">OCR WhiWa brut</span>
-                          <strong data-testid="diag-raw-whiwa-ocr">
-                            {captureDiag.raw_whiwa_score_ocr?.trim()
-                              ? `"${captureDiag.raw_whiwa_score_ocr.trim()}"`
-                              : "vide"}
-                          </strong>
-                        </div>
-                        <div className="capture-diagnostics-metric">
-                          <span className="telemetry-live-metric-label">Score WhiWa parsé</span>
-                          <strong data-testid="diag-parsed-whiwa-score">
-                            {captureDiag.parsed_whiwa_score !== null &&
-                            captureDiag.parsed_whiwa_score !== undefined
-                              ? `${formatNumber(captureDiag.parsed_whiwa_score, 0)} pts`
-                              : "--"}
-                          </strong>
-                        </div>
-                      </>
-                    )}
-                  </div>
-
-                  <div className="capture-diagnostics-previews">
-                    <figure className="capture-diagnostics-figure">
-                      <figcaption>Zone Timer brute (stage_timer)</figcaption>
-                      <img
-                        src={captureDiag.timer_crop_png_base64}
-                        alt="Aperçu brut de la zone Timer capturée"
-                        className="capture-diagnostics-img"
-                        data-testid="diag-timer-crop-img"
-                      />
-                    </figure>
-                    <figure className="capture-diagnostics-figure">
-                      <figcaption>Filtre B&amp;W envoyé à l'OCR</figcaption>
-                      <img
-                        src={captureDiag.timer_bw_png_base64}
-                        alt="Aperçu noir et blanc du Timer envoyé à l'OCR"
-                        className="capture-diagnostics-img"
-                        data-testid="diag-timer-bw-img"
-                      />
-                    </figure>
-                    {captureDiag.whiwa_score_crop_png_base64 && (
-                      <figure className="capture-diagnostics-figure">
-                        <figcaption>Zone Score WhiWa brute (whiwa_score)</figcaption>
-                        <img
-                          src={captureDiag.whiwa_score_crop_png_base64}
-                          alt="Aperçu brut de la zone Score WhiWa capturée"
-                          className="capture-diagnostics-img"
-                          data-testid="diag-whiwa-crop-img"
-                        />
-                      </figure>
-                    )}
-                    {captureDiag.whiwa_score_bw_png_base64 && (
-                      <figure className="capture-diagnostics-figure">
-                        <figcaption>Filtre B&amp;W Score WhiWa envoyé à l'OCR</figcaption>
-                        <img
-                          src={captureDiag.whiwa_score_bw_png_base64}
-                          alt="Aperçu noir et blanc du Score WhiWa envoyé à l'OCR"
-                          className="capture-diagnostics-img"
-                          data-testid="diag-whiwa-bw-img"
-                        />
-                      </figure>
-                    )}
-                  </div>
+                  )}
                 </div>
-              )}
-            </div>
-          </section>
+              </section>
 
-          <section
-            className="card card-wide"
-            aria-labelledby="overlay-settings-heading"
-            data-testid="overlay-settings-panel"
-          >
-            <h2 id="overlay-settings-heading" className="card-title">
-              Personnalisation Overlay HUD
-            </h2>
-            <p className="card-description">
-              Ajustez l'opacité, la taille, le mode compact/minimal et les métriques visibles sur
-              votre overlay transparent en jeu.
-            </p>
+              <section
+                className="card card-wide"
+                aria-labelledby="overlay-settings-heading"
+                data-testid="overlay-settings-panel"
+              >
+                <h2 id="overlay-settings-heading" className="card-title">
+                  Personnalisation Overlay HUD
+                </h2>
+                <p className="card-description">
+                  Ajustez l'opacité, la taille, le mode compact/minimal et les métriques visibles
+                  sur votre overlay transparent en jeu.
+                </p>
 
-            <div className="capture-settings-body">
-              <div className="overlay-hud-mode-field">
-                <span className="capture-hotkeys-title">Mode du HUD Overlay</span>
-                <div
-                  className="optimizer-mode-bar overlay-hud-mode-bar"
-                  role="toolbar"
-                  aria-label="Mode du HUD Overlay"
-                  data-testid="telemetry-overlay-mode-selector"
-                >
-                  {OVERLAY_HUD_MODE_OPTIONS.map((opt) => {
-                    const active = (overlaySettingsForm.hud_mode ?? "auto") === opt.id;
-                    return (
-                      <button
-                        key={opt.id}
-                        type="button"
-                        className={`optimizer-mode-btn ${active ? "optimizer-mode-btn--active" : ""}`.trim()}
-                        aria-pressed={active}
-                        disabled={isSavingOverlaySettings}
-                        onClick={() => void handleSelectOverlayHudMode(opt.id)}
+                <div className="capture-settings-body">
+                  <div className="overlay-hud-mode-field">
+                    <span className="capture-hotkeys-title">Mode du HUD Overlay</span>
+                    <div
+                      className="optimizer-mode-bar overlay-hud-mode-bar"
+                      role="toolbar"
+                      aria-label="Mode du HUD Overlay"
+                      data-testid="telemetry-overlay-mode-selector"
+                    >
+                      {OVERLAY_HUD_MODE_OPTIONS.map((opt) => {
+                        const active = (overlaySettingsForm.hud_mode ?? "auto") === opt.id;
+                        return (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            className={`optimizer-mode-btn ${active ? "optimizer-mode-btn--active" : ""}`.trim()}
+                            aria-pressed={active}
+                            disabled={isSavingOverlaySettings}
+                            onClick={() => void handleSelectOverlayHudMode(opt.id)}
+                          >
+                            {opt.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  <div className="overlay-settings-top-row">
+                    <div className="field">
+                      <label htmlFor="overlay-opacity-slider">
+                        Opacité de l'Overlay :{" "}
+                        <strong data-testid="overlay-opacity-readout">
+                          {Math.round(overlaySettingsForm.opacity * 100)}%
+                        </strong>
+                      </label>
+                      <input
+                        id="overlay-opacity-slider"
+                        type="range"
+                        min={45}
+                        max={100}
+                        step={1}
+                        value={Math.round(overlaySettingsForm.opacity * 100)}
+                        onChange={(e) => {
+                          const pct = Number(e.target.value);
+                          setOverlaySettingsForm((prev) => ({
+                            ...prev,
+                            opacity: Math.round(pct) / 100,
+                          }));
+                        }}
+                      />
+                    </div>
+
+                    <label className="telemetry-checkbox-label" htmlFor="overlay-compact-mode">
+                      <input
+                        id="overlay-compact-mode"
+                        type="checkbox"
+                        checked={overlaySettingsForm.compact}
+                        onChange={(e) =>
+                          setOverlaySettingsForm((prev) => ({
+                            ...prev,
+                            compact: e.target.checked,
+                          }))
+                        }
+                      />
+                      <span>Mode compact</span>
+                    </label>
+                  </div>
+
+                  <div className="overlay-settings-top-row">
+                    <div className="field">
+                      <label htmlFor="overlay-scale-slider">
+                        Taille de l'Overlay :{" "}
+                        <strong data-testid="overlay-scale-readout">
+                          {Math.round((overlaySettingsForm.scale ?? 1) * 100)}%
+                        </strong>
+                      </label>
+                      <input
+                        id="overlay-scale-slider"
+                        type="range"
+                        min={75}
+                        max={135}
+                        step={5}
+                        data-testid="overlay-scale-slider"
+                        value={Math.round((overlaySettingsForm.scale ?? 1) * 100)}
+                        onChange={(e) => {
+                          const pct = Number(e.target.value);
+                          setOverlaySettingsForm((prev) => ({
+                            ...prev,
+                            scale: pct / 100,
+                          }));
+                        }}
+                      />
+                    </div>
+
+                    <label className="telemetry-checkbox-label" htmlFor="overlay-minimal-mode">
+                      <input
+                        id="overlay-minimal-mode"
+                        type="checkbox"
+                        data-testid="overlay-minimal-checkbox"
+                        checked={Boolean(overlaySettingsForm.minimal)}
+                        onChange={(e) =>
+                          setOverlaySettingsForm((prev) => ({
+                            ...prev,
+                            minimal: e.target.checked,
+                          }))
+                        }
+                      />
+                      <span>Mode Minimal (1 ligne)</span>
+                    </label>
+                  </div>
+
+                  <div className="overlay-toggles-section">
+                    <span className="capture-hotkeys-title">Métriques affichées sur l'Overlay</span>
+                    <div className="overlay-toggles-grid">
+                      <label className="telemetry-checkbox-label" htmlFor="overlay-toggle-pace">
+                        <input
+                          id="overlay-toggle-pace"
+                          type="checkbox"
+                          checked={overlaySettingsForm.show_pace}
+                          onChange={(e) =>
+                            setOverlaySettingsForm((prev) => ({
+                              ...prev,
+                              show_pace: e.target.checked,
+                            }))
+                          }
+                        />
+                        <span>Pace 3★</span>
+                      </label>
+
+                      <label className="telemetry-checkbox-label" htmlFor="overlay-toggle-dps">
+                        <input
+                          id="overlay-toggle-dps"
+                          type="checkbox"
+                          checked={overlaySettingsForm.show_dps}
+                          onChange={(e) =>
+                            setOverlaySettingsForm((prev) => ({
+                              ...prev,
+                              show_dps: e.target.checked,
+                            }))
+                          }
+                        />
+                        <span>Rolling DPS</span>
+                      </label>
+
+                      <label className="telemetry-checkbox-label" htmlFor="overlay-toggle-boss-hp">
+                        <input
+                          id="overlay-toggle-boss-hp"
+                          type="checkbox"
+                          checked={overlaySettingsForm.show_boss_hp}
+                          onChange={(e) =>
+                            setOverlaySettingsForm((prev) => ({
+                              ...prev,
+                              show_boss_hp: e.target.checked,
+                            }))
+                          }
+                        />
+                        <span>HP Boss</span>
+                      </label>
+
+                      <label className="telemetry-checkbox-label" htmlFor="overlay-toggle-rotation">
+                        <input
+                          id="overlay-toggle-rotation"
+                          type="checkbox"
+                          checked={overlaySettingsForm.show_rotation}
+                          onChange={(e) =>
+                            setOverlaySettingsForm((prev) => ({
+                              ...prev,
+                              show_rotation: e.target.checked,
+                            }))
+                          }
+                        />
+                        <span>Timer Rotation</span>
+                      </label>
+
+                      <label className="telemetry-checkbox-label" htmlFor="overlay-toggle-outro">
+                        <input
+                          id="overlay-toggle-outro"
+                          type="checkbox"
+                          checked={overlaySettingsForm.show_outro}
+                          onChange={(e) =>
+                            setOverlaySettingsForm((prev) => ({
+                              ...prev,
+                              show_outro: e.target.checked,
+                            }))
+                          }
+                        />
+                        <span>Buff Outro</span>
+                      </label>
+
+                      <label
+                        className="telemetry-checkbox-label"
+                        htmlFor="overlay-toggle-active-slot"
                       >
-                        {opt.label}
-                      </button>
-                    );
-                  })}
+                        <input
+                          id="overlay-toggle-active-slot"
+                          type="checkbox"
+                          checked={overlaySettingsForm.show_active_slot}
+                          onChange={(e) =>
+                            setOverlaySettingsForm((prev) => ({
+                              ...prev,
+                              show_active_slot: e.target.checked,
+                            }))
+                          }
+                        />
+                        <span>Slot Actif</span>
+                      </label>
+                    </div>
+                  </div>
+
+                  <div className="capture-settings-actions">
+                    <button
+                      type="button"
+                      className="btn btn-primary btn-sm"
+                      onClick={() => void handleSaveOverlaySettings()}
+                      disabled={isSavingOverlaySettings}
+                    >
+                      {isSavingOverlaySettings ? "Application..." : "Appliquer à l'Overlay"}
+                    </button>
+                  </div>
+
+                  {overlaySettingsSuccess && (
+                    <div
+                      className="success-banner"
+                      aria-live="polite"
+                      data-testid="overlay-settings-success"
+                    >
+                      {overlaySettingsSuccess}
+                    </div>
+                  )}
+
+                  {overlaySettingsError && (
+                    <div className="error-banner" role="alert" data-testid="overlay-settings-error">
+                      <span className="error-code">{overlaySettingsError.code}</span>
+                      <span>{overlaySettingsError.message}</span>
+                    </div>
+                  )}
                 </div>
-              </div>
-
-              <div className="overlay-settings-top-row">
-                <div className="field">
-                  <label htmlFor="overlay-opacity-slider">
-                    Opacité de l'Overlay :{" "}
-                    <strong data-testid="overlay-opacity-readout">
-                      {Math.round(overlaySettingsForm.opacity * 100)}%
-                    </strong>
-                  </label>
-                  <input
-                    id="overlay-opacity-slider"
-                    type="range"
-                    min={45}
-                    max={100}
-                    step={1}
-                    value={Math.round(overlaySettingsForm.opacity * 100)}
-                    onChange={(e) => {
-                      const pct = Number(e.target.value);
-                      setOverlaySettingsForm((prev) => ({
-                        ...prev,
-                        opacity: Math.round(pct) / 100,
-                      }));
-                    }}
-                  />
-                </div>
-
-                <label className="telemetry-checkbox-label" htmlFor="overlay-compact-mode">
-                  <input
-                    id="overlay-compact-mode"
-                    type="checkbox"
-                    checked={overlaySettingsForm.compact}
-                    onChange={(e) =>
-                      setOverlaySettingsForm((prev) => ({
-                        ...prev,
-                        compact: e.target.checked,
-                      }))
-                    }
-                  />
-                  <span>Mode compact</span>
-                </label>
-              </div>
-
-              <div className="overlay-settings-top-row">
-                <div className="field">
-                  <label htmlFor="overlay-scale-slider">
-                    Taille de l'Overlay :{" "}
-                    <strong data-testid="overlay-scale-readout">
-                      {Math.round((overlaySettingsForm.scale ?? 1) * 100)}%
-                    </strong>
-                  </label>
-                  <input
-                    id="overlay-scale-slider"
-                    type="range"
-                    min={75}
-                    max={135}
-                    step={5}
-                    data-testid="overlay-scale-slider"
-                    value={Math.round((overlaySettingsForm.scale ?? 1) * 100)}
-                    onChange={(e) => {
-                      const pct = Number(e.target.value);
-                      setOverlaySettingsForm((prev) => ({
-                        ...prev,
-                        scale: pct / 100,
-                      }));
-                    }}
-                  />
-                </div>
-
-                <label className="telemetry-checkbox-label" htmlFor="overlay-minimal-mode">
-                  <input
-                    id="overlay-minimal-mode"
-                    type="checkbox"
-                    data-testid="overlay-minimal-checkbox"
-                    checked={Boolean(overlaySettingsForm.minimal)}
-                    onChange={(e) =>
-                      setOverlaySettingsForm((prev) => ({
-                        ...prev,
-                        minimal: e.target.checked,
-                      }))
-                    }
-                  />
-                  <span>Mode Minimal (1 ligne)</span>
-                </label>
-              </div>
-
-              <div className="overlay-toggles-section">
-                <span className="capture-hotkeys-title">Métriques affichées sur l'Overlay</span>
-                <div className="overlay-toggles-grid">
-                  <label className="telemetry-checkbox-label" htmlFor="overlay-toggle-pace">
-                    <input
-                      id="overlay-toggle-pace"
-                      type="checkbox"
-                      checked={overlaySettingsForm.show_pace}
-                      onChange={(e) =>
-                        setOverlaySettingsForm((prev) => ({
-                          ...prev,
-                          show_pace: e.target.checked,
-                        }))
-                      }
-                    />
-                    <span>Pace 3★</span>
-                  </label>
-
-                  <label className="telemetry-checkbox-label" htmlFor="overlay-toggle-dps">
-                    <input
-                      id="overlay-toggle-dps"
-                      type="checkbox"
-                      checked={overlaySettingsForm.show_dps}
-                      onChange={(e) =>
-                        setOverlaySettingsForm((prev) => ({
-                          ...prev,
-                          show_dps: e.target.checked,
-                        }))
-                      }
-                    />
-                    <span>Rolling DPS</span>
-                  </label>
-
-                  <label className="telemetry-checkbox-label" htmlFor="overlay-toggle-boss-hp">
-                    <input
-                      id="overlay-toggle-boss-hp"
-                      type="checkbox"
-                      checked={overlaySettingsForm.show_boss_hp}
-                      onChange={(e) =>
-                        setOverlaySettingsForm((prev) => ({
-                          ...prev,
-                          show_boss_hp: e.target.checked,
-                        }))
-                      }
-                    />
-                    <span>HP Boss</span>
-                  </label>
-
-                  <label className="telemetry-checkbox-label" htmlFor="overlay-toggle-rotation">
-                    <input
-                      id="overlay-toggle-rotation"
-                      type="checkbox"
-                      checked={overlaySettingsForm.show_rotation}
-                      onChange={(e) =>
-                        setOverlaySettingsForm((prev) => ({
-                          ...prev,
-                          show_rotation: e.target.checked,
-                        }))
-                      }
-                    />
-                    <span>Timer Rotation</span>
-                  </label>
-
-                  <label className="telemetry-checkbox-label" htmlFor="overlay-toggle-outro">
-                    <input
-                      id="overlay-toggle-outro"
-                      type="checkbox"
-                      checked={overlaySettingsForm.show_outro}
-                      onChange={(e) =>
-                        setOverlaySettingsForm((prev) => ({
-                          ...prev,
-                          show_outro: e.target.checked,
-                        }))
-                      }
-                    />
-                    <span>Buff Outro</span>
-                  </label>
-
-                  <label className="telemetry-checkbox-label" htmlFor="overlay-toggle-active-slot">
-                    <input
-                      id="overlay-toggle-active-slot"
-                      type="checkbox"
-                      checked={overlaySettingsForm.show_active_slot}
-                      onChange={(e) =>
-                        setOverlaySettingsForm((prev) => ({
-                          ...prev,
-                          show_active_slot: e.target.checked,
-                        }))
-                      }
-                    />
-                    <span>Slot Actif</span>
-                  </label>
-                </div>
-              </div>
-
-              <div className="capture-settings-actions">
-                <button
-                  type="button"
-                  className="btn btn-primary btn-sm"
-                  onClick={() => void handleSaveOverlaySettings()}
-                  disabled={isSavingOverlaySettings}
-                >
-                  {isSavingOverlaySettings ? "Application..." : "Appliquer à l'Overlay"}
-                </button>
-              </div>
-
-              {overlaySettingsSuccess && (
-                <div
-                  className="success-banner"
-                  aria-live="polite"
-                  data-testid="overlay-settings-success"
-                >
-                  {overlaySettingsSuccess}
-                </div>
-              )}
-
-              {overlaySettingsError && (
-                <div className="error-banner" role="alert" data-testid="overlay-settings-error">
-                  <span className="error-code">{overlaySettingsError.code}</span>
-                  <span>{overlaySettingsError.message}</span>
-                </div>
-              )}
+              </section>
             </div>
-          </section>
+          </details>
+
+          <details className="ux-drawer" data-testid="telemetry-calibration-diag-drawer">
+            <summary className="ux-drawer-summary">
+              <span className="ux-drawer-title">
+                Calibration ROI, Diagnostic Capture &amp; OCR (4 zones)
+              </span>
+              <span className="ux-drawer-badge">
+                {anyRoiCustomized ? "ROI personnalisé" : `Défaut ${hudProfile}`}
+              </span>
+            </summary>
+
+            <div className="ux-drawer-body">
+              <div className="capture-settings-body">
+                <div className="capture-health-card" data-testid="capture-health-card">
+                  <div className="capture-health-header">
+                    <div>
+                      <strong className="capture-health-title">
+                        Diagnostic Capture &amp; OCR (4 zones)
+                      </strong>
+                      <span className="text-muted capture-health-subtitle">
+                        Vérifie en 1 clic l'écran, le Timer ToA / WhiWa, le Score WhiWa et l'OCR
+                        Écho / Perso.
+                      </span>
+                    </div>
+                    <div className="action-group">
+                      <button
+                        type="button"
+                        className="btn btn-primary btn-sm"
+                        data-testid="run-all-capture-diagnostics-btn"
+                        onClick={() => void handleRunAllCaptureDiagnostics()}
+                        disabled={isRunningAllDiag || isTestingCapture || isDiagnosingImage}
+                      >
+                        {isRunningAllDiag ? "Diagnostic en cours..." : "Diagnostic Tout-en-Un"}
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        data-testid="diagnose-image-btn"
+                        onClick={() => diagnoseImageInputRef.current?.click()}
+                        disabled={isDiagnosingImage || isRunningAllDiag || isTestingCapture}
+                      >
+                        {isDiagnosingImage ? "Analyse de l'image..." : "Tester sur une image"}
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        onClick={() => void handleTestCaptureDiagnostics()}
+                        disabled={isTestingCapture}
+                      >
+                        {isTestingCapture
+                          ? "Capture en cours..."
+                          : "Tester la capture (Aperçu Timer)"}
+                      </button>
+                      <input
+                        ref={diagnoseImageInputRef}
+                        type="file"
+                        accept="image/png,image/jpeg,image/webp"
+                        data-testid="diagnose-image-file-input"
+                        style={{ display: "none" }}
+                        onChange={(e) => void handleDiagnoseImageFileChange(e)}
+                      />
+                      {hasAnyCaptureDiag && (
+                        <button
+                          type="button"
+                          className="btn btn-sm"
+                          data-testid="copy-all-in-one-diag-btn"
+                          onClick={() => void handleCopyAllInOneDiagnostics()}
+                        >
+                          {copyDiagStatus === "copied"
+                            ? "Diagnostic copié !"
+                            : "Copier le diagnostic (Markdown)"}
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  {copyDiagError && (
+                    <div
+                      className="warning-banner"
+                      role="alert"
+                      data-testid="copy-all-in-one-diag-error"
+                    >
+                      {copyDiagError}
+                    </div>
+                  )}
+
+                  {hasAnyCaptureDiag && (
+                    <>
+                      {offlineImageLabel && (
+                        <div className="badge-row">
+                          <span className="badge-sonata" data-testid="diag-offline-image-badge">
+                            Test hors-jeu sur image : {offlineImageLabel}
+                          </span>
+                        </div>
+                      )}
+                      <div className="capture-health-strip" data-testid="capture-health-strip">
+                        <div
+                          className={`capture-health-pill capture-health-pill--${captureHealthPills.screen.tone}`}
+                          data-testid="health-pill-screen"
+                        >
+                          <span className="capture-health-pill-label">Capture Écran</span>
+                          <strong className="capture-health-pill-value">
+                            {captureHealthPills.screen.text}
+                          </strong>
+                        </div>
+
+                        <div
+                          className={`capture-health-pill capture-health-pill--${captureHealthPills.timer.tone}`}
+                          data-testid="health-pill-timer"
+                        >
+                          <span className="capture-health-pill-label">Timer ToA / WhiWa</span>
+                          <strong className="capture-health-pill-value">
+                            {captureHealthPills.timer.text}
+                          </strong>
+                        </div>
+
+                        <div
+                          className={`capture-health-pill capture-health-pill--${captureHealthPills.whiwa.tone}`}
+                          data-testid="health-pill-whiwa"
+                        >
+                          <span className="capture-health-pill-label">Score WhiWa</span>
+                          <strong className="capture-health-pill-value">
+                            {captureHealthPills.whiwa.text}
+                          </strong>
+                        </div>
+
+                        <div
+                          className={`capture-health-pill capture-health-pill--${captureHealthPills.ocr.tone}`}
+                          data-testid="health-pill-ocr"
+                        >
+                          <span className="capture-health-pill-label">Écho / Perso OCR</span>
+                          <strong className="capture-health-pill-value">
+                            {captureHealthPills.ocr.text}
+                          </strong>
+                        </div>
+
+                        <div
+                          className={`capture-health-pill capture-health-pill--${captureHealthPills.bossHp.tone}`}
+                          data-testid="diag-boss-hp"
+                        >
+                          <span className="capture-health-pill-label">PV Boss</span>
+                          <strong className="capture-health-pill-value">
+                            {captureHealthPills.bossHp.text}
+                          </strong>
+                        </div>
+
+                        <div
+                          className={`capture-health-pill capture-health-pill--${captureHealthPills.concerto.tone}`}
+                          data-testid="diag-concerto"
+                        >
+                          <span className="capture-health-pill-label">Concerto</span>
+                          <strong className="capture-health-pill-value">
+                            {captureHealthPills.concerto.text}
+                          </strong>
+                        </div>
+
+                        <div
+                          className={`capture-health-pill capture-health-pill--${captureHealthPills.activeSlot.tone}`}
+                          data-testid="diag-active-slot"
+                        >
+                          <span className="capture-health-pill-label">Slot actif</span>
+                          <strong className="capture-health-pill-value">
+                            {captureHealthPills.activeSlot.text}
+                          </strong>
+                        </div>
+
+                        <div
+                          className={`capture-health-pill capture-health-pill--${captureHealthPills.resonanceChain.tone}`}
+                          data-testid="diag-resonance-chain"
+                        >
+                          <span className="capture-health-pill-label">Chaîne S0–S6</span>
+                          <strong className="capture-health-pill-value">
+                            {captureHealthPills.resonanceChain.text}
+                          </strong>
+                        </div>
+
+                        <div
+                          className={`capture-health-pill capture-health-pill--${captureHealthPills.forte.tone}`}
+                          data-testid="diag-forte"
+                        >
+                          <span className="capture-health-pill-label">Forte</span>
+                          <strong className="capture-health-pill-value">
+                            {captureHealthPills.forte.text}
+                          </strong>
+                        </div>
+                      </div>
+
+                      {hasRunAllDiag && (
+                        <details
+                          className="expert-drawer"
+                          open={allDiagDrawerOpen}
+                          onToggle={(e) => setAllDiagDrawerOpen(e.currentTarget.open)}
+                          data-testid="all-capture-previews-drawer"
+                        >
+                          <summary className="expert-drawer-summary">
+                            <span className="expert-drawer-title">
+                              Aperçus B&amp;W des 4 zones OCR (Timer · WhiWa · Écho · Perso)
+                            </span>
+                          </summary>
+                          <div className="expert-drawer-body">
+                            <div className="capture-health-thumbs">
+                              <figure className="capture-diagnostics-figure">
+                                <figcaption>Timer B&amp;W</figcaption>
+                                {captureDiag?.timer_bw_png_base64 ? (
+                                  <img
+                                    src={captureDiag.timer_bw_png_base64}
+                                    alt="Aperçu B&W zone Timer"
+                                    className="capture-diagnostics-img capture-diagnostics-img--thumb"
+                                    data-testid="all-diag-timer-bw-img"
+                                  />
+                                ) : (
+                                  <span className="text-muted capture-thumb-empty">
+                                    Non disponible
+                                  </span>
+                                )}
+                              </figure>
+                              <figure className="capture-diagnostics-figure">
+                                <figcaption>Score WhiWa B&amp;W</figcaption>
+                                {captureDiag?.whiwa_score_bw_png_base64 ? (
+                                  <img
+                                    src={captureDiag.whiwa_score_bw_png_base64}
+                                    alt="Aperçu B&W zone Score WhiWa"
+                                    className="capture-diagnostics-img capture-diagnostics-img--thumb"
+                                    data-testid="all-diag-whiwa-bw-img"
+                                  />
+                                ) : (
+                                  <span className="text-muted capture-thumb-empty">
+                                    Non disponible
+                                  </span>
+                                )}
+                              </figure>
+                              <figure className="capture-diagnostics-figure">
+                                <figcaption>Écho B&amp;W</figcaption>
+                                {echoCaptureDiag?.echo_preprocessed_png_base64 ? (
+                                  <img
+                                    src={echoCaptureDiag.echo_preprocessed_png_base64}
+                                    alt="Aperçu B&W panneau Écho"
+                                    className="capture-diagnostics-img capture-diagnostics-img--thumb"
+                                    data-testid="all-diag-echo-bw-img"
+                                  />
+                                ) : (
+                                  <span className="text-muted capture-thumb-empty">
+                                    Non disponible
+                                  </span>
+                                )}
+                              </figure>
+                              <figure className="capture-diagnostics-figure">
+                                <figcaption>Perso / Arme B&amp;W</figcaption>
+                                {rosterCaptureDiag?.preprocessed_png_base64 ? (
+                                  <img
+                                    src={rosterCaptureDiag.preprocessed_png_base64}
+                                    alt="Aperçu B&W panneau Perso / Arme"
+                                    className="capture-diagnostics-img capture-diagnostics-img--thumb"
+                                    data-testid="all-diag-roster-bw-img"
+                                  />
+                                ) : (
+                                  <span className="text-muted capture-thumb-empty">
+                                    Non disponible
+                                  </span>
+                                )}
+                              </figure>
+                            </div>
+                          </div>
+                        </details>
+                      )}
+                    </>
+                  )}
+                </div>
+
+                <div className="roi-calibration-section" data-testid="capture-roi-calibration">
+                  <div className="capture-hotkeys-header">
+                    <span className="capture-hotkeys-title">
+                      Presets ROI (1 clic) &amp; Calibration
+                    </span>
+                    <div className="action-group">
+                      <button
+                        type="button"
+                        className={`btn btn-sm ${hudProfile === "16:9" ? "btn-primary" : ""}`}
+                        onClick={() => handleHudProfileChange("16:9")}
+                        data-testid="roi-preset-16-9-btn"
+                      >
+                        16:9
+                      </button>
+                      <button
+                        type="button"
+                        className={`btn btn-sm ${hudProfile === "21:9" ? "btn-primary" : ""}`}
+                        onClick={() => handleHudProfileChange("21:9")}
+                        data-testid="roi-preset-21-9-btn"
+                      >
+                        21:9
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        onClick={handleResetRoiDefaults}
+                        data-testid="reset-roi-defaults-btn"
+                      >
+                        Réinitialiser les ROI par défaut
+                      </button>
+                    </div>
+                  </div>
+
+                  <details className="expert-drawer" data-testid="manual-roi-calibration-drawer">
+                    <summary className="expert-drawer-summary">
+                      <span className="expert-drawer-title">
+                        Calibration manuelle des zones ROI (Avancé)
+                      </span>
+                      <span className="badge-sonata">
+                        {anyRoiCustomized ? "Personnalisé" : `Défaut ${hudProfile}`}
+                      </span>
+                    </summary>
+                    <div className="expert-drawer-body roi-calibration-drawer-body">
+                      <div className="roi-calibration-group">
+                        <div className="roi-calibration-group-header">
+                          <span className="roi-calibration-group-label">Timer ROI (%)</span>
+                          <span className="text-muted">
+                            {timerRoiCustomized
+                              ? "Surcharge personnalisée"
+                              : `Défaut ${hudProfile}`}
+                          </span>
+                        </div>
+                        <div className="roi-calibration-grid">
+                          <div className="field">
+                            <label htmlFor="roi-timer-x">Timer X (%)</label>
+                            <input
+                              id="roi-timer-x"
+                              type="number"
+                              min={0}
+                              max={99}
+                              step="0.5"
+                              value={timerRoiDraft.x}
+                              onChange={(e) => handleTimerRoiFieldChange("x", e.target.value)}
+                            />
+                          </div>
+                          <div className="field">
+                            <label htmlFor="roi-timer-y">Timer Y (%)</label>
+                            <input
+                              id="roi-timer-y"
+                              type="number"
+                              min={0}
+                              max={99}
+                              step="0.5"
+                              value={timerRoiDraft.y}
+                              onChange={(e) => handleTimerRoiFieldChange("y", e.target.value)}
+                            />
+                          </div>
+                          <div className="field">
+                            <label htmlFor="roi-timer-w">Timer Largeur (%)</label>
+                            <input
+                              id="roi-timer-w"
+                              type="number"
+                              min={1}
+                              max={100}
+                              step="0.5"
+                              value={timerRoiDraft.w}
+                              onChange={(e) => handleTimerRoiFieldChange("w", e.target.value)}
+                            />
+                          </div>
+                          <div className="field">
+                            <label htmlFor="roi-timer-h">Timer Hauteur (%)</label>
+                            <input
+                              id="roi-timer-h"
+                              type="number"
+                              min={1}
+                              max={100}
+                              step="0.5"
+                              value={timerRoiDraft.h}
+                              onChange={(e) => handleTimerRoiFieldChange("h", e.target.value)}
+                            />
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="roi-calibration-group">
+                        <div className="roi-calibration-group-header">
+                          <span className="roi-calibration-group-label">Panneau Écho ROI (%)</span>
+                          <span className="text-muted">
+                            {echoRoiCustomized ? "Surcharge personnalisée" : `Défaut ${hudProfile}`}
+                          </span>
+                        </div>
+                        <div className="roi-calibration-grid">
+                          <div className="field">
+                            <label htmlFor="roi-echo-x">Écho X (%)</label>
+                            <input
+                              id="roi-echo-x"
+                              type="number"
+                              min={0}
+                              max={99}
+                              step="0.5"
+                              value={echoRoiDraft.x}
+                              onChange={(e) => handleEchoRoiFieldChange("x", e.target.value)}
+                            />
+                          </div>
+                          <div className="field">
+                            <label htmlFor="roi-echo-y">Écho Y (%)</label>
+                            <input
+                              id="roi-echo-y"
+                              type="number"
+                              min={0}
+                              max={99}
+                              step="0.5"
+                              value={echoRoiDraft.y}
+                              onChange={(e) => handleEchoRoiFieldChange("y", e.target.value)}
+                            />
+                          </div>
+                          <div className="field">
+                            <label htmlFor="roi-echo-w">Écho Largeur (%)</label>
+                            <input
+                              id="roi-echo-w"
+                              type="number"
+                              min={1}
+                              max={100}
+                              step="0.5"
+                              value={echoRoiDraft.w}
+                              onChange={(e) => handleEchoRoiFieldChange("w", e.target.value)}
+                            />
+                          </div>
+                          <div className="field">
+                            <label htmlFor="roi-echo-h">Écho Hauteur (%)</label>
+                            <input
+                              id="roi-echo-h"
+                              type="number"
+                              min={1}
+                              max={100}
+                              step="0.5"
+                              value={echoRoiDraft.h}
+                              onChange={(e) => handleEchoRoiFieldChange("h", e.target.value)}
+                            />
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="roi-calibration-group">
+                        <div className="roi-calibration-group-header">
+                          <span className="roi-calibration-group-label">Score WhiWa ROI (%)</span>
+                          <span className="text-muted">
+                            {whiwaRoiCustomized
+                              ? "Surcharge personnalisée"
+                              : `Défaut ${hudProfile}`}
+                          </span>
+                        </div>
+                        <div className="roi-calibration-grid">
+                          <div className="field">
+                            <label htmlFor="roi-whiwa-x">WhiWa X (%)</label>
+                            <input
+                              id="roi-whiwa-x"
+                              type="number"
+                              min={0}
+                              max={99}
+                              step="0.5"
+                              value={whiwaRoiDraft.x}
+                              onChange={(e) => handleWhiwaRoiFieldChange("x", e.target.value)}
+                            />
+                          </div>
+                          <div className="field">
+                            <label htmlFor="roi-whiwa-y">WhiWa Y (%)</label>
+                            <input
+                              id="roi-whiwa-y"
+                              type="number"
+                              min={0}
+                              max={99}
+                              step="0.5"
+                              value={whiwaRoiDraft.y}
+                              onChange={(e) => handleWhiwaRoiFieldChange("y", e.target.value)}
+                            />
+                          </div>
+                          <div className="field">
+                            <label htmlFor="roi-whiwa-w">WhiWa Largeur (%)</label>
+                            <input
+                              id="roi-whiwa-w"
+                              type="number"
+                              min={1}
+                              max={100}
+                              step="0.5"
+                              value={whiwaRoiDraft.w}
+                              onChange={(e) => handleWhiwaRoiFieldChange("w", e.target.value)}
+                            />
+                          </div>
+                          <div className="field">
+                            <label htmlFor="roi-whiwa-h">WhiWa Hauteur (%)</label>
+                            <input
+                              id="roi-whiwa-h"
+                              type="number"
+                              min={1}
+                              max={100}
+                              step="0.5"
+                              value={whiwaRoiDraft.h}
+                              onChange={(e) => handleWhiwaRoiFieldChange("h", e.target.value)}
+                            />
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="roi-calibration-group">
+                        <div className="roi-calibration-group-header">
+                          <span className="roi-calibration-group-label">
+                            Panneau Perso / Arme ROI (%)
+                          </span>
+                          <span className="text-muted">
+                            {resonatorRoiCustomized
+                              ? "Surcharge personnalisée"
+                              : `Défaut ${hudProfile}`}
+                          </span>
+                        </div>
+                        <div className="roi-calibration-grid">
+                          <div className="field">
+                            <label htmlFor="roi-resonator-x">Perso X (%)</label>
+                            <input
+                              id="roi-resonator-x"
+                              type="number"
+                              min={0}
+                              max={99}
+                              step="0.5"
+                              value={resonatorRoiDraft.x}
+                              onChange={(e) => handleResonatorRoiFieldChange("x", e.target.value)}
+                            />
+                          </div>
+                          <div className="field">
+                            <label htmlFor="roi-resonator-y">Perso Y (%)</label>
+                            <input
+                              id="roi-resonator-y"
+                              type="number"
+                              min={0}
+                              max={99}
+                              step="0.5"
+                              value={resonatorRoiDraft.y}
+                              onChange={(e) => handleResonatorRoiFieldChange("y", e.target.value)}
+                            />
+                          </div>
+                          <div className="field">
+                            <label htmlFor="roi-resonator-w">Perso Largeur (%)</label>
+                            <input
+                              id="roi-resonator-w"
+                              type="number"
+                              min={1}
+                              max={100}
+                              step="0.5"
+                              value={resonatorRoiDraft.w}
+                              onChange={(e) => handleResonatorRoiFieldChange("w", e.target.value)}
+                            />
+                          </div>
+                          <div className="field">
+                            <label htmlFor="roi-resonator-h">Perso Hauteur (%)</label>
+                            <input
+                              id="roi-resonator-h"
+                              type="number"
+                              min={1}
+                              max={100}
+                              step="0.5"
+                              value={resonatorRoiDraft.h}
+                              onChange={(e) => handleResonatorRoiFieldChange("h", e.target.value)}
+                            />
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  </details>
+                </div>
+
+                {captureDiagError && (
+                  <div
+                    className="error-banner"
+                    role="alert"
+                    data-testid="capture-diagnostics-error"
+                  >
+                    <span className="error-code">{captureDiagError.code}</span>
+                    <span>{captureDiagError.message}</span>
+                  </div>
+                )}
+
+                {captureDiag && (
+                  <div
+                    className="capture-diagnostics-card"
+                    data-testid="capture-diagnostics-preview"
+                  >
+                    <div className="capture-diagnostics-header">
+                      <strong>Diagnostic visuel de capture</strong>
+                      <span className="text-muted">
+                        Cible : <code>{captureDiag.capture_target}</code> · HUD{" "}
+                        <code>{captureDiag.hud_profile}</code>
+                        {captureDiag.timer_roi && (
+                          <>
+                            {" "}
+                            · ROI{" "}
+                            <code>
+                              X {formatRoiPercent(captureDiag.timer_roi.x)}% · Y{" "}
+                              {formatRoiPercent(captureDiag.timer_roi.y)}% ·{" "}
+                              {formatRoiPercent(captureDiag.timer_roi.w)}%×
+                              {formatRoiPercent(captureDiag.timer_roi.h)}%
+                            </code>
+                          </>
+                        )}
+                      </span>
+                    </div>
+
+                    {captureDiag.is_likely_black_frame && (
+                      <div
+                        className="warning-banner"
+                        role="alert"
+                        data-testid="capture-black-frame-warning"
+                      >
+                        ⚠️ Écran noir détecté ! Vérifiez que le jeu tourne en mode Fenêtré sans
+                        bordure (Borderless) ou sélectionnez directement votre Écran dans « Source
+                        de capture ».
+                      </div>
+                    )}
+
+                    <div className="capture-diagnostics-metrics">
+                      <div className="capture-diagnostics-metric">
+                        <span className="telemetry-live-metric-label">Résolution</span>
+                        <strong data-testid="diag-resolution">
+                          {captureDiag.frame_width}×{captureDiag.frame_height}
+                        </strong>
+                      </div>
+                      <div className="capture-diagnostics-metric">
+                        <span className="telemetry-live-metric-label">Luminosité moyenne</span>
+                        <strong data-testid="diag-brightness">
+                          {captureDiag.mean_brightness.toFixed(1)} / 255
+                        </strong>
+                      </div>
+                      <div className="capture-diagnostics-metric">
+                        <span className="telemetry-live-metric-label">OCR Timer brut</span>
+                        <strong data-testid="diag-raw-timer-ocr">
+                          {captureDiag.raw_timer_ocr?.trim()
+                            ? `"${captureDiag.raw_timer_ocr.trim()}"`
+                            : "vide"}
+                        </strong>
+                      </div>
+                      <div className="capture-diagnostics-metric">
+                        <span className="telemetry-live-metric-label">Timer parsé</span>
+                        <strong data-testid="diag-parsed-timer">
+                          {formatStageTimer(captureDiag.parsed_timer_secs)}
+                        </strong>
+                      </div>
+                      {(captureDiag.raw_whiwa_score_ocr !== undefined ||
+                        captureDiag.parsed_whiwa_score !== undefined ||
+                        captureDiag.whiwa_score_crop_png_base64) && (
+                        <>
+                          <div className="capture-diagnostics-metric">
+                            <span className="telemetry-live-metric-label">OCR WhiWa brut</span>
+                            <strong data-testid="diag-raw-whiwa-ocr">
+                              {captureDiag.raw_whiwa_score_ocr?.trim()
+                                ? `"${captureDiag.raw_whiwa_score_ocr.trim()}"`
+                                : "vide"}
+                            </strong>
+                          </div>
+                          <div className="capture-diagnostics-metric">
+                            <span className="telemetry-live-metric-label">Score WhiWa parsé</span>
+                            <strong data-testid="diag-parsed-whiwa-score">
+                              {captureDiag.parsed_whiwa_score !== null &&
+                              captureDiag.parsed_whiwa_score !== undefined
+                                ? `${formatNumber(captureDiag.parsed_whiwa_score, 0)} pts`
+                                : "--"}
+                            </strong>
+                          </div>
+                        </>
+                      )}
+                    </div>
+
+                    <div className="capture-diagnostics-previews">
+                      <figure className="capture-diagnostics-figure">
+                        <figcaption>Zone Timer brute (stage_timer)</figcaption>
+                        <img
+                          src={captureDiag.timer_crop_png_base64}
+                          alt="Aperçu brut de la zone Timer capturée"
+                          className="capture-diagnostics-img"
+                          data-testid="diag-timer-crop-img"
+                        />
+                      </figure>
+                      <figure className="capture-diagnostics-figure">
+                        <figcaption>Filtre B&amp;W envoyé à l'OCR</figcaption>
+                        <img
+                          src={captureDiag.timer_bw_png_base64}
+                          alt="Aperçu noir et blanc du Timer envoyé à l'OCR"
+                          className="capture-diagnostics-img"
+                          data-testid="diag-timer-bw-img"
+                        />
+                      </figure>
+                      {captureDiag.whiwa_score_crop_png_base64 && (
+                        <figure className="capture-diagnostics-figure">
+                          <figcaption>Zone Score WhiWa brute (whiwa_score)</figcaption>
+                          <img
+                            src={captureDiag.whiwa_score_crop_png_base64}
+                            alt="Aperçu brut de la zone Score WhiWa capturée"
+                            className="capture-diagnostics-img"
+                            data-testid="diag-whiwa-crop-img"
+                          />
+                        </figure>
+                      )}
+                      {captureDiag.whiwa_score_bw_png_base64 && (
+                        <figure className="capture-diagnostics-figure">
+                          <figcaption>Filtre B&amp;W Score WhiWa envoyé à l'OCR</figcaption>
+                          <img
+                            src={captureDiag.whiwa_score_bw_png_base64}
+                            alt="Aperçu noir et blanc du Score WhiWa envoyé à l'OCR"
+                            className="capture-diagnostics-img"
+                            data-testid="diag-whiwa-bw-img"
+                          />
+                        </figure>
+                      )}
+                    </div>
+                  </div>
+                )}
+              </div>
+            </div>
+          </details>
         </div>
       )}
     </div>

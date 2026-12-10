@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { NotifyToastFn } from "../../shared/DashboardToastStack";
+import { ResonatorAvatar } from "../../shared/LocalAssetsContext";
+import { ElementIcon } from "../../shared/WuWaIcons";
 import {
   type AccountTeamRecommendationRequest,
   type AccountTeamRecommendations,
@@ -81,18 +83,27 @@ function isIncompleteBuildWarning(warning: string): boolean {
 
 interface MemberAssignmentRowProps {
   member: RecommendedMemberAssignment;
+  rarity?: number;
   compact?: boolean;
 }
 
-function MemberAssignmentRow({ member, compact = false }: MemberAssignmentRowProps) {
+function MemberAssignmentRow({ member, rarity = 5, compact = false }: MemberAssignmentRowProps) {
   const hasErDeficit = member.er_deficit_pct > 0.5;
   return (
     <div className={`recommender-member-item ${compact ? "recommender-member-item--compact" : ""}`}>
       <div className="recommender-member-top">
         <div className="recommender-member-identity">
+          <ResonatorAvatar
+            resonatorId={member.resonator_id}
+            name={member.resonator_name}
+            element={member.element}
+            rarity={rarity}
+            size={compact ? 30 : 36}
+          />
           <strong className="recommender-member-name">{member.resonator_name}</strong>
           <span className={`elem-badge ${getElementToneClass(member.element)}`}>
-            {member.element}
+            <ElementIcon element={member.element} size={13} />
+            <span>{member.element}</span>
           </span>
           <span className="badge-cost">
             Lv.{member.level} · S{member.sequence_node}
@@ -622,7 +633,8 @@ export function AccountTeamRecommenderSection({
                 </span>
                 {recommendations.best_team.elements.map((elem) => (
                   <span key={elem} className={`elem-badge ${getElementToneClass(elem)}`}>
-                    {elem}
+                    <ElementIcon element={elem} size={13} />
+                    <span>{elem}</span>
                   </span>
                 ))}
               </div>
@@ -768,7 +780,11 @@ export function AccountTeamRecommenderSection({
 
           <div className="recommender-members-grid field-spaced">
             {recommendations.best_team.members.map((member) => (
-              <MemberAssignmentRow key={member.resonator_id} member={member} />
+              <MemberAssignmentRow
+                key={member.resonator_id}
+                member={member}
+                rarity={resonatorById.get(member.resonator_id)?.rarity}
+              />
             ))}
           </div>
         </section>
@@ -810,7 +826,8 @@ export function AccountTeamRecommenderSection({
                     <span className="badge-cost">{formatRotationBadge(team)}</span>
                     {team.elements.map((elem) => (
                       <span key={elem} className={`elem-badge ${getElementToneClass(elem)}`}>
-                        {elem}
+                        <ElementIcon element={elem} size={13} />
+                        <span>{elem}</span>
                       </span>
                     ))}
                   </div>
@@ -901,7 +918,12 @@ export function AccountTeamRecommenderSection({
 
                 <div className="recommender-members-grid recommender-members-grid--compact">
                   {team.members.map((member) => (
-                    <MemberAssignmentRow key={member.resonator_id} member={member} compact />
+                    <MemberAssignmentRow
+                      key={member.resonator_id}
+                      member={member}
+                      rarity={resonatorById.get(member.resonator_id)?.rarity}
+                      compact
+                    />
                   ))}
                 </div>
               </article>
@@ -1056,7 +1078,12 @@ export function AccountTeamRecommenderSection({
 
                     <div className="recommender-disjoint-members">
                       {team.members.map((member) => (
-                        <MemberAssignmentRow key={member.resonator_id} member={member} compact />
+                        <MemberAssignmentRow
+                          key={member.resonator_id}
+                          member={member}
+                          rarity={resonatorById.get(member.resonator_id)?.rarity}
+                          compact
+                        />
                       ))}
                     </div>
                   </article>

@@ -39,6 +39,8 @@ pub const CUSTOM_STAGE_BUFFS_KEY: &str = "custom_stage_buffs_json";
 pub const TOA_VIGOR_PLAN_KEY: &str = "toa_vigor_plan_json";
 /// SQLite `app_settings` key for persisted JSON custom Tower of Adversity (ToA) cycle override.
 pub const CUSTOM_TOA_CYCLE_KEY: &str = "custom_toa_cycle_json";
+/// SQLite `app_settings` key for the opt-in local visual asset pack directory path.
+pub const LOCAL_ASSETS_DIR_KEY: &str = "local_assets_dir";
 /// Maximum number of floors allowed in an imported custom ToA cycle JSON payload.
 pub const MAX_CUSTOM_TOA_FLOORS: usize = 24;
 /// Tauri event emitted to dashboard and overlay windows whenever [`OverlaySettings`] change.
@@ -822,6 +824,27 @@ impl AppState {
     pub fn clear_custom_toa_cycle(&self) -> Result<(), IpcError> {
         let repo = self.lock_repo()?;
         let _ = repo.delete_setting(CUSTOM_TOA_CYCLE_KEY)?;
+        Ok(())
+    }
+
+    /// Reads the configured opt-in local visual assets directory path from SQLite `app_settings`.
+    pub fn load_local_assets_dir(&self) -> Result<Option<String>, IpcError> {
+        let repo = self.lock_repo()?;
+        let raw = repo.get_setting(LOCAL_ASSETS_DIR_KEY)?;
+        Ok(raw
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty()))
+    }
+
+    /// Persists or clears the opt-in local visual assets directory path in SQLite `app_settings`.
+    pub fn save_local_assets_dir(&self, dir: Option<&str>) -> Result<(), IpcError> {
+        let repo = self.lock_repo()?;
+        match dir.map(str::trim).filter(|value| !value.is_empty()) {
+            Some(path) => repo.set_setting(LOCAL_ASSETS_DIR_KEY, path)?,
+            None => {
+                let _ = repo.delete_setting(LOCAL_ASSETS_DIR_KEY)?;
+            }
+        }
         Ok(())
     }
 

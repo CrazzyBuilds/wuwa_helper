@@ -113,9 +113,22 @@ export function OptimizerHubPage({
       <div
         className="subtab-bar"
         role="tablist"
-        aria-label="Sections Optimiseur"
+        aria-label="Sections Plan et Farm"
         data-testid="optimizer-subtab-bar"
       >
+        <button
+          id="optimizer-subtab-roadmap"
+          type="button"
+          role="tab"
+          aria-selected={activeSubTab === "roadmap"}
+          aria-controls="optimizer-subpanel-roadmap"
+          className={`subtab-button ${activeSubTab === "roadmap" ? "subtab-button--active" : ""}`}
+          data-testid="optimizer-subtab-roadmap"
+          onClick={() => setActiveSubTab("roadmap")}
+        >
+          <span>Roadmap &amp; Farm</span>
+        </button>
+
         <button
           id="optimizer-subtab-echoes"
           type="button"
@@ -126,33 +139,7 @@ export function OptimizerHubPage({
           data-testid="optimizer-subtab-echoes"
           onClick={() => setActiveSubTab("echoes")}
         >
-          <span>Meilleurs Échos</span>
-        </button>
-
-        <button
-          id="optimizer-subtab-comparator"
-          type="button"
-          role="tab"
-          aria-selected={activeSubTab === "comparator"}
-          aria-controls="optimizer-subpanel-comparator"
-          className={`subtab-button ${activeSubTab === "comparator" ? "subtab-button--active" : ""}`}
-          data-testid="optimizer-subtab-comparator"
-          onClick={() => setActiveSubTab("comparator")}
-        >
-          <span>Armes &amp; Séquences (A/B)</span>
-        </button>
-
-        <button
-          id="optimizer-subtab-calculator"
-          type="button"
-          role="tab"
-          aria-selected={activeSubTab === "calculator"}
-          aria-controls="optimizer-subpanel-calculator"
-          className={`subtab-button ${activeSubTab === "calculator" ? "subtab-button--active" : ""}`}
-          data-testid="optimizer-subtab-calculator"
-          onClick={() => setActiveSubTab("calculator")}
-        >
-          <span>Calculateur Direct</span>
+          <span>Optimiseur 1 Perso</span>
         </button>
 
         <button
@@ -168,17 +155,36 @@ export function OptimizerHubPage({
           <span>Priorité Waveplates</span>
         </button>
 
+        <span className="subtab-divider" aria-hidden="true" />
+
         <button
-          id="optimizer-subtab-roadmap"
+          id="optimizer-subtab-comparator"
           type="button"
           role="tab"
-          aria-selected={activeSubTab === "roadmap"}
-          aria-controls="optimizer-subpanel-roadmap"
-          className={`subtab-button ${activeSubTab === "roadmap" ? "subtab-button--active" : ""}`}
-          data-testid="optimizer-subtab-roadmap"
-          onClick={() => setActiveSubTab("roadmap")}
+          aria-selected={activeSubTab === "comparator"}
+          aria-controls="optimizer-subpanel-comparator"
+          className={`subtab-button subtab-button--secondary ${
+            activeSubTab === "comparator" ? "subtab-button--active" : ""
+          }`}
+          data-testid="optimizer-subtab-comparator"
+          onClick={() => setActiveSubTab("comparator")}
         >
-          <span>Roadmap Compte</span>
+          <span>Comparateur A/B</span>
+        </button>
+
+        <button
+          id="optimizer-subtab-calculator"
+          type="button"
+          role="tab"
+          aria-selected={activeSubTab === "calculator"}
+          aria-controls="optimizer-subpanel-calculator"
+          className={`subtab-button subtab-button--secondary ${
+            activeSubTab === "calculator" ? "subtab-button--active" : ""
+          }`}
+          data-testid="optimizer-subtab-calculator"
+          onClick={() => setActiveSubTab("calculator")}
+        >
+          <span>Calculateur Brut</span>
         </button>
       </div>
 

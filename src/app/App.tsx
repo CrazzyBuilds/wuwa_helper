@@ -9,7 +9,9 @@ import {
   type NotifyToastFn,
   useDashboardToasts,
 } from "../shared/DashboardToastStack";
+import { LocalAssetsProvider } from "../shared/LocalAssetsContext";
 import { QuickStartBanner } from "../shared/QuickStartBanner";
+import { NavIcon, type NavIconKind } from "../shared/WuWaIcons";
 
 const OptimizerHubPage = lazy(() =>
   import("../features/optimizer/OptimizerHubPage").then((module) => ({
@@ -135,14 +137,16 @@ export type InitialDashboardTabId = DashboardTabId | "comparator" | "calculator"
 
 interface TabDefinition {
   id: DashboardTabId;
+  step: number;
+  icon: NavIconKind;
   label: string;
 }
 
 const DASHBOARD_TABS: ReadonlyArray<TabDefinition> = [
-  { id: "inventory", label: "Échos" },
-  { id: "teams", label: "Persos & Équipes" },
-  { id: "optimizer", label: "Optimiseur" },
-  { id: "telemetry", label: "Runs ToA / WhiWa" },
+  { id: "inventory", step: 1, icon: "box", label: "Ma Box" },
+  { id: "teams", step: 2, icon: "teams", label: "Mes Équipes" },
+  { id: "optimizer", step: 3, icon: "plan", label: "Plan & Farm" },
+  { id: "telemetry", step: 4, icon: "combat", label: "Combat Live" },
 ];
 
 function resolveInitialTab(tab: InitialDashboardTabId): {
@@ -155,7 +159,7 @@ function resolveInitialTab(tab: InitialDashboardTabId): {
   if (tab === "calculator") {
     return { tab: "optimizer", optimizerSubTab: "calculator" };
   }
-  return { tab, optimizerSubTab: "echoes" };
+  return { tab, optimizerSubTab: "roadmap" };
 }
 
 function isEditableEventTarget(target: EventTarget | null): boolean {
@@ -804,266 +808,313 @@ export function App({
     sharedEchoes !== undefined ? sharedEchoes.filter((echo) => echo.substats.length < 5).length : 0;
 
   return (
-    <div className="dashboard-shell">
-      <header className="dashboard-header">
-        <div className="dashboard-brand">
-          <div className="dashboard-title-group">
-            <h1 className="dashboard-title">WuWa Helper</h1>
-            <span className="badge-zero-touch">0-Touch</span>
-            {catalog && <span className="badge-sonata">{catalog.schema_version}</span>}
-          </div>
-          <p className="dashboard-subtitle">
-            Échos, Équipes, Optimiseur &amp; Runs ToA / WhiWa — 100% local.
-          </p>
-        </div>
-
-        <div className="dashboard-actions">
-          <span
-            className="hotkey-hint-bar"
-            data-testid="header-hotkey-hint"
-            title={`${hotkeys.scan_echo} : Scan Écho / Perso / Arme / S0–S6`}
-          >
-            <kbd>{hotkeys.toggle_run}</kbd> Run · <kbd>{hotkeys.toggle_overlay}</kbd> Overlay ·{" "}
-            <kbd>{hotkeys.toggle_overlay_lock}</kbd> Déplacer · <kbd>{hotkeys.scan_echo}</kbd> Scan
-            Écho / Perso / Arme / S0–S6
-          </span>
-          <button
-            type="button"
-            className="btn"
-            onClick={handleToggleOverlay}
-            disabled={isTogglingOverlay}
-          >
-            {overlayVisible ? "Hide Overlay" : "Show Overlay"}
-          </button>
-          <button
-            type="button"
-            className={`btn ${overlayLocked ? "" : "btn-primary"}`}
-            onClick={handleToggleOverlayLock}
-            disabled={isTogglingLock}
-          >
-            {overlayLocked
-              ? `Déverrouiller Overlay (${hotkeys.toggle_overlay_lock})`
-              : `Verrouiller Overlay (${hotkeys.toggle_overlay_lock})`}
-          </button>
-        </div>
-      </header>
-
-      {capabilities?.os === "windows" &&
-        capabilities.is_elevated_admin === false &&
-        !adminBannerDismissed && (
-          <div className="admin-elevation-banner" role="alert" data-testid="admin-elevation-banner">
-            <div className="admin-elevation-banner-body">
-              <strong className="admin-elevation-banner-title">
-                Lancé sans droits Administrateur — raccourcis F7–F10 et suivi clavier bloqués par
-                Windows
-              </strong>
-              <p className="admin-elevation-banner-detail">
-                Sur Windows, le lancement automatique en fin d'installation ouvre l'app en mode
-                standard. Fermez WuWa Helper puis faites Clic droit → Exécuter en tant
-                qu'administrateur pour activer F7–F10 et le suivi précis des rotations en jeu.
-              </p>
+    <LocalAssetsProvider>
+      <div className="dashboard-shell">
+        <header className="dashboard-header">
+          <div className="dashboard-brand">
+            <div className="dashboard-title-group">
+              <h1 className="dashboard-title">WuWa Helper</h1>
+              <span className="badge-zero-touch">0-Touch</span>
             </div>
-            <button
-              type="button"
-              className="btn btn-sm admin-elevation-dismiss"
-              onClick={() => setAdminBannerDismissed(true)}
+          </div>
+
+          <div className="dashboard-actions">
+            <details className="header-hotkey-popover" data-testid="header-hotkey-popover">
+              <summary className="btn btn-sm header-hotkey-trigger">? Raccourcis</summary>
+              <div
+                className="header-hotkey-panel"
+                data-testid="header-hotkey-hint"
+                title={`${hotkeys.scan_echo} : Scan Écho / Perso / Arme / S0–S6`}
+              >
+                <div className="header-hotkey-row">
+                  <kbd>{hotkeys.toggle_run}</kbd>
+                  <span>Run</span>
+                </div>
+                <div className="header-hotkey-row">
+                  <kbd>{hotkeys.toggle_overlay}</kbd>
+                  <span>Overlay</span>
+                </div>
+                <div className="header-hotkey-row">
+                  <kbd>{hotkeys.toggle_overlay_lock}</kbd>
+                  <span>Déplacer</span>
+                </div>
+                <div className="header-hotkey-row">
+                  <kbd>{hotkeys.scan_echo}</kbd>
+                  <span>Scan Écho / Perso / Arme / S0–S6</span>
+                </div>
+                <div className="header-hotkey-row header-hotkey-row--muted">
+                  <kbd>Alt+1..4</kbd>
+                  <span>Changer d'étape</span>
+                </div>
+              </div>
+            </details>
+
+            <div className="header-overlay-pill">
+              <button
+                type="button"
+                className="btn btn-sm header-overlay-btn"
+                onClick={handleToggleOverlay}
+                disabled={isTogglingOverlay}
+              >
+                <NavIcon kind="overlay" size={14} />
+                <span>{overlayVisible ? "Hide Overlay" : "Show Overlay"}</span>
+              </button>
+              <button
+                type="button"
+                className={`btn btn-sm header-overlay-btn ${overlayLocked ? "" : "btn-primary"}`}
+                aria-label={
+                  overlayLocked
+                    ? `Déverrouiller Overlay (${hotkeys.toggle_overlay_lock})`
+                    : `Verrouiller Overlay (${hotkeys.toggle_overlay_lock})`
+                }
+                title={
+                  overlayLocked
+                    ? `Déverrouiller Overlay (${hotkeys.toggle_overlay_lock})`
+                    : `Verrouiller Overlay (${hotkeys.toggle_overlay_lock})`
+                }
+                onClick={handleToggleOverlayLock}
+                disabled={isTogglingLock}
+              >
+                <NavIcon kind={overlayLocked ? "lock" : "unlock"} size={14} />
+                <span>
+                  {overlayLocked
+                    ? `Déverrouiller (${hotkeys.toggle_overlay_lock})`
+                    : `Verrouiller (${hotkeys.toggle_overlay_lock})`}
+                </span>
+              </button>
+            </div>
+          </div>
+        </header>
+
+        {capabilities?.os === "windows" &&
+          capabilities.is_elevated_admin === false &&
+          !adminBannerDismissed && (
+            <div
+              className="admin-elevation-banner"
+              role="alert"
+              data-testid="admin-elevation-banner"
             >
-              Masquer
-            </button>
+              <div className="admin-elevation-banner-body">
+                <strong className="admin-elevation-banner-title">
+                  Lancé sans droits Administrateur — raccourcis F7–F10 et suivi clavier bloqués par
+                  Windows
+                </strong>
+                <p className="admin-elevation-banner-detail">
+                  Sur Windows, le lancement automatique en fin d'installation ouvre l'app en mode
+                  standard. Fermez WuWa Helper puis faites Clic droit → Exécuter en tant
+                  qu'administrateur pour activer F7–F10 et le suivi précis des rotations en jeu.
+                </p>
+              </div>
+              <button
+                type="button"
+                className="btn btn-sm admin-elevation-dismiss"
+                onClick={() => setAdminBannerDismissed(true)}
+              >
+                Masquer
+              </button>
+            </div>
+          )}
+
+        {catalogHint && <output className="hint-banner">{catalogHint}</output>}
+
+        {overlayError && (
+          <div className="error-banner" role="alert">
+            <span className="error-code">{overlayError.code}</span>
+            <span>{overlayError.message}</span>
           </div>
         )}
 
-      {catalogHint && <output className="hint-banner">{catalogHint}</output>}
-
-      {overlayError && (
-        <div className="error-banner" role="alert">
-          <span className="error-code">{overlayError.code}</span>
-          <span>{overlayError.message}</span>
-        </div>
-      )}
-
-      <nav className="tab-bar" role="tablist" aria-label="Modules WuWa Helper">
-        {DASHBOARD_TABS.map((tab, index) => {
-          const isSelected = activeTab === tab.id;
-          return (
-            <button
-              key={tab.id}
-              id={`tab-${tab.id}`}
-              type="button"
-              role="tab"
-              aria-selected={isSelected}
-              aria-controls={`panel-${tab.id}`}
-              title={`Alt+${index + 1}`}
-              className={`tab-button ${isSelected ? "tab-button-active" : ""}`}
-              onClick={() => selectTab(tab.id)}
-            >
-              <span>{tab.label}</span>
-              {tab.id === "inventory" && echoCount !== null && (
-                <span
-                  className="tab-count-badge"
-                  data-testid="tab-badge-inventory"
-                  aria-hidden="true"
-                >
-                  {echoCount}
+        <nav className="tab-bar" role="tablist" aria-label="Modules WuWa Helper">
+          {DASHBOARD_TABS.map((tab, index) => {
+            const isSelected = activeTab === tab.id;
+            return (
+              <button
+                key={tab.id}
+                id={`tab-${tab.id}`}
+                type="button"
+                role="tab"
+                aria-selected={isSelected}
+                aria-controls={`panel-${tab.id}`}
+                title={`Alt+${index + 1}`}
+                className={`tab-button ${isSelected ? "tab-button-active" : ""}`}
+                onClick={() => selectTab(tab.id)}
+              >
+                <span className="tab-step-num" aria-hidden="true">
+                  {tab.step}
                 </span>
-              )}
-              {tab.id === "inventory" && incompleteEchoCount > 0 && (
-                <span
-                  className="tab-count-badge tab-count-badge--warn"
-                  data-testid="tab-badge-inventory-incomplete"
-                  aria-hidden="true"
-                  title={`${incompleteEchoCount} écho(s) incomplet(s) (< 5 substats)`}
-                >
-                  {incompleteEchoCount}
-                </span>
-              )}
-              {tab.id === "teams" && savedBuildsCount !== null && (
-                <span className="tab-count-badge" data-testid="tab-badge-teams" aria-hidden="true">
-                  {savedBuildsCount}
-                </span>
-              )}
-              {tab.id === "telemetry" && savedRunsCount !== null && (
-                <span
-                  className="tab-count-badge"
-                  data-testid="tab-badge-telemetry"
-                  aria-hidden="true"
-                >
-                  {savedRunsCount}
-                </span>
-              )}
-            </button>
-          );
-        })}
-      </nav>
+                <NavIcon kind={tab.icon} size={15} />
+                <span>{tab.label}</span>
+                {tab.id === "inventory" && echoCount !== null && (
+                  <span
+                    className="tab-count-badge"
+                    data-testid="tab-badge-inventory"
+                    aria-hidden="true"
+                  >
+                    {echoCount}
+                  </span>
+                )}
+                {tab.id === "inventory" && incompleteEchoCount > 0 && (
+                  <span
+                    className="tab-count-badge tab-count-badge--warn"
+                    data-testid="tab-badge-inventory-incomplete"
+                    aria-hidden="true"
+                    title={`${incompleteEchoCount} écho(s) incomplet(s) (< 5 substats)`}
+                  >
+                    {incompleteEchoCount}
+                  </span>
+                )}
+                {tab.id === "teams" && savedBuildsCount !== null && (
+                  <span
+                    className="tab-count-badge"
+                    data-testid="tab-badge-teams"
+                    aria-hidden="true"
+                  >
+                    {savedBuildsCount}
+                  </span>
+                )}
+                {tab.id === "telemetry" && savedRunsCount !== null && (
+                  <span
+                    className="tab-count-badge"
+                    data-testid="tab-badge-telemetry"
+                    aria-hidden="true"
+                  >
+                    {savedRunsCount}
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </nav>
 
-      {countsHydrated && (
-        <QuickStartBanner
-          echoCount={echoCount ?? 0}
-          buildsCount={savedBuildsCount ?? 0}
-          runsCount={savedRunsCount ?? 0}
-          hotkeys={hotkeys}
-          onOpenEchoScan={handleOpenEchoScan}
-          onOpenTeams={handleOpenTeams}
-          onOpenTelemetry={handleOpenTelemetry}
-        />
-      )}
+        {countsHydrated && (
+          <QuickStartBanner
+            echoCount={echoCount ?? 0}
+            buildsCount={savedBuildsCount ?? 0}
+            runsCount={savedRunsCount ?? 0}
+            hotkeys={hotkeys}
+            onOpenEchoScan={handleOpenEchoScan}
+            onOpenTeams={handleOpenTeams}
+            onOpenTelemetry={handleOpenTelemetry}
+          />
+        )}
 
-      <main
-        id={`panel-${activeTab}`}
-        role="tabpanel"
-        aria-labelledby={`tab-${activeTab}`}
-        className="dashboard-main"
-      >
-        <Suspense fallback={<div className="card loading-state">Chargement du module...</div>}>
-          {activeTab === "inventory" && (
-            <EchoInventoryPage
-              catalog={catalog}
-              requestedSubTab={inventorySubTabRequest.subTab}
-              requestedSubTabKey={inventorySubTabRequest.key}
-              onListEchoes={onListEchoes}
-              onUpsertEcho={onUpsertEcho}
-              onDeleteEcho={onDeleteEcho}
-              onImportEchoesJson={onImportEchoesJson}
-              onExportInventoryJson={onExportInventoryJson}
-              onExportFullProfileJson={onExportFullProfileJson}
-              onImportFullProfileJson={onImportFullProfileJson}
-              onProfileRestored={handleProfileRestored}
-              onParseDiscordCardOcr={onParseDiscordCardOcr}
-              onScanImageBase64DiscordCard={onScanImageBase64DiscordCard}
-              onScanScreenEchoOnce={onScanScreenEchoOnce}
-              onStartWatchAndScanEchoes={onStartWatchAndScanEchoes}
-              onStopWatchAndScanEchoes={onStopWatchAndScanEchoes}
-              onOpenRosterScanner={handleOpenRosterScanner}
-              onEchoesChanged={setSharedEchoes}
-              onNotify={handleNotify}
-            />
-          )}
+        <main
+          id={`panel-${activeTab}`}
+          role="tabpanel"
+          aria-labelledby={`tab-${activeTab}`}
+          className="dashboard-main"
+        >
+          <Suspense fallback={<div className="card loading-state">Chargement du module...</div>}>
+            {activeTab === "inventory" && (
+              <EchoInventoryPage
+                catalog={catalog}
+                requestedSubTab={inventorySubTabRequest.subTab}
+                requestedSubTabKey={inventorySubTabRequest.key}
+                onListEchoes={onListEchoes}
+                onUpsertEcho={onUpsertEcho}
+                onDeleteEcho={onDeleteEcho}
+                onImportEchoesJson={onImportEchoesJson}
+                onExportInventoryJson={onExportInventoryJson}
+                onExportFullProfileJson={onExportFullProfileJson}
+                onImportFullProfileJson={onImportFullProfileJson}
+                onProfileRestored={handleProfileRestored}
+                onParseDiscordCardOcr={onParseDiscordCardOcr}
+                onScanImageBase64DiscordCard={onScanImageBase64DiscordCard}
+                onScanScreenEchoOnce={onScanScreenEchoOnce}
+                onStartWatchAndScanEchoes={onStartWatchAndScanEchoes}
+                onStopWatchAndScanEchoes={onStopWatchAndScanEchoes}
+                onOpenRosterScanner={handleOpenRosterScanner}
+                onEchoesChanged={setSharedEchoes}
+                onNotify={handleNotify}
+              />
+            )}
 
-          {activeTab === "teams" && (
-            <TeamsRosterPage
-              catalog={catalog}
-              echoes={sharedEchoes}
-              requestedSubTab={rosterSubTabRequest.subTab}
-              requestedSubTabKey={rosterSubTabRequest.key}
-              expandRosterScanner={rosterSubTabRequest.expandScanner}
-              expandRosterScannerKey={rosterSubTabRequest.key}
-              onListResonatorBuilds={onListResonatorBuilds}
-              onUpsertResonatorBuild={onUpsertResonatorBuild}
-              onDeleteResonatorBuild={onDeleteResonatorBuild}
-              onListTeams={onListTeams}
-              onUpsertTeam={onUpsertTeam}
-              onDeleteTeam={onDeleteTeam}
-              onListEchoes={onListEchoes}
-              onEvaluateTeamRotation={onEvaluateTeamRotation}
-              onOptimizeTeamEchoes={onOptimizeTeamEchoes}
-              onEquipTeamEchoLoadouts={onEquipTeamEchoLoadouts}
-              onImportToaCycleJson={handleImportToaCycleJson}
-              onResetToaCycle={handleResetToaCycle}
-              onExportFullProfileJson={onExportFullProfileJson}
-              onImportFullProfileJson={onImportFullProfileJson}
-              onOpenAccountRoadmap={handleOpenAccountRoadmap}
-              onProfileRestored={handleProfileRestored}
-              onEchoesChanged={setSharedEchoes}
-              onBuildsChanged={handleBuildsChanged}
-              onSendTeamToTelemetry={handleSendTeamToTelemetry}
-              onNotify={handleNotify}
-            />
-          )}
+            {activeTab === "teams" && (
+              <TeamsRosterPage
+                catalog={catalog}
+                echoes={sharedEchoes}
+                requestedSubTab={rosterSubTabRequest.subTab}
+                requestedSubTabKey={rosterSubTabRequest.key}
+                expandRosterScanner={rosterSubTabRequest.expandScanner}
+                expandRosterScannerKey={rosterSubTabRequest.key}
+                onListResonatorBuilds={onListResonatorBuilds}
+                onUpsertResonatorBuild={onUpsertResonatorBuild}
+                onDeleteResonatorBuild={onDeleteResonatorBuild}
+                onListTeams={onListTeams}
+                onUpsertTeam={onUpsertTeam}
+                onDeleteTeam={onDeleteTeam}
+                onListEchoes={onListEchoes}
+                onEvaluateTeamRotation={onEvaluateTeamRotation}
+                onOptimizeTeamEchoes={onOptimizeTeamEchoes}
+                onEquipTeamEchoLoadouts={onEquipTeamEchoLoadouts}
+                onImportToaCycleJson={handleImportToaCycleJson}
+                onResetToaCycle={handleResetToaCycle}
+                onExportFullProfileJson={onExportFullProfileJson}
+                onImportFullProfileJson={onImportFullProfileJson}
+                onOpenAccountRoadmap={handleOpenAccountRoadmap}
+                onProfileRestored={handleProfileRestored}
+                onEchoesChanged={setSharedEchoes}
+                onBuildsChanged={handleBuildsChanged}
+                onSendTeamToTelemetry={handleSendTeamToTelemetry}
+                onNotify={handleNotify}
+              />
+            )}
 
-          {activeTab === "optimizer" && (
-            <OptimizerHubPage
-              catalog={catalog}
-              savedBuilds={sharedBuilds}
-              echoes={sharedEchoes}
-              initialSubTab={optimizerInitialSubTab}
-              requestedSubTab={optimizerSubTabRequest.subTab}
-              requestedSubTabKey={optimizerSubTabRequest.key}
-              requestedRoadmapFocusMemberIds={roadmapFocusRequest.memberIds}
-              requestedRoadmapFocusTeamName={roadmapFocusRequest.teamName}
-              requestedRoadmapFocusKey={roadmapFocusRequest.key}
-              onListEchoes={onListEchoes}
-              onListResonatorBuilds={onListResonatorBuilds}
-              onListTeams={onListTeams}
-              onOptimizeEchoLoadout={onOptimizeEchoLoadout}
-              onOptimizeEchoesDps={onOptimizeEchoesDps}
-              onEstimateRefarmGains={onEstimateRefarmGains}
-              onEquipEchoLoadout={onEquipEchoLoadout}
-              onCompareWeaponsAb={onCompareWeaponsAb}
-              onEvaluateTeamRotation={onEvaluateTeamRotation}
-              onComputeDirectDamage={onComputeDirectDamage}
-              onEvaluateWaveplatePriority={onEvaluateWaveplatePriority}
-              onGenerateAccountRoadmap={onGenerateAccountRoadmap}
-              onEchoesChanged={setSharedEchoes}
-              onNotify={handleNotify}
-            />
-          )}
+            {activeTab === "optimizer" && (
+              <OptimizerHubPage
+                catalog={catalog}
+                savedBuilds={sharedBuilds}
+                echoes={sharedEchoes}
+                initialSubTab={optimizerInitialSubTab}
+                requestedSubTab={optimizerSubTabRequest.subTab}
+                requestedSubTabKey={optimizerSubTabRequest.key}
+                requestedRoadmapFocusMemberIds={roadmapFocusRequest.memberIds}
+                requestedRoadmapFocusTeamName={roadmapFocusRequest.teamName}
+                requestedRoadmapFocusKey={roadmapFocusRequest.key}
+                onListEchoes={onListEchoes}
+                onListResonatorBuilds={onListResonatorBuilds}
+                onListTeams={onListTeams}
+                onOptimizeEchoLoadout={onOptimizeEchoLoadout}
+                onOptimizeEchoesDps={onOptimizeEchoesDps}
+                onEstimateRefarmGains={onEstimateRefarmGains}
+                onEquipEchoLoadout={onEquipEchoLoadout}
+                onCompareWeaponsAb={onCompareWeaponsAb}
+                onEvaluateTeamRotation={onEvaluateTeamRotation}
+                onComputeDirectDamage={onComputeDirectDamage}
+                onEvaluateWaveplatePriority={onEvaluateWaveplatePriority}
+                onGenerateAccountRoadmap={onGenerateAccountRoadmap}
+                onEchoesChanged={setSharedEchoes}
+                onNotify={handleNotify}
+              />
+            )}
 
-          {activeTab === "telemetry" && (
-            <TelemetryPage
-              catalog={catalog}
-              activeTeamPreset={telemetryTeamPreset}
-              onGetCaptureCapabilities={onGetCaptureCapabilities}
-              onListCaptureTargets={onListCaptureTargets}
-              onGetCaptureSettings={onGetCaptureSettings}
-              onUpdateCaptureSettings={onUpdateCaptureSettings}
-              onGetOverlaySettings={onGetOverlaySettings}
-              onUpdateOverlaySettings={onUpdateOverlaySettings}
-              onHotkeysChanged={setHotkeys}
-              onGetKeyboardLayout={onGetKeyboardLayout}
-              onSetKeyboardLayout={onSetKeyboardLayout}
-              onListCombatRuns={onListCombatRuns}
-              onListTeams={onListTeams}
-              onRunDemoTelemetrySimulation={onRunDemoTelemetrySimulation}
-              onStartLiveTelemetry={onStartLiveTelemetry}
-              onStopLiveTelemetry={onStopLiveTelemetry}
-              onRunsChanged={handleRunsChanged}
-              onNotify={handleNotify}
-            />
-          )}
-        </Suspense>
-      </main>
+            {activeTab === "telemetry" && (
+              <TelemetryPage
+                catalog={catalog}
+                activeTeamPreset={telemetryTeamPreset}
+                onGetCaptureCapabilities={onGetCaptureCapabilities}
+                onListCaptureTargets={onListCaptureTargets}
+                onGetCaptureSettings={onGetCaptureSettings}
+                onUpdateCaptureSettings={onUpdateCaptureSettings}
+                onGetOverlaySettings={onGetOverlaySettings}
+                onUpdateOverlaySettings={onUpdateOverlaySettings}
+                onHotkeysChanged={setHotkeys}
+                onGetKeyboardLayout={onGetKeyboardLayout}
+                onSetKeyboardLayout={onSetKeyboardLayout}
+                onListCombatRuns={onListCombatRuns}
+                onListTeams={onListTeams}
+                onRunDemoTelemetrySimulation={onRunDemoTelemetrySimulation}
+                onStartLiveTelemetry={onStartLiveTelemetry}
+                onStopLiveTelemetry={onStopLiveTelemetry}
+                onRunsChanged={handleRunsChanged}
+                onNotify={handleNotify}
+              />
+            )}
+          </Suspense>
+        </main>
 
-      <DashboardToastStack toasts={toasts} onDismiss={dismissToast} />
-    </div>
+        <DashboardToastStack toasts={toasts} onDismiss={dismissToast} />
+      </div>
+    </LocalAssetsProvider>
   );
 }

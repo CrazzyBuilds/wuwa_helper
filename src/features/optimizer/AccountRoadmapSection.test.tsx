@@ -733,7 +733,7 @@ describe("AccountRoadmapSection", () => {
     // Default sub-tab stays "echoes"
     expect(screen.getByTestId("optimizer-subtab-echoes")).toHaveAttribute("aria-selected", "true");
     const roadmapTab = screen.getByTestId("optimizer-subtab-roadmap");
-    expect(roadmapTab).toHaveTextContent("Roadmap Compte");
+    expect(roadmapTab).toHaveTextContent("Roadmap & Farm");
     expect(roadmapTab).toHaveAttribute("aria-selected", "false");
 
     // Click Roadmap Compte tab

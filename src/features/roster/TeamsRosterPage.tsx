@@ -1,6 +1,8 @@
 import { listen } from "@tauri-apps/api/event";
 import { type FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { NotifyToastFn } from "../../shared/DashboardToastStack";
+import { ResonatorAvatar } from "../../shared/LocalAssetsContext";
+import { ElementIcon, RarityBadge, WeaponTypeIcon } from "../../shared/WuWaIcons";
 import {
   type AccountResources,
   type AccountTeamRecommendationRequest,
@@ -1706,6 +1708,19 @@ export function TeamsRosterPage({
         data-testid="roster-subtab-bar"
       >
         <button
+          id="roster-subtab-recommender"
+          type="button"
+          role="tab"
+          aria-selected={activeSubTab === "recommender"}
+          aria-controls="roster-subpanel-recommender"
+          className={`subtab-button ${activeSubTab === "recommender" ? "subtab-button--active" : ""}`}
+          data-testid="roster-subtab-recommender"
+          onClick={() => setActiveSubTab("recommender")}
+        >
+          <span>Meilleures Teams</span>
+        </button>
+
+        <button
           id="roster-subtab-roster"
           type="button"
           role="tab"
@@ -1715,7 +1730,7 @@ export function TeamsRosterPage({
           data-testid="roster-subtab-roster"
           onClick={() => setActiveSubTab("roster")}
         >
-          <span>Mes Persos &amp; Scan ({builds.length})</span>
+          <span>Mes Persos ({builds.length})</span>
         </button>
 
         <button
@@ -1728,21 +1743,10 @@ export function TeamsRosterPage({
           data-testid="roster-subtab-account"
           onClick={() => setActiveSubTab("account")}
         >
-          <span>Armes &amp; Ressources</span>
+          <span>Armes &amp; Import Vidéo</span>
         </button>
 
-        <button
-          id="roster-subtab-recommender"
-          type="button"
-          role="tab"
-          aria-selected={activeSubTab === "recommender"}
-          aria-controls="roster-subpanel-recommender"
-          className={`subtab-button ${activeSubTab === "recommender" ? "subtab-button--active" : ""}`}
-          data-testid="roster-subtab-recommender"
-          onClick={() => setActiveSubTab("recommender")}
-        >
-          <span>Recommandations Teams</span>
-        </button>
+        <span className="subtab-divider" aria-hidden="true" />
 
         <button
           id="roster-subtab-teams"
@@ -1750,11 +1754,13 @@ export function TeamsRosterPage({
           role="tab"
           aria-selected={activeSubTab === "teams"}
           aria-controls="roster-subpanel-teams"
-          className={`subtab-button ${activeSubTab === "teams" ? "subtab-button--active" : ""}`}
+          className={`subtab-button subtab-button--secondary ${
+            activeSubTab === "teams" ? "subtab-button--active" : ""
+          }`}
           data-testid="roster-subtab-teams"
           onClick={() => setActiveSubTab("teams")}
         >
-          <span>Équipes &amp; Simulateur ({teams.length})</span>
+          <span>Simulateur Manuel ({teams.length})</span>
         </button>
 
         <button
@@ -1763,11 +1769,13 @@ export function TeamsRosterPage({
           role="tab"
           aria-selected={activeSubTab === "toa"}
           aria-controls="roster-subpanel-toa"
-          className={`subtab-button ${activeSubTab === "toa" ? "subtab-button--active" : ""}`}
+          className={`subtab-button subtab-button--secondary ${
+            activeSubTab === "toa" ? "subtab-button--active" : ""
+          }`}
           data-testid="roster-subtab-toa"
           onClick={() => setActiveSubTab("toa")}
         >
-          <span>Planificateur ToA</span>
+          <span>Vigor ToA</span>
         </button>
       </div>
 
@@ -1856,29 +1864,48 @@ export function TeamsRosterPage({
                       data-testid={`build-card-${build.resonator_id}`}
                     >
                       <div className="roster-card-header">
-                        <div>
-                          <h3 className="echo-card-title">{resonatorName}</h3>
-                          <div className="badge-row">
-                            {resDef && (
-                              <span
-                                className={`elem-badge ${getElementToneClass(resDef.element)}`}
-                                data-testid={`build-element-badge-${build.resonator_id}`}
-                              >
-                                {resDef.element}
+                        <div className="resonator-card-head">
+                          <ResonatorAvatar
+                            resonatorId={build.resonator_id}
+                            name={resonatorName}
+                            element={resDef?.element ?? "Spectro"}
+                            rarity={resDef?.rarity ?? 5}
+                            size={40}
+                          />
+                          <div className="resonator-card-head-text">
+                            <div className="resonator-card-title-row">
+                              <h3 className="echo-card-title">{resonatorName}</h3>
+                              {resDef?.rarity && <RarityBadge rarity={resDef.rarity} compact />}
+                            </div>
+                            <div className="badge-row">
+                              {resDef && (
+                                <span
+                                  className={`elem-badge ${getElementToneClass(resDef.element)}`}
+                                  data-testid={`build-element-badge-${build.resonator_id}`}
+                                >
+                                  <ElementIcon element={resDef.element} size={13} />
+                                  <span>{resDef.element}</span>
+                                </span>
+                              )}
+                              {resDef?.weapon_type && (
+                                <span className="badge-cost badge-icon-inline">
+                                  <WeaponTypeIcon weaponType={resDef.weapon_type} size={12} />
+                                  <span>{resDef.weapon_type}</span>
+                                </span>
+                              )}
+                              <span className="badge-cost">
+                                Lv.{build.level} · S{build.sequence_node}
                               </span>
-                            )}
-                            <span className="badge-cost">
-                              Lv.{build.level} · S{build.sequence_node}
-                            </span>
-                            {build.forte_levels && (
-                              <span
-                                className="badge-sonata"
-                                data-testid={`build-forte-badge-${build.resonator_id}`}
-                              >
-                                Forte {build.forte_levels.join("/")} ·{" "}
-                                {build.forte_bonus_nodes_unlocked ?? 0}/10 nœuds
-                              </span>
-                            )}
+                              {build.forte_levels && (
+                                <span
+                                  className="badge-sonata"
+                                  data-testid={`build-forte-badge-${build.resonator_id}`}
+                                >
+                                  Forte {build.forte_levels.join("/")} ·{" "}
+                                  {build.forte_bonus_nodes_unlocked ?? 0}/10 nœuds
+                                </span>
+                              )}
+                            </div>
                           </div>
                         </div>
                       </div>
@@ -1887,8 +1914,12 @@ export function TeamsRosterPage({
                         <div>
                           <span className="kv-label">Arme</span>
                           {weaponDef ? (
-                            <strong>
-                              {`${weaponDef.name} · Lv.${build.weapon_level ?? 90} R${build.weapon_rank}`}
+                            <strong className="weapon-row-main">
+                              <WeaponTypeIcon weaponType={weaponDef.weapon_type} size={14} />
+                              <span>
+                                {`${weaponDef.name} · Lv.${build.weapon_level ?? 90} R${build.weapon_rank}`}
+                              </span>
+                              <RarityBadge rarity={weaponDef.rarity} compact />
                             </strong>
                           ) : build.weapon_id ? (
                             <strong>
@@ -2463,11 +2494,29 @@ export function TeamsRosterPage({
                         data-testid={`team-card-${team.id}`}
                       >
                         <div className="roster-card-header">
-                          <div>
-                            <h4 className="echo-card-title">{team.name}</h4>
-                            <span className="text-muted">
-                              {resolvedMembers.join(" · ")} — Rotation {team.target_rotation_secs}s
-                            </span>
+                          <div className="saved-team-card-head">
+                            <div className="saved-team-avatars" aria-hidden="true">
+                              {team.member_ids.map((memberId) => {
+                                const res = resonatorById.get(memberId);
+                                return (
+                                  <ResonatorAvatar
+                                    key={`${team.id}-${memberId}`}
+                                    resonatorId={memberId}
+                                    name={res?.name ?? memberId}
+                                    element={res?.element ?? "Spectro"}
+                                    rarity={res?.rarity ?? 5}
+                                    size={30}
+                                  />
+                                );
+                              })}
+                            </div>
+                            <div>
+                              <h4 className="echo-card-title">{team.name}</h4>
+                              <span className="text-muted">
+                                {resolvedMembers.join(" · ")} — Rotation {team.target_rotation_secs}
+                                s
+                              </span>
+                            </div>
                           </div>
                         </div>
                         <div className="roster-card-actions">

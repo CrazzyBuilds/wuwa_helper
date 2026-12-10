@@ -9967,3 +9967,156 @@ fn track34b_real_video_v4_portrait_matching_and_v3_rarity_if_present() {
         }
     }
 }
+
+#[test]
+fn local_assets_pack_discovers_files_reads_data_urls_and_enforces_security_limits() {
+    let state = test_state();
+
+    // Initially unset
+    let initial = get_local_assets_status_impl(&state).expect("initial local assets status");
+    assert_eq!(initial.dir, None);
+    assert!(!initial.exists);
+    assert_eq!(initial.counts, LocalAssetsCounts::default());
+    assert!(initial.available_keys.is_empty());
+    assert_eq!(
+        read_local_asset_data_url_impl(&state, "resonators", "phrolova")
+            .expect("unset dir returns None"),
+        None
+    );
+
+    // Reject non-existent directory
+    let missing_dir = std::env::temp_dir().join("wuwa_helper_nonexistent_assets_dir_36a");
+    let _ = std::fs::remove_dir_all(&missing_dir);
+    let err = set_local_assets_dir_impl(&state, Some(missing_dir.display().to_string()))
+        .expect_err("non-existent directory must fail validation");
+    assert_eq!(err.code, "INVALID_INPUT");
+
+    // Create a unique temporary asset pack directory
+    let unique_suffix = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("unix epoch")
+        .as_nanos();
+    let root = std::env::temp_dir().join(format!(
+        "wuwa_helper_local_assets_test_{}_{}",
+        std::process::id(),
+        unique_suffix
+    ));
+    let resonators_dir = root.join("resonators");
+    let weapons_dir = root.join("weapons");
+    let echoes_dir = root.join("echoes");
+    let sonatas_dir = root.join("sonatas");
+    std::fs::create_dir_all(&resonators_dir).expect("create resonators dir");
+    std::fs::create_dir_all(&weapons_dir).expect("create weapons dir");
+    std::fs::create_dir_all(&echoes_dir).expect("create echoes dir");
+    std::fs::create_dir_all(&sonatas_dir).expect("create sonatas dir");
+
+    let png_bytes: Vec<u8> = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x01];
+    let webp_bytes: Vec<u8> = b"RIFF\x10\x00\x00\x00WEBPVP8 ".to_vec();
+    let oversized_bytes: Vec<u8> = vec![0x42; (MAX_LOCAL_ASSET_BYTES as usize) + 1];
+
+    std::fs::write(resonators_dir.join("Phrolova.png"), &png_bytes).expect("write phrolova.png");
+    std::fs::write(weapons_dir.join("variation.webp"), &webp_bytes).expect("write variation.webp");
+    std::fs::write(echoes_dir.join("oversized_echo.png"), &oversized_bytes)
+        .expect("write oversized_echo.png");
+    std::fs::write(
+        sonatas_dir.join("dream_of_the_lost.jpg"),
+        b"\xff\xd8\xff\xe0",
+    )
+    .expect("write dream_of_the_lost.jpg");
+    // Non-image file must be ignored by discovery
+    std::fs::write(resonators_dir.join("readme.txt"), b"ignored").expect("write readme.txt");
+
+    let status = set_local_assets_dir_impl(&state, Some(format!("  {}  ", root.display())))
+        .expect("set valid local assets dir");
+    assert_eq!(status.dir, Some(root.display().to_string()));
+    assert!(status.exists);
+    assert_eq!(
+        status.counts,
+        LocalAssetsCounts {
+            resonators: 1,
+            weapons: 1,
+            echoes: 1,
+            sonatas: 1,
+        }
+    );
+    assert_eq!(
+        status.available_keys,
+        vec![
+            "echoes/oversized_echo".to_string(),
+            "resonators/phrolova".to_string(),
+            "sonatas/dream_of_the_lost".to_string(),
+            "weapons/variation".to_string(),
+        ]
+    );
+
+    // Valid reads return properly formatted base64 data URLs (case-insensitive stem match)
+    let phrolova_url = read_local_asset_data_url_impl(&state, "resonators", "phrolova")
+        .expect("read phrolova")
+        .expect("phrolova should exist");
+    assert!(
+        phrolova_url.starts_with("data:image/png;base64,"),
+        "unexpected png data URL: {phrolova_url}"
+    );
+    let decoded_png = decode_base64_image_bytes(&phrolova_url).expect("decode png data url");
+    assert_eq!(decoded_png, png_bytes);
+
+    let variation_url = read_local_asset_data_url_impl(&state, "weapons", "variation")
+        .expect("read variation")
+        .expect("variation should exist");
+    assert!(
+        variation_url.starts_with("data:image/webp;base64,"),
+        "unexpected webp data URL: {variation_url}"
+    );
+
+    let sonata_url = read_local_asset_data_url_impl(&state, "sonatas", "dream_of_the_lost")
+        .expect("read sonata")
+        .expect("sonata should exist");
+    assert!(
+        sonata_url.starts_with("data:image/jpeg;base64,"),
+        "unexpected jpeg data URL: {sonata_url}"
+    );
+
+    // Missing asset id returns Ok(None)
+    assert_eq!(
+        read_local_asset_data_url_impl(&state, "resonators", "shorekeeper")
+            .expect("missing asset returns None"),
+        None
+    );
+
+    // Path traversal & invalid category are strictly rejected
+    for bad_id in ["../secret", "foo/bar", r"foo\bar", "a.b", "", "bad id"] {
+        let traversal_err = read_local_asset_data_url_impl(&state, "resonators", bad_id)
+            .expect_err(&format!("asset_id '{bad_id}' must be rejected"));
+        assert_eq!(traversal_err.code, "INVALID_INPUT");
+    }
+    let bad_cat_err = read_local_asset_data_url_impl(&state, "avatars", "phrolova")
+        .expect_err("unknown category must be rejected");
+    assert_eq!(bad_cat_err.code, "INVALID_INPUT");
+
+    // Files > 512 KiB are rejected cleanly
+    let size_err = read_local_asset_data_url_impl(&state, "echoes", "oversized_echo")
+        .expect_err("oversized file must be rejected");
+    assert_eq!(size_err.code, "INVALID_INPUT");
+    assert!(
+        size_err.message.contains("512 KiB"),
+        "expected 512 KiB message, got: {}",
+        size_err.message
+    );
+
+    // Clearing with None resets cleanly
+    let cleared = set_local_assets_dir_impl(&state, None).expect("clear with None");
+    assert_eq!(cleared.dir, None);
+    assert!(!cleared.exists);
+    assert_eq!(cleared.counts, LocalAssetsCounts::default());
+    assert!(cleared.available_keys.is_empty());
+
+    // Setting then clearing with whitespace-only string also resets cleanly
+    let _ =
+        set_local_assets_dir_impl(&state, Some(root.display().to_string())).expect("re-set dir");
+    let cleared_blank =
+        set_local_assets_dir_impl(&state, Some("   ".to_string())).expect("clear with blank");
+    assert_eq!(cleared_blank.dir, None);
+    assert!(!cleared_blank.exists);
+
+    let _ = std::fs::remove_dir_all(&root);
+}

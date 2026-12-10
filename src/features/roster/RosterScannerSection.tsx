@@ -931,76 +931,90 @@ export function RosterScannerSection({
             </div>
           </div>
 
-          {/* Community JSON Roster Importer */}
-          <div className="roster-community-import" data-testid="community-roster-import-panel">
-            <h3 className="subsection-title">Import JSON complet (WuWa_Inventory_Kamera)</h3>
-            <p className="text-muted">
-              Importez en une fois vos Résonateurs, Armes et Échos depuis un export{" "}
-              <code>WuWa_Inventory_Kamera</code> ou JSON communautaire.
-            </p>
+          {/* Community JSON Roster Importer — collapsed by default for progressive disclosure */}
+          <details className="ux-drawer" data-testid="roster-json-import-drawer">
+            <summary className="ux-drawer-summary">
+              <span className="ux-drawer-title">
+                ⚙ Import JSON &amp; Backup complet (WuWa_Inventory_Kamera)
+              </span>
+              <span className="ux-drawer-badge">Optionnel</span>
+            </summary>
+            <div className="ux-drawer-body">
+              <div className="roster-community-import" data-testid="community-roster-import-panel">
+                <h3 className="subsection-title">Import JSON complet (WuWa_Inventory_Kamera)</h3>
+                <p className="text-muted">
+                  Importez en une fois vos Résonateurs, Armes et Échos depuis un export{" "}
+                  <code>WuWa_Inventory_Kamera</code> ou JSON communautaire.
+                </p>
 
-            <form onSubmit={(e) => void handleImportCommunityJson(e)}>
-              <div className="field">
-                <label htmlFor="community-roster-file">Charger un fichier JSON (.json)</label>
-                <input
-                  id="community-roster-file"
-                  type="file"
-                  accept=".json,application/json"
-                  onChange={(e) => void handleCommunityFileChange(e)}
-                />
-              </div>
-
-              <div className="field field-spaced">
-                <label htmlFor="community-roster-textarea">
-                  Payload JSON complet (characters / weapons / echoes)
-                </label>
-                <textarea
-                  id="community-roster-textarea"
-                  rows={4}
-                  placeholder='{"characters":[{"name":"Jinhsi","level":90,"sequence":2,"weapon":{"name":"Ages of Harvest","rank":1}}],"echoes":[...]}'
-                  value={communityJson}
-                  onChange={(e) => setCommunityJson(e.target.value)}
-                />
-              </div>
-
-              {communityError && (
-                <div className="error-banner" role="alert" data-testid="community-import-error">
-                  <span className="error-code">{communityError.code}</span>
-                  <span>{communityError.message}</span>
-                </div>
-              )}
-
-              {communitySummary && (
-                <div className="info-box" data-testid="community-import-summary">
-                  <div className="info-box-row">
-                    <strong>Import communautaire réussi :</strong>
-                    <span className="badge-zero-touch">
-                      {communitySummary.builds_imported} build(s) importé(s)
-                    </span>
-                    <span className="badge-sonata">
-                      {communitySummary.echoes_imported} écho(s) importé(s)
-                    </span>
-                    {communitySummary.skipped_characters.length > 0 && (
-                      <span className="badge-warn">
-                        {communitySummary.skipped_characters.length} perso(s) ignoré(s)
-                      </span>
-                    )}
-                    {communitySummary.skipped_echoes.length > 0 && (
-                      <span className="badge-warn">
-                        {communitySummary.skipped_echoes.length} écho(s) ignoré(s)
-                      </span>
-                    )}
+                <form onSubmit={(e) => void handleImportCommunityJson(e)}>
+                  <div className="field">
+                    <label htmlFor="community-roster-file">Charger un fichier JSON (.json)</label>
+                    <input
+                      id="community-roster-file"
+                      type="file"
+                      accept=".json,application/json"
+                      onChange={(e) => void handleCommunityFileChange(e)}
+                    />
                   </div>
-                </div>
-              )}
 
-              <div className="form-footer">
-                <button type="submit" className="btn btn-primary" disabled={isImportingCommunity}>
-                  {isImportingCommunity ? "Import en cours..." : "Importer Roster & Échos JSON"}
-                </button>
+                  <div className="field field-spaced">
+                    <label htmlFor="community-roster-textarea">
+                      Payload JSON complet (characters / weapons / echoes)
+                    </label>
+                    <textarea
+                      id="community-roster-textarea"
+                      rows={4}
+                      placeholder='{"characters":[{"name":"Jinhsi","level":90,"sequence":2,"weapon":{"name":"Ages of Harvest","rank":1}}],"echoes":[...]}'
+                      value={communityJson}
+                      onChange={(e) => setCommunityJson(e.target.value)}
+                    />
+                  </div>
+
+                  {communityError && (
+                    <div className="error-banner" role="alert" data-testid="community-import-error">
+                      <span className="error-code">{communityError.code}</span>
+                      <span>{communityError.message}</span>
+                    </div>
+                  )}
+
+                  {communitySummary && (
+                    <div className="info-box" data-testid="community-import-summary">
+                      <div className="info-box-row">
+                        <strong>Import communautaire réussi :</strong>
+                        <span className="badge-zero-touch">
+                          {communitySummary.builds_imported} build(s) importé(s)
+                        </span>
+                        <span className="badge-sonata">
+                          {communitySummary.echoes_imported} écho(s) importé(s)
+                        </span>
+                        {communitySummary.skipped_characters.length > 0 && (
+                          <span className="badge-warn">
+                            {communitySummary.skipped_characters.length} perso(s) ignoré(s)
+                          </span>
+                        )}
+                        {communitySummary.skipped_echoes.length > 0 && (
+                          <span className="badge-warn">
+                            {communitySummary.skipped_echoes.length} écho(s) ignoré(s)
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  )}
+
+                  <div className="form-footer">
+                    <button
+                      type="submit"
+                      className="btn btn-primary"
+                      disabled={isImportingCommunity}
+                    >
+                      {isImportingCommunity ? "Import en cours..." : "Importer Roster & Échos JSON"}
+                    </button>
+                  </div>
+                </form>
               </div>
-            </form>
-          </div>
+            </div>
+          </details>
         </div>
       </details>
     </section>

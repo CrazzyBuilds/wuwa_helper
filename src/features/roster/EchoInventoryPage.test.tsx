@@ -68,14 +68,14 @@ describe("EchoInventoryPage", () => {
 
     const list = await screen.findByTestId("echo-inventory-list");
     expect(within(list).getByText("Jue")).toBeInTheDocument();
-    expect(within(list).getByText("Cost 4")).toBeInTheDocument();
+    expect(within(list).getByText("C4")).toBeInTheDocument();
     expect(within(list).getByText("CritRate 22.0%")).toBeInTheDocument();
     expect(within(list).getByText("Crit Rate 10.5%")).toBeInTheDocument();
     expect(within(list).getByText("Crit DMG 21.0%")).toBeInTheDocument();
     expect(within(list).getByText("Verrouillé : jinhsi")).toBeInTheDocument();
 
     expect(within(list).getByText("Lightcrusher")).toBeInTheDocument();
-    expect(within(list).getByText("Cost 3")).toBeInTheDocument();
+    expect(within(list).getByText("C3")).toBeInTheDocument();
     expect(within(list).getByText("Spectro DMG 30.0%")).toBeInTheDocument();
     expect(within(list).getByText("Energy Regen 12.4%")).toBeInTheDocument();
   });
@@ -1183,8 +1183,9 @@ describe("EchoInventoryPage", () => {
 
     await screen.findByText("Jue");
     await user.click(screen.getByTestId("inventory-subtab-scan"));
-    const scannerBar = screen.getByTestId("passive-scanner-bar");
-    const diagBtn = within(scannerBar).getByRole("button", {
+    const diagDrawer = screen.getByTestId("echo-diag-drawer");
+    expect(diagDrawer).not.toHaveAttribute("open");
+    const diagBtn = within(diagDrawer).getByRole("button", {
       name: "Aperçu OCR Écho (Diagnostic)",
     });
 
@@ -2127,7 +2128,7 @@ describe("EchoInventoryPage", () => {
       "0 ajoutés · 0 doublons",
     );
     expect(within(hub).getByTestId("scan-hub-echo-f10-btn")).toHaveTextContent(
-      "Scanner Écho (F10)",
+      "Scanner l'écran maintenant (F10)",
     );
 
     await user.click(within(hub).getByTestId("scan-hub-echo-watch-btn"));
@@ -2135,8 +2136,14 @@ describe("EchoInventoryPage", () => {
       expect(mockStartWatch).toHaveBeenCalledTimes(1);
     });
     expect(within(hub).getByTestId("scan-hub-echo-watch-btn")).toHaveTextContent(
-      "Arrêter Watch Échos",
+      "Arrêter Watch & Scan Passif",
     );
+
+    // Secondary legacy scanners & backup panels are collapsed in progressive disclosure drawers
+    expect(screen.getByTestId("echo-diag-drawer")).not.toHaveAttribute("open");
+    expect(screen.getByTestId("discord-ocr-drawer")).not.toHaveAttribute("open");
+    expect(screen.getByTestId("json-import-drawer")).not.toHaveAttribute("open");
+    expect(screen.getByTestId("full-profile-backup-drawer")).not.toHaveAttribute("open");
 
     await user.click(within(hub).getByTestId("scan-hub-open-roster-btn"));
     expect(mockOpenRoster).toHaveBeenCalledTimes(1);

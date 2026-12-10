@@ -1,8 +1,11 @@
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
+import { LocalAssetsProvider } from "../../shared/LocalAssetsContext";
 import type {
   AccountResources,
+  CommandInvoker,
+  LocalAssetsStatus,
   OfflineBoxImportReport,
   OfflineBoxImportRequest,
   OwnedWeapon,
@@ -669,6 +672,75 @@ describe("AccountInventorySection", () => {
     expect(hint).toHaveTextContent("Portraits appris auto");
     expect(hint).toHaveTextContent(
       "Couleur de rareté + icônes Sonata/Substats + consensus multi-frames",
+    );
+  });
+
+  it("configures and clears the optional Local Assets Pack drawer with live discovered counts", async () => {
+    const user = userEvent.setup();
+    const initialStatus: LocalAssetsStatus = {
+      dir: null,
+      exists: false,
+      counts: { resonators: 0, weapons: 0, echoes: 0, sonatas: 0 },
+      available_keys: [],
+    };
+    const configuredStatus: LocalAssetsStatus = {
+      dir: "C:\\Games\\wuwa-assets",
+      exists: true,
+      counts: { resonators: 18, weapons: 12, echoes: 30, sonatas: 9 },
+      available_keys: ["resonators/phrolova", "weapons/lethean_elegy"],
+    };
+
+    const mockInvokerSpy = vi.fn(
+      async (cmd: string, args?: Record<string, unknown>): Promise<LocalAssetsStatus> => {
+        if (cmd === "set_local_assets_dir") {
+          const dir = (args as { dir: string | null } | undefined)?.dir ?? null;
+          return dir ? configuredStatus : initialStatus;
+        }
+        return initialStatus;
+      },
+    );
+    const invoker: CommandInvoker = async <T,>(cmd: string, args?: Record<string, unknown>) =>
+      (await mockInvokerSpy(cmd, args)) as T;
+
+    render(
+      <LocalAssetsProvider initialStatus={initialStatus} invoker={invoker}>
+        <AccountInventorySection
+          catalog={SAMPLE_CATALOG}
+          echoCount={10}
+          resonatorBuildCount={3}
+          onListOwnedWeapons={vi.fn().mockResolvedValue([])}
+          onGetAccountResources={vi.fn().mockResolvedValue(EMPTY_RESOURCES)}
+        />
+      </LocalAssetsProvider>,
+    );
+
+    const drawer = screen.getByTestId("local-assets-drawer");
+    expect(drawer).not.toHaveAttribute("open");
+    expect(within(drawer).getByTestId("local-assets-summary-badge")).toHaveTextContent("Optionnel");
+
+    await user.type(within(drawer).getByTestId("local-assets-dir-input"), "C:\\Games\\wuwa-assets");
+    await user.click(within(drawer).getByTestId("local-assets-apply-btn"));
+
+    await waitFor(() => {
+      expect(mockInvokerSpy).toHaveBeenCalledWith("set_local_assets_dir", {
+        dir: "C:\\Games\\wuwa-assets",
+      });
+    });
+
+    expect(within(drawer).getByTestId("local-assets-status-pill")).toHaveTextContent(
+      "18 persos · 12 armes · 30 Échos · 9 Sonatas",
+    );
+    expect(within(drawer).getByTestId("local-assets-summary-badge")).toHaveTextContent(
+      "69 asset(s)",
+    );
+
+    // Clear configured directory
+    await user.click(within(drawer).getByTestId("local-assets-clear-btn"));
+    await waitFor(() => {
+      expect(mockInvokerSpy).toHaveBeenLastCalledWith("set_local_assets_dir", { dir: null });
+    });
+    expect(within(drawer).getByTestId("local-assets-status-pill")).toHaveTextContent(
+      "0 persos · 0 armes · 0 Échos · 0 Sonatas",
     );
   });
 });

@@ -15,12 +15,14 @@ use wuwa_capture::ports::Frame;
 use crate::error::IpcError;
 use crate::state::AppState;
 
+pub mod assets;
 pub mod echoes;
 pub mod optimizer;
 pub mod roster;
 pub mod settings;
 pub mod telemetry;
 
+pub use assets::*;
 pub use echoes::*;
 pub use optimizer::*;
 pub use roster::*;

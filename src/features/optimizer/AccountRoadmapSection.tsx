@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { NotifyToastFn } from "../../shared/DashboardToastStack";
+import { EchoCostBadge, FarmSourceIcon } from "../../shared/WuWaIcons";
 import {
   type AccountRoadmapMode,
   type AccountRoadmapReport,
   type AccountRoadmapRequest,
   type EchoFarmDifficulty,
+  type EchoFarmSource,
   type EchoSlotDiagnostic,
   type EchoSlotVerdict,
   type EchoStoppingProfile,
@@ -24,6 +26,25 @@ import {
   parseIpcError,
 } from "../../shared/ipc";
 import { formatEchoCost, formatMainStatKind, formatNumber } from "../../shared/wuwaHelpers";
+
+function resolveRoutineGroupFarmSource(
+  groupKey: string,
+  firstSlotSource?: EchoFarmSource,
+): EchoFarmSource {
+  if (firstSlotSource) {
+    return firstSlotSource;
+  }
+  if (groupKey.includes("nightmare_nest")) {
+    return "nightmare_nest";
+  }
+  if (groupKey.includes("nightmare_boss")) {
+    return "nightmare_boss";
+  }
+  if (groupKey.includes("overworld")) {
+    return "overworld_route";
+  }
+  return "tacet_field_or_gateways";
+}
 
 export interface AccountRoadmapSectionProps {
   catalog?: StaticCatalogResponse | null;
@@ -1237,6 +1258,10 @@ export function AccountRoadmapSection({
                   <div className="echo-farm-groups-list">
                     {report.echo_farming_plan.routine_groups.map((group) => {
                       const isZeroWp = group.total_expected_waveplates === 0;
+                      const groupSource = resolveRoutineGroupFarmSource(
+                        group.group_key,
+                        group.slots[0]?.farm_source,
+                      );
                       return (
                         <article
                           key={group.group_key}
@@ -1245,6 +1270,7 @@ export function AccountRoadmapSection({
                         >
                           <div className="echo-farm-group-header">
                             <div className="echo-farm-group-title-row">
+                              <FarmSourceIcon source={groupSource} size={17} />
                               <h5 className="echo-farm-group-title">{group.title_fr}</h5>
                               <span
                                 className={`echo-farm-wp-badge ${
@@ -1271,11 +1297,12 @@ export function AccountRoadmapSection({
                               >
                                 <div className="echo-farm-slot-top">
                                   <div className="echo-farm-slot-identity">
+                                    <FarmSourceIcon source={slot.farm_source} size={14} />
                                     <strong>{slot.resonator_name}</strong>
                                     <span className="badge-sonata">
                                       T{slot.team_index} · #{slot.slot_index}
                                     </span>
-                                    <span className="badge-cost">{formatEchoCost(slot.cost)}</span>
+                                    <EchoCostBadge cost={slot.cost} />
                                     <span className="echo-farm-slot-set">
                                       {slot.sonata_set} ·{" "}
                                       <strong>{formatMainStatKind(slot.target_main_stat)}</strong>
@@ -1440,7 +1467,7 @@ export function AccountRoadmapSection({
                         <td>
                           <div className="roadmap-diag-echo">
                             <strong>{diag.echo_name}</strong>
-                            <span className="badge-cost">Cost {diag.cost}</span>
+                            <EchoCostBadge cost={diag.cost} />
                           </div>
                           <div className="text-muted roadmap-diag-sub">{diag.sonata_set}</div>
                         </td>

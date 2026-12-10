@@ -254,6 +254,9 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             commands::stop_watch_and_scan_roster,
             commands::import_community_roster_json_cmd,
             commands::import_account_from_video_or_folder,
+            commands::get_local_assets_status,
+            commands::set_local_assets_dir,
+            commands::read_local_asset_data_url,
         ])
         .run(tauri::generate_context!())?;
 
